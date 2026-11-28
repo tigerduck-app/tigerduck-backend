@@ -15,15 +15,18 @@ URL parser drops, are dropped too.
 Each attribute value of a tag is read whole, as a browser's tokenizer
 delimits it (quoted, single-quoted or bare), in one pass, so a quote inside
 a value cannot cut a token from its name and a long field cannot stall the
-event loop. Text between tags is read in runs between spaces and
-angle brackets. Only a value or a run that holds a token is written again;
-the rest stays byte for byte.
+event loop. The text is read as a browser shows it, the pieces between
+tags joined, so markup cannot cut a token from its value either; it is read
+in runs between spaces and angle brackets. Only a value or a run that holds
+a token is written again, a run with any markup inside it; the rest stays
+byte for byte.
 """
 
 from __future__ import annotations
 
 import html
 import re
+from bisect import bisect_right
 from urllib.parse import quote, unquote
 
 # Each round that changes a text shortens it. Legitimate text settles in one
@@ -34,6 +37,8 @@ _HTML_SPACE = " \t\n\f\r"
 # Text between tags: runs between spaces and angle brackets. A tab or a line
 # break stays inside a run, as a URL parser would drop it.
 _TEXT_RUN = re.compile(r"[^ \f\v<>]+")
+# Anything that may be markup, for a first look at the text a browser shows.
+_ANY_MARKUP = re.compile(r"<[^<>]*>")
 # What a URL parser drops wherever it stands.
 _URL_IGNORED = re.compile(r"[\t\n\r]")
 # A name ending in `token` and its value, with no separator needed before
@@ -54,33 +59,37 @@ _UNSAFE = re.compile(r"[\s`\x00-\x1f\x7f]")
 
 def scrub_html(text: str | None) -> str | None:
     """`text` without a token; what holds none stays byte for byte."""
-    if not text or not _mentions_token(text):
+    if not text or not (
+        _mentions_token(text) or _mentions_token(_ANY_MARKUP.sub("", text))
+    ):
         return text
-    out, at = [], 0
-    for start, end, values in _start_tags(text):
-        out.append(_scrub_text(text[at:start]))
-        out.append(_scrub_tag(text, start, end, values))
-        at = end
-    out.append(_scrub_text(text[at:]))
-    return "".join(out)
+    tags = list(_tags(text))
+    edits = []
+    for start, end, values in tags:
+        scrubbed = _scrub_tag(text, start, end, values)
+        if scrubbed != text[start:end]:
+            edits.append((start, end, scrubbed))
+    edits += _text_edits(text, tags)
+    return _apply(text, edits)
 
 
-def _start_tags(text: str):
-    """Each start tag as a browser's tokenizer reads it, in one pass and
-    without going back: `(start, end, values)`, `values` being, for each
+def _tags(text: str):
+    """Each start or end tag as a browser's tokenizer reads it, in one pass
+    and without going back: `(start, end, values)`, `values` being, for each
     attribute with a value, its name, where the name starts, and the
     `(start, end)` of the value, quotes included.
 
-    A tag begins at `<` and a letter, and ends at the next `>` outside a
-    quoted value, or at the end of the text. A quote opens a value only
-    right after `=`; a bare value runs to whitespace or `>`."""
+    A tag begins at `<` or `</` and a letter, and ends at the next `>`
+    outside a quoted value, or at the end of the text. A quote opens a value
+    only right after `=`; a bare value runs to whitespace or `>`."""
     n, i = len(text), 0
     while (i := text.find("<", i)) >= 0:
-        if i + 1 >= n or not ("a" <= text[i + 1].lower() <= "z"):
+        letter = i + 2 if text.startswith("</", i) else i + 1
+        if letter >= n or not ("a" <= text[letter].lower() <= "z"):
             i += 1
             continue
         start, values = i, []
-        i += 1
+        i = letter
         while i < n and text[i] not in _HTML_SPACE + "/>":  # the tag's name
             i += 1
         while i < n and text[i] != ">":
@@ -211,9 +220,46 @@ def _scrub_value(value: str) -> str:
     return f'"{escaped}"' if quoted or not escaped else escaped
 
 
-def _scrub_text(text: str) -> str:
-    def run(match: re.Match[str]) -> str:
-        cleaned = _clean(match.group(0))
-        return match.group(0) if cleaned is None else html.escape(cleaned, quote=False)
+def _text_edits(text: str, tags: list) -> list[tuple[int, int, str]]:
+    """The text as a browser shows it, the pieces between tags joined, read
+    in runs: each run that holds a token is replaced, from its first
+    character to its last, markup inside it included."""
+    joined, starts, origins, length, at = [], [], [], 0, 0
+    for start, end, _values in [*tags, (len(text), len(text), None)]:
+        if start > at:
+            starts.append(length)
+            origins.append(at)
+            joined.append(text[at:start])
+            length += start - at
+        at = end
 
-    return _TEXT_RUN.sub(run, text)
+    def original(index: int) -> int:
+        piece = bisect_right(starts, index) - 1
+        return origins[piece] + index - starts[piece]
+
+    edits = []
+    for run in _TEXT_RUN.finditer("".join(joined)):
+        cleaned = _clean(run.group(0))
+        if cleaned is not None:
+            edits.append(
+                (
+                    original(run.start()),
+                    original(run.end() - 1) + 1,
+                    html.escape(cleaned, quote=False),
+                )
+            )
+    return edits
+
+
+def _apply(text: str, edits: list[tuple[int, int, str]]) -> str:
+    """`text` with each edit's span replaced; a tag's edit inside a replaced
+    run goes with the run."""
+    out, at = [], 0
+    for start, end, replacement in sorted(edits, key=lambda edit: (edit[0], -edit[1])):
+        if start < at:
+            continue
+        out.append(text[at:start])
+        out.append(replacement)
+        at = end
+    out.append(text[at:])
+    return "".join(out)

@@ -345,7 +345,7 @@ Only these routes answer CORS, and only to those origins. The six GETs need no c
 
 **How:**
 1. **Tags:** each start tag is read in one pass, as a browser's tokenizer reads it: from `<` and a letter to the next `>` outside a quoted value, or to the end. Each attribute value is read whole (double-quoted, single-quoted, or bare to the next whitespace or `>`), so a quote inside a value can't cut a token from its name, an attribute whose name ends in `token` (`data-token`) loses its value, and a tag whose name or attribute names hold a token is dropped whole. The scrub runs in linear time, so a long field can't stall the server.
-2. **Text:** the text between tags is read in runs between spaces and angle brackets.
+2. **Text:** the text is read as a browser shows it, the pieces between tags joined, so markup can't cut a token from its name or its value (`?<b>token=</b><secret>`). It is read in runs between spaces and angle brackets, and a run that holds a token is written back whole as plain text, any markup inside it dropped.
 3. **A value or run that decodes to a token** is written back decoded, without the token, and HTML-escaped; a quoted value keeps its quotes.
 4. **Fail closed:** a value or run that still changes after 32 rounds, or still shows a token once cleaned, is emptied.
 5. **No token:** everything else stays byte for byte, and a field that names no token in any encoding is served exactly as stored.

@@ -144,6 +144,29 @@ def test_tags_are_read_as_a_browser_reads_them() -> None:
     assert scrub_html(f"<p>a<img tokenpluginfile.php\\{SECRET}=1>b</p>") == "<p>ab</p>"
 
 
+@pytest.mark.parametrize(
+    "html",
+    [
+        f"https://m/x?<b>token=</b>{SECRET}",
+        f"<p>https://m/x?to<b></b>ken={SECRET}</p>",
+        f"<p>token=<span>{SECRET}</span></p>",
+        f"<p>ws<i>token</i>={SECRET}</p>",
+        f"<p>https://m/x?<b>tokenpluginfile.php/</b>{SECRET}/9/a.pdf</p>",
+        f"<p>token=<br>{SECRET}</p>",
+        f"<p>token=</p><p>{SECRET}</p>",
+    ],
+)
+def test_markup_between_a_token_and_its_value_hides_nothing(html: str) -> None:
+    """A browser shows the text on both sides of a tag as one: a token cut by
+    markup is read as one, and its value goes with it."""
+    assert SECRET not in scrub_html(html)
+
+
+def test_markup_without_a_token_keeps_its_text_and_tags() -> None:
+    html = f'<p>Read <b>this</b> first.</p><a href="{FILE}?token={SECRET}">a</a>'
+    assert scrub_html(html) == f'<p>Read <b>this</b> first.</p><a href="{FILE}?">a</a>'
+
+
 def test_only_the_tags_and_text_with_a_token_change() -> None:
     other = "<IMG  SRC = 'https://m/a.png' ALT=x >"
     html = f'{other}<a class=link href="{FILE}?token={SECRET}" title="&quot;t&quot;">a</a>'
