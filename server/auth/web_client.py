@@ -22,7 +22,7 @@ _BROWSERS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Samsung Internet", re.compile(r"\bSamsungBrowser/")),
     ("Firefox", re.compile(r"\b(?:Firefox|FxiOS)/")),
     ("Chrome", re.compile(r"\b(?:Chrome|CriOS|Chromium)/")),
-    ("Safari", re.compile(r"\bVersion/[\d.]+.*\bSafari/")),
+    ("Safari", re.compile(r"\bVersion/[\d.]+\b.*?\bSafari/")),
 )
 # Android and ChromeOS also say Linux; iPadOS in its desktop mode says Mac.
 _SYSTEMS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -35,6 +35,8 @@ _SYSTEMS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Linux", re.compile(r"\bLinux\b")),
 )
 _MAX_PLACE_LENGTH = 64
+# Every browser's fits; the rest of a longer one is not read.
+_MAX_USER_AGENT_LENGTH = 512
 _COUNTRY = re.compile(r"[A-Z]{2}")
 # Cloudflare's codes for no country: unknown, and Tor.
 _NO_COUNTRY = frozenset({"XX", "T1"})
@@ -78,6 +80,7 @@ def _coordinate(value: str | None, limit: int) -> float | None:
 
 
 def parse_user_agent(user_agent: str) -> tuple[str | None, str | None]:
+    user_agent = user_agent[:_MAX_USER_AGENT_LENGTH]
     browser = next((name for name, p in _BROWSERS if p.search(user_agent)), None)
     system = next((name for name, p in _SYSTEMS if p.search(user_agent)), None)
     return browser, system

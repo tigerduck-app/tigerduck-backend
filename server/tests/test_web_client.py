@@ -133,3 +133,13 @@ def test_a_place_is_read_as_utf8_and_kept_short() -> None:
     assert described["city"] == "臺北"
     assert len(described["region"]) == 64
     assert described["country"] is None
+
+
+def test_a_long_user_agent_is_read_in_linear_time() -> None:
+    """W1 parses it on the event loop for anyone who asks for a pairing."""
+    import time
+
+    for user_agent in ("Version/1." + "1" * 8000 + " " * 8000, "Version/1 " * 1600):
+        started = time.perf_counter()
+        parse_user_agent(user_agent)
+        assert time.perf_counter() - started < 0.05
