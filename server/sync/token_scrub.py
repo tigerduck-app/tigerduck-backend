@@ -38,9 +38,9 @@ import html
 import re
 import sys
 import unicodedata
+from array import array
 from bisect import bisect_right
 from html.parser import HTMLParser
-from typing import Any
 from urllib.parse import unquote
 
 # Each round that changes a text shortens it. Legitimate text settles in one
@@ -83,7 +83,9 @@ def _hidden_class() -> str:
 _IGNORED = re.compile("[\t\n\r" + _hidden_class() + "]")
 # A run of visible text ends at whitespace, as JavaScript's \s reads it, but
 # for U+FEFF, which shows as nothing.
-_RUN = re.compile("[^\t\n\v\f\r    -     　]+")
+_RUN = re.compile(
+    "[^\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+"
+)
 # Only a run with one of these can hold a token, in any encoding.
 _URLISH = re.compile(r"[:/?=&%\\]")
 _REFERENCE = re.compile(r"&(?:#[xX][0-9a-fA-F]*|#[0-9]*|[a-zA-Z][a-zA-Z0-9]*);?")
@@ -116,11 +118,38 @@ _BLOCKS = frozenset(
 )
 
 
+# Above this many characters a field that may carry a token is not read: it
+# is served as null, as an unsafe field (docs/web-sessions.md, section 8).
+MAX_SCRUB_CHARS = 256 * 1024
+# A token's name cut by markup: a head of `token` right before a tag, and its
+# tail right after one, followed by the `=`, more markup or `pluginfile`.
+_SPLIT_HEAD = re.compile(r"(?:t|to|tok|toke)<")
+_SPLIT_TAIL = re.compile(r">(?:oken|ken|en|n)(?:[\s\x00-\x1f]*=|<|pluginfile)")
+# Elements html.parser reads as raw text or RCDATA, as a browser does in
+# HTML, but not inside <svg> or <math>, where a browser reads markup.
+_RAW_TEXT = frozenset(HTMLParser.CDATA_CONTENT_ELEMENTS) | frozenset(
+    getattr(HTMLParser, "RCDATA_CONTENT_ELEMENTS", ())
+)
+_FOREIGN = frozenset({"svg", "math"})
+# What, right after a literal `<`, would open markup.
+_OPENS_MARKUP = re.compile(r"[A-Za-z/!?]")
+
+
+class _Unsafe(Exception):
+    """The field cannot be cleaned without risk: it is served as null."""
+
+
 def scrub_html(text: str | None) -> str | None:
-    """`text` without a token; what carries none stays byte for byte."""
-    if not text:
+    """`text` without a token, or None when it cannot be cleaned safely;
+    a field that carries none stays byte for byte."""
+    if not text or not _may_carry_token(text):
         return text
-    edits = _Reader(text).edits()
+    if len(text) > MAX_SCRUB_CHARS:
+        return None
+    try:
+        edits = _Reader(text).edits()
+    except _Unsafe:
+        return None
     return _apply(text, edits) if edits else text
 
 
@@ -141,125 +170,210 @@ def scrub_assignment(assignment: dict) -> dict:
     }
 
 
+def _decoded(text: str) -> tuple[str, bool]:
+    """`text` without what hides nothing, decoded until it stops changing,
+    and whether it did within `_ROUNDS`."""
+    text = _IGNORED.sub("", text)
+    for _ in range(_ROUNDS):
+        decoded = _IGNORED.sub("", unquote(html.unescape(text)))
+        if decoded == text:
+            return text, True
+        text = decoded
+    return text, False
+
+
 def carries_token(text: str) -> bool:
     """Whether `text`, decoded and without what hides nothing, holds a
     token; a text still changing after `_ROUNDS` rounds counts as one."""
-    text = _IGNORED.sub("", text)
-    for _ in range(_ROUNDS):
-        if _TOKEN.search(text):
-            return True
-        decoded = _IGNORED.sub("", unquote(html.unescape(text)))
-        if decoded == text:
-            return False
-        text = decoded
-    return True
+    decoded, settled = _decoded(text)
+    return not settled or bool(_TOKEN.search(decoded))
+
+
+def _may_carry_token(text: str) -> bool:
+    """Whether reading `text` as HTML could find a token: the whole field,
+    decoded and without what hides nothing, names `token`, or a head and a
+    tail of it meet markup. A linear look that never misses one the full
+    read would find, so a field it clears is served untouched."""
+    decoded, settled = _decoded(text)
+    if not settled:
+        return True
+    lowered = decoded.lower()
+    return "token" in lowered or bool(
+        _SPLIT_HEAD.search(lowered) and _SPLIT_TAIL.search(lowered)
+    )
+
+
+# Kinds of construct the reader records, one byte each: data, a character
+# reference, other markup, and start and end tags that are or are not a
+# block boundary.
+_DATA, _REF, _OTHER, _BLOCK, _INLINE, _BLOCK_END, _INLINE_END = range(7)
 
 
 class _Reader(HTMLParser):
-    """Reads the HTML once and records each construct with where it starts
-    in the text: data, character references, tags, and the other markup."""
+    """Reads the HTML once. Each construct is recorded compactly, a kind and
+    where it starts and ends in the text, and a start tag's edit is worked
+    out as it is read, so nothing holds the field many times over."""
 
     def __init__(self, text: str) -> None:
         super().__init__(convert_charrefs=False)
         self.text = text
-        self.events: list[tuple[str, tuple[int, int], Any]] = []
+        self.lines = array("q", [0])
+        for match in re.finditer("\n", text):
+            self.lines.append(match.end())
+        self.kinds = bytearray()
+        self.starts = array("q")
+        self.ends = array("q")  # -1: up to the next construct
+        self.tag_edits: list[tuple[int, int, str]] = []
+        self.raw_open: tuple[str, int] | None = None
+        self.raw_spans: list[tuple[int, int]] = []
+        self.foreign = 0
+        self.diverges_at: int | None = None
         self.feed(text)
         self.close()
-        self.final = self.getpos()
+        self.final = self._offset(self.getpos())
 
-    def _add(self, kind: str, payload: Any = None) -> None:
-        self.events.append((kind, self.getpos(), payload))
+    def _offset(self, position: tuple[int, int]) -> int:
+        line, column = position
+        return self.lines[line - 1] + column
+
+    def _add(self, kind: int, end: int = -1) -> int:
+        start = self._offset(self.getpos())
+        self.kinds.append(kind)
+        self.starts.append(start)
+        self.ends.append(start + end if end >= 0 else -1)
+        return start
+
+    def _start(self, tag: str, attrs: list, self_closing: bool) -> None:
+        source = self.get_starttag_text() or ""
+        start = self._add(_BLOCK if tag in _BLOCKS else _INLINE, len(source))
+        self.tag_edits += _tag_edit(start, start + len(source), tag, attrs, source, self_closing)
+        if self_closing:
+            return
+        if tag in _RAW_TEXT:
+            self.raw_open = (tag, start)
+            if self.foreign and self.diverges_at is None:
+                # A browser reads this element's content as markup.
+                self.diverges_at = start
+        elif tag in _FOREIGN:
+            self.foreign += 1
 
     def handle_starttag(self, tag, attrs):
-        self._add("start", (tag, attrs, self.get_starttag_text(), False))
+        self._start(tag, attrs, False)
 
     def handle_startendtag(self, tag, attrs):
-        self._add("start", (tag, attrs, self.get_starttag_text(), True))
+        self._start(tag, attrs, True)
 
     def handle_endtag(self, tag):
-        self._add("end", tag)
+        start = self._offset(self.getpos())
+        match = _END_TAG.match(self.text, start + 2)
+        length = match.end() - start if match and self.text[match.end() - 1] == ">" else -1
+        self._add(_BLOCK_END if tag in _BLOCKS else _INLINE_END, length)
+        if self.raw_open and self.raw_open[0] == tag:
+            self.raw_spans.append((self.raw_open[1], start + length if length >= 0 else start))
+            self.raw_open = None
+        if tag in _FOREIGN and self.foreign:
+            self.foreign -= 1
 
     def handle_data(self, data):
-        self._add("data", data)
+        self._add(_DATA, len(data))
 
     def handle_entityref(self, name):
-        self._add("reference")
+        self._add(_REF)
 
     def handle_charref(self, name):
-        self._add("reference")
+        self._add(_REF)
 
     def handle_comment(self, data):
-        self._add("other")
+        self._add(_OTHER)
 
     def handle_decl(self, decl):
-        self._add("other")
+        self._add(_OTHER)
 
     def handle_pi(self, data):
-        self._add("other")
+        self._add(_OTHER)
 
     def unknown_decl(self, data):
-        self._add("other")
+        self._add(_OTHER)
 
     def edits(self) -> list[tuple[int, int, str]]:
-        text = self.text
-        lines = [0] + [m.end() for m in re.finditer("\n", text)]
-
-        def offset(position: tuple[int, int]) -> int:
-            line, column = position
-            return lines[line - 1] + column
-
-        starts = [offset(position) for _kind, position, _payload in self.events]
-        final = offset(self.final)
-        edits: list[tuple[int, int, str]] = []
-        # The text a student sees: (where it starts in the joined text, where
-        # its source starts and ends, whether it maps one to one).
-        visible: list[str] = []
-        units: list[tuple[int, int, int, bool]] = []
-        length = 0
-        covered = 0
-        for index, (kind, _position, payload) in enumerate(self.events):
-            start = starts[index]
-            following = starts[index + 1] if index + 1 < len(starts) else final
-            if kind == "data":
-                end = start + len(payload)
-            elif kind == "reference":
-                match = _REFERENCE.match(text, start)
-                end = match.end() if match else following
-            elif kind == "start":
-                end = start + len(payload[2])
-            elif kind == "end":
-                # As html.parser measures an end tag itself.
-                match = _END_TAG.match(text, start + 2)
-                end = match.end() if match and text[match.end() - 1] == ">" else following
-            else:
-                end = following
+        text, kinds, starts, ends = self.text, self.kinds, self.starts, self.ends
+        count = len(kinds)
+        edits = list(self.tag_edits)
+        # The text a student sees, in units: where a unit starts in the joined
+        # text, where its source starts and ends, and whether it maps one to
+        # one. Neighbouring data joins one unit.
+        unit_at, unit_start, unit_end = array("q"), array("q"), array("q")
+        unit_exact = bytearray()
+        pieces: list[str] = []
+        length = covered = 0
+        for index in range(count):
+            kind, start = kinds[index], starts[index]
+            following = starts[index + 1] if index + 1 < count else self.final
+            end = ends[index]
+            if end < 0:
+                if kind == _REF:
+                    match = _REFERENCE.match(text, start)
+                    end = match.end() if match else following
+                else:
+                    end = following
             if start > covered:
-                # Source a construct did not take, as an unclosed tag at the end.
+                # Source no construct took, as an unclosed tag at the end.
                 edits += _markup_edit(text, covered, start)
             covered = max(covered, end)
-            if kind == "data":
-                units.append((length, start, end, True))
-                visible.append(payload)
-                length += len(payload)
-            elif kind == "reference":
-                shown = html.unescape(text[start:end])
-                units.append((length, start, end, False))
-                visible.append(shown)
-                length += len(shown)
-            else:
-                if kind == "start":
-                    edits += _tag_edit(start, end, *payload)
+            if kind == _DATA:
+                if unit_exact and unit_exact[-1] and unit_end[-1] == start:
+                    unit_end[-1] = end
                 else:
-                    edits += _markup_edit(text, start, end)
-                name = payload[0] if kind == "start" else payload
-                if kind in ("start", "end") and name in _BLOCKS:
-                    units.append((length, -1, -1, False))
-                    visible.append("\n")
-                    length += 1
+                    unit_at.append(length)
+                    unit_start.append(start)
+                    unit_end.append(end)
+                    unit_exact.append(1)
+                pieces.append(text[start:end])
+                length += end - start
+            elif kind == _REF:
+                shown = html.unescape(text[start:end])
+                unit_at.append(length)
+                unit_start.append(start)
+                unit_end.append(end)
+                unit_exact.append(0)
+                pieces.append(shown)
+                length += len(shown)
+            elif kind in (_OTHER, _BLOCK_END, _INLINE_END):
+                edits += _markup_edit(text, start, end)
+            if kind in (_BLOCK, _BLOCK_END):
+                unit_at.append(length)
+                unit_start.append(-1)
+                unit_end.append(-1)
+                unit_exact.append(0)
+                pieces.append("\n")
+                length += 1
         if len(text) > covered:
             edits += _markup_edit(text, covered, len(text))
-        edits += _run_edits("".join(visible), units)
+        visible = "".join(pieces)
+        del pieces
+        edits += self._raw_text_whole(
+            _run_edits(visible, unit_at, unit_start, unit_end, unit_exact)
+        )
+        if self.diverges_at is not None and any(
+            edit[1] > self.diverges_at for edit in edits
+        ):
+            raise _Unsafe
         return edits
+
+    def _raw_text_whole(self, edits: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
+        """A cut inside a raw-text element (style, script, title and the
+        like) could make its end tag early: the element goes whole."""
+        if not self.raw_spans:
+            return edits
+        starts = [span[0] for span in self.raw_spans]
+        kept, whole = [], set()
+        for edit in edits:
+            index = bisect_right(starts, edit[0]) - 1
+            if index >= 0 and edit[0] < self.raw_spans[index][1]:
+                whole.add(self.raw_spans[index])
+            else:
+                kept.append(edit)
+        return kept + [(start, end, "") for start, end in sorted(whole)]
 
 
 def _markup_edit(text: str, start: int, end: int) -> list[tuple[int, int, str]]:
@@ -270,43 +384,47 @@ def _markup_edit(text: str, start: int, end: int) -> list[tuple[int, int, str]]:
 def _tag_edit(
     start: int, end: int, tag: str, attrs: list, source: str, self_closing: bool
 ) -> list[tuple[int, int, str]]:
-    """A start tag without the attributes that carry a token, written again;
-    the whole tag when its name carries one."""
+    """A start tag without the attributes that carry a token, every copy of
+    a name one of them carries going with it (a browser keeps the first),
+    written again; the whole tag when its name carries one."""
     if carries_token(tag):
         return [(start, end, "")]
-    kept = [
-        (name, value)
+    dropped = {
+        name.lower()
         for name, value in attrs
-        if not (
-            name.lower().endswith("token")
-            or carries_token(name)
-            or (value is not None and carries_token(value))
-        )
-    ]
-    if len(kept) == len(attrs):
+        if name.lower().endswith("token")
+        or carries_token(name)
+        or (value is not None and carries_token(value))
+    }
+    if not dropped:
         return [(start, end, "")] if carries_token(_ATTR_FREE.sub("", source)) else []
     written = "".join(
         f" {name}" if value is None else f' {name}="{html.escape(value, quote=True)}"'
-        for name, value in kept
+        for name, value in attrs
+        if name.lower() not in dropped
     )
     return [(start, end, f"<{tag}{written}{'/' if self_closing else ''}>")]
 
 
 def _run_edits(
-    visible: str, units: list[tuple[int, int, int, bool]]
+    visible: str,
+    unit_at: array,
+    unit_start: array,
+    unit_end: array,
+    unit_exact: bytearray,
 ) -> list[tuple[int, int, str]]:
     """Each run of visible text that carries a token, taken out character by
     character from the source that holds it."""
     edits: list[tuple[int, int, str]] = []
-    starts = [unit[0] for unit in units]
     for run in _RUN.finditer(visible):
         word = run.group(0)
         if not _URLISH.search(word) or not carries_token(word):
             continue
         low, high = run.start(), run.end()
-        index = max(0, bisect_right(starts, low) - 1)
-        while index < len(units) and units[index][0] < high:
-            shown_at, source_start, source_end, one_to_one = units[index]
+        index = max(0, bisect_right(unit_at, low) - 1)
+        while index < len(unit_at) and unit_at[index] < high:
+            shown_at, source_start, source_end = unit_at[index], unit_start[index], unit_end[index]
+            one_to_one = unit_exact[index]
             index += 1
             if source_start < 0:
                 continue
@@ -328,13 +446,28 @@ def _run_edits(
 
 def _apply(text: str, edits: list[tuple[int, int, str]]) -> str:
     """`text` with each edit's span replaced; an edit inside an earlier one
-    goes with it."""
-    out, at = [], 0
+    goes with it. Where a cut leaves a literal `<` right before what would
+    open markup, a space keeps them apart, so nothing inert turns live."""
+    out: list[str] = []
+    at = 0
+    last = ""
     for start, end, replacement in sorted(edits, key=lambda edit: (edit[0], -edit[1])):
         if start < at:
             continue
-        out.append(text[at:start])
-        out.append(replacement)
+        kept = text[at:start]
+        if kept:
+            if last == "<" and _OPENS_MARKUP.match(kept):
+                out.append(" ")
+            out.append(kept)
+            last = kept[-1]
+        if replacement:
+            if last == "<" and _OPENS_MARKUP.match(replacement):
+                out.append(" ")
+            out.append(replacement)
+            last = replacement[-1]
         at = end
-    out.append(text[at:])
+    rest = text[at:]
+    if rest and last == "<" and _OPENS_MARKUP.match(rest):
+        out.append(" ")
+    out.append(rest)
     return "".join(out)

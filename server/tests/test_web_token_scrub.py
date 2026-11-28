@@ -337,11 +337,14 @@ def test_a_field_of_tokens_between_ideographic_spaces_is_quick() -> None:
     """Review r6 measured 1.38 s for a megabyte of this."""
     import time
 
-    html = ("token" + "\u3000" * 59) * 16_000 + f"token={SECRET}"
-    started = time.perf_counter()
-    scrubbed = scrub_html(html)
-    assert time.perf_counter() - started < 0.5
-    assert SECRET not in scrubbed
+    for repeats in (16_000, 4_000):
+        html = ("token" + "\u3000" * 59) * repeats + f"token={SECRET}"
+        started = time.perf_counter()
+        scrubbed = scrub_html(html)
+        assert time.perf_counter() - started < 0.5
+        # A megabyte is past the read's bound and served as null; a quarter
+        # of one is read.
+        assert scrubbed is None if len(html) > 256 * 1024 else SECRET not in scrubbed
 
 
 def test_a_tag_whose_name_carries_a_token_goes_even_when_an_attribute_does() -> None:
@@ -355,3 +358,108 @@ def test_a_token_written_as_references_in_the_text_goes_whole() -> None:
     scrubbed = scrub_html(f"<p>See {FILE}?t&#111;ken={value} now</p>")
     assert SECRET not in html_module.unescape(scrubbed)
     assert scrubbed == "<p>See  now</p>"
+
+
+# --- Review r7 -----------------------------------------------------------------
+
+
+def _live(html: str):
+    """What a browser builds of `html` (Lexbor, a WHATWG parser): its
+    elements, and each attribute with its value."""
+    from collections import Counter
+
+    from selectolax.lexbor import LexborHTMLParser
+
+    tags, attributes = Counter(), Counter()
+    for node in LexborHTMLParser(html).root.traverse():
+        if not node.tag or node.tag.startswith(("-", "#", "_")):
+            continue
+        tags[node.tag] += 1
+        for name, value in node.attributes.items():
+            attributes[(node.tag, name, value)] += 1
+    return tags, attributes
+
+
+def _creates_nothing(before: str, after: str | None) -> bool:
+    if after is None:
+        return True
+    tags_before, attributes_before = _live(before)
+    tags_after, attributes_after = _live(after)
+    return tags_after <= tags_before and attributes_after <= attributes_before
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        f"<p><<!--x?token={SECRET}-->img src=1 onerror=alert(1)></p>",
+        f"<p><<?x?token={SECRET}>img src=1 onerror=alert(1)></p>",
+        f"<p><</b x=?token={SECRET}>img src=1 onerror=alert(1)></p>",
+        f"<p><</ ?token={SECRET}>img src=1 onerror=alert(1)></p>",
+        f"<p><<b?token={SECRET}>img src=1 onerror=alert(1)></p>",
+        f"<p><<!--?token={SECRET}-->img src=1 onerror=alert(1)><!--?token={SECRET}--></p>",
+        f'<a href="https://m/x?token={SECRET}" href="javascript:alert(1)">x</a>',
+        f'<a HREF="https://m/x?token={SECRET}" href="javascript:alert(1)">x</a>',
+        "<svg><style><a title=\"</style><img alt='a' "
+        f"src='x?token={SECRET}'><img src=1 onerror=alert(1)>\"></a></style></svg>",
+        "<math><style><a title=\"</style><img alt='a' "
+        f"src='x?token={SECRET}'><img src=1 onerror=alert(1)>\"></a></style></math>",
+        f"<p><style></sty</style>a ?token={SECRET} b<style>le><img src=1 onerror=alert(1)></style></p>",
+    ],
+)
+def test_the_scrub_makes_nothing_live(html: str) -> None:
+    """Removing what carries a token never turns inert markup into live
+    markup: no element or attribute a browser did not see before."""
+    scrubbed = scrub_html(html)
+    assert _creates_nothing(html, scrubbed), scrubbed
+    assert scrubbed is None or SECRET not in scrubbed
+
+
+def test_a_token_in_raw_text_takes_its_element() -> None:
+    html = f"<p>a</p><style>.x{{background:url(?token={SECRET})}}</style><p>b</p>"
+    assert scrub_html(html) == "<p>a</p><p>b</p>"
+
+
+def test_a_flood_without_a_token_is_quick_and_small() -> None:
+    import time
+    import tracemalloc
+
+    for html in ("&" * 4_000_000, "<" * 4_000_000, "<b>x</b>" * 500_000):
+        started = time.perf_counter()
+        assert scrub_html(html) is html
+        assert time.perf_counter() - started < 0.5
+        tracemalloc.start()
+        try:
+            scrub_html(html)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak < 16 * len(html), peak
+
+
+def test_an_oversized_field_that_may_carry_a_token_is_served_null() -> None:
+    from server.sync.token_scrub import MAX_SCRUB_CHARS
+
+    assert MAX_SCRUB_CHARS == 256 * 1024
+    big = "<p>" + "x " * MAX_SCRUB_CHARS + f"?token={SECRET}</p>"
+    assert scrub_html(big) is None
+    # Without a candidate it is served as stored, however long.
+    plain = "<p>" + "x " * MAX_SCRUB_CHARS + "</p>"
+    assert scrub_html(plain) is plain
+    # A split candidate counts.
+    split = "<p>" + "x " * MAX_SCRUB_CHARS + f"?tok<b></b>en={SECRET}</p>"
+    assert scrub_html(split) is None
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<p dir="ltr" style="text-align: left;">請參考附件&nbsp;<a href="https://moodle.ntust.edu.tw/pluginfile.php/1/mod_assign/intro/a.pdf">a.pdf</a></p>',
+        "<ul><li>Read chapter 3<li>Answer the questions</ul><p>Due Friday, 23:59.</p>",
+        "<table><tr><td>Week</td><td>Topic</td></tr><tr><td>1</td><td>Tokens &amp; sessions</td></tr></table>",
+        "<p>Bring your student token card.</p><p>Stock items</p>",
+        "<p>First</p><p>note: see <b>en</b> page</p>",
+        "<script>var t = 1;</script><style>p{color:red}</style><p>x</p>",
+    ],
+)
+def test_a_realistic_intro_without_a_token_is_served_as_stored(html: str) -> None:
+    assert scrub_html(html) is html

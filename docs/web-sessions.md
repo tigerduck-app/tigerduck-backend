@@ -348,15 +348,22 @@ Only these routes answer CORS, and only to those origins. The six GETs need no c
 
 What is served keeps every one of these characters, so emoji sequences and flags stay whole.
 
+**First, a cheap look:** the whole field, decoded and without what hides nothing, is searched for `token`, or for a head of `token` right before a tag and its tail right after one. A field with neither can't carry a token however its markup falls, and is served exactly as stored without being read. That keeps a tokenless intro, the common case, at about 30 ms per megabyte, a flood of `&` or `<` included.
+
+**A bound:** a field that may carry a token and is longer than 262,144 characters (`MAX_SCRUB_CHARS`, 256 Ki) is not read: it is served as null, as an unsafe field. Below the bound the worst case is about 0.2 s and a few megabytes.
+
 **How:** the HTML is read as a browser's tokenizer reads it, with Python's `html.parser`, which follows the HTML standard for tags, comments and character references. It mirrors the web's sanitizer (`src/lib/sanitize.ts` in tigerduck-app-web):
 1. **Text:** the text a student sees is joined across inline markup, so markup can't cut a token from its name or its value (`?<b>token=</b><secret>`, `tok<!---->en=`, a `>` inside a quoted attribute).
    - **Runs:** the joined text is cut into runs at whitespace, as JavaScript's `\s` reads it except for U+FEFF (U+3000 and line breaks included). A block boundary (`p`, `li`, `br`, `div`, table cells and the like) also ends a run, so a value never reaches into the next block.
    - **What goes:** every character of a run that carries a token is removed from the text nodes that hold it. All markup, and all the text around the run, stays as it was.
-2. **Attributes:** an attribute whose value or name carries a token goes, and its tag is written again without it (names in lower case, values double-quoted). A tag whose name carries one goes whole.
+2. **Attributes:** an attribute whose value or name carries a token goes, with every other copy of that name in the tag (a browser keeps the first, so the next must not take its place), and its tag is written again without it (names in lower case, values double-quoted). A tag whose name carries one goes whole.
 3. **Other markup:** an end tag, a comment, a declaration, a processing instruction, or source that no construct took (an unclosed tag at the end), goes whole if it carries a token.
+   - **Raw text:** a token inside a raw-text element (`style`, `script`, `title`, `textarea` and the like) takes the whole element, since a cut inside it could make its end tag early.
+   - **Nothing turns live:** where a cut leaves a literal `<` right before a letter, `/`, `!` or `?`, a space keeps them apart, so removed markup never joins a `<` to the text after it.
+   - **Foreign content:** inside `<svg>` or `<math>` a browser reads `style`, `script` and the other raw-text elements as markup, where `html.parser` reads text, so the two may differ from there on. A field that needs a cut there is served as null.
 4. **`moodle_url`:** a URL that carries a token is served as null, as the web drops such a link.
 5. **No token:** everything else stays byte for byte, and a field without a token is served exactly as stored.
-6. **Linear time:** about 80 ms per megabyte of HTML, on the event loop.
+6. **Linear time:** the read takes about 0.2–0.9 µs per character, on the event loop, and keeps a few bytes per construct.
 
 The web also drops such URLs itself, as the design's second guard.
 
@@ -441,3 +448,13 @@ None of these is a 410: on `/v4`, a 410 means only "update the app" (`docs/api-v
 ### Follow-ups for the backend owners
 
 - **Scrub for every reader, or at upload.** An app that uploads `intro_html` with its own Moodle token in it stores that token in plain text, and the other apps of the account get it back. Scrubbing every answer, or the upload itself, would end that, but changes what released apps get, so it is left to the backend owners.
+
+### Known limits of the B8 scrub, for Sam and xinshou
+
+- **Where `html.parser` reads differently from a browser** (review r7, P2-c):
+  - A decimal character reference followed by a hex letter with no `;` (`&#1a`, `I&#39d`) makes it read the rest of the field as one reference.
+  - An unclosed `<![CDATA[` makes it read the rest as one declaration.
+  - In both cases a token in that rest is either removed with it or, when markup splits it, not seen. The web's own sanitizer still catches it as the second guard.
+- **The Python patch release:** the scrub's reading, and its linear time, come from the running 3.13 release's `html.parser`. Older releases have the quadratic malformed-input case (CVE-2025-6069) and older comment, end-tag, CDATA and RCDATA handling. The image is the floating `python:3.13-slim-bookworm`; pinning its digest, or a startup check of the minimum patch release, would hold this.
+- **Chinese text with no whitespace:** a token's run is the whole sentence around it, so `<p>中文句子：URL?token=…，請於週五前繳交。</p>` loses the whole sentence. This matches the web, and is the cost of removing runs.
+- **Entity names with `-` or `.`:** `html.parser` accepts them as references and the scrub's reference pattern does not, so `&a.token=` and `&tokenpluginfile.php/…` in text are missed. The web catches both.
