@@ -212,3 +212,35 @@ def test_a_long_field_takes_linear_time() -> None:
         scrubbed = scrub_html(html)
         assert time.perf_counter() - started < 1.0
         assert SECRET not in scrubbed
+
+
+INVISIBLE = {
+    "zero width space": "​",
+    "soft hyphen": "­",
+    "word joiner": "⁠",
+    "zero width joiner": "‍",
+    "zero width non-joiner": "‌",
+    "byte order mark": "﻿",
+}
+
+
+@pytest.mark.parametrize("name", INVISIBLE)
+@pytest.mark.parametrize("written", ["raw", "decimal reference", "hex reference", "percent"])
+@pytest.mark.parametrize("where", ["name", "value", "separator"])
+def test_invisible_characters_hide_no_token(name: str, written: str, where: str) -> None:
+    char = INVISIBLE[name]
+    mark = {
+        "raw": char,
+        "decimal reference": f"&#{ord(char)};",
+        "hex reference": f"&#x{ord(char):x};",
+        "percent": "".join(f"%{b:02X}" for b in char.encode()),
+    }[written]
+    query = {
+        "name": f"to{mark}ken={SECRET}",
+        "value": f"token={SECRET[:8]}{mark}{SECRET[8:]}",
+        "separator": f"token{mark}={SECRET}",
+    }[where]
+    for html in (f'<a href="{FILE}?{query}">a</a>', f"<p>See {FILE}?{query} here.</p>"):
+        scrubbed = scrub_html(html)
+        assert SECRET not in scrubbed, (name, written, where)
+        assert SECRET[8:] not in scrubbed, (name, written, where)

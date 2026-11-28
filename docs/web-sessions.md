@@ -341,7 +341,7 @@ Only these routes answer CORS, and only to those origins. The six GETs need no c
 **Any encoding:** names, `=` and the separators (`?`, `&`, `;`, `#`) are matched after decoding, repeatedly, up to 32 rounds:
 - HTML character references: `&amp;`, `&#38;`, `&#x26;`, `&#116;` and the rest;
 - percent-encoding: `%26`, `%3D`, `%74oken`, and double-encoded forms such as `%2526`;
-- tabs and line breaks, which a URL parser drops, are dropped too (`ws&#9;token`).
+- tabs and line breaks, which a URL parser drops, are dropped too (`ws&#9;token`), as are invisible format characters (Unicode category Cf: the soft hyphen, zero-width space, joiners and BOM), raw or as references.
 
 **How:**
 1. **Tags:** each start tag is read in one pass, as a browser's tokenizer reads it: from `<` and a letter to the next `>` outside a quoted value, or to the end. Each attribute value is read whole (double-quoted, single-quoted, or bare to the next whitespace or `>`), so a quote inside a value can't cut a token from its name, an attribute whose name ends in `token` (`data-token`) loses its value, and a tag whose name or attribute names hold a token is dropped whole. The scrub runs in linear time, so a long field can't stall the server.

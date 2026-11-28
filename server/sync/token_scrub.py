@@ -10,7 +10,8 @@ What goes: a `name=value` whose name ends in `token`, in any case, with its
 value, and the key in a `tokenpluginfile.php/<key>/` path. They are found in
 any encoding: HTML character references and percent-encoding are decoded,
 again and again, up to `_ROUNDS` times, and tabs and line breaks, which a
-URL parser drops, are dropped too.
+URL parser drops, are dropped too, as are invisible format characters
+(Unicode category Cf: soft hyphen, zero-width space and joiners, BOM).
 
 Each attribute value of a tag is read whole, as a browser's tokenizer
 delimits it (quoted, single-quoted or bare), in one pass, so a quote inside
@@ -26,6 +27,8 @@ from __future__ import annotations
 
 import html
 import re
+import sys
+import unicodedata
 from bisect import bisect_right
 from urllib.parse import quote, unquote
 
@@ -39,8 +42,14 @@ _HTML_SPACE = " \t\n\f\r"
 _TEXT_RUN = re.compile(r"[^ \f\v<>]+")
 # Anything that may be markup, for a first look at the text a browser shows.
 _ANY_MARKUP = re.compile(r"<[^<>]*>")
-# What a URL parser drops wherever it stands.
-_URL_IGNORED = re.compile(r"[\t\n\r]")
+# What a URL parser drops wherever it stands, and the characters a reader
+# never sees (Unicode's format characters, the soft hyphen among them).
+_INVISIBLE = "".join(
+    chr(code)
+    for code in range(sys.maxunicode + 1)
+    if unicodedata.category(chr(code)) == "Cf"
+)
+_URL_IGNORED = re.compile("[\t\n\r" + re.escape(_INVISIBLE) + "]")
 # A name ending in `token` and its value, with no separator needed before
 # it. Whitespace that decoding brings in stays part of the name or the value,
 # which runs to the next separator: a CSS `url(...)` or a srcset after it in
