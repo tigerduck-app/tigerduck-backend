@@ -124,7 +124,7 @@ async def delete_in_batches(
     *where: ColumnElement[bool],
     returning: Sequence[Any] = (),
     then: Callable[[AsyncSession, Sequence[Row[Any]]], Awaitable[None]] | None = None,
-    lock_devices: bool = False,
+    lock_devices: Sequence[Any] = (),
 ) -> tuple[int, bool]:
     """Delete `model`'s rows that match `where`, oldest id first and
     `PRUNE_BATCH_ROWS` per transaction; return how many went and whether it
@@ -133,7 +133,7 @@ async def delete_in_batches(
     Each batch reads on from the last id the one before read. `then` runs in
     each batch's transaction with the rows it deleted: their `id` and the
     `returning` columns. `model` has a `user_id`: a batch first locks the
-    accounts of its rows, then with `lock_devices` their `device_id` devices
+    accounts of its rows, then the devices its `lock_devices` columns name
     (server/AGENTS.md has the order). A batch aborted as
     a deadlock is tried again; after `PRUNE_BATCH_ATTEMPTS` it stops early, and
     the next night's run picks up the rest.
@@ -179,7 +179,7 @@ async def _delete_batch(
     after: int,
     returning: Sequence[Any],
     then: Callable[[AsyncSession, Sequence[Row[Any]]], Awaitable[None]] | None,
-    lock_devices: bool,
+    lock_devices: Sequence[Any],
 ) -> tuple[Sequence[Row[Any]], Sequence[Row[Any]]]:
     """One batch of `delete_in_batches`: the rows it read, and those it deleted."""
     # server.auth.models imports this module.
@@ -190,7 +190,7 @@ async def _delete_batch(
         await lift_timeouts(session)
         batch = (
             await session.execute(
-                select(model.id, model.user_id, *([model.device_id] if lock_devices else []))
+                select(model.id, model.user_id, *lock_devices)
                 .where(model.id > after, *where)
                 .order_by(model.id)
                 .limit(PRUNE_BATCH_ROWS)
@@ -198,7 +198,9 @@ async def _delete_batch(
         ).all()
         locks = [(User.id, {row.user_id for row in batch})]
         if lock_devices:
-            locks.append((UserDevice.id, {row.device_id for row in batch} - {None}))
+            # Every device a row names, in one pass in id order.
+            devices = {row[2 + n] for row in batch for n in range(len(lock_devices))}
+            locks.append((UserDevice.id, devices - {None}))
         for key, ids in locks:
             await session.execute(
                 select(key)

@@ -1048,6 +1048,53 @@ async def test_a_web_session_with_a_deleted_approver_is_refused(client) -> None:
     assert (await web_row(client, web.access)).revoked_reason == "approver_signed_out"
 
 
+async def test_the_purge_locks_a_web_sessions_approving_device_first(client) -> None:
+    """The lock order of server/AGENTS.md: a retention batch locks the devices
+    of its rows before it deletes them, the approving device of a web session
+    too, so a sign-in deleting that phone, whose cascade deletes the web
+    sessions, waits for the batch or the batch for it (review r5)."""
+    from sqlalchemy import text
+
+    from server.auth.retention import prune_expired_sessions
+
+    app = await login(client)
+    phone = uuid.UUID(app["device_id"])
+    long_ago = datetime.now(UTC) - timedelta(days=60)
+    async with factory(client)() as s:
+        user = await s.scalar(select(User).where(User.student_id == "B11015000"))
+        s.add_all(
+            AuthSession(
+                user_id=user.id, kind="web", approved_by_device_id=phone,
+                refresh_token_hash=f"old-web-{n}", issued_at=long_ago - timedelta(days=30),
+                expires_at=long_ago, revoked_at=long_ago, revoked_reason="expired",
+            )
+            for n in range(2)
+        )
+        await s.commit()
+
+    async with factory(client)() as signing_in:
+        await signing_in.execute(
+            select(UserDevice.id).where(UserDevice.id == phone).with_for_update()
+        )
+        purge = asyncio.create_task(
+            prune_expired_sessions(factory(client), client.app.state.settings)
+        )
+        await asyncio.sleep(1.0)
+        waiting = not purge.done()
+        # The batch has not taken the web sessions it would delete.
+        free = await signing_in.execute(
+            text(
+                "SELECT id FROM auth_sessions WHERE refresh_token_hash LIKE 'old-web-%'"
+                " FOR UPDATE NOWAIT"
+            )
+        )
+        assert len(free.all()) == 2
+        await signing_in.execute(delete(UserDevice).where(UserDevice.id == phone))
+        await signing_in.commit()
+    await asyncio.wait_for(purge, timeout=10)
+    assert waiting, "the purge deleted web sessions without locking their approving device"
+
+
 # --- CORS (B5) --------------------------------------------------------------
 
 PUBLIC_GETS = (
