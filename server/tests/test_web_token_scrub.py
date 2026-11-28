@@ -125,6 +125,21 @@ def test_an_encoding_too_deep_to_read_is_dropped() -> None:
     assert scrub_url(f"{FILE}?{deep}={SECRET}") == ""
 
 
+def test_tags_are_read_as_a_browser_reads_them() -> None:
+    # An unclosed tag runs to the end, a quote opens a value only after `=`,
+    # and a `>` inside a quoted value does not end the tag.
+    assert SECRET not in scrub_html(f'<a title="a > b" href="{FILE}?token={SECRET}">')
+    assert SECRET not in scrub_html(f'<a x"y href="{FILE}?token=\'{SECRET}">')
+    assert SECRET not in scrub_html(f"<a href='{FILE}?token={SECRET}")
+    assert scrub_html(f'<a href="{FILE}?token={SECRET}"/>') == f'<a href="{FILE}?"/>'
+    assert scrub_html(f"<a href = '{FILE}?token={SECRET}' >") == f'<a href = "{FILE}?" >'
+    # An attribute named for a token loses its value.
+    assert scrub_html(f'<img data-token="{SECRET}" src="{FILE}">') == (
+        f'<img data-token="" src="{FILE}">'
+    )
+    assert scrub_html(f"<img WsToken={SECRET} src={FILE}>") == f'<img WsToken="" src={FILE}>'
+
+
 def test_only_the_tags_and_text_with_a_token_change() -> None:
     other = "<IMG  SRC = 'https://m/a.png' ALT=x >"
     html = f'{other}<a class=link href="{FILE}?token={SECRET}" title="&quot;t&quot;">a</a>'
@@ -147,3 +162,20 @@ def test_urls_and_assignments() -> None:
     assert scrub_url(None) is None
     row = {"id": 1, "intro_html": f'<a href="{FILE}?token={SECRET}">a</a>', "moodle_url": None}
     assert scrub_assignment(row) == {**row, "intro_html": f'<a href="{FILE}?">a</a>'}
+
+
+def test_a_long_field_takes_linear_time() -> None:
+    """The scrub runs on the event loop: a long intro must not stall it."""
+    import time
+
+    for html in (
+        '<a href="' + "x" * 200_000 + f'&token={SECRET}">a</a>',
+        "<p>" + "x" * 200_000 + f" ?&token={SECRET}</p>",
+        f"{FILE}?" + "a=1&" * 50_000 + f"token={SECRET}",
+        "<a x=y " * 20_000 + f'<a href="{FILE}?token={SECRET}">',
+        '<a x="' * 20_000 + f"token={SECRET}",
+    ):
+        started = time.perf_counter()
+        scrubbed = scrub_html(html)
+        assert time.perf_counter() - started < 1.0
+        assert SECRET not in scrubbed

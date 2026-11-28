@@ -340,7 +340,7 @@ Only these routes answer CORS, and only to those origins. The six GETs need no c
 - tabs and line breaks, which a URL parser drops, are dropped too (`ws&#9;token`).
 
 **How:**
-1. **Tags:** each attribute value of a start tag is read whole, as a browser delimits it (double-quoted, single-quoted, or bare to the next whitespace or `>`), so a quote inside a value can't cut a token from its name.
+1. **Tags:** each start tag is read in one pass, as a browser's tokenizer reads it: from `<` and a letter to the next `>` outside a quoted value, or to the end. Each attribute value is read whole (double-quoted, single-quoted, or bare to the next whitespace or `>`), so a quote inside a value can't cut a token from its name, and an attribute whose name ends in `token` (`data-token`) loses its value. The scrub runs in linear time, so a long field can't stall the server.
 2. **Text:** the text between tags is read in runs between spaces and angle brackets.
 3. **A value or run that decodes to a token** is written back decoded, without the token, and HTML-escaped; a quoted value keeps its quotes.
 4. **Fail closed:** a value or run that still changes after 32 rounds, or still shows a token once cleaned, is emptied.
