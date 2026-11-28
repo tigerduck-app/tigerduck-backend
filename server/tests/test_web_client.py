@@ -85,6 +85,45 @@ def test_the_place_comes_from_cloudflare_only_when_turned_on() -> None:
     assert on["network"] == off["network"] == "203.0.113.0/24"
 
 
+def _place_on() -> Settings:
+    return Settings(_env_file=None, env="development", web_pairing_location_headers=True)
+
+
+def test_the_map_point_is_kept_to_a_tenth_of_a_degree() -> None:
+    headers = {"cf-iplatitude": "25.03297", "cf-iplongitude": "121.56541"}
+    on = describe(_request(headers), _place_on())
+    off = describe(_request(headers), Settings(_env_file=None, env="development"))
+
+    assert (on["latitude"], on["longitude"]) == (25.0, 121.6)
+    assert (off["latitude"], off["longitude"]) == (None, None)
+    south_west = describe(
+        _request({"cf-iplatitude": "-33.86882", "cf-iplongitude": "-0.04"}), _place_on()
+    )
+    assert (south_west["latitude"], south_west["longitude"]) == (-33.9, 0.0)
+    assert str(south_west["longitude"]) == "0.0"
+
+
+@pytest.mark.parametrize(
+    "value", ["", "north", "nan", "NaN", "inf", "-inf", "1e400", "90.1", "-90.5", "0x10"]
+)
+def test_a_latitude_that_is_no_number_in_range_is_none(value: str) -> None:
+    described = describe(_request({"cf-iplatitude": value}), _place_on())
+    assert described["latitude"] is None
+
+
+@pytest.mark.parametrize("value", ["180.01", "-181", "nan", "garbage"])
+def test_a_longitude_that_is_no_number_in_range_is_none(value: str) -> None:
+    described = describe(_request({"cf-iplongitude": value}), _place_on())
+    assert described["longitude"] is None
+
+
+def test_the_edges_of_the_ranges_are_kept() -> None:
+    described = describe(
+        _request({"cf-iplatitude": "-90", "cf-iplongitude": "180"}), _place_on()
+    )
+    assert (described["latitude"], described["longitude"]) == (-90.0, 180.0)
+
+
 def test_a_place_is_read_as_utf8_and_kept_short() -> None:
     settings = Settings(_env_file=None, env="development", web_pairing_location_headers=True)
     city = "臺北".encode().decode("latin-1")

@@ -91,7 +91,7 @@ An app session (not a web session) of an active account, whose device is registe
 W1 records it. A1, A2 and A4 return it:
 
 ```json
-{"browser": "Chrome", "os": "macOS", "city": "Taipei", "region": "Taipei City", "country": "TW", "network": "203.0.113.0/24"}
+{"browser": "Chrome", "os": "macOS", "city": "Taipei", "region": "Taipei City", "country": "TW", "latitude": 25.0, "longitude": 121.6, "network": "203.0.113.0/24"}
 ```
 
 - **`browser` and `os`:** from W1's `User-Agent`, one of a short list, or null.
@@ -102,6 +102,10 @@ W1 records it. A1, A2 and A4 return it:
   - These headers are read only when the new setting `TIGERDUCK_WEB_PAIRING_LOCATION_HEADERS` is on.
   - Turn it on only where every request reaches the API through Cloudflare; anything else could forge them.
   - Off, all three are null.
+- **`latitude` and `longitude`:** a map point for the approve screen, from `CF-IPLatitude` and `CF-IPLongitude`, read under the same setting as the place, and null when it is off.
+  - **Coarse only:** both are numbers rounded to one decimal place, about 11 km, so the backend never keeps a finer location.
+  - **Checked:** a value that isn't a finite number within −90..90 (latitude) or −180..180 (longitude) is null.
+  - **Storage:** they sit in the `client` JSON beside the other fields, in the pairing and then the web session, so they need no migration.
 - **`network`:** the client's address cut to its /24 (IPv4) or /48 (IPv6). It comes from the same client address the sign-in limiter uses (`forwarded_allow_ips`).
 
 The apps show "<browser> on <os>, <city, or else country, or else network>".
@@ -252,7 +256,7 @@ A1 to A3 write only the pairing.
 **A4** lists the account's live web sessions (not revoked, and within `expires_at` and the idle limit), newest first:
 
 ```json
-{"items": [{"id": 4211, "client": {"browser": "Chrome", "os": "macOS", "city": null, "region": null, "country": "TW", "network": "203.0.113.0/24"},
+{"items": [{"id": 4211, "client": {"browser": "Chrome", "os": "macOS", "city": null, "region": null, "country": "TW", "latitude": null, "longitude": null, "network": "203.0.113.0/24"},
             "created_at": "2026-11-29T08:00:00+00:00", "last_used_at": "2026-11-29T09:14:00+00:00",
             "expires_at": "2026-12-29T08:00:00+00:00", "idle_expires_at": "2026-12-13T09:14:00+00:00",
             "approved_by_this_device": true}]}
@@ -418,6 +422,7 @@ None of these is a 410: on `/v4`, a 410 means only "update the app" (`docs/api-v
 - **The access token** never outlives the session's absolute limit.
 - **A web session is tied to the device that approved it.** Its sign-out ends the session by every path in section 6, which needs a change to the portal's device deregister.
 - **The place** comes from Cloudflare's headers only behind a new opt-in setting. Otherwise the app sees only a /24 or /48 network.
+- **A map point** (`latitude`, `longitude`, Sam's request for the Android approve screen) comes from the same headers under the same setting, rounded to a tenth of a degree.
 - **The B8 scrub:**
   - covers every parameter ending in `token`, and `tokenpluginfile.php` keys, on `moodle_url` too;
   - runs for web sessions only, on the way out (ruled 2026-11-29).

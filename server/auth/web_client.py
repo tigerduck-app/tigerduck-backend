@@ -1,11 +1,13 @@
 """What a web pairing records of the browser asking, for the app's approve
 screen and its list of web sessions (docs/web-sessions.md, section 2):
-browser and system from the User-Agent, a coarse place and network from
-the client's address. The raw User-Agent and the address are not kept."""
+browser and system from the User-Agent, a coarse place, a map point and
+network from the client's address. The raw User-Agent and the address are
+not kept, nor a point finer than a tenth of a degree."""
 
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
 
 from fastapi import Request
@@ -36,24 +38,43 @@ _MAX_PLACE_LENGTH = 64
 _COUNTRY = re.compile(r"[A-Z]{2}")
 # Cloudflare's codes for no country: unknown, and Tor.
 _NO_COUNTRY = frozenset({"XX", "T1"})
+# A map point is kept to this many decimals of a degree, about 11 km.
+_POINT_DECIMALS = 1
 
 
 def describe(request: Request, settings: Settings) -> dict[str, str | None]:
     browser, system = parse_user_agent(request.headers.get("user-agent", ""))
-    city = region = country = None
+    city = region = country = latitude = longitude = None
     if settings.web_pairing_location_headers:
         city = _place(request.headers.get("cf-ipcity"))
         region = _place(request.headers.get("cf-region"))
         code = (request.headers.get("cf-ipcountry") or "").strip().upper()
         country = code if _COUNTRY.fullmatch(code) and code not in _NO_COUNTRY else None
+        latitude = _coordinate(request.headers.get("cf-iplatitude"), 90)
+        longitude = _coordinate(request.headers.get("cf-iplongitude"), 180)
     return {
         "browser": browser,
         "os": system,
         "city": city,
         "region": region,
         "country": country,
+        "latitude": latitude,
+        "longitude": longitude,
         "network": network_of(request.client.host if request.client else None),
     }
+
+
+def _coordinate(value: str | None, limit: int) -> float | None:
+    """A header's degrees, rounded to a tenth, or None for anything that is
+    not a finite number within -`limit`..`limit`."""
+    try:
+        degrees = float(value or "")
+    except ValueError:
+        return None
+    if not math.isfinite(degrees) or abs(degrees) > limit:
+        return None
+    # Adding 0.0 makes -0.0 a plain 0.0.
+    return round(degrees, _POINT_DECIMALS) + 0.0
 
 
 def parse_user_agent(user_agent: str) -> tuple[str | None, str | None]:

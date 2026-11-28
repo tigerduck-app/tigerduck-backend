@@ -147,7 +147,7 @@ async def test_a_pairing_hands_out_its_secrets_and_keeps_only_their_hashes(clien
     assert row.expires_at - row.created_at == timedelta(seconds=120)
     assert row.client == {
         "browser": "Chrome", "os": "macOS", "city": None, "region": None,
-        "country": None, "network": "127.0.0.0/24",
+        "country": None, "latitude": None, "longitude": None, "network": "127.0.0.0/24",
     }
 
 
