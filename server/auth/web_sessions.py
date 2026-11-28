@@ -367,6 +367,31 @@ async def inspect(
     return pairing
 
 
+async def _require_still_signed_in(
+    session: AsyncSession, user_id: uuid.UUID, session_id: int, device: uuid.UUID
+) -> None:
+    """Under the account lock every sign-in and sign-out takes, the deciding
+    session again, still live and still on its device: a sign-out, an
+    account deletion or another student's sign-in on the phone that ran
+    since `require_user` let the request through has ended it, and the
+    decision must not name a device or account that is gone."""
+    await lock_accounts(session, user_id)
+    signed_in = await session.scalar(
+        select(AuthSession.id).where(
+            AuthSession.id == session_id,
+            AuthSession.revoked_at.is_(None),
+            AuthSession.device_id == device,
+            exists().where(UserDevice.id == device, UserDevice.deleted_at.is_(None)),
+        )
+    )
+    if signed_in is None:
+        raise _error(
+            status.HTTP_401_UNAUTHORIZED,
+            "session_revoked",
+            {"WWW-Authenticate": "Bearer"},
+        )
+
+
 async def approve(
     session: AsyncSession,
     *,
@@ -377,21 +402,7 @@ async def approve(
     now: datetime,
 ) -> WebPairing:
     device = _require_device(device_id)
-    # Under the account lock a sign-out takes, the approving session again:
-    # a sign-out that ran since `require_user` let this through finds no
-    # approval to drop, and this must not make one.
-    await lock_accounts(session, user_id)
-    signed_in = await session.scalar(
-        select(AuthSession.id).where(
-            AuthSession.id == session_id, AuthSession.revoked_at.is_(None)
-        )
-    )
-    if signed_in is None:
-        raise _error(
-            status.HTTP_401_UNAUTHORIZED,
-            "session_revoked",
-            {"WWW-Authenticate": "Bearer"},
-        )
+    await _require_still_signed_in(session, user_id, session_id, device)
     pairing = await _by_code(session, code, lock=True)
     state = pairing_state(pairing, now)
     if state == WebPairingStatus.pending.value:
@@ -413,11 +424,13 @@ async def deny(
     session: AsyncSession,
     *,
     user_id: uuid.UUID,
+    session_id: int,
     device_id: uuid.UUID | None,
     code: str,
     now: datetime,
 ) -> None:
     device = _require_device(device_id)
+    await _require_still_signed_in(session, user_id, session_id, device)
     pairing = await _by_code(session, code, lock=True)
     state = pairing_state(pairing, now)
     if state == WebPairingStatus.pending.value:

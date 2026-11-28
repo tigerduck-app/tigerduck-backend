@@ -594,6 +594,29 @@ async def test_a_pairing_outlives_its_deciders_rows_with_its_answer(client) -> N
         assert await s.scalar(select(func.count()).where(AuthSession.kind == "web")) == 0
 
 
+async def test_a_decision_from_a_phone_another_student_took_is_refused(client) -> None:
+    """The phone's row went with another student's sign-in on it, while the
+    old session stays live without it: deciding with it is a 401, not a
+    foreign key failure (review r6)."""
+    app = await login(client)
+    pairings = [await start_pairing(client) for _ in range(2)]
+    client.app.state.moodle_verifier = StaticMoodleVerifier(
+        MoodleVerifyResult(ok=True, username="b11015001")
+    )
+    taken = await client.post(
+        "/v4/auth/login",
+        json={
+            "student_id": "B11015001",
+            "moodle_token": "tok",
+            "device_info": {"client_device_id": "iphone-B11015000", "platform": "ios"},
+        },
+    )
+    assert taken.status_code == 200, taken.text
+    for action, pairing in zip(("deny", "approve"), pairings):
+        answer = await app_call(client, app, action, pairing)
+        assert (answer.status_code, error(answer)) == (401, "session_revoked"), action
+
+
 async def test_the_pairing_rate_limits(client) -> None:
     state = client.app.state
     assert (state.web_pairing_ip_limiter._max_attempts, state.web_pairing_ip_limiter._window) == (30, 60)

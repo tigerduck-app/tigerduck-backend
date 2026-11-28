@@ -252,7 +252,12 @@ async def deny_pairing(
 ) -> None:
     _app_limit(request, auth)
     await web_sessions.deny(
-        session, user_id=auth.user_id, device_id=auth.device_id, code=payload.code, now=now
+        session,
+        user_id=auth.user_id,
+        session_id=auth.session_id,
+        device_id=auth.device_id,
+        code=payload.code,
+        now=now,
     )
 
 
