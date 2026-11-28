@@ -138,6 +138,9 @@ def test_tags_are_read_as_a_browser_reads_them() -> None:
         f'<img data-token="" src="{FILE}">'
     )
     assert scrub_html(f"<img WsToken={SECRET} src={FILE}>") == f'<img WsToken="" src={FILE}>'
+    # A token in a tag's name, or between its values, takes the tag with it.
+    assert scrub_html(f"<p>a<img?token={SECRET} src=x>b</p>") == "<p>ab</p>"
+    assert scrub_html(f'<p>a<img src=x /tokenpluginfile.php/{SECRET}/>b</p>') == "<p>ab</p>"
 
 
 def test_only_the_tags_and_text_with_a_token_change() -> None:

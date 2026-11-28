@@ -169,7 +169,21 @@ def _clean(text: str) -> str | None:
     return _UNSAFE.sub(lambda m: quote(m.group(0)), cleaned)
 
 
+# An attribute's own name and equals sign, at the end of the text before its
+# value.
+_NAME_AND_EQUALS = re.compile(r"[^\s/>]*\s*=\s*$")
+
+
 def _scrub_tag(text: str, start: int, end: int, values) -> str:
+    """A start tag with each value scrubbed. A token in what lies around its
+    values, the tag's name or an attribute's, takes the whole tag."""
+    gaps, at = [], start
+    for _name, value_start, value_end in values:
+        gaps.append(_NAME_AND_EQUALS.sub("", text[at:value_start]))
+        at = value_end
+    gaps.append(text[at:end])
+    if any(_TOKEN.search(_decode(gap)[0]) for gap in gaps):
+        return ""
     out, at = [], start
     for name, value_start, value_end in values:
         out.append(text[at:value_start])
