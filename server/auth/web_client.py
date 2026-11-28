@@ -44,7 +44,7 @@ _NO_COUNTRY = frozenset({"XX", "T1"})
 _POINT_DECIMALS = 1
 
 
-def describe(request: Request, settings: Settings) -> dict[str, str | None]:
+def describe(request: Request, settings: Settings) -> dict[str, str | float | None]:
     browser, system = parse_user_agent(request.headers.get("user-agent", ""))
     city = region = country = latitude = longitude = None
     if settings.web_pairing_location_headers:
