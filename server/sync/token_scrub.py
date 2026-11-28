@@ -39,7 +39,8 @@ import re
 import sys
 import unicodedata
 from bisect import bisect_right
-from html.parser import HTMLParser, locatetagend
+from html.parser import HTMLParser
+from typing import Any
 from urllib.parse import unquote
 
 # Each round that changes a text shortens it. Legitimate text settles in one
@@ -86,6 +87,22 @@ _RUN = re.compile("[^\t\n\v\f\r    -     　]+")
 # Only a run with one of these can hold a token, in any encoding.
 _URLISH = re.compile(r"[:/?=&%\\]")
 _REFERENCE = re.compile(r"&(?:#[xX][0-9a-fA-F]*|#[0-9]*|[a-zA-Z][a-zA-Z0-9]*);?")
+# Where an end tag ends, as html.parser (`locatetagend`, private to it)
+# measures one, after its `</`: quotes in its attributes count.
+_END_TAG = re.compile(
+    r"""
+    [a-zA-Z][^\t\n\r\f />]*
+    [\t\n\r\f /]*
+    (?:(?<=['"\t\n\r\f /])[^\t\n\r\f />][^\t\n\r\f /=>]*
+      (?:[\t\n\r\f ]*=[\t\n\r\f ]*
+        (?:'[^']*'|"[^"]*"|(?!['"])[^>\t\n\r\f ]*)
+      )?
+      [\t\n\r\f /]*
+    )*
+    >?
+    """,
+    re.VERBOSE,
+)
 # A start tag's quoted attribute values, which are checked one by one: what
 # is left of the tag is checked too, for a token outside any value.
 _ATTR_FREE = re.compile(r"""=\s*(?:"[^"]*"|'[^']*')""")
@@ -145,12 +162,12 @@ class _Reader(HTMLParser):
     def __init__(self, text: str) -> None:
         super().__init__(convert_charrefs=False)
         self.text = text
-        self.events: list[tuple[str, tuple[int, int], object]] = []
+        self.events: list[tuple[str, tuple[int, int], Any]] = []
         self.feed(text)
         self.close()
         self.final = self.getpos()
 
-    def _add(self, kind: str, payload: object = None) -> None:
+    def _add(self, kind: str, payload: Any = None) -> None:
         self.events.append((kind, self.getpos(), payload))
 
     def handle_starttag(self, tag, attrs):
@@ -212,7 +229,7 @@ class _Reader(HTMLParser):
                 end = start + len(payload[2])
             elif kind == "end":
                 # As html.parser measures an end tag itself.
-                match = locatetagend.match(text, start + 2)
+                match = _END_TAG.match(text, start + 2)
                 end = match.end() if match and text[match.end() - 1] == ">" else following
             else:
                 end = following

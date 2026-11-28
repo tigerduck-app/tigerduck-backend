@@ -612,7 +612,7 @@ async def test_a_decision_from_a_phone_another_student_took_is_refused(client) -
         },
     )
     assert taken.status_code == 200, taken.text
-    for action, pairing in zip(("deny", "approve"), pairings):
+    for action, pairing in zip(("deny", "approve"), pairings, strict=True):
         answer = await app_call(client, app, action, pairing)
         assert (answer.status_code, error(answer)) == (401, "session_revoked"), action
 
