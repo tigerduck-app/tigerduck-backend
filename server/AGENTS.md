@@ -44,10 +44,13 @@ server/
 ├── i18n.py                    # localized push copy from the app-translation bundles;
 │                              #   units such as hours in the bundle's language (Babel)
 ├── metrics.py                 # Prometheus metrics, served on their own :9000 (not :40000)
+├── web_cors.py                # CORS for TigerDuck Web's origin, on the routes it calls
 ├── auth/                      # v3 identity: models, JWT, Moodle creds, cipher;
 │                              #   retirement.py deregisters gone devices daily;
 │                              #   retention.py prunes expired sessions, keeping
-│                              #   each device's active days
+│                              #   each device's active days, and old web pairings;
+│                              #   web_sessions.py + web_client.py: TigerDuck Web's
+│                              #   read-only sessions (docs/web-sessions.md)
 ├── sync/                      # v3 sync models + changelog retention
 ├── syncjobs/                  # server-side academic sync executor; retention.py
 │                              #   prunes the sync log and finished runs
@@ -82,6 +85,7 @@ server/
 │   ├── bulletins_v3.py        # subscriptions + read-state
 │   ├── schedule_v3.py         # /v3/schedule/*
 │   ├── live_activities_v3.py  # /v3/live-activities/register
+│   ├── web_sessions.py        # /v4/web-auth/*, /v4/web-pairings/*, /v4/web-sessions
 │   └── settings_docs.py       # /v3/settings/*: the user's settings docs (revision CAS)
 ├── push/
 │   ├── pipeline.py            # push_jobs -> push_deliveries worker (THE send path)
@@ -569,6 +573,18 @@ into the backend container via `docker-compose.yml`.
   for byte; `api_v4.py` turns a `/v4` error body into
   `{"error", "message", ...}`, so a new prose detail needs its code in
   `_PROSE` and every code a message in `CODES`.
+- TigerDuck Web signs in by pairing with an app (`docs/web-sessions.md`).
+  Its session is an `auth_sessions` row of kind `web`: on no device, never
+  rotated, its refresh token in an `HttpOnly` cookie on
+  `/v4/web-auth/session`, and ended with the device that approved it, so
+  every path that signs a device out calls `end_web_sessions_of_devices`
+  (`auth/service.py`; the portal's deregister in SQL). `require_user` refuses
+  it on every route but those in `READ_ONLY_ROUTES`, today `GET
+  /v4/sync/full`, which writes nothing for it and serves its assignments
+  without a Moodle token (`sync/token_scrub.py`). A web session never counts
+  as a device, so it keeps no Moodle sync, token or phone alive. CORS
+  (`web_cors.py`) answers the web's origin on the routes it calls, with
+  credentials on the cookie routes only.
 - APNs topic for a Live Activity: `{bundle_id}.push-type.liveactivity`
   (the payload builder handles this — do not hardcode elsewhere)
 - Scheduler runs IN-PROCESS in FastAPI's lifespan as a single worker.

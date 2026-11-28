@@ -22,7 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from server.db import Base
-from .enums import PushTokenStatus
+from .enums import AuthSessionKind, PushTokenStatus
 
 # User and UserDevice reference each other, so a runtime import here
 # would be a cycle. Both references are annotations, and with
@@ -201,14 +201,40 @@ class AuthSession(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # `app`, or `web` for TigerDuck Web's read-only session
+    # (docs/web-sessions.md): on no device, never rotated, its refresh
+    # token in a cookie. `require_user` keeps it to its allowlist.
+    kind: Mapped[str] = mapped_column(
+        String(8), default=AuthSessionKind.app.value, server_default="app"
+    )
+    # A web session's: the device whose app approved its pairing. The
+    # session ends when that device signs out, and goes with its row.
+    approved_by_device_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("user_devices.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    # A web session's browser, system and coarse place, as the app lists it
+    # (`server/auth/web_client.py`).
+    client: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
     __table_args__ = (
         CheckConstraint("expires_at > issued_at", name="chk_session_time"),
         CheckConstraint(
             "revoked_reason IS NULL OR revoked_reason IN ("
             "'logout', 'rotated', 'superseded', 'reuse_detected', "
-            "'expired', 'admin_revoked', 'credential_revoked')",
+            "'expired', 'admin_revoked', 'credential_revoked', "
+            "'ended_by_app', 'approver_signed_out')",
             name="chk_revoked_reason",
+        ),
+        CheckConstraint("kind IN ('app', 'web')", name="chk_session_kind"),
+        CheckConstraint(
+            "kind = 'app' OR device_id IS NULL", name="chk_web_session_device"
+        ),
+        Index(
+            "idx_auth_sessions_approved_by",
+            "approved_by_device_id",
+            postgresql_where=sa.text("approved_by_device_id IS NOT NULL"),
         ),
         Index(
             "idx_auth_sessions_user_active",

@@ -58,6 +58,18 @@ CODES = {
     "internal_error": "Internal server error.",
     "auth_not_configured": "Sign-in is not configured on this server.",
     "moodle_unreachable": "Moodle did not answer.",
+    # TigerDuck Web's sessions (docs/web-sessions.md, section 9).
+    "read_only_session": "This session is read-only and may not call this route.",
+    "rate_limited": "Too many requests; try again after retry_after seconds.",
+    "origin_not_allowed": "This route takes requests from TigerDuck Web's origin only.",
+    "web_session_missing": "No web session cookie was sent.",
+    "web_session_ended": "The web session has ended; sign in again.",
+    "web_session_not_found": "No such web session.",
+    "pairing_not_found": "No such pairing.",
+    "pairing_expired": "The pairing has expired; start a new one.",
+    "pairing_used": "The pairing has already been approved or used.",
+    "pairing_cancelled": "The page gave the pairing up.",
+    "pairing_denied": "The app denied the pairing.",
 }
 
 # `/v3` details that are prose, and the code `/v4` sends for each. Starlette's
@@ -98,6 +110,10 @@ def envelope(status: int, content: object) -> dict:
     """The `/v4` body for an error whose `/v3` body is `content` (None when
     it had no JSON one). A body that already names its `error`, such as
     `settings_conflict`, keeps its fields beside it."""
+    if isinstance(content, dict) and isinstance(content.get("detail"), dict):
+        # An `HTTPException` whose detail is already an envelope's fields,
+        # such as `rate_limited` with its `retry_after`.
+        content = content["detail"]
     if isinstance(content, dict) and isinstance(content.get("error"), str):
         code = content["error"]
         fields = {k: v for k, v in content.items() if k != "error"}

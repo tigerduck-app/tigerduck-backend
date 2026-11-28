@@ -21,7 +21,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from server.models import DevicePlatform, DeviceRegistration
 
 from server.auth.dependencies import CurrentAuthDep
-from server.auth.service import forget_credentials_once_signed_out, lock_accounts
+from server.auth.service import (
+    end_web_sessions_of_devices,
+    forget_credentials_once_signed_out,
+    lock_accounts,
+)
 from server.auth.models import (
     AuthSession,
     DevicePushToken,
@@ -518,8 +522,8 @@ async def delete_device(
     device_id: str, auth: CurrentAuthDep, session: SessionDep
 ) -> None:
     """Soft-delete a device and cut its access: revoke its auth sessions
-    and invalidate its push tokens — a removed device must not keep
-    working tokens.
+    and the web sessions it approved, and invalidate its push tokens — a
+    removed device must not keep working tokens.
 
     `device_id` is the client-owned `client_device_id` (the app's persistent
     UUID) — the identifier the clients hold — scoped to the authed user, not
@@ -573,6 +577,7 @@ async def delete_device(
     for token in tokens:
         token.status = PushTokenStatus.invalidated.value
 
+    await end_web_sessions_of_devices(session, [device.id], now)
     await forget_credentials_once_signed_out(session, auth.user_id)
 
     # Unlink the matching anonymous registration (if any) so the device

@@ -211,9 +211,9 @@ async def deregister_devices(
 
 
 async def _sign_out(conn, deleted) -> None:
-    """Revoke the deregistered devices' sessions, unlink their anonymous
-    registrations and drop a Moodle token no device of its student is left
-    for (tigerduck-backend#85)."""
+    """Revoke the deregistered devices' sessions and the web sessions they
+    approved, unlink their anonymous registrations and drop a Moodle token
+    no device of its student is left for (tigerduck-backend#85)."""
     device_ids = [d["id"] for d in deleted]
     # In id order and repeated, for the reasons `delete_device` gives.
     while live := await conn.fetch("""
@@ -227,6 +227,16 @@ async def _sign_out(conn, deleted) -> None:
             SET revoked_at = now(), revoked_reason = 'admin_revoked'
             WHERE id = ANY($1::bigint[])
         """, [r["id"] for r in live])
+    # As `end_web_sessions_of_devices` (server/auth/service.py) does.
+    await conn.execute("""
+        UPDATE auth_sessions
+        SET revoked_at = now(), revoked_reason = 'approver_signed_out'
+        WHERE approved_by_device_id = ANY($1::uuid[]) AND revoked_at IS NULL
+    """, device_ids)
+    await conn.execute("""
+        UPDATE web_pairings SET status = 'cancelled'
+        WHERE decided_by_device_id = ANY($1::uuid[]) AND status = 'approved'
+    """, device_ids)
     await conn.execute("""
         UPDATE device_registrations r
         SET linked_user_id = NULL

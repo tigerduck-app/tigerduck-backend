@@ -4,7 +4,8 @@ A device with no live session cannot call the API, and one nothing has heard
 from or reached for `_SILENT_FOR` is most likely deleted or reset. It is
 deregistered the way the portal's deregister does it
 (`portal/app/routes/devices.py`): soft-deleted, its active push tokens
-invalidated and an audit row written. Signing in on it brings it back.
+invalidated, the web sessions it approved ended and an audit row written.
+Signing in on it brings it back.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from server.auth.models import (
     PushTokenStatus,
     UserDevice,
 )
-from server.auth.service import lock_accounts
+from server.auth.service import end_web_sessions_of_devices, lock_accounts
 from server.db import in_array, lift_timeouts, session_scope
 from server.models import DeviceRegistration
 
@@ -105,6 +106,7 @@ async def retire_dead_devices(
                 .returning(DevicePushToken.device_id, DevicePushToken.id)
             )
         ).all()
+        await end_web_sessions_of_devices(session, [row.id for row in retired], now)
         token_ids = defaultdict(list)
         for device_id, token_id in invalidated:
             token_ids[device_id].append(token_id)

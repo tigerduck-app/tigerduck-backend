@@ -65,6 +65,7 @@ from server.routes.sync import snapshot as sync_snapshot
 from server.routes.sync import uploads as sync_uploads
 from server.routes import sync_jobs as sync_jobs_routes
 from server.routes import user_devices as user_devices_routes
+from server.routes import web_sessions as web_sessions_routes
 from server.push.pipeline import PushPipelineWorker
 from server.scheduler.runtime import build_scheduler
 from server.syncjobs.budget import RequestBudget
@@ -72,6 +73,7 @@ from server.syncjobs.executor import SyncWorker, default_worker_id
 from server.syncjobs.moodle_client import HttpAssignmentFetcher, HttpCourseFetcher
 from server.syncjobs.policies import ensure_default_policies
 from server.tls_pins import routes as tls_pins_routes
+from server.web_cors import WebCors
 from server.tls_pins.document import (
     ensure_current_document,
     load_signer,
@@ -440,12 +442,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response = await api_v4.enveloped(response)
         return _with_clock(request, response)
 
+    # TigerDuck Web's CORS (docs/web-sessions.md, section 7). Outside the
+    # envelope and the clock, so it sees each answer as it goes out, and a
+    # preflight is answered before routing, which would refuse its method.
+    web_cors = WebCors(settings)
+
+    @app.middleware("http")
+    async def _web_cors(request, call_next):
+        preflight = web_cors.preflight(request)
+        if preflight is not None:
+            return preflight
+        return web_cors.decorate(request, await call_next(request))
+
     # An unhandled error is answered outside every middleware, by Starlette's
     # ServerErrorMiddleware, which calls this handler and then re-raises.
     @app.exception_handler(Exception)
     async def _unhandled_error(request, _exc):
         if api_v4.under(request.url.path, settings.api_v4_base_path):
-            return _with_clock(request, api_v4.error_response(500, None))
+            return web_cors.decorate(
+                request, _with_clock(request, api_v4.error_response(500, None))
+            )
         return _with_clock(
             request, PlainTextResponse("Internal Server Error", status_code=500)
         )
@@ -574,6 +590,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_attempts=_ANON_IP_MAX_ATTEMPTS,
         window_seconds=_ANON_IP_WINDOW_SECONDS,
     )
+    from server.auth import web_sessions
+
+    for name, (attempts, window) in (
+        ("web_pairing_ip_limiter", web_sessions.PAIRING_CREATE_LIMIT),
+        ("web_pairing_poll_limiter", web_sessions.PAIRING_POLL_LIMIT),
+        ("web_pairing_app_limiter", web_sessions.PAIRING_APP_LIMIT),
+        ("web_refresh_session_limiter", web_sessions.REFRESH_SESSION_LIMIT),
+        ("web_refresh_unknown_limiter", web_sessions.REFRESH_UNKNOWN_LIMIT),
+    ):
+        setattr(
+            app.state,
+            name,
+            SlidingWindowLimiter(max_attempts=attempts, window_seconds=window),
+        )
     try:
         app.state.credential_cipher = CredentialCipher.from_settings(settings)
     except CredentialCipherError:
@@ -672,6 +702,10 @@ def _mount_api_v4(app: FastAPI, prefix: str) -> None:
         (bulletins_v3_routes.subscriptions_v4_router, ""),
         (_shared(schedule_v3_routes.router), ""),
         (_shared(live_activities_v3_routes.router), ""),
+        # TigerDuck Web's sessions, on /v4 alone (docs/web-sessions.md).
+        (web_sessions_routes.web_auth_router, ""),
+        (web_sessions_routes.pairings_router, ""),
+        (web_sessions_routes.sessions_router, ""),
     ):
         app.include_router(router, prefix=prefix + at)
 

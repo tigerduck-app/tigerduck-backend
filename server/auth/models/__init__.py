@@ -7,6 +7,7 @@ on `Base.metadata` for Alembic autogenerate.
 """
 from .enums import (
     APPLE_HANDHELD_PLATFORMS,
+    AuthSessionKind,
     CredentialStatus,
     PushDeliveryStatus,
     PushJobStatus,
@@ -16,6 +17,7 @@ from .enums import (
     SessionRevokedReason,
     UserDevicePlatform,
     UserStatus,
+    WebPairingStatus,
 )
 from .user import (
     ExternalAccount,
@@ -35,10 +37,12 @@ from .push import (
     PushDelivery,
     PushJob,
 )
+from .web import WebPairing
 
 __all__ = [
     "APPLE_HANDHELD_PLATFORMS",
     "AuthSession",
+    "AuthSessionKind",
     "CredentialStatus",
     "DeviceActiveDay",
     "DevicePushToken",
@@ -59,4 +63,6 @@ __all__ = [
     "UserDevice",
     "UserDevicePlatform",
     "UserStatus",
+    "WebPairing",
+    "WebPairingStatus",
 ]

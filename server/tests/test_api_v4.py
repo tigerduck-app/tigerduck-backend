@@ -51,6 +51,21 @@ V4_ROUTES = {
     ("GET", "/v4/course-catalog/{semester}"),
 }
 
+# TigerDuck Web's sessions (docs/web-sessions.md), on /v4 alone.
+WEB_SESSION_ROUTES = {
+    ("POST", "/v4/web-auth/pairings"),
+    ("POST", "/v4/web-auth/pairings/{pairing_id}/poll"),
+    ("POST", "/v4/web-auth/pairings/{pairing_id}/cancel"),
+    ("POST", "/v4/web-auth/session/refresh"),
+    ("POST", "/v4/web-auth/session/sign-out"),
+    ("POST", "/v4/web-pairings/inspect"),
+    ("POST", "/v4/web-pairings/approve"),
+    ("POST", "/v4/web-pairings/deny"),
+    ("GET", "/v4/web-sessions"),
+    ("DELETE", "/v4/web-sessions/{web_session_id}"),
+    ("DELETE", "/v4/web-sessions"),
+}
+
 
 async def login(
     client, prefix: str = "/v4", student_id: str = "B11015000", device: str = "iphone"
@@ -74,14 +89,14 @@ def bearer(login: dict) -> dict:
     return {"Authorization": f"Bearer {login['access_token']}"}
 
 
-async def test_v4_mounts_the_29_routes_of_the_contract(client) -> None:
+async def test_v4_mounts_the_29_routes_of_the_contract_and_the_web_sessions(client) -> None:
     mounted = {
         (method, context.path)
         for context in iter_route_contexts(client.app.routes)
         if context.path and context.path.startswith("/v4/")
         for method in context.methods or ()
     }
-    assert mounted == V4_ROUTES
+    assert mounted == V4_ROUTES | WEB_SESSION_ROUTES
 
 
 async def test_version_names_both_base_paths(client) -> None:

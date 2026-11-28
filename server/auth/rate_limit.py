@@ -13,6 +13,7 @@ rate-limited by the school.
 
 from __future__ import annotations
 
+import math
 import time
 from collections import deque
 from collections.abc import Callable
@@ -46,6 +47,14 @@ class SlidingWindowLimiter:
 
     def allow(self, key: str) -> bool:
         return len(self._prune(key)) < self._max_attempts
+
+    def retry_after(self, key: str) -> int:
+        """Whole seconds until `key` may make another attempt, 0 if now."""
+        bucket = self._prune(key)
+        if len(bucket) < self._max_attempts:
+            return 0
+        wait = bucket[len(bucket) - self._max_attempts] + self._window - self._clock()
+        return max(1, math.ceil(wait))
 
     def _sweep(self, now: float) -> None:
         """Once a window, drop every key whose last attempt has left it, so

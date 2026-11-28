@@ -5,6 +5,8 @@ token presented again may be rotated again or must be refused as a reuse
 (`_handle_revoked_reuse` in server/auth/service.py); after it, every answer is
 a 401. Each device's first and last session of a day stay on in
 `device_active_days`, which the Userbase dashboard reads for older days.
+
+TigerDuck Web's pairings go a day after they expire (`prune_web_pairings`).
 """
 
 from __future__ import annotations
@@ -15,13 +17,13 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import structlog
-from sqlalchemy import Row, func, or_
+from sqlalchemy import Row, delete, func, or_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from server.auth.models import AuthSession, DeviceActiveDay
+from server.auth.models import AuthSession, DeviceActiveDay, WebPairing
 from server.config import Settings
-from server.db import INSERT_CHUNK_ROWS, delete_in_batches
+from server.db import INSERT_CHUNK_ROWS, delete_in_batches, session_scope
 
 logger = structlog.get_logger(__name__)
 
@@ -81,3 +83,27 @@ async def _keep_active_days(session: AsyncSession, rows: Sequence[Row[Any]]) -> 
                 },
             )
         )
+
+
+# A pairing's rows are kept this long past its expiry, for the logs' sake.
+WEB_PAIRING_RETENTION = timedelta(days=1)
+
+
+async def prune_web_pairings(
+    session_factory: async_sessionmaker[AsyncSession], *, now: datetime | None = None
+) -> int:
+    """Delete the web pairings that expired over a day ago. A pairing locks
+    nothing else, and a day's are few, so one statement does it."""
+    cutoff = (now or datetime.now(UTC)) - WEB_PAIRING_RETENTION
+    async with session_scope(session_factory) as session:
+        deleted = len(
+            (
+                await session.execute(
+                    delete(WebPairing)
+                    .where(WebPairing.expires_at < cutoff)
+                    .returning(WebPairing.id)
+                )
+            ).all()
+        )
+    logger.info("web.pairings.retention.done", deleted=deleted, cutoff=cutoff.isoformat())
+    return deleted

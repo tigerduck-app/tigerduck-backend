@@ -15,7 +15,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.admin_audit import prune_admin_audit_log
-from server.auth.retention import prune_expired_sessions
+from server.auth.retention import prune_expired_sessions, prune_web_pairings
 from server.auth.retirement import retire_dead_devices
 from server.bulletins import jobs as bulletin_jobs
 from server.bulletins.llm.base import LLMProvider
@@ -139,6 +139,7 @@ def build_scheduler(
 
     async def auth_session_retention() -> None:
         await prune_expired_sessions(session_factory, settings)
+        await prune_web_pairings(session_factory)
 
     scheduler.add_job(
         bulletin_scrape,

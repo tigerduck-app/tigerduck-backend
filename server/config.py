@@ -12,6 +12,8 @@ SERVER_DIR = Path(__file__).resolve().parent
 BACKEND_DIR = SERVER_DIR.parent
 # Every secret in .env.example holds a value with this in it.
 EXAMPLE_PLACEHOLDER = "CHANGE_ME"
+# The Vite dev server TigerDuck Web runs on, an origin in development only.
+DEV_WEB_ORIGIN = "http://localhost:5173"
 
 
 class Settings(BaseSettings):
@@ -82,6 +84,22 @@ class Settings(BaseSettings):
     # stuffing and against our single server IP getting blocked by Moodle.
     auth_login_max_attempts: int = 5
     auth_login_window_seconds: int = 900
+
+    # --- TigerDuck Web (docs/web-sessions.md) ---
+    # The web's origins, comma-separated: the only ones CORS answers and the
+    # only ones its sign-in routes take. Development also takes the Vite dev
+    # server's (`web_allowed_origins`).
+    web_origins: str = "https://web.tigerduck.app"
+    # A web session ends this long after its last refresh, and this long
+    # after it began whatever its use.
+    web_session_idle_days: int = 14
+    web_session_max_days: int = 30
+    # On, a pairing records the city, region and country Cloudflare's
+    # visitor location headers give, for the app's approve screen. Turn it
+    # on only where every request reaches the API through Cloudflare:
+    # anything else could write those headers itself.
+    web_pairing_location_headers: bool = False
+
     # The reverse proxy's addresses and networks, comma-separated, as
     # uvicorn's --forwarded-allow-ips takes them. Only a request from one of
     # them has its X-Forwarded-For and X-Forwarded-Proto read, and the client
@@ -409,6 +427,14 @@ class Settings(BaseSettings):
                 "set TIGERDUCK_ENV=development."
             )
         return self
+
+    @property
+    def web_allowed_origins(self) -> frozenset[str]:
+        """`web_origins`, and the Vite dev server's in development only."""
+        origins = {o.strip().rstrip("/") for o in self.web_origins.split(",") if o.strip()}
+        if self.env == "development":
+            origins.add(DEV_WEB_ORIGIN)
+        return frozenset(origins)
 
     @property
     def apns_topic_live_activity(self) -> str:

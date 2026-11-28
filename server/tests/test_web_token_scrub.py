@@ -1,0 +1,92 @@
+"""The B8 scrub (docs/web-sessions.md, section 8): no Moodle token in what a
+web session reads, in any case and any encoding."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.sync.token_scrub import scrub_assignment, scrub_html, scrub_url
+
+SECRET = "0123456789abcdef0123456789abcdef"
+FILE = "https://moodle.ntust.edu.tw/webservice/pluginfile.php/9/mod_assign/intro/a.png"
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        f'<img src="{FILE}?token={SECRET}">',
+        f'<img src="{FILE}?TOKEN={SECRET}">',
+        f'<img src="{FILE}?forcedownload=1&amp;token={SECRET}">',
+        f'<img src="{FILE}?forcedownload=1&token={SECRET}&x=2">',
+        f'<a href="{FILE}?wstoken={SECRET}">a</a>',
+        f'<a href="{FILE}?WsToken={SECRET}#top">a</a>',
+        f'<a href="{FILE}?privatetoken={SECRET}">a</a>',
+        f'<a href="{FILE}?id=1%26wstoken%3D{SECRET}">a</a>',
+        f'<a href="{FILE}?id=1%2526wstoken%253D{SECRET}">a</a>',
+        f'<a href="{FILE}?id=1&#38;w&#115;token&#61;{SECRET}">a</a>',
+        f'<a href="{FILE}?id=1&#x26;%77s%74oken=0{SECRET[1:]}">a</a>',
+        f"<a href='{FILE}?token={SECRET}'>single quotes</a>",
+        f"<a href={FILE}?token={SECRET}>unquoted</a>",
+        f'<p>Open {FILE}?token={SECRET} in the app.</p>',
+        f'<div style="background:url({FILE}?token={SECRET})"></div>',
+        f'<img srcset="{FILE}?token={SECRET} 1x, {FILE}?token={SECRET} 2x">',
+        f'<a href="{FILE}#token={SECRET}">fragment</a>',
+        f'<a href="https://moodle.ntust.edu.tw/tokenpluginfile.php/{SECRET}/9/a.pdf">a</a>',
+        f'<a href="https://moodle.ntust.edu.tw/TokenPluginFile.php/{SECRET}/9/a.pdf">a</a>',
+    ],
+)
+def test_no_token_survives(html: str) -> None:
+    scrubbed = scrub_html(html)
+    assert SECRET not in scrubbed
+    assert SECRET[1:] not in scrubbed
+
+
+def test_what_is_left_still_links_to_moodle() -> None:
+    assert scrub_html(f'<img src="{FILE}?forcedownload=1&amp;token={SECRET}">') == (
+        f'<img src="{FILE}?forcedownload=1">'
+    )
+    assert scrub_html(f'<img src="{FILE}?token={SECRET}&amp;forcedownload=1">') == (
+        f'<img src="{FILE}?forcedownload=1">'
+    )
+    assert scrub_html(f'<a href="{FILE}?a=1&amp;wstoken={SECRET}&amp;b=2">x</a>') == (
+        f'<a href="{FILE}?a=1&amp;b=2">x</a>'
+    )
+    assert scrub_html(
+        f'<a href="https://m/tokenpluginfile.php/{SECRET}/9/a.pdf">a</a>'
+    ) == '<a href="https://m/pluginfile.php/9/a.pdf">a</a>'
+
+
+def test_html_with_no_token_is_served_byte_for_byte() -> None:
+    for html in (
+        None,
+        "",
+        "<p>Due Friday &amp; bring %20 notes</p>",
+        f'<img src="{FILE}?forcedownload=1">',
+        '<a href="https://m/x?token_type=bearer">a</a>',
+        "<p>&amp;amp;amp; nested but no secret</p>",
+    ):
+        assert scrub_html(html) == html
+
+
+def test_an_encoding_too_deep_to_read_is_dropped() -> None:
+    deep = "%25" * 6 + "74oken"
+    html = f'<a href="{FILE}?{deep}={SECRET}">a</a><p>kept</p>'
+    scrubbed = scrub_html(html)
+    assert SECRET not in scrubbed
+    assert "<p>kept</p>" in scrubbed
+
+
+def test_a_scrubbed_run_cannot_break_out_of_its_attribute() -> None:
+    scrubbed = scrub_html(f'<a href="{FILE}?x=%22%3E%3Cscript%3E&amp;token={SECRET}">a</a>')
+    assert "<script>" not in scrubbed
+    assert SECRET not in scrubbed
+
+
+def test_urls_and_assignments() -> None:
+    assert scrub_url(f"https://m/mod/assign/view.php?id=4&wstoken={SECRET}") == (
+        "https://m/mod/assign/view.php?id=4"
+    )
+    assert scrub_url("https://m/mod/assign/view.php?id=4") == "https://m/mod/assign/view.php?id=4"
+    assert scrub_url(None) is None
+    row = {"id": 1, "intro_html": f'<a href="{FILE}?token={SECRET}">a</a>', "moodle_url": None}
+    assert scrub_assignment(row) == {**row, "intro_html": f'<a href="{FILE}?">a</a>'}

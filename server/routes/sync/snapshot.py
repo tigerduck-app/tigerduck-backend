@@ -11,7 +11,7 @@ from server.academic_calendar.models import UserHolidayOverride
 from server.academic_calendar.terms import current_term_code
 from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
-from server.sync import serializers
+from server.sync import serializers, token_scrub
 from server.auth.models import PushDelivery, PushDeliveryStatus, PushJob, PushJobStatus, User, UserDevice
 from server.sync.changelog import RevisionExpired, append_change, lock_sync_state, read_changes
 from server.sync import membership
@@ -123,21 +123,26 @@ async def full_sync(
     the shared session's isolation level (and committing it mid-request)
     would leak surprising state into the dependency's commit/rollback
     handling and the pooled connection.
-    """
-    await log_sync(
-        session,
-        user_id=auth.user_id,
-        source="sync",
-        message="Full sync fetched",
-        device_id=auth.device_id,
-    )
-    if auth.device_id:
-        await _cancel_pending_deliveries_for_device(session, auth.user_id, auth.device_id)
-        device = await session.get(UserDevice, auth.device_id)
-        if device:
-            device.last_seen_at = datetime.now(UTC)
 
-    await session.commit()
+    A read-only session, TigerDuck Web's, writes nothing: no sync log row,
+    no delivery skipped, no device seen (docs/web-sessions.md, section 5).
+    Its assignments carry no Moodle token (`token_scrub`).
+    """
+    if not auth.read_only:
+        await log_sync(
+            session,
+            user_id=auth.user_id,
+            source="sync",
+            message="Full sync fetched",
+            device_id=auth.device_id,
+        )
+        if auth.device_id:
+            await _cancel_pending_deliveries_for_device(session, auth.user_id, auth.device_id)
+            device = await session.get(UserDevice, auth.device_id)
+            if device:
+                device.last_seen_at = datetime.now(UTC)
+
+        await session.commit()
 
     factory = request.app.state.session_factory
     async with factory() as snap_session:
@@ -150,6 +155,10 @@ async def full_sync(
         snapshot["roster_requests"] = await _roster_requests(
             snap_session, auth.user_id, request.app.state.settings.sync_roster_request_days
         )
+        if auth.read_only:
+            snapshot["assignments"] = [
+                token_scrub.scrub_assignment(a) for a in snapshot["assignments"]
+            ]
         return snapshot
 
 

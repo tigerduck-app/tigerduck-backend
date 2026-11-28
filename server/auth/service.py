@@ -21,6 +21,7 @@ from sqlalchemy.orm import aliased
 from server.auth.crypto import CredentialCipher, build_credential_aad
 from server.auth.models import (
     AuthSession,
+    AuthSessionKind,
     CredentialStatus,
     ExternalAccount,
     ExternalAccountCredential,
@@ -28,6 +29,8 @@ from server.auth.models import (
     User,
     UserDevice,
     UserStatus,
+    WebPairing,
+    WebPairingStatus,
 )
 from server.auth.moodle import MoodleVerifier, display_name_from
 from server.auth.rate_limit import SlidingWindowLimiter
@@ -254,8 +257,13 @@ async def refresh(
         )
 
     token_hash = hash_refresh_token(settings.auth_refresh_hmac_key, refresh_token)
+    # An app's only: a web session refreshes from its cookie and is never
+    # rotated (server/auth/web_sessions.py), so its token is unknown here.
     found_id = await session.scalar(
-        select(AuthSession.id).where(AuthSession.refresh_token_hash == token_hash)
+        select(AuthSession.id).where(
+            AuthSession.refresh_token_hash == token_hash,
+            AuthSession.kind == AuthSessionKind.app.value,
+        )
     )
     if found_id is None:
         raise HTTPException(
@@ -312,6 +320,7 @@ async def _rotate(
     new_session = AuthSession(
         user_id=old.user_id,
         device_id=old.device_id,
+        kind=old.kind,
         refresh_token_hash=hash_refresh_token(
             settings.auth_refresh_hmac_key, new_refresh_token
         ),
@@ -600,13 +609,18 @@ async def _supersede(
 
 
 async def logout(session: AsyncSession, *, session_id: int) -> None:
+    """Revoke the session, and end the web sessions its device approved:
+    the device has signed out of TigerSync."""
     auth_session = await session.get(AuthSession, session_id)
     if auth_session is None or auth_session.revoked_at is not None:
         return  # already gone — logout is idempotent
+    await lock_accounts(session, auth_session.user_id)
     now = datetime.now(UTC)
     auth_session.revoked_at = now
     auth_session.revoked_reason = SessionRevokedReason.logout.value
     auth_session.last_used_at = now
+    if auth_session.device_id is not None:
+        await end_web_sessions_of_devices(session, [auth_session.device_id], now)
     logger.info("auth.logout", session_id=session_id)
 
 
@@ -679,6 +693,56 @@ async def forget_credentials_once_signed_out(
             ),
         )
     )
+
+
+async def end_web_sessions_of_devices(
+    session: AsyncSession, device_ids: Iterable[uuid.UUID], now: datetime
+) -> None:
+    """The devices signed out: end the web sessions they approved, and drop
+    their approvals the web has yet to pick up (docs/web-sessions.md,
+    section 6). The caller holds the accounts' locks (`lock_accounts`),
+    which a pickup takes too, so a pickup either is ended here or finds its
+    pairing cancelled."""
+    ids = list(device_ids)
+    if not ids:
+        return
+    # In id order, as every writer of several web sessions locks them.
+    session_ids = list(
+        (
+            await session.execute(
+                select(AuthSession.id)
+                .where(
+                    in_array(AuthSession.approved_by_device_id, ids),
+                    AuthSession.revoked_at.is_(None),
+                )
+                .order_by(AuthSession.id)
+                .with_for_update()
+            )
+        ).scalars()
+    )
+    if session_ids:
+        await session.execute(
+            update(AuthSession)
+            .where(in_array(AuthSession.id, session_ids))
+            .values(
+                revoked_at=now,
+                revoked_reason=SessionRevokedReason.approver_signed_out.value,
+            )
+            .execution_options(synchronize_session=False)
+        )
+    await session.execute(
+        update(WebPairing)
+        .where(
+            in_array(WebPairing.decided_by_device_id, ids),
+            WebPairing.status == WebPairingStatus.approved.value,
+        )
+        .values(status=WebPairingStatus.cancelled.value)
+        .execution_options(synchronize_session=False)
+    )
+    if session_ids:
+        logger.info(
+            "web.session.ended", session_ids=session_ids, reason="approver_signed_out"
+        )
 
 
 async def _find_or_create_user(

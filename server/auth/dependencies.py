@@ -7,6 +7,10 @@ of "within 15 minutes when the JWT expires".
 Three lookups per authenticated request, the session, its user's status
 and its device, plus one write on a session's first; the session object is shared with the route handler via FastAPI's
 per-request dependency cache.
+
+A read-only session, TigerDuck Web's (docs/web-sessions.md), is refused
+on every route but those in `READ_ONLY_ROUTES`, with 403
+`read_only_session`.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.auth.models import AuthSession, UserDevice
+from server.auth.models import AuthSession, AuthSessionKind, UserDevice
 from server.auth.service import (
     lock_accounts,
     lock_contest,
@@ -32,11 +36,19 @@ from server.auth.tokens import InvalidAccessToken, decode_access_token
 from server.db import SessionDep
 
 
+#: What a read-only session may call: method and endpoint, by its module
+#: and name. A route outside it is refused, so a new one is refused until it
+#: is named here (docs/web-sessions.md, section 4).
+READ_ONLY_ROUTES = frozenset({("GET", "server.routes.sync.snapshot.full_sync_v4")})
+
+
 @dataclass(frozen=True)
 class CurrentAuth:
     user_id: uuid.UUID
     session_id: int
     device_id: uuid.UUID | None
+    # TigerDuck Web's session: on no device, and kept to `READ_ONLY_ROUTES`.
+    read_only: bool = False
 
 
 async def require_user(
@@ -82,6 +94,17 @@ async def require_user(
         )
     if not await user_is_active(session, user_id):
         raise _session_revoked()
+    read_only = claims.read_only or auth_session.kind != AuthSessionKind.app.value
+    if read_only:
+        # Writes nothing, and never a device: a web session has none.
+        await _require_approver(session, auth_session)
+        if not _read_only_may_call(request):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="read_only_session"
+            )
+        return CurrentAuth(
+            user_id=user_id, session_id=claims.session_id, device_id=None, read_only=True
+        )
     if auth_session.first_used_at is None:
         await _record_first_use(session, auth_session)
     if device_id:
@@ -89,6 +112,28 @@ async def require_user(
     return CurrentAuth(
         user_id=user_id, session_id=claims.session_id, device_id=device_id
     )
+
+
+def _read_only_may_call(request: Request) -> bool:
+    # The matched APIRoute, which FastAPI puts in the scope before it
+    # solves the route's dependencies.
+    endpoint = getattr(request.scope.get("route"), "endpoint", None)
+    name = f"{getattr(endpoint, '__module__', '')}.{getattr(endpoint, '__qualname__', '')}"
+    return (request.method, name) in READ_ONLY_ROUTES
+
+
+async def _require_approver(session: AsyncSession, auth_session: AuthSession) -> None:
+    """A web session ends with the device that approved it: its sign-out
+    revokes the session, and this refuses one that a path missed."""
+    if auth_session.approved_by_device_id is None:
+        return
+    deleted_at = await session.scalar(
+        select(UserDevice.deleted_at).where(
+            UserDevice.id == auth_session.approved_by_device_id
+        )
+    )
+    if deleted_at is not None:
+        raise _session_revoked()
 
 
 async def _bring_back(

@@ -48,6 +48,29 @@ class SessionRevokedReason(StrEnum):
     expired = "expired"
     admin_revoked = "admin_revoked"
     credential_revoked = "credential_revoked"
+    # A web session the student ended from the app (`DELETE /v4/web-sessions`).
+    ended_by_app = "ended_by_app"
+    # A web session whose approving device signed out (docs/web-sessions.md).
+    approver_signed_out = "approver_signed_out"
+
+
+class AuthSessionKind(StrEnum):
+    """What an `auth_sessions` row signs in: an app on a device, or
+    TigerDuck Web, read only and on no device (docs/web-sessions.md)."""
+
+    app = "app"
+    web = "web"
+
+
+class WebPairingStatus(StrEnum):
+    """A web pairing's stored state. One that is pending, or approved and
+    not picked up, past its time is expired, which is not stored."""
+
+    pending = "pending"
+    approved = "approved"
+    denied = "denied"
+    cancelled = "cancelled"
+    used = "used"
 class PushTokenProvider(StrEnum):
     apns = "apns"
     fcm = "fcm"

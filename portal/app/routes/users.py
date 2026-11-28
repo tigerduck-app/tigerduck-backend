@@ -71,9 +71,10 @@ LEFT JOIN joined j ON j.week = w
 ORDER BY w
 """
 
+# The apps' sessions: a web session is one row for its whole life.
 _RENEWALS = """
 FROM auth_sessions s
-JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL
+JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND s.kind = 'app'
 """
 
 _DAILY_ACTIVE_SQL = f"""
