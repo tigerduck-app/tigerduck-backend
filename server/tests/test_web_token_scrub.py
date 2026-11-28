@@ -46,6 +46,15 @@ FILE = "https://moodle.ntust.edu.tw/webservice/pluginfile.php/9/mod_assign/intro
         f'<a href="{FILE}?\'wstoken={SECRET}">apostrophe before the name</a>',
         f"<a href='{FILE}?x=\"&amp;token={SECRET}'>quote before the separator</a>",
         f'<a href="{FILE}?x=`token={SECRET}">backtick</a>',
+        # A quote inside the value itself.
+        f'<a href="{FILE}?token=\'{SECRET}">apostrophe in the value</a>',
+        f"<a href='{FILE}?token=\"{SECRET}'>quote in the value</a>",
+        f'<a href="{FILE}?token=`{SECRET}">backtick in the value</a>',
+        f'<a href="{FILE}?token=&#39;{SECRET}">referenced apostrophe in the value</a>',
+        f'<a href="https://m/tokenpluginfile.php/\'{SECRET}/9/a.pdf">apostrophe in the key</a>',
+        f'<a title="x > y" href="{FILE}?token={SECRET}">angle bracket before</a>',
+        f'<p>Copy {FILE}?token=\'{SECRET} from the text.</p>',
+        f'<p>Copy "{FILE}?token={SECRET}" from the text.</p>',
     ],
 )
 def test_no_token_survives(html: str) -> None:
@@ -97,11 +106,19 @@ def test_a_deep_encoding_with_a_token_is_read() -> None:
 
 
 def test_an_encoding_too_deep_to_read_is_dropped() -> None:
-    deep = "%25" * 40 + "74oken"
+    # Nested, one level a round: %252574 is %2574 and then %74.
+    deep = "%" + "25" * 40 + "74oken"
     html = f'<a href="{FILE}?{deep}={SECRET}">a</a><p>kept</p>'
-    scrubbed = scrub_html(html)
-    assert SECRET not in scrubbed
-    assert "<p>kept</p>" in scrubbed
+    assert scrub_html(html) == '<a href="">a</a><p>kept</p>'
+    assert scrub_url(f"{FILE}?{deep}={SECRET}") == ""
+
+
+def test_only_the_tags_and_text_with_a_token_change() -> None:
+    other = "<IMG  SRC = 'https://m/a.png' ALT=x >"
+    html = f'{other}<a class=link href="{FILE}?token={SECRET}" title="&quot;t&quot;">a</a>'
+    assert scrub_html(html) == (
+        f'{other}<a class=link href="{FILE}?" title="&quot;t&quot;">a</a>'
+    )
 
 
 def test_a_scrubbed_run_cannot_break_out_of_its_attribute() -> None:

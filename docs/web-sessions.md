@@ -340,10 +340,11 @@ Only these routes answer CORS, and only to those origins. The six GETs need no c
 - tabs and line breaks, which a URL parser drops, are dropped too (`ws&#9;token`).
 
 **How:**
-1. **Runs:** the HTML is split into stretches without spaces, quotes, `<`, `>` or a backtick: an attribute value, or a bare URL in the text.
-2. **A run that decodes to a token** is written back decoded, without the token, and HTML-escaped.
-3. **Fail closed:** a run that still changes after 32 rounds, or still shows a token once cleaned, is dropped whole.
-4. **No token:** a field that names no token in any encoding is served byte for byte as stored.
+1. **Tags:** each attribute value of a start tag is read whole, as a browser delimits it (double-quoted, single-quoted, or bare to the next whitespace or `>`), so a quote inside a value can't cut a token from its name.
+2. **Text:** the text between tags is read in runs between spaces and angle brackets.
+3. **A value or run that decodes to a token** is written back decoded, without the token, and HTML-escaped; a quoted value keeps its quotes.
+4. **Fail closed:** a value or run that still changes after 32 rounds, or still shows a token once cleaned, is emptied.
+5. **No token:** everything else stays byte for byte, and a field that names no token in any encoding is served exactly as stored.
 
 The web also drops such URLs itself, as the design's second guard.
 
