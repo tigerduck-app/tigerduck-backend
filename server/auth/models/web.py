@@ -47,13 +47,15 @@ class WebPairing(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    # The account and the device whose app approved or denied it.
+    # The account and the device whose app approved or denied it. Either
+    # going leaves the pairing, without them, so the page still learns its
+    # end: a pickup then finds no approver (docs/web-sessions.md, section 2).
     user_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     decided_by_device_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("user_devices.id", ondelete="CASCADE"),
+        ForeignKey("user_devices.id", ondelete="SET NULL"),
         nullable=True,
     )
     decided_at: Mapped[datetime | None] = mapped_column(
@@ -75,9 +77,7 @@ class WebPairing(Base):
             "confirmation_number ~ '^[0-9]{4}$'", name="chk_web_pairing_number"
         ),
         CheckConstraint(
-            "status NOT IN ('approved', 'denied', 'used')"
-            " OR (user_id IS NOT NULL AND decided_by_device_id IS NOT NULL"
-            " AND decided_at IS NOT NULL)",
+            "status NOT IN ('approved', 'denied', 'used') OR decided_at IS NOT NULL",
             name="chk_web_pairing_decision",
         ),
         CheckConstraint(

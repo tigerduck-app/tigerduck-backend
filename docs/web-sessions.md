@@ -391,8 +391,8 @@ None of these is a 410: on `/v4`, a 410 means only "update the app" (`docs/api-v
   - `id uuid`, `code_hash` (unique), `poll_secret_hash`, `confirmation_number`, `client jsonb`;
   - `status`: `pending`, `approved`, `denied`, `cancelled` or `used`;
   - `created_at`, `expires_at`, with an index on `expires_at`;
-  - `user_id`, referencing `users`, cascading;
-  - `decided_by_device_id`, referencing `user_devices`, cascading;
+  - `user_id`, referencing `users`, set null when the account goes;
+  - `decided_by_device_id`, referencing `user_devices`, set null when the device goes, so the page's next W2 still gets its 409 (`pairing_cancelled` for an approval, `pairing_denied` for a denial);
   - `decided_at`, `picked_up_at`;
   - `web_session_id`, referencing `auth_sessions`, set null.
 - **The downgrade:** it deletes the `kind = 'web'` sessions and `web_pairings`, then the columns, and puts the old checks back.

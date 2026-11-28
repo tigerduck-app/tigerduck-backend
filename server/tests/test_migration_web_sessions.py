@@ -115,14 +115,37 @@ async def test_upgrade_adds_web_sessions_and_downgrade_signs_them_out(
                 async with engine.begin() as conn:
                     await conn.execute(text(statement), params)
 
-        # Deleting the approving device takes its web session with it.
+        # Deleting the approving device takes its web session with it, and
+        # leaves the pairings it decided without it.
         async with engine.begin() as conn:
             await conn.execute(text(_WEB_SESSION.format(device="NULL")), {"hash": "web-2"})
+            await conn.execute(
+                text(
+                    "INSERT INTO web_pairings (code_hash, poll_secret_hash,"
+                    " confirmation_number, client, expires_at, status, user_id,"
+                    " decided_by_device_id, decided_at)"
+                    " SELECT 'decided', 'p', '1234', '{}', now(), 'denied', user_id, id, now()"
+                    " FROM user_devices WHERE client_device_id = 'iphone-b1'"
+                )
+            )
             await conn.execute(text("DELETE FROM auth_sessions WHERE refresh_token_hash = 'app'"))
             await conn.execute(text("DELETE FROM user_devices"))
             assert await conn.scalar(
                 text("SELECT count(*) FROM auth_sessions WHERE kind = 'web'")
             ) == 0
+            kept = (
+                await conn.execute(
+                    text(
+                        "SELECT status, decided_by_device_id, user_id IS NOT NULL"
+                        " FROM web_pairings WHERE code_hash = 'decided'"
+                    )
+                )
+            ).one()
+            assert tuple(kept) == ("denied", None, True)
+            await conn.execute(text("DELETE FROM users"))
+            assert await conn.scalar(
+                text("SELECT user_id FROM web_pairings WHERE code_hash = 'decided'")
+            ) is None
             await conn.execute(text(_APP_SESSION.replace("('b1')", "('b2')")))
             await conn.execute(text(_WEB_SESSION.format(device="NULL")), {"hash": "web-3"})
 

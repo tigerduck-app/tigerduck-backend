@@ -249,10 +249,12 @@ async def poll(
     if state != WebPairingStatus.approved.value:
         raise _conflict(state)
     _ensure_configured(settings)
+    if pairing.user_id is None:
+        # The account was deleted since it approved.
+        raise await _cancel_for_no_approver(session, pairing)
     # The account first, as every sign-in and sign-out takes it, so a
     # sign-out of the approving device either ends this session or finds
     # the pairing cancelled.
-    assert pairing.user_id is not None  # an approval names its account
     await lock_accounts(session, pairing.user_id)
     pairing = await _by_poll_secret(session, pairing_id, poll_secret, lock=True)
     state = pairing_state(pairing, now)
@@ -271,11 +273,9 @@ async def poll(
             ),
         )
     )
-    user = await session.get(User, pairing.user_id)
+    user = await session.get(User, pairing.user_id) if pairing.user_id else None
     if approver_live is None or user is None or user.status != UserStatus.active.value:
-        pairing.status = WebPairingStatus.cancelled.value
-        await session.commit()
-        raise _conflict(WebPairingStatus.cancelled.value)
+        raise await _cancel_for_no_approver(session, pairing)
 
     cookie = generate_refresh_token()
     web = AuthSession(
@@ -309,6 +309,16 @@ async def poll(
         cookie=cookie,
         cookie_max_age=seconds_left(web.expires_at, now),
     )
+
+
+async def _cancel_for_no_approver(
+    session: AsyncSession, pairing: WebPairing
+) -> HTTPException:
+    """The approval is void: its device signed out or went, or its account
+    did. Committed, as the route rolls back on the error it returns."""
+    pairing.status = WebPairingStatus.cancelled.value
+    await session.commit()
+    return _conflict(WebPairingStatus.cancelled.value)
 
 
 async def cancel(

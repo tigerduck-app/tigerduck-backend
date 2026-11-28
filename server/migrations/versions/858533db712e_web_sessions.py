@@ -39,7 +39,9 @@ def upgrade() -> None:
     row once.
 
     `web_pairings` holds the sign-in requests the apps approve, a day past
-    their expiry at most (`server/auth/retention.py`).
+    their expiry at most (`server/auth/retention.py`). Its account and
+    deciding device are set null when they go, so the page still gets its
+    answer.
 
     Runs again over what already exists, as after a rollback by stamp
     (MIGRATE.md).
@@ -73,19 +75,16 @@ def upgrade() -> None:
             status VARCHAR(16) NOT NULL DEFAULT 'pending',
             created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
             expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
-            user_id UUID REFERENCES users (id) ON DELETE CASCADE,
-            decided_by_device_id UUID REFERENCES user_devices (id) ON DELETE CASCADE,
+            user_id UUID REFERENCES users (id) ON DELETE SET NULL,
+            decided_by_device_id UUID REFERENCES user_devices (id) ON DELETE SET NULL,
             decided_at TIMESTAMP WITH TIME ZONE,
             picked_up_at TIMESTAMP WITH TIME ZONE,
             web_session_id BIGINT REFERENCES auth_sessions (id) ON DELETE SET NULL,
             CONSTRAINT chk_web_pairing_status
                 CHECK (status IN ('pending', 'approved', 'denied', 'cancelled', 'used')),
             CONSTRAINT chk_web_pairing_number CHECK (confirmation_number ~ '^[0-9]{4}$'),
-            CONSTRAINT chk_web_pairing_decision CHECK (
-                status NOT IN ('approved', 'denied', 'used')
-                OR (user_id IS NOT NULL AND decided_by_device_id IS NOT NULL
-                    AND decided_at IS NOT NULL)
-            ),
+            CONSTRAINT chk_web_pairing_decision
+                CHECK (status NOT IN ('approved', 'denied', 'used') OR decided_at IS NOT NULL),
             CONSTRAINT chk_web_pairing_pickup
                 CHECK (status <> 'used' OR picked_up_at IS NOT NULL)
         )

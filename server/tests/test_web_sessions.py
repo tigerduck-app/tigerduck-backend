@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import jwt as pyjwt
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
 from server.api_v4 import CODES
 from server.auth import web_sessions
@@ -556,6 +556,42 @@ async def test_a_pairing_id_spelled_another_way_shares_its_limit(client) -> None
         assert answer.status_code == 429, spelling
         answer = await cancel(client, {**pairing, "pairing_id": spelling})
         assert answer.status_code == 429, spelling
+
+
+async def test_a_pairing_outlives_its_deciders_rows_with_its_answer(client) -> None:
+    """Deleting the deciding device (another student's sign-in on it) or the
+    account keeps the pairing, so the page still gets a 409 (review r5)."""
+    app = await login(client)
+    approved, denied, other = [await start_pairing(client) for _ in range(3)]
+    assert (await app_call(client, app, "approve", approved)).status_code == 200
+    assert (await app_call(client, app, "deny", denied)).status_code == 204
+    client.app.state.moodle_verifier = StaticMoodleVerifier(
+        MoodleVerifyResult(ok=True, username="b11015001")
+    )
+    taken = await client.post(
+        "/v4/auth/login",
+        json={
+            "student_id": "B11015001",
+            "moodle_token": "tok",
+            "device_info": {"client_device_id": "iphone-B11015000", "platform": "ios"},
+        },
+    )
+    assert taken.status_code == 200, taken.text
+
+    answer = await poll(client, approved)
+    assert (answer.status_code, error(answer)) == (409, "pairing_cancelled")
+    answer = await poll(client, denied)
+    assert (answer.status_code, error(answer)) == (409, "pairing_denied")
+
+    second = await login(client, device="ipad")
+    assert (await app_call(client, second, "approve", other)).status_code == 200
+    async with factory(client)() as s:
+        await s.execute(delete(User).where(User.student_id == "B11015000"))
+        await s.commit()
+    answer = await poll(client, other)
+    assert (answer.status_code, error(answer)) == (409, "pairing_cancelled")
+    async with factory(client)() as s:
+        assert await s.scalar(select(func.count()).where(AuthSession.kind == "web")) == 0
 
 
 async def test_the_pairing_rate_limits(client) -> None:
