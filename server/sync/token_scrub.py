@@ -40,10 +40,13 @@ _TEXT_RUN = re.compile(r"[^ \f\v<>]+")
 # What a URL parser drops wherever it stands.
 _URL_IGNORED = re.compile(r"[\t\n\r]")
 # A name ending in `token` and its value, with no separator needed before
-# it. The value ends where a CSS `url(...)` or a srcset entry does too.
-_TOKEN_PARAM = re.compile(r"[^?&;#=\s]*token=[^&;#\s),]*", re.IGNORECASE)
-_TOKEN_PATH = re.compile(r"tokenpluginfile\.php/[^/?#\s]*/?", re.IGNORECASE)
-_TOKEN = re.compile(r"token=|tokenpluginfile\.php/", re.IGNORECASE)
+# it. Whitespace that decoding brings in stays part of the name or the value,
+# which runs to the next separator: a CSS `url(...)` or a srcset after it in
+# the same value goes too.
+_TOKEN_PARAM = re.compile(r"[^?&;#=]*token[\s\x00-\x1f]*=[^&;#]*", re.IGNORECASE)
+# A browser reads a backslash in an https path as a slash.
+_TOKEN_PATH = re.compile(r"tokenpluginfile\.php[/\\][^/\\?#]*[/\\]?", re.IGNORECASE)
+_TOKEN = re.compile(r"token[\s\x00-\x1f]*=|tokenpluginfile\.php[/\\]", re.IGNORECASE)
 # Left behind where a removed parameter was: after `?` or `#`, doubled, or
 # last.
 _EMPTY_PARAMS = re.compile(r"([?#])[&;]+|([&;])[&;]+|[&;]+(?=#|$)")

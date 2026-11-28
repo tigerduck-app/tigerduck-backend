@@ -331,8 +331,8 @@ Only these routes answer CORS, and only to those origins. The six GETs need no c
 - **On the way out:** stored rows don't change.
 
 **What it removes:**
-- **Token parameters:** any `name=value` whose name ends in `token`, in any case (`token`, `wstoken`, `WSTOKEN`, `privatetoken` and so on), with its value, whether or not a separator stands before it.
-- **Path keys:** the key in a `tokenpluginfile.php/<key>/…` path, which becomes `pluginfile.php/…`.
+- **Token parameters:** any `name=value` whose name ends in `token`, in any case (`token`, `wstoken`, `WSTOKEN`, `privatetoken` and so on), whether or not a separator stands before it. Its value goes up to the next `&`, `;` or `#`, whitespace included.
+- **Path keys:** the key in a `tokenpluginfile.php/<key>/…` path, which becomes `pluginfile.php/…`, with backslashes for slashes too, as a browser reads them in an https path.
 
 **Any encoding:** names, `=` and the separators (`?`, `&`, `;`, `#`) are matched after decoding, repeatedly, up to 32 rounds:
 - HTML character references: `&amp;`, `&#38;`, `&#x26;`, `&#116;` and the rest;

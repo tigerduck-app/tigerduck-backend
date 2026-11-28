@@ -55,6 +55,15 @@ FILE = "https://moodle.ntust.edu.tw/webservice/pluginfile.php/9/mod_assign/intro
         f'<a title="x > y" href="{FILE}?token={SECRET}">angle bracket before</a>',
         f'<p>Copy {FILE}?token=\'{SECRET} from the text.</p>',
         f'<p>Copy "{FILE}?token={SECRET}" from the text.</p>',
+        # Whitespace that decoding brings into a name, a value or a key.
+        f'<a href="{FILE}?token=%20{SECRET}">space in the value</a>',
+        f'<a href="{FILE}?token= {SECRET}">raw space in a quoted value</a>',
+        f'<p>Copy {FILE}?token=%20{SECRET} from the text.</p>',
+        f'<a href="{FILE}?token%20={SECRET}">space before the equals sign</a>',
+        f'<a href="https://m/tokenpluginfile.php/%20{SECRET}/9/a.pdf">space in the key</a>',
+        # A browser reads a backslash in an https path as a slash.
+        f'<a href="https://m/tokenpluginfile.php\\{SECRET}\\9\\a.pdf">backslashes</a>',
+        f'<a href="https://m/tokenpluginfile.php%5C{SECRET}%5C9%5Ca.pdf">encoded backslashes</a>',
     ],
 )
 def test_no_token_survives(html: str) -> None:
@@ -76,6 +85,9 @@ def test_what_is_left_still_links_to_moodle() -> None:
     assert scrub_html(
         f'<a href="https://m/tokenpluginfile.php/{SECRET}/9/a.pdf">a</a>'
     ) == '<a href="https://m/pluginfile.php/9/a.pdf">a</a>'
+    assert scrub_html(
+        f'<a href="https://m/tokenpluginfile.php\\{SECRET}\\9\\a.pdf">a</a>'
+    ) == '<a href="https://m/pluginfile.php/9\\a.pdf">a</a>'
 
 
 def test_html_with_no_token_is_served_byte_for_byte() -> None:
