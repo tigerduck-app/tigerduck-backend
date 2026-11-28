@@ -141,6 +141,7 @@ def test_tags_are_read_as_a_browser_reads_them() -> None:
     # A token in a tag's name, or between its values, takes the tag with it.
     assert scrub_html(f"<p>a<img?token={SECRET} src=x>b</p>") == "<p>ab</p>"
     assert scrub_html(f'<p>a<img src=x /tokenpluginfile.php/{SECRET}/>b</p>') == "<p>ab</p>"
+    assert scrub_html(f"<p>a<img tokenpluginfile.php\\{SECRET}=1>b</p>") == "<p>ab</p>"
 
 
 def test_only_the_tags_and_text_with_a_token_change() -> None:
@@ -177,6 +178,12 @@ def test_a_long_field_takes_linear_time() -> None:
         f"{FILE}?" + "a=1&" * 50_000 + f"token={SECRET}",
         "<a x=y " * 20_000 + f'<a href="{FILE}?token={SECRET}">',
         '<a x="' * 20_000 + f"token={SECRET}",
+        # Long gaps inside one tag: a long attribute name, long whitespace,
+        # many names without values, all before a value.
+        "<a " + "A" * 200_000 + f' x=1 href="{FILE}?token={SECRET}">',
+        "<a x=1" + " " * 200_000 + f'y=2 href="{FILE}?token={SECRET}">',
+        "<a" + " b" * 100_000 + f' href="{FILE}?token={SECRET}">',
+        "<a href" + " " * 100_000 + "=" + " " * 100_000 + f'"{FILE}?token={SECRET}">',
     ):
         started = time.perf_counter()
         scrubbed = scrub_html(html)

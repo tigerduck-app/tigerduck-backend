@@ -67,8 +67,9 @@ def scrub_html(text: str | None) -> str | None:
 
 def _start_tags(text: str):
     """Each start tag as a browser's tokenizer reads it, in one pass and
-    without going back: `(start, end, values)`, `values` being the
-    attribute name and the `(start, end)` of its value, quotes included.
+    without going back: `(start, end, values)`, `values` being, for each
+    attribute with a value, its name, where the name starts, and the
+    `(start, end)` of the value, quotes included.
 
     A tag begins at `<` and a letter, and ends at the next `>` outside a
     quoted value, or at the end of the text. A quote opens a value only
@@ -107,7 +108,7 @@ def _start_tags(text: str):
                 while end < n and text[end] not in _HTML_SPACE + ">":
                     end += 1
             if end > i:
-                values.append((name, i, end))
+                values.append((name, name_start, i, end))
             i = end
         end = min(i + 1, n)
         yield start, end, values
@@ -169,23 +170,22 @@ def _clean(text: str) -> str | None:
     return _UNSAFE.sub(lambda m: quote(m.group(0)), cleaned)
 
 
-# An attribute's own name and equals sign, at the end of the text before its
-# value.
-_NAME_AND_EQUALS = re.compile(r"[^\s/>]*\s*=\s*$")
-
-
 def _scrub_tag(text: str, start: int, end: int, values) -> str:
     """A start tag with each value scrubbed. A token in what lies around its
-    values, the tag's name or an attribute's, takes the whole tag."""
+    values, the tag's name or an attribute's, takes the whole tag.
+
+    The gaps are cut where the scan found each name, so reading them is
+    linear however long a name or a run of whitespace is."""
     gaps, at = [], start
-    for _name, value_start, value_end in values:
-        gaps.append(_NAME_AND_EQUALS.sub("", text[at:value_start]))
+    for name, name_start, _value_start, value_end in values:
+        gaps.append(text[at:name_start])
+        gaps.append(name)
         at = value_end
     gaps.append(text[at:end])
     if any(_TOKEN.search(_decode(gap)[0]) for gap in gaps):
         return ""
     out, at = [], start
-    for name, value_start, value_end in values:
+    for name, _name_start, value_start, value_end in values:
         out.append(text[at:value_start])
         if _decode(name)[0].lower().endswith("token"):
             # An attribute named for a token: its value is one.
