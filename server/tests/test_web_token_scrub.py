@@ -72,22 +72,16 @@ def test_no_token_survives(html: str) -> None:
     assert SECRET[1:] not in scrubbed
 
 
-def test_what_is_left_still_links_to_moodle() -> None:
-    assert scrub_html(f'<img src="{FILE}?forcedownload=1&amp;token={SECRET}">') == (
-        f'<img src="{FILE}?forcedownload=1">'
+def test_an_attribute_with_a_token_goes_and_its_tag_stays() -> None:
+    """As the web's sanitizer drops it (docs/web-sessions.md, section 8)."""
+    assert scrub_html(f'<img src="{FILE}?forcedownload=1&amp;token={SECRET}" alt="x">') == (
+        '<img alt="x">'
     )
-    assert scrub_html(f'<img src="{FILE}?token={SECRET}&amp;forcedownload=1">') == (
-        f'<img src="{FILE}?forcedownload=1">'
+    assert scrub_html(f'<a href="{FILE}?a=1&amp;wstoken={SECRET}" title=t>x</a>') == (
+        '<a title="t">x</a>'
     )
-    assert scrub_html(f'<a href="{FILE}?a=1&amp;wstoken={SECRET}&amp;b=2">x</a>') == (
-        f'<a href="{FILE}?a=1&amp;b=2">x</a>'
-    )
-    assert scrub_html(
-        f'<a href="https://m/tokenpluginfile.php/{SECRET}/9/a.pdf">a</a>'
-    ) == '<a href="https://m/pluginfile.php/9/a.pdf">a</a>'
-    assert scrub_html(
-        f'<a href="https://m/tokenpluginfile.php\\{SECRET}\\9\\a.pdf">a</a>'
-    ) == '<a href="https://m/pluginfile.php/9\\a.pdf">a</a>'
+    assert scrub_html(f'<a href="https://m/tokenpluginfile.php/{SECRET}/9/a.pdf">a</a>') == "<a>a</a>"
+    assert scrub_html(f'<img src="https://m/tokenpluginfile.php\\{SECRET}\\9\\a.png"/>') == "<img/>"
 
 
 def test_html_with_no_token_is_served_byte_for_byte() -> None:
@@ -121,8 +115,8 @@ def test_an_encoding_too_deep_to_read_is_dropped() -> None:
     # Nested, one level a round: %252574 is %2574 and then %74.
     deep = "%" + "25" * 40 + "74oken"
     html = f'<a href="{FILE}?{deep}={SECRET}">a</a><p>kept</p>'
-    assert scrub_html(html) == '<a href="">a</a><p>kept</p>'
-    assert scrub_url(f"{FILE}?{deep}={SECRET}") == ""
+    assert scrub_html(html) == "<a>a</a><p>kept</p>"
+    assert scrub_url(f"{FILE}?{deep}={SECRET}") is None
 
 
 def test_tags_are_read_as_a_browser_reads_them() -> None:
@@ -131,17 +125,16 @@ def test_tags_are_read_as_a_browser_reads_them() -> None:
     assert SECRET not in scrub_html(f'<a title="a > b" href="{FILE}?token={SECRET}">')
     assert SECRET not in scrub_html(f'<a x"y href="{FILE}?token=\'{SECRET}">')
     assert SECRET not in scrub_html(f"<a href='{FILE}?token={SECRET}")
-    assert scrub_html(f'<a href="{FILE}?token={SECRET}"/>') == f'<a href="{FILE}?"/>'
-    assert scrub_html(f"<a href = '{FILE}?token={SECRET}' >") == f'<a href = "{FILE}?" >'
-    # An attribute named for a token loses its value.
-    assert scrub_html(f'<img data-token="{SECRET}" src="{FILE}">') == (
-        f'<img data-token="" src="{FILE}">'
-    )
-    assert scrub_html(f"<img WsToken={SECRET} src={FILE}>") == f'<img WsToken="" src={FILE}>'
+    assert scrub_html(f'<a href="{FILE}?token={SECRET}"/>') == "<a/>"
+    assert scrub_html(f"<a href = '{FILE}?token={SECRET}' >") == "<a>"
+    # An attribute named for a token goes.
+    assert scrub_html(f'<img data-token="{SECRET}" src="{FILE}">') == f'<img src="{FILE}">'
+    assert scrub_html(f"<img WsToken={SECRET} src={FILE}>") == f'<img src="{FILE}">'
     # A token in a tag's name, or between its values, takes the tag with it.
     assert scrub_html(f"<p>a<img?token={SECRET} src=x>b</p>") == "<p>ab</p>"
     assert scrub_html(f'<p>a<img src=x /tokenpluginfile.php/{SECRET}/>b</p>') == "<p>ab</p>"
-    assert scrub_html(f"<p>a<img tokenpluginfile.php\\{SECRET}=1>b</p>") == "<p>ab</p>"
+    # One whose attribute name carries it loses the attribute.
+    assert scrub_html(f"<p>a<img tokenpluginfile.php\\{SECRET}=1>b</p>") == "<p>a<img>b</p>"
 
 
 @pytest.mark.parametrize(
@@ -152,8 +145,6 @@ def test_tags_are_read_as_a_browser_reads_them() -> None:
         f"<p>token=<span>{SECRET}</span></p>",
         f"<p>ws<i>token</i>={SECRET}</p>",
         f"<p>https://m/x?<b>tokenpluginfile.php/</b>{SECRET}/9/a.pdf</p>",
-        f"<p>token=<br>{SECRET}</p>",
-        f"<p>token=</p><p>{SECRET}</p>",
     ],
 )
 def test_markup_between_a_token_and_its_value_hides_nothing(html: str) -> None:
@@ -164,15 +155,21 @@ def test_markup_between_a_token_and_its_value_hides_nothing(html: str) -> None:
 
 def test_markup_without_a_token_keeps_its_text_and_tags() -> None:
     html = f'<p>Read <b>this</b> first.</p><a href="{FILE}?token={SECRET}">a</a>'
-    assert scrub_html(html) == f'<p>Read <b>this</b> first.</p><a href="{FILE}?">a</a>'
+    assert scrub_html(html) == "<p>Read <b>this</b> first.</p><a>a</a>"
+
+
+def test_a_block_ends_a_run() -> None:
+    """A browser shows a block's text apart from the next block's: a token's
+    value never reaches into the next block (ruled 2026-11-29)."""
+    assert scrub_html(f"<p>token=</p><p>{SECRET} due</p>") == f"<p></p><p>{SECRET} due</p>"
+    assert scrub_html(f"<p>token=<br>{SECRET}</p>") == f"<p><br>{SECRET}</p>"
+    assert scrub_html(f"<li>token={SECRET}</li><li>next</li>") == "<li></li><li>next</li>"
 
 
 def test_only_the_tags_and_text_with_a_token_change() -> None:
     other = "<IMG  SRC = 'https://m/a.png' ALT=x >"
     html = f'{other}<a class=link href="{FILE}?token={SECRET}" title="&quot;t&quot;">a</a>'
-    assert scrub_html(html) == (
-        f'{other}<a class=link href="{FILE}?" title="&quot;t&quot;">a</a>'
-    )
+    assert scrub_html(html) == f'{other}<a class="link" title="&quot;t&quot;">a</a>'
 
 
 def test_a_scrubbed_run_cannot_break_out_of_its_attribute() -> None:
@@ -182,13 +179,11 @@ def test_a_scrubbed_run_cannot_break_out_of_its_attribute() -> None:
 
 
 def test_urls_and_assignments() -> None:
-    assert scrub_url(f"https://m/mod/assign/view.php?id=4&wstoken={SECRET}") == (
-        "https://m/mod/assign/view.php?id=4"
-    )
+    assert scrub_url(f"https://m/mod/assign/view.php?id=4&wstoken={SECRET}") is None
     assert scrub_url("https://m/mod/assign/view.php?id=4") == "https://m/mod/assign/view.php?id=4"
     assert scrub_url(None) is None
     row = {"id": 1, "intro_html": f'<a href="{FILE}?token={SECRET}">a</a>', "moodle_url": None}
-    assert scrub_assignment(row) == {**row, "intro_html": f'<a href="{FILE}?">a</a>'}
+    assert scrub_assignment(row) == {**row, "intro_html": "<a>a</a>"}
 
 
 def test_a_long_field_takes_linear_time() -> None:
@@ -244,3 +239,119 @@ def test_invisible_characters_hide_no_token(name: str, written: str, where: str)
         scrubbed = scrub_html(html)
         assert SECRET not in scrubbed, (name, written, where)
         assert SECRET[8:] not in scrubbed, (name, written, where)
+
+
+# --- Review r6: only the token goes, as the web's sanitizer has it ----------
+
+
+def test_a_token_in_a_chinese_intro_takes_only_itself() -> None:
+    html = (
+        "<p>請參考附件：</p>\n"
+        f'<p><a href="{FILE}?token={SECRET}">{FILE}?token={SECRET}</a></p>\n'
+        "<p>繳交期限為下週五。</p>\n<ul><li>第一項</li></ul>"
+    )
+    assert scrub_html(html) == (
+        "<p>請參考附件：</p>\n<p><a></a></p>\n<p>繳交期限為下週五。</p>\n<ul><li>第一項</li></ul>"
+    )
+
+
+def test_a_token_in_an_english_intro_takes_only_itself() -> None:
+    html = (
+        "<p>Link:</p>\n"
+        f"<p>{FILE}?token={SECRET}</p>\n"
+        '<p><img src="https://m/pic.png"></p>\n<p>Next</p>'
+    )
+    assert scrub_html(html) == (
+        '<p>Link:</p>\n<p></p>\n<p><img src="https://m/pic.png"></p>\n<p>Next</p>'
+    )
+    # Inside a sentence: the URL's run goes, its words and spaces stay.
+    assert scrub_html(f"<p>Open {FILE}?token={SECRET} first.</p>") == "<p>Open  first.</p>"
+
+
+EMOJI = ("\U0001F468\u200d\U0001F469\u200d\U0001F467", "\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", "\u2764\ufe0f")
+
+
+def test_emoji_beside_a_token_stay_whole() -> None:
+    family, flag, heart = EMOJI
+    html = (
+        f"<p>看這裡 {family} {FILE}?token={SECRET} {flag} {heart}</p>"
+        f'<p title="{family}{heart}">作業說明{family}</p>'
+    )
+    assert scrub_html(html) == (
+        f"<p>看這裡 {family}  {flag} {heart}</p>"
+        f'<p title="{family}{heart}">作業說明{family}</p>'
+    )
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        f'<p>https://m/x?tok<a title="x>y">en={SECRET}</a></p>',
+        f"<p>https://m/x?tok<span data-x='>'>en={SECRET}</span></p>",
+        f"<p>https://m/x?tok<!---->en={SECRET}</p>",
+        f"<p>https://m/x?token<!-- -->={SECRET}</p>",
+        f"<p>https://m/x?tok<?x>en={SECRET}</p>",
+        f"<p>https://m/x?tok</ >en={SECRET}</p>",
+        f"<p>https://m/x?tok<![CDATA[]]>en={SECRET}</p>",
+        f"<p>https://m/x?token=<!-- -->{SECRET}</p>",
+    ],
+)
+def test_crafted_markup_splits_no_token(html: str) -> None:
+    assert SECRET not in scrub_html(html)
+
+
+def test_markup_that_carries_a_token_goes_whole() -> None:
+    assert scrub_html(f"<p>a<!-- {FILE}?token={SECRET} -->b</p>") == "<p>ab</p>"
+    assert scrub_html(f'<p>a</p x="?token={SECRET}"><p>b</p>') == "<p>a<p>b</p>"
+    assert scrub_html(f'<p>a</p><a href="{FILE}?token={SECRET}') == "<p>a</p>"
+
+
+IGNORABLE = {
+    "combining grapheme joiner": "\u034f",
+    "variation selector 16": "\ufe0f",
+    "variation selector 17": "\U000e0100",
+    "Mongolian free variation selector": "\u180b",
+    "Hangul choseong filler": "\u115f",
+    "Hangul filler": "\u3164",
+    "Khmer inherent vowel": "\u17b4",
+    "halfwidth Hangul filler": "\uffa0",
+}
+
+
+@pytest.mark.parametrize("name", IGNORABLE)
+@pytest.mark.parametrize("where", ["name", "separator", "value"])
+@pytest.mark.parametrize("context", ["text", "attribute"])
+def test_default_ignorable_characters_hide_no_token(name: str, where: str, context: str) -> None:
+    char = IGNORABLE[name]
+    query = {
+        "name": f"to{char}ken={SECRET}",
+        "separator": f"token{char}={SECRET}",
+        "value": f"token={SECRET[:8]}{char}{SECRET[8:]}",
+    }[where]
+    html = f'<a href="{FILE}?{query}">a</a>' if context == "attribute" else f"<p>{FILE}?{query}</p>"
+    scrubbed = scrub_html(html)
+    assert SECRET[8:] not in scrubbed, (name, where, context)
+
+
+def test_a_field_of_tokens_between_ideographic_spaces_is_quick() -> None:
+    """Review r6 measured 1.38 s for a megabyte of this."""
+    import time
+
+    html = ("token" + "\u3000" * 59) * 16_000 + f"token={SECRET}"
+    started = time.perf_counter()
+    scrubbed = scrub_html(html)
+    assert time.perf_counter() - started < 0.5
+    assert SECRET not in scrubbed
+
+
+def test_a_tag_whose_name_carries_a_token_goes_even_when_an_attribute_does() -> None:
+    assert scrub_html(f'<p>a<img?token={SECRET} src="{FILE}?token=x">b</p>') == "<p>ab</p>"
+
+
+def test_a_token_written_as_references_in_the_text_goes_whole() -> None:
+    import html as html_module
+
+    value = "".join(f"&#{ord(c)};" for c in SECRET)
+    scrubbed = scrub_html(f"<p>See {FILE}?t&#111;ken={value} now</p>")
+    assert SECRET not in html_module.unescape(scrubbed)
+    assert scrubbed == "<p>See  now</p>"

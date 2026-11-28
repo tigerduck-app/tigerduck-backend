@@ -6,21 +6,30 @@ Moodle file URLs in it, so its images load. A web session's `/sync/full`
 serves those fields without the token; an app session's are served as
 stored.
 
-What goes: a `name=value` whose name ends in `token`, in any case, with its
-value, and the key in a `tokenpluginfile.php/<key>/` path. They are found in
-any encoding: HTML character references and percent-encoding are decoded,
-again and again, up to `_ROUNDS` times, and tabs and line breaks, which a
-URL parser drops, are dropped too, as are invisible format characters
-(Unicode category Cf: soft hyphen, zero-width space and joiners, BOM).
+What counts as a token: a `name=value` whose name ends in `token`, in any
+case, and a `tokenpluginfile.php/<key>/` path. They are looked for in any
+encoding: HTML character references and percent-encoding are decoded,
+again and again, up to `_ROUNDS` times. Tabs and line breaks, which a URL
+parser drops, are ignored while looking, as are the characters that show
+as nothing (Unicode's format characters and default-ignorable code points).
+Only the looking ignores them: what is served keeps every character.
 
-Each attribute value of a tag is read whole, as a browser's tokenizer
-delimits it (quoted, single-quoted or bare), in one pass, so a quote inside
-a value cannot cut a token from its name and a long field cannot stall the
-event loop. The text is read as a browser shows it, the pieces between
-tags joined, so markup cannot cut a token from its value either; it is read
-in runs between spaces and angle brackets. Only a value or a run that holds
-a token is written again, a run with any markup inside it; the rest stays
-byte for byte.
+The HTML is read as a browser's tokenizer reads it (`html.parser`, which
+follows the HTML standard's tokenizer for tags, comments and character
+references), and as the web's sanitizer does (`src/lib/sanitize.ts` in
+tigerduck-app-web):
+- **Text:** the text a student sees is joined across inline markup, so
+  markup cannot cut a token from its name or its value, and cut into runs
+  at whitespace and at block boundaries. Every character of a run that
+  carries a token is removed from the text that holds it; the markup and
+  the text around it stay as they are.
+- **Attributes:** an attribute whose value or name carries a token goes,
+  and its tag is written again without it. A tag whose name carries one
+  goes whole, and so do an end tag, a comment or any other markup that
+  carries one.
+
+The rest stays byte for byte, and a field without a token is served
+exactly as stored. Everything runs in linear time, on the event loop.
 """
 
 from __future__ import annotations
@@ -30,115 +39,80 @@ import re
 import sys
 import unicodedata
 from bisect import bisect_right
-from urllib.parse import quote, unquote
+from html.parser import HTMLParser, locatetagend
+from urllib.parse import unquote
 
 # Each round that changes a text shortens it. Legitimate text settles in one
-# or two; one still changing after these many is dropped.
+# or two; one still changing after these many counts as carrying a token.
 _ROUNDS = 32
-# The whitespace of HTML's tokenizer.
-_HTML_SPACE = " \t\n\f\r"
-# Text between tags: runs between spaces and angle brackets. A tab or a line
-# break stays inside a run, as a URL parser would drop it.
-_TEXT_RUN = re.compile(r"[^ \f\v<>]+")
-# Anything that may be markup, for a first look at the text a browser shows.
-_ANY_MARKUP = re.compile(r"<[^<>]*>")
-# What a URL parser drops wherever it stands, and the characters a reader
-# never sees (Unicode's format characters, the soft hyphen among them).
-_INVISIBLE = "".join(
-    chr(code)
-    for code in range(sys.maxunicode + 1)
-    if unicodedata.category(chr(code)) == "Cf"
-)
-_URL_IGNORED = re.compile("[\t\n\r" + re.escape(_INVISIBLE) + "]")
-# A name ending in `token` and its value, with no separator needed before
-# it. Whitespace that decoding brings in stays part of the name or the value,
-# which runs to the next separator: a CSS `url(...)` or a srcset after it in
-# the same value goes too. The name's head is bounded, so a long value without
-# one is read in linear time; a longer name keeps its head, not its token.
-_TOKEN_PARAM = re.compile(r"[^?&;#=]{0,64}token[\s\x00-\x1f]*=[^&;#]*", re.IGNORECASE)
-# A browser reads a backslash in an https path as a slash.
-_TOKEN_PATH = re.compile(r"tokenpluginfile\.php[/\\][^/\\?#]*[/\\]?", re.IGNORECASE)
 _TOKEN = re.compile(r"token[\s\x00-\x1f]*=|tokenpluginfile\.php[/\\]", re.IGNORECASE)
-# Left behind where a removed parameter was: after `?` or `#`, doubled, or
-# last.
-_EMPTY_PARAMS = re.compile(r"([?#])[&;]+|([&;])[&;]+|[&;]+(?=#|$)")
-# Characters a cleaned value may hold that would end a bare one.
-_UNSAFE = re.compile(r"[\s`\x00-\x1f\x7f]")
+# Default_Ignorable_Code_Point (Unicode's DerivedCoreProperties.txt) beyond
+# the format characters, which are read from `unicodedata` below.
+_DEFAULT_IGNORABLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160),
+    (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E),
+    (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+
+
+def _hidden_class() -> str:
+    """A character class of every code point that shows as nothing, as
+    ranges."""
+    codes = {
+        code for code in range(sys.maxunicode + 1) if unicodedata.category(chr(code)) == "Cf"
+    }
+    for low, high in _DEFAULT_IGNORABLE:
+        codes.update(range(low, high + 1))
+    ranges: list[list[int]] = []
+    for code in sorted(codes):
+        if ranges and code == ranges[-1][1] + 1:
+            ranges[-1][1] = code
+        else:
+            ranges.append([code, code])
+    return "".join(
+        re.escape(chr(low)) if low == high else f"{re.escape(chr(low))}-{re.escape(chr(high))}"
+        for low, high in ranges
+    )
+
+
+# What hides nothing in a token: tabs and line breaks, which a URL parser
+# drops anywhere, and every character that shows as nothing.
+_IGNORED = re.compile("[\t\n\r" + _hidden_class() + "]")
+# A run of visible text ends at whitespace, as JavaScript's \s reads it, but
+# for U+FEFF, which shows as nothing.
+_RUN = re.compile("[^\t\n\v\f\r    -     　]+")
+# Only a run with one of these can hold a token, in any encoding.
+_URLISH = re.compile(r"[:/?=&%\\]")
+_REFERENCE = re.compile(r"&(?:#[xX][0-9a-fA-F]*|#[0-9]*|[a-zA-Z][a-zA-Z0-9]*);?")
+# A start tag's quoted attribute values, which are checked one by one: what
+# is left of the tag is checked too, for a token outside any value.
+_ATTR_FREE = re.compile(r"""=\s*(?:"[^"]*"|'[^']*')""")
+# Elements whose start or end a browser shows as a break: a run never
+# crosses one.
+_BLOCKS = frozenset(
+    "address article aside blockquote br caption dd details dialog div dl dt "
+    "fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr "
+    "li main nav ol p pre script section style summary table tbody td textarea "
+    "tfoot th thead title tr ul".split()
+)
 
 
 def scrub_html(text: str | None) -> str | None:
-    """`text` without a token; what holds none stays byte for byte."""
-    if not text or not (
-        _mentions_token(text) or _mentions_token(_ANY_MARKUP.sub("", text))
-    ):
+    """`text` without a token; what carries none stays byte for byte."""
+    if not text:
         return text
-    tags = list(_tags(text))
-    edits = []
-    for start, end, values in tags:
-        scrubbed = _scrub_tag(text, start, end, values)
-        if scrubbed != text[start:end]:
-            edits.append((start, end, scrubbed))
-    edits += _text_edits(text, tags)
-    return _apply(text, edits)
-
-
-def _tags(text: str):
-    """Each start or end tag as a browser's tokenizer reads it, in one pass
-    and without going back: `(start, end, values)`, `values` being, for each
-    attribute with a value, its name, where the name starts, and the
-    `(start, end)` of the value, quotes included.
-
-    A tag begins at `<` or `</` and a letter, and ends at the next `>`
-    outside a quoted value, or at the end of the text. A quote opens a value
-    only right after `=`; a bare value runs to whitespace or `>`."""
-    n, i = len(text), 0
-    while (i := text.find("<", i)) >= 0:
-        letter = i + 2 if text.startswith("</", i) else i + 1
-        if letter >= n or not ("a" <= text[letter].lower() <= "z"):
-            i += 1
-            continue
-        start, values = i, []
-        i = letter
-        while i < n and text[i] not in _HTML_SPACE + "/>":  # the tag's name
-            i += 1
-        while i < n and text[i] != ">":
-            if text[i] in _HTML_SPACE + "/":
-                i += 1
-                continue
-            name_start = i
-            i += 1  # an attribute name: its first character may be `=`
-            while i < n and text[i] not in _HTML_SPACE + "/>=":
-                i += 1
-            name = text[name_start:i]
-            j = i
-            while j < n and text[j] in _HTML_SPACE:
-                j += 1
-            if j >= n or text[j] != "=":
-                continue
-            i = j + 1
-            while i < n and text[i] in _HTML_SPACE:
-                i += 1
-            if i < n and text[i] in "\"'":
-                close = text.find(text[i], i + 1)
-                end = n if close < 0 else close + 1
-            else:
-                end = i
-                while end < n and text[end] not in _HTML_SPACE + ">":
-                    end += 1
-            if end > i:
-                values.append((name, name_start, i, end))
-            i = end
-        end = min(i + 1, n)
-        yield start, end, values
-        i = end
+    edits = _Reader(text).edits()
+    return _apply(text, edits) if edits else text
 
 
 def scrub_url(url: str | None) -> str | None:
-    """A URL served as it is, not inside HTML, without a token."""
-    if not url or not _mentions_token(url):
+    """A URL served as it is, not inside HTML: None when it carries a
+    token, as the web drops such a link."""
+    if not url or not carries_token(url):
         return url
-    cleaned = _clean(url)
-    return url if cleaned is None else cleaned
+    return None
 
 
 def scrub_assignment(assignment: dict) -> dict:
@@ -150,119 +124,194 @@ def scrub_assignment(assignment: dict) -> dict:
     }
 
 
-def _decode_once(text: str) -> str:
-    return _URL_IGNORED.sub("", unquote(html.unescape(text)))
-
-
-def _decode(text: str) -> tuple[str, bool]:
-    """`text` decoded, without tabs and line breaks, until it stops
-    changing, and whether it did within `_ROUNDS`."""
-    text = _URL_IGNORED.sub("", text)
+def carries_token(text: str) -> bool:
+    """Whether `text`, decoded and without what hides nothing, holds a
+    token; a text still changing after `_ROUNDS` rounds counts as one."""
+    text = _IGNORED.sub("", text)
     for _ in range(_ROUNDS):
-        decoded = _decode_once(text)
+        if _TOKEN.search(text):
+            return True
+        decoded = _IGNORED.sub("", unquote(html.unescape(text)))
         if decoded == text:
-            return text, True
+            return False
         text = decoded
-    return text, _decode_once(text) == text
+    return True
 
 
-def _mentions_token(text: str) -> bool:
-    decoded, settled = _decode(text)
-    return not settled or "token" in decoded.lower()
+class _Reader(HTMLParser):
+    """Reads the HTML once and records each construct with where it starts
+    in the text: data, character references, tags, and the other markup."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(convert_charrefs=False)
+        self.text = text
+        self.events: list[tuple[str, tuple[int, int], object]] = []
+        self.feed(text)
+        self.close()
+        self.final = self.getpos()
+
+    def _add(self, kind: str, payload: object = None) -> None:
+        self.events.append((kind, self.getpos(), payload))
+
+    def handle_starttag(self, tag, attrs):
+        self._add("start", (tag, attrs, self.get_starttag_text(), False))
+
+    def handle_startendtag(self, tag, attrs):
+        self._add("start", (tag, attrs, self.get_starttag_text(), True))
+
+    def handle_endtag(self, tag):
+        self._add("end", tag)
+
+    def handle_data(self, data):
+        self._add("data", data)
+
+    def handle_entityref(self, name):
+        self._add("reference")
+
+    def handle_charref(self, name):
+        self._add("reference")
+
+    def handle_comment(self, data):
+        self._add("other")
+
+    def handle_decl(self, decl):
+        self._add("other")
+
+    def handle_pi(self, data):
+        self._add("other")
+
+    def unknown_decl(self, data):
+        self._add("other")
+
+    def edits(self) -> list[tuple[int, int, str]]:
+        text = self.text
+        lines = [0] + [m.end() for m in re.finditer("\n", text)]
+
+        def offset(position: tuple[int, int]) -> int:
+            line, column = position
+            return lines[line - 1] + column
+
+        starts = [offset(position) for _kind, position, _payload in self.events]
+        final = offset(self.final)
+        edits: list[tuple[int, int, str]] = []
+        # The text a student sees: (where it starts in the joined text, where
+        # its source starts and ends, whether it maps one to one).
+        visible: list[str] = []
+        units: list[tuple[int, int, int, bool]] = []
+        length = 0
+        covered = 0
+        for index, (kind, _position, payload) in enumerate(self.events):
+            start = starts[index]
+            following = starts[index + 1] if index + 1 < len(starts) else final
+            if kind == "data":
+                end = start + len(payload)
+            elif kind == "reference":
+                match = _REFERENCE.match(text, start)
+                end = match.end() if match else following
+            elif kind == "start":
+                end = start + len(payload[2])
+            elif kind == "end":
+                # As html.parser measures an end tag itself.
+                match = locatetagend.match(text, start + 2)
+                end = match.end() if match and text[match.end() - 1] == ">" else following
+            else:
+                end = following
+            if start > covered:
+                # Source a construct did not take, as an unclosed tag at the end.
+                edits += _markup_edit(text, covered, start)
+            covered = max(covered, end)
+            if kind == "data":
+                units.append((length, start, end, True))
+                visible.append(payload)
+                length += len(payload)
+            elif kind == "reference":
+                shown = html.unescape(text[start:end])
+                units.append((length, start, end, False))
+                visible.append(shown)
+                length += len(shown)
+            else:
+                if kind == "start":
+                    edits += _tag_edit(start, end, *payload)
+                else:
+                    edits += _markup_edit(text, start, end)
+                name = payload[0] if kind == "start" else payload
+                if kind in ("start", "end") and name in _BLOCKS:
+                    units.append((length, -1, -1, False))
+                    visible.append("\n")
+                    length += 1
+        if len(text) > covered:
+            edits += _markup_edit(text, covered, len(text))
+        edits += _run_edits("".join(visible), units)
+        return edits
 
 
-def _clean(text: str) -> str | None:
-    """`text` decoded and without its tokens; None when it holds none, and
-    "" when it cannot be read or cleaned."""
-    decoded, settled = _decode(text)
-    if not settled:
-        # Still encoded after every round: it may hide one.
-        return ""
-    if not _TOKEN.search(decoded):
-        return None
-    cleaned = _TOKEN_PATH.sub("pluginfile.php/", decoded)
-    cleaned = _TOKEN_PARAM.sub("", cleaned)
-    cleaned = _EMPTY_PARAMS.sub(lambda m: m.group(1) or m.group(2) or "", cleaned)
-    if _TOKEN.search(cleaned):
-        return ""
-    return _UNSAFE.sub(lambda m: quote(m.group(0)), cleaned)
+def _markup_edit(text: str, start: int, end: int) -> list[tuple[int, int, str]]:
+    """Markup, or source no construct took, goes whole if it carries a token."""
+    return [(start, end, "")] if carries_token(text[start:end]) else []
 
 
-def _scrub_tag(text: str, start: int, end: int, values) -> str:
-    """A start tag with each value scrubbed. A token in what lies around its
-    values, the tag's name or an attribute's, takes the whole tag.
-
-    The gaps are cut where the scan found each name, so reading them is
-    linear however long a name or a run of whitespace is."""
-    gaps, at = [], start
-    for name, name_start, _value_start, value_end in values:
-        gaps.append(text[at:name_start])
-        gaps.append(name)
-        at = value_end
-    gaps.append(text[at:end])
-    if any(_TOKEN.search(_decode(gap)[0]) for gap in gaps):
-        return ""
-    out, at = [], start
-    for name, _name_start, value_start, value_end in values:
-        out.append(text[at:value_start])
-        if _decode(name)[0].lower().endswith("token"):
-            # An attribute named for a token: its value is one.
-            out.append('""')
-        else:
-            out.append(_scrub_value(text[value_start:value_end]))
-        at = value_end
-    out.append(text[at:end])
-    return "".join(out)
-
-
-def _scrub_value(value: str) -> str:
-    """An attribute value: as it was, or cleaned and in double quotes."""
-    quote_mark = value[:1]
-    quoted = quote_mark in ("'", '"')
-    inner = value[1:-1] if quoted and value.endswith(quote_mark) and len(value) > 1 else (
-        value[1:] if quoted else value
+def _tag_edit(
+    start: int, end: int, tag: str, attrs: list, source: str, self_closing: bool
+) -> list[tuple[int, int, str]]:
+    """A start tag without the attributes that carry a token, written again;
+    the whole tag when its name carries one."""
+    if carries_token(tag):
+        return [(start, end, "")]
+    kept = [
+        (name, value)
+        for name, value in attrs
+        if not (
+            name.lower().endswith("token")
+            or carries_token(name)
+            or (value is not None and carries_token(value))
+        )
+    ]
+    if len(kept) == len(attrs):
+        return [(start, end, "")] if carries_token(_ATTR_FREE.sub("", source)) else []
+    written = "".join(
+        f" {name}" if value is None else f' {name}="{html.escape(value, quote=True)}"'
+        for name, value in kept
     )
-    cleaned = _clean(inner)
-    if cleaned is None:
-        return value
-    escaped = html.escape(cleaned, quote=True)
-    return f'"{escaped}"' if quoted or not escaped else escaped
+    return [(start, end, f"<{tag}{written}{'/' if self_closing else ''}>")]
 
 
-def _text_edits(text: str, tags: list) -> list[tuple[int, int, str]]:
-    """The text as a browser shows it, the pieces between tags joined, read
-    in runs: each run that holds a token is replaced, from its first
-    character to its last, markup inside it included."""
-    joined, starts, origins, length, at = [], [], [], 0, 0
-    for start, end, _values in [*tags, (len(text), len(text), None)]:
-        if start > at:
-            starts.append(length)
-            origins.append(at)
-            joined.append(text[at:start])
-            length += start - at
-        at = end
-
-    def original(index: int) -> int:
-        piece = bisect_right(starts, index) - 1
-        return origins[piece] + index - starts[piece]
-
-    edits = []
-    for run in _TEXT_RUN.finditer("".join(joined)):
-        cleaned = _clean(run.group(0))
-        if cleaned is not None:
-            edits.append(
-                (
-                    original(run.start()),
-                    original(run.end() - 1) + 1,
-                    html.escape(cleaned, quote=False),
-                )
-            )
+def _run_edits(
+    visible: str, units: list[tuple[int, int, int, bool]]
+) -> list[tuple[int, int, str]]:
+    """Each run of visible text that carries a token, taken out character by
+    character from the source that holds it."""
+    edits: list[tuple[int, int, str]] = []
+    starts = [unit[0] for unit in units]
+    for run in _RUN.finditer(visible):
+        word = run.group(0)
+        if not _URLISH.search(word) or not carries_token(word):
+            continue
+        low, high = run.start(), run.end()
+        index = max(0, bisect_right(starts, low) - 1)
+        while index < len(units) and units[index][0] < high:
+            shown_at, source_start, source_end, one_to_one = units[index]
+            index += 1
+            if source_start < 0:
+                continue
+            if one_to_one:
+                shown_end = shown_at + (source_end - source_start)
+                cut_start, cut_end = max(low, shown_at), min(high, shown_end)
+                if cut_start < cut_end:
+                    edits.append(
+                        (
+                            source_start + cut_start - shown_at,
+                            source_start + cut_end - shown_at,
+                            "",
+                        )
+                    )
+            else:
+                edits.append((source_start, source_end, ""))
     return edits
 
 
 def _apply(text: str, edits: list[tuple[int, int, str]]) -> str:
-    """`text` with each edit's span replaced; a tag's edit inside a replaced
-    run goes with the run."""
+    """`text` with each edit's span replaced; an edit inside an earlier one
+    goes with it."""
     out, at = [], 0
     for start, end, replacement in sorted(edits, key=lambda edit: (edit[0], -edit[1])):
         if start < at:

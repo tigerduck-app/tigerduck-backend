@@ -1225,9 +1225,9 @@ async def test_a_web_session_gets_no_token_and_an_app_gets_the_html_as_stored(cl
     served = (await client.get("/v4/sync/full", headers=web_bearer(web))).json()["assignments"][0]
     assert "0123456789abcdef" not in served["intro_html"]
     assert "KEY123" not in served["intro_html"]
-    assert "pluginfile.php/9/a.pdf?forcedownload=1" in served["intro_html"]
-    assert "moodle.ntust.edu.tw/pluginfile.php/9/b.png" in served["intro_html"]
-    assert served["moodle_url"] == "https://moodle.ntust.edu.tw/mod/assign/view.php?id=4"
+    # The attributes that carried a token go; the text and the tags stay.
+    assert served["intro_html"] == "<p>Read <a>this</a><img></p>"
+    assert served["moodle_url"] is None
 
 
 # --- Housekeeping -----------------------------------------------------------

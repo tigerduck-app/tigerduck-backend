@@ -334,21 +334,29 @@ Only these routes answer CORS, and only to those origins. The six GETs need no c
 - **Web sessions only:** an app session's `/v3` and `/v4` answers stay byte for byte as they are, so the web changes nothing phone users get.
 - **On the way out:** stored rows don't change.
 
-**What it removes:**
-- **Token parameters:** any `name=value` whose name ends in `token`, in any case (`token`, `wstoken`, `WSTOKEN`, `privatetoken` and so on), whether or not a separator stands before it. Its value goes up to the next `&`, `;` or `#`, whitespace included.
-- **Path keys:** the key in a `tokenpluginfile.php/<key>/…` path, which becomes `pluginfile.php/…`, with backslashes for slashes too, as a browser reads them in an https path.
+**What counts as a token:**
+- **Token parameters:** any `name=value` whose name ends in `token`, in any case (`token`, `wstoken`, `WSTOKEN`, `privatetoken` and so on), whether or not a separator stands before it.
+- **Path keys:** a `tokenpluginfile.php/<key>/…` path, with backslashes for slashes too, as a browser reads them in an https path.
 
-**Any encoding:** names, `=` and the separators (`?`, `&`, `;`, `#`) are matched after decoding, repeatedly, up to 32 rounds:
+**Any encoding:** names, `=` and the separators are matched after decoding, repeatedly, up to 32 rounds; a text still changing after that counts as carrying a token:
 - HTML character references: `&amp;`, `&#38;`, `&#x26;`, `&#116;` and the rest;
-- percent-encoding: `%26`, `%3D`, `%74oken`, and double-encoded forms such as `%2526`;
-- tabs and line breaks, which a URL parser drops, are dropped too (`ws&#9;token`), as are invisible format characters (Unicode category Cf: the soft hyphen, zero-width space, joiners and BOM), raw or as references.
+- percent-encoding: `%26`, `%3D`, `%74oken`, and double-encoded forms such as `%2526`.
 
-**How:**
-1. **Tags:** each start tag is read in one pass, as a browser's tokenizer reads it: from `<` and a letter to the next `>` outside a quoted value, or to the end. Each attribute value is read whole (double-quoted, single-quoted, or bare to the next whitespace or `>`), so a quote inside a value can't cut a token from its name, an attribute whose name ends in `token` (`data-token`) loses its value, and a tag whose name or attribute names hold a token is dropped whole. The scrub runs in linear time, so a long field can't stall the server.
-2. **Text:** the text is read as a browser shows it, the pieces between tags joined, so markup can't cut a token from its name or its value (`?<b>token=</b><secret>`). It is read in runs between spaces and angle brackets, and a run that holds a token is written back whole as plain text, any markup inside it dropped.
-3. **A value or run that decodes to a token** is written back decoded, without the token, and HTML-escaped; a quoted value keeps its quotes.
-4. **Fail closed:** a value or run that still changes after 32 rounds, or still shows a token once cleaned, is emptied.
-5. **No token:** everything else stays byte for byte, and a field that names no token in any encoding is served exactly as stored.
+**What hides nothing:** while matching, and only then, the scrub ignores:
+- tabs and line breaks, which a URL parser drops (`ws&#9;token`);
+- every character that shows as nothing: Unicode's format characters (category Cf: the soft hyphen, zero-width space, joiners, BOM) and its other default-ignorable code points (variation selectors, the combining grapheme joiner, Hangul fillers and the like), raw or as references.
+
+What is served keeps every one of these characters, so emoji sequences and flags stay whole.
+
+**How:** the HTML is read as a browser's tokenizer reads it, with Python's `html.parser`, which follows the HTML standard for tags, comments and character references. It mirrors the web's sanitizer (`src/lib/sanitize.ts` in tigerduck-app-web):
+1. **Text:** the text a student sees is joined across inline markup, so markup can't cut a token from its name or its value (`?<b>token=</b><secret>`, `tok<!---->en=`, a `>` inside a quoted attribute).
+   - **Runs:** the joined text is cut into runs at whitespace, as JavaScript's `\s` reads it except for U+FEFF (U+3000 and line breaks included). A block boundary (`p`, `li`, `br`, `div`, table cells and the like) also ends a run, so a value never reaches into the next block.
+   - **What goes:** every character of a run that carries a token is removed from the text nodes that hold it. All markup, and all the text around the run, stays as it was.
+2. **Attributes:** an attribute whose value or name carries a token goes, and its tag is written again without it (names in lower case, values double-quoted). A tag whose name carries one goes whole.
+3. **Other markup:** an end tag, a comment, a declaration, a processing instruction, or source that no construct took (an unclosed tag at the end), goes whole if it carries a token.
+4. **`moodle_url`:** a URL that carries a token is served as null, as the web drops such a link.
+5. **No token:** everything else stays byte for byte, and a field without a token is served exactly as stored.
+6. **Linear time:** about 80 ms per megabyte of HTML, on the event loop.
 
 The web also drops such URLs itself, as the design's second guard.
 
@@ -425,7 +433,8 @@ None of these is a 410: on `/v4`, a 410 means only "update the app" (`docs/api-v
 - **A map point** (`latitude`, `longitude`, Sam's request for the Android approve screen) comes from the same headers under the same setting, rounded to a tenth of a degree.
 - **The B8 scrub:**
   - covers every parameter ending in `token`, and `tokenpluginfile.php` keys, on `moodle_url` too;
-  - runs for web sessions only, on the way out (ruled 2026-11-29).
+  - runs for web sessions only, on the way out (ruled 2026-11-29);
+  - mirrors the web's sanitizer: it reads the visible text across markup, removes only a token's run, ends runs at block boundaries, and drops an attribute that carries a token (ruled 2026-11-29).
 - **The two kinds of refresh** each refuse the other's token, so neither can turn a web session into an app session.
 - **The rate limits** in sections 2 and 3, and the two new revocation reasons.
 
