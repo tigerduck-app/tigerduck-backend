@@ -19,21 +19,24 @@ import html
 import re
 from urllib.parse import quote, unquote
 
-_ROUNDS = 4
+# Each round that changes a run shortens it. Legitimate text settles in one
+# or two; a run still changing after these many is dropped.
+_ROUNDS = 32
 # What an attribute value or a bare URL in text cannot hold unencoded: the
 # HTML is cut into runs between them. Not a tab or a line break: a quoted
 # attribute may hold one inside a URL, which the URL parser then drops.
 _RUN = re.compile(r"[^ \f\v\"'<>`]+")
 # What a URL parser drops wherever it stands.
 _URL_IGNORED = re.compile(r"[\t\n\r]")
-# The value ends where a CSS `url(...)` or a srcset entry does too.
-_TOKEN_PARAM = re.compile(r"([?&;#])[^?&;#=\s]*token=[^&;#\s),]*", re.IGNORECASE)
+# A name ending in `token` and its value, with no separator needed before
+# it: a quote inside a quoted attribute starts a run in the middle of a
+# query. The value ends where a CSS `url(...)` or a srcset entry does too.
+_TOKEN_PARAM = re.compile(r"[^?&;#=\s]*token=[^&;#\s),]*", re.IGNORECASE)
 _TOKEN_PATH = re.compile(r"tokenpluginfile\.php/[^/?#\s]*/?", re.IGNORECASE)
-_TOKEN = re.compile(
-    r"[?&;#][^?&;#=\s]*token=|tokenpluginfile\.php/", re.IGNORECASE
-)
-# Left behind where a removed parameter was the first, or the last.
-_EMPTY_PARAMS = re.compile(r"([?#])[&;]+|[&;]+(?=[#&;]|$)")
+_TOKEN = re.compile(r"token=|tokenpluginfile\.php/", re.IGNORECASE)
+# Left behind where a removed parameter was: after `?` or `#`, doubled, or
+# last.
+_EMPTY_PARAMS = re.compile(r"([?#])[&;]+|([&;])[&;]+|[&;]+(?=#|$)")
 # Characters a decoded run may hold that would end it in the HTML.
 _UNSAFE = re.compile(r"[\s`\x00-\x1f\x7f]")
 
@@ -90,8 +93,8 @@ def _scrub_run(run: str, *, escape: bool) -> str:
     if not _TOKEN.search(decoded):
         return run
     cleaned = _TOKEN_PATH.sub("pluginfile.php/", decoded)
-    cleaned = _TOKEN_PARAM.sub(lambda m: m.group(1) if m.group(1) in "?#" else "", cleaned)
-    cleaned = _EMPTY_PARAMS.sub(lambda m: m.group(1) or "", cleaned)
+    cleaned = _TOKEN_PARAM.sub("", cleaned)
+    cleaned = _EMPTY_PARAMS.sub(lambda m: m.group(1) or m.group(2) or "", cleaned)
     if _TOKEN.search(cleaned):
         return ""
     cleaned = _UNSAFE.sub(lambda m: quote(m.group(0)), cleaned)

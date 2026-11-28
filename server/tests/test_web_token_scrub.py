@@ -41,6 +41,11 @@ FILE = "https://moodle.ntust.edu.tw/webservice/pluginfile.php/9/mod_assign/intro
         f'<a href="{FILE}?id=4&amp;ws\r\ntoken={SECRET}">raw line break</a>',
         f'<a href="{FILE}?id=4\n&amp;wstoken={SECRET}">break before the separator</a>',
         f'<a href="{FILE}?id=4&amp;to&#13;ken={SECRET}">carriage return</a>',
+        # A quote inside a quoted value cuts the HTML's runs, not the URL.
+        f'<a href="{FILE}?foo\'token={SECRET}">apostrophe in the name</a>',
+        f'<a href="{FILE}?\'wstoken={SECRET}">apostrophe before the name</a>',
+        f"<a href='{FILE}?x=\"&amp;token={SECRET}'>quote before the separator</a>",
+        f'<a href="{FILE}?x=`token={SECRET}">backtick</a>',
     ],
 )
 def test_no_token_survives(html: str) -> None:
@@ -76,8 +81,23 @@ def test_html_with_no_token_is_served_byte_for_byte() -> None:
         assert scrub_html(html) == html
 
 
+def test_a_deep_encoding_without_a_token_is_kept() -> None:
+    for text in (
+        "https://m/files/%2525252520notes.pdf",
+        "https://m/files/" + "%25" * 12 + "20notes.pdf",
+    ):
+        assert scrub_url(text) == text
+        html = f'<a href="{text}">notes</a>'
+        assert scrub_html(html) == html
+
+
+def test_a_deep_encoding_with_a_token_is_read() -> None:
+    html = f'<a href="{FILE}?' + "%25" * 12 + f'74oken={SECRET}">a</a>'
+    assert SECRET not in scrub_html(html)
+
+
 def test_an_encoding_too_deep_to_read_is_dropped() -> None:
-    deep = "%25" * 6 + "74oken"
+    deep = "%25" * 40 + "74oken"
     html = f'<a href="{FILE}?{deep}={SECRET}">a</a><p>kept</p>'
     scrubbed = scrub_html(html)
     assert SECRET not in scrubbed

@@ -331,17 +331,18 @@ Only these routes answer CORS, and only to those origins. The six GETs need no c
 - **On the way out:** stored rows don't change.
 
 **What it removes:**
-- **Token parameters:** any URL query or fragment parameter whose name ends in `token`, in any case (`token`, `wstoken`, `WSTOKEN`, `privatetoken` and so on), with its value.
+- **Token parameters:** any `name=value` whose name ends in `token`, in any case (`token`, `wstoken`, `WSTOKEN`, `privatetoken` and so on), with its value, whether or not a separator stands before it.
 - **Path keys:** the key in a `tokenpluginfile.php/<key>/…` path, which becomes `pluginfile.php/…`.
 
-**Any encoding:** names, `=` and the separators (`?`, `&`, `;`, `#`) are matched after decoding, repeatedly, up to 4 rounds:
+**Any encoding:** names, `=` and the separators (`?`, `&`, `;`, `#`) are matched after decoding, repeatedly, up to 32 rounds:
 - HTML character references: `&amp;`, `&#38;`, `&#x26;`, `&#116;` and the rest;
-- percent-encoding: `%26`, `%3D`, `%74oken`, and double-encoded forms such as `%2526`.
+- percent-encoding: `%26`, `%3D`, `%74oken`, and double-encoded forms such as `%2526`;
+- tabs and line breaks, which a URL parser drops, are dropped too (`ws&#9;token`).
 
 **How:**
-1. **Runs:** the HTML is split into stretches without whitespace, quotes, `<`, `>` or a backtick: an attribute value, or a bare URL in the text.
+1. **Runs:** the HTML is split into stretches without spaces, quotes, `<`, `>` or a backtick: an attribute value, or a bare URL in the text.
 2. **A run that decodes to a token** is written back decoded, without the token, and HTML-escaped.
-3. **Fail closed:** a run that still shows a token after 4 rounds is dropped whole.
+3. **Fail closed:** a run that still changes after 32 rounds, or still shows a token once cleaned, is dropped whole.
 4. **No token:** a field that names no token in any encoding is served byte for byte as stored.
 
 The web also drops such URLs itself, as the design's second guard.
