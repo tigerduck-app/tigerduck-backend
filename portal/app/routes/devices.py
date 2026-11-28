@@ -227,12 +227,20 @@ async def _sign_out(conn, deleted) -> None:
             SET revoked_at = now(), revoked_reason = 'admin_revoked'
             WHERE id = ANY($1::bigint[])
         """, [r["id"] for r in live])
-    # As `end_web_sessions_of_devices` (server/auth/service.py) does.
-    await conn.execute("""
-        UPDATE auth_sessions
-        SET revoked_at = now(), revoked_reason = 'approver_signed_out'
+    # As `end_web_sessions_of_devices` (server/auth/service.py) does, locking
+    # them in id order as every writer of several web sessions does.
+    web = await conn.fetch("""
+        SELECT id FROM auth_sessions
         WHERE approved_by_device_id = ANY($1::uuid[]) AND revoked_at IS NULL
+        ORDER BY id
+        FOR UPDATE
     """, device_ids)
+    if web:
+        await conn.execute("""
+            UPDATE auth_sessions
+            SET revoked_at = now(), revoked_reason = 'approver_signed_out'
+            WHERE id = ANY($1::bigint[])
+        """, [r["id"] for r in web])
     await conn.execute("""
         UPDATE web_pairings SET status = 'cancelled'
         WHERE decided_by_device_id = ANY($1::uuid[]) AND status = 'approved'

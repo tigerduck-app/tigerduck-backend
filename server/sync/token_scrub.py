@@ -9,7 +9,8 @@ stored.
 What goes: a URL query or fragment parameter whose name ends in `token`,
 in any case, with its value, and the key in a `tokenpluginfile.php/<key>/`
 path. They are found in any encoding: HTML character references and
-percent-encoding are decoded, again and again, up to `_ROUNDS` times.
+percent-encoding are decoded, again and again, up to `_ROUNDS` times, and
+tabs and line breaks, which a URL parser drops, are dropped too.
 """
 
 from __future__ import annotations
@@ -20,8 +21,11 @@ from urllib.parse import quote, unquote
 
 _ROUNDS = 4
 # What an attribute value or a bare URL in text cannot hold unencoded: the
-# HTML is cut into runs between them.
-_RUN = re.compile(r"[^\s\"'<>`]+")
+# HTML is cut into runs between them. Not a tab or a line break: a quoted
+# attribute may hold one inside a URL, which the URL parser then drops.
+_RUN = re.compile(r"[^ \f\v\"'<>`]+")
+# What a URL parser drops wherever it stands.
+_URL_IGNORED = re.compile(r"[\t\n\r]")
 # The value ends where a CSS `url(...)` or a srcset entry does too.
 _TOKEN_PARAM = re.compile(r"([?&;#])[^?&;#=\s]*token=[^&;#\s),]*", re.IGNORECASE)
 _TOKEN_PATH = re.compile(r"tokenpluginfile\.php/[^/?#\s]*/?", re.IGNORECASE)
@@ -57,15 +61,20 @@ def scrub_assignment(assignment: dict) -> dict:
     }
 
 
+def _decode_once(text: str) -> str:
+    return _URL_IGNORED.sub("", unquote(html.unescape(text)))
+
+
 def _decode(text: str) -> tuple[str, bool]:
-    """`text` decoded until it stops changing, and whether it did within
-    `_ROUNDS`."""
+    """`text` decoded, without tabs and line breaks, until it stops
+    changing, and whether it did within `_ROUNDS`."""
+    text = _URL_IGNORED.sub("", text)
     for _ in range(_ROUNDS):
-        decoded = unquote(html.unescape(text))
+        decoded = _decode_once(text)
         if decoded == text:
             return text, True
         text = decoded
-    return text, unquote(html.unescape(text)) == text
+    return text, _decode_once(text) == text
 
 
 def _mentions_token(text: str) -> bool:

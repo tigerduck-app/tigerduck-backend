@@ -9,6 +9,7 @@ on /v4 only (`server/main.py`).
 
 from __future__ import annotations
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -72,6 +73,14 @@ def _signed_in(result: web_sessions.SignedIn) -> dict:
     }
 
 
+def _poll_key(pairing_id: str) -> str:
+    """One key per pairing however its id is spelled, as the lookup reads it."""
+    try:
+        return f"web-poll:{uuid.UUID(pairing_id)}"
+    except ValueError:
+        return f"web-poll:{pairing_id}"
+
+
 def _settings(request: Request) -> Settings:
     return request.app.state.settings
 
@@ -113,7 +122,7 @@ async def poll_pairing(
     now: ArrivalDep,
 ) -> Response:
     web_sessions.check_limit(
-        request.app.state.web_pairing_poll_limiter, f"web-poll:{pairing_id}"
+        request.app.state.web_pairing_poll_limiter, _poll_key(pairing_id)
     )
     result = await web_sessions.poll(
         session, settings, pairing_id=pairing_id, poll_secret=payload.poll_secret, now=now
@@ -140,7 +149,7 @@ async def cancel_pairing(
     now: ArrivalDep,
 ) -> None:
     web_sessions.check_limit(
-        request.app.state.web_pairing_poll_limiter, f"web-poll:{pairing_id}"
+        request.app.state.web_pairing_poll_limiter, _poll_key(pairing_id)
     )
     await web_sessions.cancel(
         session, pairing_id=pairing_id, poll_secret=payload.poll_secret, now=now
@@ -223,7 +232,12 @@ async def approve_pairing(
 ) -> dict:
     _app_limit(request, auth)
     pairing = await web_sessions.approve(
-        session, user_id=auth.user_id, device_id=auth.device_id, code=payload.code, now=now
+        session,
+        user_id=auth.user_id,
+        session_id=auth.session_id,
+        device_id=auth.device_id,
+        code=payload.code,
+        now=now,
     )
     return _pairing(pairing, now)
 

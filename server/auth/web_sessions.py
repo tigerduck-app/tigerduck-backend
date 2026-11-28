@@ -258,10 +258,17 @@ async def poll(
     state = pairing_state(pairing, now)
     if state != WebPairingStatus.approved.value:
         raise _conflict(state)
+    # Still registered, and still signed in: a logout keeps the device.
     approver_live = await session.scalar(
         select(UserDevice.id).where(
             UserDevice.id == pairing.decided_by_device_id,
             UserDevice.deleted_at.is_(None),
+            exists().where(
+                AuthSession.device_id == UserDevice.id,
+                AuthSession.kind == AuthSessionKind.app.value,
+                AuthSession.revoked_at.is_(None),
+                AuthSession.expires_at > now,
+            ),
         )
     )
     user = await session.get(User, pairing.user_id)
@@ -354,11 +361,27 @@ async def approve(
     session: AsyncSession,
     *,
     user_id: uuid.UUID,
+    session_id: int,
     device_id: uuid.UUID | None,
     code: str,
     now: datetime,
 ) -> WebPairing:
     device = _require_device(device_id)
+    # Under the account lock a sign-out takes, the approving session again:
+    # a sign-out that ran since `require_user` let this through finds no
+    # approval to drop, and this must not make one.
+    await lock_accounts(session, user_id)
+    signed_in = await session.scalar(
+        select(AuthSession.id).where(
+            AuthSession.id == session_id, AuthSession.revoked_at.is_(None)
+        )
+    )
+    if signed_in is None:
+        raise _error(
+            status.HTTP_401_UNAUTHORIZED,
+            "session_revoked",
+            {"WWW-Authenticate": "Bearer"},
+        )
     pairing = await _by_code(session, code, lock=True)
     state = pairing_state(pairing, now)
     if state == WebPairingStatus.pending.value:

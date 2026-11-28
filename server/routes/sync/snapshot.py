@@ -142,7 +142,10 @@ async def full_sync(
             if device:
                 device.last_seen_at = datetime.now(UTC)
 
-        await session.commit()
+    # Also for a read-only session, which wrote nothing: it ends the request
+    # session's transaction, which gives its connection back to the pool
+    # before the snapshot takes one.
+    await session.commit()
 
     factory = request.app.state.session_factory
     async with factory() as snap_session:

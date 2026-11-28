@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import jwt as pyjwt
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import func, select, update
 
 from server.api_v4 import CODES
@@ -480,6 +481,81 @@ async def test_a_pickup_checks_the_approver_and_the_account_itself(client) -> No
     assert (answer.status_code, error(answer)) == (409, "pairing_cancelled")
     async with factory(client)() as s:
         assert await s.scalar(select(func.count()).where(AuthSession.kind == "web")) == 0
+
+
+async def test_an_approval_resuming_after_its_sessions_logout_is_refused(client) -> None:
+    """The approval passed `require_user`, and a logout of its session ran
+    before it went on (Codex round 1): it must not approve."""
+    app = await login(client)
+    pairing = await start_pairing(client)
+    claims = pyjwt.decode(app["access_token"], options={"verify_signature": False})
+    assert (await client.post("/v3/auth/logout", headers=bearer(app))).status_code == 204
+
+    async with factory(client)() as s:
+        with pytest.raises(HTTPException) as refused:
+            await web_sessions.approve(
+                s,
+                user_id=uuid.UUID(claims["sub"]),
+                session_id=claims["sid"],
+                device_id=uuid.UUID(claims["did"]),
+                code=pairing["code"],
+                now=datetime.now(UTC),
+            )
+    assert (refused.value.status_code, refused.value.detail) == (401, "session_revoked")
+    async with factory(client)() as s:
+        row = await s.get(WebPairing, uuid.UUID(pairing["pairing_id"]))
+    assert row.status == "pending"
+
+
+async def test_a_pickup_needs_the_approver_still_signed_in(client) -> None:
+    """Even when its device stays registered, as after a logout."""
+    app = await login(client)
+    pairing = await start_pairing(client)
+    assert (await app_call(client, app, "approve", pairing)).status_code == 200
+    async with factory(client)() as s:
+        await s.execute(
+            update(AuthSession)
+            .where(AuthSession.device_id == uuid.UUID(app["device_id"]))
+            .values(revoked_at=datetime.now(UTC), revoked_reason="logout")
+        )
+        await s.commit()
+
+    answer = await poll(client, pairing)
+    assert (answer.status_code, error(answer)) == (409, "pairing_cancelled")
+
+
+async def test_a_web_snapshot_holds_one_connection_at_a_time(client, test_settings) -> None:
+    """Its request session gives its connection back before the snapshot
+    takes one, as an app's does (Codex round 1)."""
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from server.db import build_session_factory
+
+    app = await login(client)
+    web = await sign_in(client, app)
+    engine = create_async_engine(
+        test_settings.database_url, pool_size=1, max_overflow=0, pool_timeout=2
+    )
+    saved = client.app.state.session_factory
+    client.app.state.session_factory = build_session_factory(engine)
+    try:
+        full = await client.get("/v4/sync/full", headers=web_bearer(web))
+    finally:
+        client.app.state.session_factory = saved
+        await engine.dispose()
+    assert full.status_code == 200, full.text
+
+
+async def test_a_pairing_id_spelled_another_way_shares_its_limit(client) -> None:
+    client.app.state.web_pairing_poll_limiter = SlidingWindowLimiter(2, 60)
+    pairing = await start_pairing(client)
+    await poll(client, pairing)
+    await poll(client, pairing)
+    for spelling in (pairing["pairing_id"].upper(), pairing["pairing_id"].replace("-", "")):
+        answer = await poll(client, {**pairing, "pairing_id": spelling})
+        assert answer.status_code == 429, spelling
+        answer = await cancel(client, {**pairing, "pairing_id": spelling})
+        assert answer.status_code == 429, spelling
 
 
 async def test_the_pairing_rate_limits(client) -> None:

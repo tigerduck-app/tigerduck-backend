@@ -33,6 +33,14 @@ FILE = "https://moodle.ntust.edu.tw/webservice/pluginfile.php/9/mod_assign/intro
         f'<a href="{FILE}#token={SECRET}">fragment</a>',
         f'<a href="https://moodle.ntust.edu.tw/tokenpluginfile.php/{SECRET}/9/a.pdf">a</a>',
         f'<a href="https://moodle.ntust.edu.tw/TokenPluginFile.php/{SECRET}/9/a.pdf">a</a>',
+        # A URL parser drops tabs and line breaks, so each of these is a wstoken.
+        f'<a href="{FILE}?id=4&amp;ws&#9;token={SECRET}">tab reference</a>',
+        f'<a href="{FILE}?id=4&amp;wsto&#10;ken={SECRET}">line feed reference</a>',
+        f'<a href="{FILE}?id=4&amp;ws%09token={SECRET}">percent tab</a>',
+        f'<a href="{FILE}?id=4&amp;ws\ttoken={SECRET}">raw tab</a>',
+        f'<a href="{FILE}?id=4&amp;ws\r\ntoken={SECRET}">raw line break</a>',
+        f'<a href="{FILE}?id=4\n&amp;wstoken={SECRET}">break before the separator</a>',
+        f'<a href="{FILE}?id=4&amp;to&#13;ken={SECRET}">carriage return</a>',
     ],
 )
 def test_no_token_survives(html: str) -> None:
