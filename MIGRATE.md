@@ -32,6 +32,33 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to the web sessions release (unreleased)
+
+Built on the local branch `feat/web-sessions`; its version number is set
+when it lands.
+
+- **TigerDuck Web's read-only sessions** (`docs/web-sessions.md`). A browser
+  pairs with a signed-in app by QR code and gets a session that reads `GET
+  /v4/sync/full` and nothing else, refreshed from an `HttpOnly` cookie. Eleven
+  routes join `/v4`; `/v3` is unchanged.
+- **Migration `858533db712e`** adds `auth_sessions.kind` (`app` on every
+  existing row), `approved_by_device_id` and `client`, two revoked reasons
+  (`ended_by_app`, `approver_signed_out`), and the `web_pairings` table.
+  Postgres adds the columns without rewriting `auth_sessions`; the new checks
+  read it once.
+- **Settings, all optional:** `TIGERDUCK_WEB_ORIGINS` (default
+  `https://web.tigerduck.app`; development also takes `http://localhost:5173`),
+  `TIGERDUCK_WEB_SESSION_IDLE_DAYS` (14), `TIGERDUCK_WEB_SESSION_MAX_DAYS` (30)
+  and `TIGERDUCK_WEB_PAIRING_LOCATION_HEADERS` (off). Turn the last on only
+  where every request reaches the API through Cloudflare. No `.env` change is
+  needed.
+- **Portal.** A device deregister also ends the web sessions that device
+  approved, and the daily activity counts keep counting app sessions only.
+- Rollback: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`,
+  which signs every web session out and drops `web_pairings`, then check out
+  the previous release and run `./start.sh`.
+
 ## Upgrading to 4.7.0
 
 - **Course change kinds `assessment` and `online`.** An assessment marks a

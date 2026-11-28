@@ -83,6 +83,15 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 
 **Schedule sync.** No wire change. The client skips a post whose canonical body hash equals its last 2xx in this session. The backend's half already holds: an identical list is a no-op (`server/routes/schedule_v3.py` keeps a job whose key and fire time match). A device's pending starts change only by its own post, by firing, by device deletion or by server cancels, and a resend restores none of these.
 
+### TigerDuck Web's sessions
+
+Eleven more routes, on `/v4` alone, serve TigerDuck Web's read-only sessions; `docs/web-sessions.md` is their contract.
+
+- **The browser's,** under `/web-auth/`, take no Bearer token: `POST /web-auth/pairings`, `…/pairings/{pairing_id}/poll`, `…/pairings/{pairing_id}/cancel`, `/web-auth/session/refresh` and `/web-auth/session/sign-out`.
+- **The apps',** on their Bearer session: `POST /web-pairings/inspect`, `/web-pairings/approve` and `/web-pairings/deny`, `GET /web-sessions`, `DELETE /web-sessions/{web_session_id}` and `DELETE /web-sessions`.
+- **A web session** is refused on every Bearer route of either version but `GET /v4/sync/full`, with 403 `read_only_session`.
+- **CORS** answers TigerDuck Web's origin on the routes it calls, and nothing else.
+
 ### Error envelope
 
 Every non-2xx JSON body on `/v4`, including unknown routes and 500s:
@@ -96,14 +105,14 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 | Status | Codes |
 |---|---|
 | 400 | `device_id_required`, `moodle_token_required` |
-| 401 | `missing_bearer_token`, `invalid_access_token`, `session_revoked`, `session_user_mismatch`, `invalid_refresh_token`, `refresh_token_expired`, `moodle_verification_failed` |
-| 403 | `account_suspended`, `device_secret_invalid` |
-| 404 | `not_found`, `device_not_found`, `course_not_found`, `assignment_not_found`, `holiday_not_found`, `settings_document_not_found`, `subscription_not_found`, `bulletin_not_found`, `term_not_found`, `course_catalog_not_found` |
+| 401 | `missing_bearer_token`, `invalid_access_token`, `session_revoked`, `session_user_mismatch`, `invalid_refresh_token`, `refresh_token_expired`, `moodle_verification_failed`, `web_session_missing`, `web_session_ended` |
+| 403 | `account_suspended`, `device_secret_invalid`, `read_only_session`, `origin_not_allowed` |
+| 404 | `not_found`, `device_not_found`, `course_not_found`, `assignment_not_found`, `holiday_not_found`, `settings_document_not_found`, `subscription_not_found`, `bulletin_not_found`, `term_not_found`, `course_catalog_not_found`, `pairing_not_found`, `web_session_not_found` |
 | 405 | `method_not_allowed` (a route this method does not take) |
-| 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions) |
+| 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions), `pairing_expired`, `pairing_used`, `pairing_cancelled`, `pairing_denied` |
 | 410 | `api_retired` (+`current_api`), `app_version_retired` |
 | 422 | `invalid_request` (+`fields[{type, loc, msg}]`), `hlc_required`, `add_not_in_courses`, `activity_id_mismatch`, `unknown_namespace` |
-| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts` |
+| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts`, `rate_limited` (+`retry_after`) |
 | 500 | `internal_error` |
 | 503 | `auth_not_configured`, `moodle_unreachable` |
 
@@ -111,6 +120,7 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 
 - Same Bearer JWT and `auth_sessions`. A pair from `/v3` works on `/v4` and back, so updating signs nobody out.
 - On 401 `invalid_access_token`, refresh once and replay once. On `session_revoked` or `session_user_mismatch`, sign in again; a refresh would only spend a use.
+- `/auth/refresh` takes an app's refresh token only; a web session refreshes from its cookie (`docs/web-sessions.md`).
 - Refresh is unchanged. A token sent again while its successor is unused is rotated again, keeping at most 16 unused sessions (`_UNUSED_SESSIONS_KEPT`). Once a successor is used, it gets 401 `session_revoked`. The limit is 10 per minute per IP, shared with `/v3`.
 - The client sends one refresh token at most twice, counting sends that may have reached the server, and stores the count with the tokens. After that it signs in again.
 

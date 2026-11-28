@@ -1,6 +1,6 @@
 # TigerDuck Web sessions: the `/v4` contract
 
-Status: draft, 2026-11-29. Sam and xinshou sign it off before the web's sign-in code is written against it. It is the wire contract for B1–B8 of the web overhaul design (tigerduck-web, `docs/superpowers/specs/2026-11-29-web-overhaul-design.md`, which calls this file `docs/web-session-api.md`). Nothing here is built yet.
+Status: built on the local branch `feat/web-sessions`, 2026-11-29; Sam and xinshou decide whether and how it lands. It is the wire contract for B1–B8 of the web overhaul design (tigerduck-web, `docs/superpowers/specs/2026-11-29-web-overhaul-design.md`, which calls this file `docs/web-session-api.md`).
 
 TigerDuck Web (`https://web.tigerduck.app`) signs in by pairing with a signed-in app. The browser shows a QR code, the app approves it, and the browser gets a read-only web session:
 - **The refresh credential** is an `HttpOnly` cookie that page scripts cannot read.
@@ -16,9 +16,9 @@ These routes are on `/v4` only, and `/v3` gains none. Errors use the `/v4` envel
 | # | Method, path | Auth | Request | 2xx | Other statuses |
 |---|---|---|---|---|---|
 | W1 | POST `/v4/web-auth/pairings` | none | `{}` | `pairing_id, code, poll_secret, confirmation_number, expires_at, expires_in, poll_interval` | 429 |
-| W2 | POST `/v4/web-auth/pairings/{pairing_id}/poll` | poll secret | `poll_secret` | waiting: `status:"pending", expires_in`; approved: `status:"approved", access_token, token_type, expires_in, user{student_id, display_name}`, plus the cookie | 404 `pairing_not_found`; 409 `pairing_expired`, `pairing_denied`, `pairing_cancelled`, `pairing_used`; 429 |
+| W2 | POST `/v4/web-auth/pairings/{pairing_id}/poll` | poll secret | `poll_secret` | waiting: `status:"pending", expires_in`; approved: `status:"approved", access_token, token_type, expires_in, user{student_id, display_name}`, plus the cookie | 404 `pairing_not_found`; 409 `pairing_expired`, `pairing_denied`, `pairing_cancelled`, `pairing_used`; 429; 503 `auth_not_configured` |
 | W3 | POST `/v4/web-auth/pairings/{pairing_id}/cancel` | poll secret | `poll_secret` | 204 | 404 `pairing_not_found`, 409 `pairing_used`, 429 |
-| W4 | POST `/v4/web-auth/session/refresh` | cookie | none | `access_token, token_type, expires_in, user{student_id, display_name}` | 401 `web_session_missing`, `web_session_ended`; 429 |
+| W4 | POST `/v4/web-auth/session/refresh` | cookie | none | `access_token, token_type, expires_in, user{student_id, display_name}` | 401 `web_session_missing`, `web_session_ended`; 429; 503 `auth_not_configured` |
 | W5 | POST `/v4/web-auth/session/sign-out` | cookie, if any | none | 204 | |
 
 Every browser route also answers 403 `origin_not_allowed` (section 3, "Cross-site protection").
@@ -55,6 +55,7 @@ Every browser route also answers 403 `origin_not_allowed` (section 3, "Cross-sit
 5. **The first W2 after the approval picks the session up.** It creates the web session, sets the cookie and returns the access token. The pairing is then used, and every later call on it gets 409 `pairing_used`.
    - **Late:** a W2 more than 30 s after the approval gets 409 `pairing_expired`, and creates nothing.
    - **A lost W2 reply** can't be fetched again, so the web starts a new pairing. The session that reply created is held by nobody. The app lists it until its idle limit ends it, and the student can end it there.
+   - **The approver gone:** when the approving device has signed out, or the account is no longer active, by the pickup, W2 gets 409 `pairing_cancelled`, and creates nothing.
 
 ### States
 
@@ -292,7 +293,7 @@ A suspended account's web sessions stop, as its app sessions do (`user_is_active
 - **The new setting `TIGERDUCK_WEB_ORIGINS`** (comma-separated). Its default is `https://web.tigerduck.app`.
 - **`http://localhost:5173`** is added only when `TIGERDUCK_ENV=development`.
 
-Only these routes answer CORS, and only to those origins:
+Only these routes answer CORS, and only to those origins. The six GETs need no credentials: the web reads `/v4/sync/full` with its Bearer token in an `Authorization` header (`credentials: "omit"`), and the calendar and bulletin routes with no token and no cookie at all.
 
 | Method | Path | Credentials |
 |---|---|---|
@@ -325,8 +326,8 @@ Only these routes answer CORS, and only to those origins:
 
 ## 8. No Moodle token in served HTML (B8)
 
-**Where:** the `intro_html` and `moodle_url` of each assignment, in every answer that carries them: `GET /v3/sync/full`, `GET /v4/sync/full` and `GET /v3/assignments`.
-- **Every reader:** the scrub applies to apps too.
+**Where:** the `intro_html` and `moodle_url` of each assignment in `GET /v4/sync/full`, the one route a web session reads them from.
+- **Web sessions only:** an app session's `/v3` and `/v4` answers stay byte for byte as they are, so the web changes nothing phone users get.
 - **On the way out:** stored rows don't change.
 
 **What it removes:**
@@ -345,9 +346,7 @@ Only these routes answer CORS, and only to those origins:
 
 The web also drops such URLs itself, as the design's second guard.
 
-**What this changes on `/v3`:** rows whose HTML an app uploaded with its own token in it now go out without the token. An app that needs a token on a Moodle file URL adds its own, as it already must for the rows the server fetches itself.
-
-**Not done here:** scrubbing at upload, so the token isn't stored either. That is a follow-up.
+**Not done here,** for the backend owners to decide: scrubbing for every reader, and at upload so the token isn't stored either (section 11).
 
 ## 9. New error codes on `/v4`
 
@@ -363,7 +362,7 @@ Each gets its English message in `api_v4.CODES`.
 | 404 | `web_session_not_found` | A5 with an id that isn't one of the account's web sessions |
 | 409 | `pairing_expired` | past `expires_at`, or picked up more than 30 s after the approval |
 | 409 | `pairing_used` | approved by another device, or already picked up |
-| 409 | `pairing_cancelled` | the web gave it up (W3) |
+| 409 | `pairing_cancelled` | the web gave it up (W3), or the approving device signed out before the pickup |
 | 409 | `pairing_denied` | the app denied it |
 | 429 | `rate_limited` (with `retry_after`) | the limits in sections 2 and 3 |
 
@@ -418,8 +417,11 @@ None of these is a 410: on `/v4`, a 410 means only "update the app" (`docs/api-v
 - **A web session is tied to the device that approved it.** Its sign-out ends the session by every path in section 6, which needs a change to the portal's device deregister.
 - **The place** comes from Cloudflare's headers only behind a new opt-in setting. Otherwise the app sees only a /24 or /48 network.
 - **The B8 scrub:**
-  - covers every parameter ending in `token`, and `tokenpluginfile.php` keys;
-  - runs for every reader, the `/v3` apps included, on `moodle_url` too;
-  - runs on the way out only.
+  - covers every parameter ending in `token`, and `tokenpluginfile.php` keys, on `moodle_url` too;
+  - runs for web sessions only, on the way out (ruled 2026-11-29).
 - **The two kinds of refresh** each refuse the other's token, so neither can turn a web session into an app session.
 - **The rate limits** in sections 2 and 3, and the two new revocation reasons.
+
+### Follow-ups for the backend owners
+
+- **Scrub for every reader, or at upload.** An app that uploads `intro_html` with its own Moodle token in it stores that token in plain text, and the other apps of the account get it back. Scrubbing every answer, or the upload itself, would end that, but changes what released apps get, so it is left to the backend owners.
