@@ -79,6 +79,12 @@ def _client_key(request: Request) -> str:
     return web_client.limit_key(_client_ip(request))
 
 
+def _client_network(request: Request) -> str:
+    """Where a new client counts while a limiter is full of live counters:
+    its /24 or /48 (`web_client.network_of`)."""
+    return web_client.network_of(_client_ip(request)) or "unknown"
+
+
 def _poll_address_limit(request: Request) -> None:
     """W2 and W3's budget per client address, counted before anything else.
     A pairing id that is not a UUID never gets here: FastAPI refuses it
@@ -86,6 +92,7 @@ def _poll_address_limit(request: Request) -> None:
     web_sessions.check_limit(
         request.app.state.web_pairing_poll_ip_limiter,
         f"web-poll-address:{_client_key(request)}",
+        f"web-poll-address-network:{_client_network(request)}",
     )
 
 
@@ -104,7 +111,9 @@ async def create_pairing(
     request: Request, session: SessionDep, settings: SettingsDep, now: ArrivalDep
 ) -> dict:
     web_sessions.check_limit(
-        request.app.state.web_pairing_ip_limiter, f"web-pairing:{_client_key(request)}"
+        request.app.state.web_pairing_ip_limiter,
+        f"web-pairing:{_client_key(request)}",
+        f"web-pairing-network:{_client_network(request)}",
     )
     new = await web_sessions.create_pairing(
         session, web_client.describe(request, settings), now
@@ -136,6 +145,7 @@ async def poll_pairing(
         pairing_id=pairing_id,
         poll_secret=payload.poll_secret,
         limiter=request.app.state.web_pairing_poll_limiter,
+        client_network=_client_network(request),
         now=now,
     )
     if isinstance(result, int):
@@ -165,6 +175,7 @@ async def cancel_pairing(
         pairing_id=pairing_id,
         poll_secret=payload.poll_secret,
         limiter=request.app.state.web_pairing_poll_limiter,
+        client_network=_client_network(request),
         now=now,
     )
 
@@ -178,6 +189,7 @@ async def refresh_web_session(
         settings,
         cookie=request.cookies.get(web_sessions.cookie_name(settings)),
         client_key=_client_key(request),
+        client_network=_client_network(request),
         session_limiter=request.app.state.web_refresh_session_limiter,
         unknown_limiter=request.app.state.web_refresh_unknown_limiter,
         now=now,

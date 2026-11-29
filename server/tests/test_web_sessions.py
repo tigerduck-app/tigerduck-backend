@@ -620,6 +620,52 @@ async def test_every_web_limiter_keeps_a_bounded_number_of_keys(client) -> None:
     assert web_sessions.LIMITER_MAX_KEYS == 10_000
 
 
+async def test_a_flood_of_new_addresses_resets_no_live_limit(client) -> None:
+    """Codex review P2: rotating through new addresses must neither free a
+    blocked address nor lock out a client of another network."""
+    state = client.app.state
+    for name in (
+        "web_pairing_ip_limiter",
+        "web_pairing_poll_ip_limiter",
+        "web_refresh_unknown_limiter",
+    ):
+        setattr(state, name, SlidingWindowLimiter(2, 60, max_keys=3))
+    unknown = {"pairing_id": str(uuid.uuid4()), "poll_secret": "x"}
+
+    async def answers(host: str) -> list[int]:
+        transport = ASGITransport(app=client.app, client=(host, 4000))
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            return [
+                (await c.post("/v4/web-auth/pairings", headers=WEB, json={})).status_code,
+                (await poll(c, unknown)).status_code,
+                (await refresh(c, "unknown-cookie")).status_code,
+            ]
+
+    served, refused = [200, 404, 401], [429, 429, 429]
+    victim = "203.0.113.1"
+    assert [await answers(victim) for _ in range(3)] == [served, served, refused]
+    # /64s of one /48: two take the room left, the rest count as their /48.
+    flood = [await answers(f"2001:db8:1:{n:x}::1") for n in range(1, 8)]
+    assert await answers(victim) == refused
+    assert flood == [served] * 4 + [refused] * 3
+    # A client of another network is still served.
+    assert await answers("198.51.100.7") == served
+
+
+async def test_a_full_pairing_limiter_counts_a_new_pairing_under_its_clients_network(client) -> None:
+    state = client.app.state
+    state.web_pairing_poll_limiter = SlidingWindowLimiter(2, 60, max_keys=1)
+    first, second, third = [await start_pairing(client) for _ in range(3)]
+    assert (await poll(client, first)).status_code == 200
+    # The limiter is full: the next pairings count under 127.0.0.0/24.
+    assert (await poll(client, second)).status_code == 200
+    assert (await poll(client, third)).status_code == 200
+    assert (await poll(client, second)).status_code == 429
+    # The first keeps its own count.
+    assert (await poll(client, first)).status_code == 200
+    assert (await poll(client, first)).status_code == 429
+
+
 async def test_a_pairing_outlives_its_deciders_rows_with_its_answer(client) -> None:
     """Deleting the deciding device (another student's sign-in on it) or the
     account keeps the pairing, so the page still gets a 409 (review r5)."""

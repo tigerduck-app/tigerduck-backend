@@ -64,8 +64,9 @@ PAIRING_POLL_ADDRESS_LIMIT = (1800, 60)
 PAIRING_APP_LIMIT = (20, 60)  # A1 to A3 together, per account
 REFRESH_SESSION_LIMIT = (30, 600)  # per web session
 REFRESH_UNKNOWN_LIMIT = (30, 60)  # cookies of no live web session, per address
-# The keys each web limiter keeps at most; past it, the one idle longest is
-# forgotten. Far above the sign-ins of two minutes, and about 10 MB each.
+# The keys each web limiter keeps at most, far above the sign-ins of two
+# minutes, and about 10 MB each. A live counter is never dropped: while one
+# is full, a new key counts under its client's network (`check_limit`).
 LIMITER_MAX_KEYS = 10_000
 
 _EXPIRED = "expired"
@@ -140,11 +141,16 @@ def rate_limited(retry_after: int) -> HTTPException:
     )
 
 
-def check_limit(limiter: SlidingWindowLimiter, key: str) -> None:
-    """Count an attempt on `key`, or refuse it with 429 `rate_limited`."""
-    if not limiter.allow(key):
-        raise rate_limited(limiter.retry_after(key))
-    limiter.record(key)
+def check_limit(
+    limiter: SlidingWindowLimiter, key: str, overflow: str | None = None
+) -> None:
+    """Count an attempt on `key`, or refuse it with 429 `rate_limited`.
+    `overflow` is where a new key counts while the limiter is full of live
+    counters: the client's network, so a flood from one network neither
+    frees a blocked client nor shuts out the others."""
+    if not limiter.allow(key, overflow):
+        raise rate_limited(limiter.retry_after(key, overflow))
+    limiter.record(key, overflow)
 
 
 def _ensure_configured(settings: Settings) -> None:
@@ -236,11 +242,15 @@ async def _by_poll_secret(
     return pairing
 
 
-def _count_poll(limiter: SlidingWindowLimiter, pairing: WebPairing) -> None:
+def _count_poll(
+    limiter: SlidingWindowLimiter, pairing: WebPairing, client_network: str
+) -> None:
     """A pairing's budget, spent only by a request with its poll secret: its
     id is in the URL, and so in every access log, and knowing it alone must
     not use the page's budget up. Wrong guesses spend their address's."""
-    check_limit(limiter, f"web-poll:{pairing.id}")
+    check_limit(
+        limiter, f"web-poll:{pairing.id}", f"web-poll-network:{client_network}"
+    )
 
 
 async def poll(
@@ -250,12 +260,13 @@ async def poll(
     pairing_id: uuid.UUID,
     poll_secret: str,
     limiter: SlidingWindowLimiter,
+    client_network: str,
     now: datetime,
 ) -> SignedIn | int:
     """The seconds the pairing has left while it waits, or the web session
     the first poll after its approval makes."""
     pairing = await _by_poll_secret(session, pairing_id, poll_secret)
-    _count_poll(limiter, pairing)
+    _count_poll(limiter, pairing, client_network)
     state = pairing_state(pairing, now)
     if state == WebPairingStatus.pending.value:
         return seconds_left(pairing.expires_at, now)
@@ -340,10 +351,11 @@ async def cancel(
     pairing_id: uuid.UUID,
     poll_secret: str,
     limiter: SlidingWindowLimiter,
+    client_network: str,
     now: datetime,
 ) -> None:
     pairing = await _by_poll_secret(session, pairing_id, poll_secret, lock=True)
-    _count_poll(limiter, pairing)
+    _count_poll(limiter, pairing, client_network)
     if pairing.status == WebPairingStatus.used.value:
         raise _conflict(WebPairingStatus.used.value)
     if pairing_state(pairing, now) in (
@@ -501,6 +513,7 @@ async def refresh(
     *,
     cookie: str | None,
     client_key: str,
+    client_network: str,
     session_limiter: SlidingWindowLimiter,
     unknown_limiter: SlidingWindowLimiter,
     now: datetime,
@@ -519,7 +532,11 @@ async def refresh(
         )
     )
     if found is None:
-        check_limit(unknown_limiter, f"web-refresh:{client_key}")
+        check_limit(
+            unknown_limiter,
+            f"web-refresh:{client_key}",
+            f"web-refresh-network:{client_network}",
+        )
         raise _ended(settings)
     check_limit(session_limiter, f"web-refresh:{found}")
     web = await session.get(

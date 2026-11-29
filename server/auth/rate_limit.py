@@ -11,8 +11,13 @@ both a credential-validation oracle and a way to get our single server IP
 rate-limited by the school.
 
 A limiter keyed by something a client chooses (an address, a pairing id)
-takes `max_keys`: past it, the key whose last attempt is oldest is
-forgotten, so a flood of new keys cannot grow memory without bound.
+takes `max_keys`, so a flood of new keys cannot grow memory without bound.
+It never drops a counter still in its window: that would hand a blocked
+client a fresh budget. A counter whose window has passed goes first; while
+the limiter is still full of live ones, a new key counts under a coarser
+key its caller names (`overflow`, such as the client's network), kept apart
+up to `max_overflow_keys`, and past that, or with none named, in one shared
+counter, until a counter's window passes and makes room.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ class SlidingWindowLimiter:
         window_seconds: float,
         clock: Callable[[], float] = time.monotonic,
         max_keys: int | None = None,
+        max_overflow_keys: int | None = None,
     ) -> None:
         if max_keys is not None and max_keys < 1:
             raise ValueError("max_keys must be at least 1")
@@ -37,57 +43,72 @@ class SlidingWindowLimiter:
         self._window = window_seconds
         self._clock = clock
         self._max_keys = max_keys
-        # Least recently recorded first, so the key a cap drops is the one
-        # idle longest.
+        if max_overflow_keys is None and max_keys is not None:
+            max_overflow_keys = max(1, max_keys // 10)
+        self._max_overflow_keys = max_overflow_keys
+        # Each table is in the order of its keys' last attempts, the oldest
+        # first, so the counters whose window has passed lead it.
         self._attempts: OrderedDict[str, deque[float]] = OrderedDict()
-        self._next_sweep = 0.0
+        self._overflow: OrderedDict[str, deque[float]] = OrderedDict()
+        self._shared: deque[float] = deque()
 
-    def _prune(self, key: str) -> deque[float]:
+    def _counter(
+        self, key: str, overflow: str | None, *, create: bool
+    ) -> tuple[OrderedDict[str, deque[float]] | None, str, deque[float] | None]:
+        """Where an attempt on `key` counts: its own counter, a new one while
+        there is room, else its overflow key's, else the shared one. The
+        table and name it is under (None for the shared one), and the
+        counter, None for a new key not made yet (`create` makes it)."""
         cutoff = self._clock() - self._window
-        bucket = self._attempts.get(key)
-        if bucket is None:
-            bucket = deque()
-            self._attempts[key] = bucket
-        while bucket and bucket[0] <= cutoff:
-            bucket.popleft()
-        if not bucket:
-            # Don't let abandoned keys accumulate forever.
-            self._attempts.pop(key, None)
-        return bucket
+        tiers = [(self._attempts, key, self._max_keys)]
+        if overflow is not None:
+            tiers.append((self._overflow, overflow, self._max_overflow_keys))
+        for table, name, cap in tiers:
+            _drop_expired(table, cutoff)
+            counter = table.get(name)
+            if counter is None and (cap is None or len(table) < cap):
+                if not create:
+                    return table, name, None
+                counter = table[name] = deque()
+            if counter is not None:
+                _trim(counter, cutoff)
+                return table, name, counter
+        _trim(self._shared, cutoff)
+        return None, "", self._shared
 
-    def allow(self, key: str) -> bool:
-        return len(self._prune(key)) < self._max_attempts
+    def allow(self, key: str, overflow: str | None = None) -> bool:
+        _table, _name, counter = self._counter(key, overflow, create=False)
+        return counter is None or len(counter) < self._max_attempts
 
-    def retry_after(self, key: str) -> int:
+    def retry_after(self, key: str, overflow: str | None = None) -> int:
         """Whole seconds until `key` may make another attempt, 0 if now."""
-        bucket = self._prune(key)
-        if len(bucket) < self._max_attempts:
+        _table, _name, counter = self._counter(key, overflow, create=False)
+        if counter is None or len(counter) < self._max_attempts:
             return 0
-        wait = bucket[len(bucket) - self._max_attempts] + self._window - self._clock()
+        wait = counter[len(counter) - self._max_attempts] + self._window - self._clock()
         return max(1, math.ceil(wait))
 
-    def _sweep(self, now: float) -> None:
-        """Once a window, drop every key whose last attempt has left it, so
-        keys that never come back do not pile up."""
-        if now < self._next_sweep:
-            return
-        self._next_sweep = now + self._window
-        cutoff = now - self._window
-        for key in [k for k, b in self._attempts.items() if not b or b[-1] <= cutoff]:
-            del self._attempts[key]
-
-    def record(self, key: str) -> None:
-        now = self._clock()
-        self._sweep(now)
-        bucket = self._attempts.get(key)
-        if bucket is None:
-            if self._max_keys is not None:
-                while len(self._attempts) >= self._max_keys:
-                    self._attempts.popitem(last=False)
-            bucket = self._attempts[key] = deque()
-        else:
-            self._attempts.move_to_end(key)
-        bucket.append(now)
+    def record(self, key: str, overflow: str | None = None) -> None:
+        table, name, counter = self._counter(key, overflow, create=True)
+        assert counter is not None
+        if table is not None:
+            table.move_to_end(name)
+        counter.append(self._clock())
 
     def reset(self, key: str) -> None:
         self._attempts.pop(key, None)
+
+
+def _trim(counter: deque[float], cutoff: float) -> None:
+    while counter and counter[0] <= cutoff:
+        counter.popleft()
+
+
+def _drop_expired(table: OrderedDict[str, deque[float]], cutoff: float) -> None:
+    """Drop the leading counters whose last attempt has left the window, so
+    keys that never come back do not pile up; a live one ends the run."""
+    while table:
+        counter = next(iter(table.values()))
+        if counter and counter[-1] > cutoff:
+            return
+        table.popitem(last=False)
