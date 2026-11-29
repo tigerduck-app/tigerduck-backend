@@ -187,7 +187,7 @@ def test_urls_and_assignments() -> None:
 
 
 def test_a_long_field_takes_linear_time() -> None:
-    """The scrub runs on the event loop: a long intro must not stall it."""
+    """A long intro must not stall the worker thread a response is scrubbed in."""
     import time
 
     for html in (
@@ -423,7 +423,10 @@ def test_a_flood_without_a_token_is_quick_and_small() -> None:
     import time
     import tracemalloc
 
-    for html in ("&" * 4_000_000, "<" * 4_000_000, "<b>x</b>" * 500_000):
+    from server.sync.token_scrub import MAX_SCRUB_CHARS
+
+    # As long as the bound lets a field be read.
+    for html in ("&" * MAX_SCRUB_CHARS, "<" * MAX_SCRUB_CHARS, "<b>x</b>" * (MAX_SCRUB_CHARS // 8)):
         started = time.perf_counter()
         assert scrub_html(html) is html
         assert time.perf_counter() - started < 0.5
@@ -436,18 +439,66 @@ def test_a_flood_without_a_token_is_quick_and_small() -> None:
         assert peak < 16 * len(html), peak
 
 
-def test_an_oversized_field_that_may_carry_a_token_is_served_null() -> None:
+def test_an_oversized_field_is_served_null_unread(monkeypatch) -> None:
+    """Security review M2: the length is checked before any decoding, which
+    takes up to 32 passes over the field, so a long field costs nothing."""
+    from server.sync import token_scrub
     from server.sync.token_scrub import MAX_SCRUB_CHARS
 
     assert MAX_SCRUB_CHARS == 256 * 1024
-    big = "<p>" + "x " * MAX_SCRUB_CHARS + f"?token={SECRET}</p>"
-    assert scrub_html(big) is None
-    # Without a candidate it is served as stored, however long.
-    plain = "<p>" + "x " * MAX_SCRUB_CHARS + "</p>"
-    assert scrub_html(plain) is plain
-    # A split candidate counts.
-    split = "<p>" + "x " * MAX_SCRUB_CHARS + f"?tok<b></b>en={SECRET}</p>"
-    assert scrub_html(split) is None
+
+    def decoded(text: str):
+        raise AssertionError(f"decoded {len(text)} characters")
+
+    monkeypatch.setattr(token_scrub, "_decoded", decoded)
+    for html in (
+        "<p>" + "x " * MAX_SCRUB_CHARS + f"?token={SECRET}</p>",
+        "<p>" + "x " * MAX_SCRUB_CHARS + f"?tok<b></b>en={SECRET}</p>",
+        # Without a token too: telling that would take the decoding.
+        "<p>" + "x " * MAX_SCRUB_CHARS + "</p>",
+        # Review M2's 4 MB field that never settles took 1.45 s.
+        "%" + "25" * 2_000_000,
+    ):
+        assert scrub_html(html) is None
+    # At the bound it is still read.
+    monkeypatch.undo()
+    at_bound = "x" * (MAX_SCRUB_CHARS - 4) + "</p>"
+    assert len(at_bound) == MAX_SCRUB_CHARS
+    assert scrub_html(at_bound) is at_bound
+
+
+def test_past_its_budget_a_response_serves_unread_intros_as_null() -> None:
+    """Security review M2: a response's scrub takes at most about its budget,
+    however many intros a student stored. An intro not read by then is
+    served as null, as an unsafe field; `moodle_url` is short and still
+    checked."""
+    from itertools import count
+
+    from server.sync.token_scrub import SCRUB_BUDGET_SECONDS, scrub_assignments
+
+    assert SCRUB_BUDGET_SECONDS == 2.0
+    ticks = count()
+    tokened = f'<a href="{FILE}?token={SECRET}">a</a>'
+    url = f"https://m/mod/assign/view.php?id=4&wstoken={SECRET}"
+    rows = [
+        {"id": 1, "intro_html": tokened, "moodle_url": url},
+        {"id": 2, "intro_html": "<p>plain</p>", "moodle_url": "https://m/a"},
+        {"id": 3, "intro_html": tokened, "moodle_url": url},
+        {"id": 4, "intro_html": "", "moodle_url": None},
+        {"id": 5, "intro_html": None, "moodle_url": "https://m/b"},
+    ]
+    # Each look at the clock is 0.4 s later: rows 1 and 2 come before the
+    # 1 s budget is spent, the rest after.
+    served = scrub_assignments(rows, budget_seconds=1.0, clock=lambda: next(ticks) * 0.4)
+    assert served == [
+        {"id": 1, "intro_html": "<a>a</a>", "moodle_url": None},
+        {"id": 2, "intro_html": "<p>plain</p>", "moodle_url": "https://m/a"},
+        {"id": 3, "intro_html": None, "moodle_url": None},
+        {"id": 4, "intro_html": "", "moodle_url": None},
+        {"id": 5, "intro_html": None, "moodle_url": "https://m/b"},
+    ]
+    # Within the budget, it is the per-assignment scrub.
+    assert scrub_assignments(rows) == [scrub_assignment(row) for row in rows]
 
 
 @pytest.mark.parametrize(

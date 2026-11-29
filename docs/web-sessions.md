@@ -352,9 +352,11 @@ Only these routes answer CORS, and only to those origins. The six GETs need no c
 
 What is served keeps every one of these characters, so emoji sequences and flags stay whole.
 
-**First, a cheap look:** the whole field, decoded and without what hides nothing, is searched for `token`, or for a head of `token` right before a tag and its tail right after one. A field with neither can't carry a token however its markup falls, and is served exactly as stored without being read. That keeps a tokenless intro, the common case, at about 30 ms per megabyte, a flood of `&` or `<` included.
+**First, a bound:** a field longer than 262,144 characters (`MAX_SCRUB_CHARS`, 256 Ki) is served as null, as an unsafe field, without being decoded or read, whether or not it carries a token: telling would take the decoding, which may pass over the field 32 times. A teacher's intro rarely nears that length (an image pasted inline as a `data:` URL could); a hostile upload can. An app session gets such a field as stored.
 
-**A bound:** a field that may carry a token and is longer than 262,144 characters (`MAX_SCRUB_CHARS`, 256 Ki) is not read: it is served as null, as an unsafe field. Below the bound the worst case is about 0.2 s and a few megabytes.
+**Then a cheap look:** the whole field, decoded and without what hides nothing, is searched for `token`, or for a head of `token` right before a tag and its tail right after one. A field with neither can't carry a token however its markup falls, and is served exactly as stored without being read. That keeps a tokenless intro, the common case, at about 30 ms per megabyte, a flood of `&` or `<` included. Below the bound the worst case, look and read together, is about 0.2 s and a few megabytes.
+
+**A budget per response:** the scrub of a response's assignments runs in a worker thread, not on the event loop, after the snapshot's database connection is back in the pool. It reads for about 2 s at most (`SCRUB_BUDGET_SECONDS`): an intro it hasn't read by then is served as null, as an unsafe field, while each `moodle_url`, short, is still checked. A student's realistic intros take about a tenth of a second (measured: 500 intros with a token, or 2,000 without), so only a hostile upload reaches the budget; 100 of the slowest fields under the bound stop there, at about 2 s, with 90 of them null.
 
 **How:** the HTML is read as a browser's tokenizer reads it, with Python's `html.parser`, which follows the HTML standard for tags, comments and character references. It mirrors the web's sanitizer (`src/lib/sanitize.ts` in tigerduck-app-web):
 1. **Text:** the text a student sees is joined across inline markup, so markup can't cut a token from its name or its value (`?<b>token=</b><secret>`, `tok<!---->en=`, a `>` inside a quoted attribute).
@@ -367,7 +369,7 @@ What is served keeps every one of these characters, so emoji sequences and flags
    - **Foreign content:** inside `<svg>` or `<math>` a browser reads `style`, `script` and the other raw-text elements as markup, where `html.parser` reads text, so the two may differ from there on. A field that needs a cut there is served as null.
 4. **`moodle_url`:** a URL that carries a token is served as null, as the web drops such a link.
 5. **No token:** everything else stays byte for byte, and a field without a token is served exactly as stored.
-6. **Linear time:** the read takes about 0.2–0.9 µs per character, on the event loop, and keeps a few bytes per construct.
+6. **Linear time:** the read takes about 0.2–0.9 µs per character, in the worker thread, and keeps a few bytes per construct.
 
 The web also drops such URLs itself, as the design's second guard.
 
@@ -452,6 +454,7 @@ None of these is a 410: on `/v4`, a 410 means only "update the app" (`docs/api-v
 ### Follow-ups for the backend owners
 
 - **Scrub for every reader, or at upload.** An app that uploads `intro_html` with its own Moodle token in it stores that token in plain text, and the other apps of the account get it back. Scrubbing every answer, or the upload itself, would end that, but changes what released apps get, so it is left to the backend owners.
+- **A bound on `intro_html` at upload, and a limit on `/sync/full`** (security review M2, proposed, not built). The apps may store an intro of any length, as many as they like, and `/sync/full` has no rate limit, so one student can make every snapshot of theirs, an app's too, large and slow to serve. The scrub's share of that is bounded above; the rest needs a write limit that the apps share, so it is for Sam and xinshou to decide.
 
 ### Known limits of the B8 scrub, for Sam and xinshou
 

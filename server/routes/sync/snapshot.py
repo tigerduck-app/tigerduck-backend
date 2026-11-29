@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, BackgroundTasks, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import delete, func, select, text, update
+from starlette.concurrency import run_in_threadpool
 from server.academic_calendar.models import UserHolidayOverride
 from server.academic_calendar.terms import current_term_code
 from server.auth.dependencies import CurrentAuthDep
@@ -126,7 +127,9 @@ async def full_sync(
 
     A read-only session, TigerDuck Web's, writes nothing: no sync log row,
     no delivery skipped, no device seen (docs/web-sessions.md, section 5).
-    Its assignments carry no Moodle token (`token_scrub`).
+    Its assignments carry no Moodle token (`token_scrub`), scrubbed in a
+    worker thread once the snapshot's connection is back in the pool, so
+    one student's stored intros cannot stall the event loop.
     """
     if not auth.read_only:
         await log_sync(
@@ -158,11 +161,11 @@ async def full_sync(
         snapshot["roster_requests"] = await _roster_requests(
             snap_session, auth.user_id, request.app.state.settings.sync_roster_request_days
         )
-        if auth.read_only:
-            snapshot["assignments"] = [
-                token_scrub.scrub_assignment(a) for a in snapshot["assignments"]
-            ]
-        return snapshot
+    if auth.read_only:
+        snapshot["assignments"] = await run_in_threadpool(
+            token_scrub.scrub_assignments, snapshot["assignments"]
+        )
+    return snapshot
 
 
 @v4_router.get("/full")

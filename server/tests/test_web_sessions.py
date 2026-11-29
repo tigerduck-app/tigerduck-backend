@@ -1315,6 +1315,39 @@ async def test_a_web_session_gets_no_token_and_an_app_gets_the_html_as_stored(cl
     assert served["moodle_url"] is None
 
 
+async def test_a_web_snapshot_is_scrubbed_off_the_event_loop(client, monkeypatch) -> None:
+    """Security review M2: a student's own intros must not stall every other
+    request, so the scrub runs in a worker thread."""
+    import threading
+
+    from server.sync import token_scrub
+
+    threads: list[int] = []
+    scrub = token_scrub.scrub_assignment
+
+    def spy(assignment: dict) -> dict:
+        threads.append(threading.get_ident())
+        return scrub(assignment)
+
+    monkeypatch.setattr(token_scrub, "scrub_assignment", spy)
+    app = await login(client)
+    web = await sign_in(client, app)
+    async with factory(client)() as s:
+        user = await s.scalar(select(User).where(User.student_id == "B11015000"))
+        s.add(
+            UserAssignment(
+                user_id=user.id, moodle_course_id=7001, moodle_assignment_id=88,
+                title="Essay", intro_html=TOKENIZED_INTRO, moodle_url=TOKENIZED_URL,
+            )
+        )
+        await s.commit()
+
+    served = await client.get("/v4/sync/full", headers=web_bearer(web))
+    assert served.status_code == 200, served.text
+    assert served.json()["assignments"][0]["intro_html"] == "<p>Read <a>this</a><img></p>"
+    assert threads and threading.get_ident() not in threads
+
+
 # --- Housekeeping -----------------------------------------------------------
 
 

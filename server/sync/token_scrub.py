@@ -29,7 +29,9 @@ tigerduck-app-web):
   carries one.
 
 The rest stays byte for byte, and a field without a token is served
-exactly as stored. Everything runs in linear time, on the event loop.
+exactly as stored. Everything runs in linear time. `/sync/full` runs it in
+a worker thread, within a time budget per response (`scrub_assignments`),
+so a student's own intros cannot stall other requests.
 """
 
 from __future__ import annotations
@@ -37,9 +39,11 @@ from __future__ import annotations
 import html
 import re
 import sys
+import time
 import unicodedata
 from array import array
 from bisect import bisect_right
+from collections.abc import Callable
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
@@ -118,9 +122,14 @@ _BLOCKS = frozenset(
 )
 
 
-# Above this many characters a field that may carry a token is not read: it
-# is served as null, as an unsafe field (docs/web-sessions.md, section 8).
+# Above this many characters a field is not read, nor even decoded, which
+# could take `_ROUNDS` passes over it: it is served as null, as an unsafe
+# field (docs/web-sessions.md, section 8).
 MAX_SCRUB_CHARS = 256 * 1024
+# A response's scrub reads for about this long at most; an intro it has not
+# read by then is served as null. A student's realistic intros take a tenth
+# of a second or so.
+SCRUB_BUDGET_SECONDS = 2.0
 # A token's name cut by markup: a head of `token` right before a tag, and its
 # tail right after one, followed by the `=`, more markup or `pluginfile`.
 _SPLIT_HEAD = re.compile(r"(?:t|to|tok|toke)<")
@@ -140,12 +149,17 @@ class _Unsafe(Exception):
 
 
 def scrub_html(text: str | None) -> str | None:
-    """`text` without a token, or None when it cannot be cleaned safely;
-    a field that carries none stays byte for byte."""
-    if not text or not _may_carry_token(text):
+    """`text` without a token, or None when it cannot be cleaned safely or
+    is longer than `MAX_SCRUB_CHARS`; a field within the bound that carries
+    none stays byte for byte."""
+    if not text:
         return text
     if len(text) > MAX_SCRUB_CHARS:
+        # Before any decoding: telling whether it carries a token is what
+        # costs.
         return None
+    if not _may_carry_token(text):
+        return text
     try:
         edits = _Reader(text).edits()
     except _Unsafe:
@@ -168,6 +182,33 @@ def scrub_assignment(assignment: dict) -> dict:
         "intro_html": scrub_html(assignment.get("intro_html")),
         "moodle_url": scrub_url(assignment.get("moodle_url")),
     }
+
+
+def scrub_assignments(
+    assignments: list[dict],
+    *,
+    budget_seconds: float = SCRUB_BUDGET_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> list[dict]:
+    """`/sync/full`'s assignments as a web session gets them, read for about
+    `budget_seconds` at most: past it, an intro not yet read is served as
+    null, as an unsafe field. Its `moodle_url`, short, is still checked.
+    Blocking: `full_sync` runs it in a worker thread."""
+    deadline = clock() + budget_seconds
+    served = []
+    for assignment in assignments:
+        if clock() < deadline:
+            served.append(scrub_assignment(assignment))
+            continue
+        intro = assignment.get("intro_html")
+        served.append(
+            {
+                **assignment,
+                "intro_html": None if intro else intro,
+                "moodle_url": scrub_url(assignment.get("moodle_url")),
+            }
+        )
+    return served
 
 
 def _decoded(text: str) -> tuple[str, bool]:
