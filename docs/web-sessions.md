@@ -43,7 +43,7 @@ Every browser route also answers 403 `origin_not_allowed` (section 3, "Cross-sit
 ### Its life
 
 1. **W1 creates a pairing.** Its response carries:
-   - `code`: 43 base64url characters (256 random bits). It goes only into the QR code, as the link `https://share.tigerduck.app/WEBLOGIN#<code>`. The fragment never reaches a server.
+   - `code`: 43 base64url characters (256 random bits). It goes only into the QR code, as the link `<site>/WEBLOGIN#<code>`, where the site is the web page's own origin (`https://web.tigerduck.app` in production). The fragment never reaches a server. The app never loads the link: it reads the code and sends it only to its own backend.
    - `poll_secret`: the same size. It stays in the page's memory and never goes into a URL or the QR code.
    - `confirmation_number`: 4 random digits, `"0000"` to `"9999"`, which the page shows beside the QR code.
    - `expires_in` is 120 and `poll_interval` is 2.
