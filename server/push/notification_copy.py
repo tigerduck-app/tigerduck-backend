@@ -11,9 +11,10 @@ carries only what is language-independent.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta
 from typing import Any
 
-from server.i18n import translate
+from server.i18n import format_units, is_chinese, translate
 
 REAUTH_SCENARIO = "reauth_required"
 
@@ -27,7 +28,33 @@ SESSION_REAUTH_REASON = "session"
 #: receives has them replaced by the finished `title` and `body`.
 REMINDER_COPY_INPUTS = ("assignment_title", "course_name")
 
-_REMINDER_TITLE_KEY = "notification_assignment_reminder_title"
+#: In a class reminder's or class Live Activity start's payload: the class is
+#: held online (`push/course_reminders.py`, `push/class_starts.py`), so the
+#: room reads `course_change_online` in the recipient's language.
+ONLINE = "online"
+
+#: What a class reminder's payload carries so its copy can be written per
+#: recipient: the course's name, an assessment's names and `ONLINE`.
+CLASS_REMINDER_COPY_INPUTS = ("course_name", "assessment_zh", "assessment_en", ONLINE)
+
+_ONLINE_KEY = "course_change_online"
+
+_REMINDER_TITLE_KEY = "notification_assignment_reminder_title_time_left"
+
+# The apps' title, naming the course, for a reminder whose payload holds no
+# time to count the time left from.
+_REMINDER_COURSE_TITLE_KEY = "notification_assignment_reminder_title"
+
+#: How late an assignment reminder may go out and still state its offset:
+#: less than this or a sixtieth of the offset, whichever is longer. The
+#: pipeline sends a due reminder within its 5-second tick and the pre-send
+#: check's 5 seconds, but a burst of checks holds some longer, and a 24-hour
+#: reminder must not read "23 hr, 59 min" over its "24 hours left" body.
+#: Within a sixtieth the offset is still the time left, rounded, in its own
+#: unit; within 30 seconds, to the nearest minute.
+REMINDER_ON_TIME = timedelta(seconds=30)
+
+_TWO_DAYS_MINUTES = 48 * 60
 
 # The title Android gives the class reminders it posts itself.
 _CLASS_REMINDER_TITLE_KEY = "notification_class_preparing_title"
@@ -117,16 +144,60 @@ def _render(template: str, *args: str) -> str:
     return _PLACEHOLDER.sub(substitute, template)
 
 
-def build_assignment_reminder_payload(
-    payload: dict[str, Any], *, locale: str | None
-) -> dict[str, Any]:
-    """The assignment reminder one recipient receives, in `locale`.
+def reminder_due_epoch(payload: dict[str, Any]) -> int | None:
+    """The due time a reminder was filed for, in unix seconds, as the scan
+    writes it, or None."""
+    due_epoch = payload.get("due_epoch")
+    return due_epoch if type(due_epoch) is int else None
 
-    The same copy the apps used when they scheduled these reminders
-    themselves: the title names the course, the body names the course and
-    the assignment, and the body's wording follows the offset
-    (`reminder_body_key`). No body states a fractional hour -- only `24h`
-    names a number at all.
+
+def _minutes_left(payload: dict[str, Any], now: datetime) -> int | None:
+    """The time left the title states, in whole minutes: the offset for a
+    reminder sent on time (`REMINDER_ON_TIME`), otherwise the time from
+    `now` to the due time, rounded down. None when the payload holds
+    neither."""
+    offset_hours = payload.get("offset_hours")
+    offset_minutes = (
+        round(offset_hours * 60)
+        if isinstance(offset_hours, (int, float)) and not isinstance(offset_hours, bool)
+        else None
+    )
+    due_epoch = reminder_due_epoch(payload)
+    if due_epoch is None:
+        return offset_minutes
+    seconds_left = due_epoch - now.timestamp()
+    # A sixtieth of the offset, in seconds, is the offset's count of minutes.
+    if offset_minutes is not None and offset_minutes * 60 - seconds_left < max(
+        REMINDER_ON_TIME.total_seconds(), offset_minutes
+    ):
+        return offset_minutes
+    return int(seconds_left // 60)
+
+
+def _time_left_text(minutes: int, locale: str | None) -> str:
+    """`minutes`, at least one, in minutes under an hour, hours through two
+    days and days beyond, with the two largest units that are not zero."""
+    minutes = max(minutes, 1)
+    hours = minutes // 60
+    days, hours = divmod(hours, 24) if minutes > _TWO_DAYS_MINUTES else (0, hours)
+    units = (
+        (days, "duration-day"),
+        (hours, "duration-hour"),
+        (minutes % 60, "duration-minute"),
+    )
+    return format_units([unit for unit in units if unit[0]][:2], locale)
+
+
+def build_assignment_reminder_payload(
+    payload: dict[str, Any], *, locale: str | None, now: datetime
+) -> dict[str, Any]:
+    """The assignment reminder one recipient receives at `now`, in `locale`.
+
+    The title states the time left until the due time (`_minutes_left`),
+    or names the course when there is no time to count it from. The body is the apps' own, from when they scheduled these reminders
+    themselves: it names the course and the assignment, and its wording
+    follows the offset (`reminder_body_key`). No body states a fractional
+    hour -- only `24h` names a number at all.
 
     A job filed before copy moved to send time carries no copy inputs, only
     the Chinese title and body it was filed with, and goes out as filed.
@@ -141,11 +212,17 @@ def build_assignment_reminder_payload(
     course_name = str(payload.get("course_name") or "")
     offset_minutes = round(float(payload.get("offset_hours") or 0) * 60)
 
-    # A title that ends in an empty course name says nothing, so it names
-    # the assignment instead when the course is unknown.
-    title = _render(
-        translate(_REMINDER_TITLE_KEY, locale), course_name or assignment_title
-    )
+    minutes_left = _minutes_left(payload, now)
+    if minutes_left is None:
+        title = _render(
+            translate(_REMINDER_COURSE_TITLE_KEY, locale),
+            course_name or assignment_title,
+        )
+    else:
+        title = _render(
+            translate(_REMINDER_TITLE_KEY, locale),
+            _time_left_text(minutes_left, locale),
+        )
     body = _render(
         translate(reminder_body_key(offset_minutes), locale),
         course_name,
@@ -169,17 +246,37 @@ def build_assignment_reminder_payload(
 def build_course_reminder_payload(
     payload: dict[str, Any], *, locale: str | None
 ) -> dict[str, Any]:
-    """The class reminder one recipient receives, titled in `locale`.
+    """The class reminder one recipient receives, in `locale`.
 
-    The body, the class's start time and room, reads the same in every
-    language and is written when the scan files the job. A job filed before
-    the title moved to send time carries a Chinese title and goes out as
-    filed; the scan files reminders at most 48 hours ahead.
+    The body is the class's start time and room, written when the scan files
+    the job, which read the same in every language. An online class has
+    `course_change_online` in place of its room, and an assessment's name
+    comes first, Chinese for a Chinese locale and English for any other:
+    "期中考 · 09:10 · IB-101". A job filed before the title moved to send time
+    carries a Chinese title and goes out as filed; the scan files reminders
+    at most 48 hours ahead.
     """
     if "course_name" not in payload:
         return payload
-    delivered = {key: value for key, value in payload.items() if key != "course_name"}
+    delivered = {
+        key: value for key, value in payload.items() if key not in CLASS_REMINDER_COPY_INPUTS
+    }
     delivered["title"] = _render(
         translate(_CLASS_REMINDER_TITLE_KEY, locale), str(payload["course_name"] or "")
     )
+    assessment = payload.get("assessment_zh" if is_chinese(locale) else "assessment_en")
+    online = translate(_ONLINE_KEY, locale) if payload.get(ONLINE) else None
+    delivered["body"] = " · ".join(
+        str(part) for part in (assessment, payload.get("body"), online) if part
+    )
+    return delivered
+
+
+def build_class_start_payload(payload: dict[str, Any], *, locale: str | None) -> dict[str, Any]:
+    """The class Live Activity start one recipient receives: an online
+    class's location `course_change_online` in `locale`."""
+    if ONLINE not in payload:
+        return payload
+    delivered = {key: value for key, value in payload.items() if key != ONLINE}
+    delivered["locationText"] = translate(_ONLINE_KEY, locale)
     return delivered

@@ -3,7 +3,8 @@
 ## OVERVIEW
 `server/` is the TigerDuck push + bulletin backend. Runs on the Mac mini
 behind nginx-proxy-manager + Cloudflare, serves the apps at
-`https://api.tigerduck.app/v3/`. **`/v1/*` and `/v2/*` are retired** — a
+`https://api.tigerduck.app/v3/` and `/v4/` (`docs/api-v4.md`).
+**`/v1/*` and `/v2/*` are retired** — a
 middleware in `main.py` answers both with 410 Gone, so an out-of-date
 client gets an unambiguous "update the app" signal rather than a 404.
 
@@ -24,7 +25,9 @@ What ships today:
 server/
 ├── __init__.py
 ├── _ssl_compat.py             # OpenSSL 3 leniency for NTUST's broken TLS chain
-├── main.py                    # FastAPI app + lifespan; the /v1+/v2 410 middleware
+├── main.py                    # FastAPI app + lifespan; the /v1+/v2 410 middleware;
+│                              #   mounts /v3 and /v4
+├── api_v4.py                  # /v4 on the wire: protocol 2 implied, the error envelope
 ├── config.py                  # pydantic-settings, TIGERDUCK_ prefix
 ├── db.py                      # Base, async engine/session, SessionDep;
 │                              #   in_array and INSERT_CHUNK_ROWS (bind limit);
@@ -38,7 +41,8 @@ server/
 ├── tls_chain.py               # completes a chain sent without its intermediates
 │                              #   through AIA; the pin watcher and link checker use it
 ├── logging_setup.py           # structlog console/JSON
-├── i18n.py                    # localized push copy from the app-translation bundles
+├── i18n.py                    # localized push copy from the app-translation bundles;
+│                              #   units such as hours in the bundle's language (Babel)
 ├── metrics.py                 # Prometheus metrics, served on their own :9000 (not :40000)
 ├── auth/                      # v3 identity: models, JWT, Moodle creds, cipher;
 │                              #   retirement.py deregisters gone devices daily;
@@ -49,6 +53,12 @@ server/
 │                              #   prunes the sync log and finished runs
 ├── links/                     # /links/{name} redirects: model, target checks,
 │                              #   rules and the scheduled link checker
+├── course_announcements/      # first posts of Moodle course news forums: models,
+│                              #   the classifier service client, ingest (store,
+│                              #   classify, route to the LLM), the poll job,
+│                              #   the history import, the LLM's question
+│                              #   (extraction.py) and its job (extractor.py),
+│                              #   checks, review items and automatic apply
 ├── course_catalog/            # NTUST's course list per term and language: models
 │                              #   and the 2-hourly refresh from its course query
 ├── academic_calendar/         # semester terms, school holidays and course changes
@@ -82,10 +92,12 @@ server/
 │   ├── apns_client.py         # AioApnsSender + RecordingSender (factory)
 │   ├── fcm_client.py          # firebase-admin sender + RecordingFcmSender
 │   ├── router.py              # platform routing for outbound pushes
-│   ├── reminders.py           # assignment reminder scan
+│   ├── reminders.py           # assignment reminder scan; the sync trigger once a
+│   │                          #   sent reminder's due time passes
 │   ├── presend.py             # just before an assignment reminder or countdown start:
 │   │                          #   is the assignment still open? (rows, then Moodle)
-│   ├── client_versions.py     # app versions that still schedule assignment reminders locally
+│   ├── client_versions.py     # app versions that still schedule assignment reminders
+│   │                          #   locally, and those that take a Time Sensitive one
 │   ├── submission_cancel.py   # on submission: cancel reminders, end Live Activity countdowns
 │   ├── sync_trigger.py        # the silent push asking devices to sync after a server write
 │   ├── notification_copy.py   # per-recipient copy: reauth, assignment and class
@@ -162,9 +174,11 @@ Grafana is the only monitoring service on `proxy-net`, served at
 `<portal host>/grafana` behind Cloudflare Access (it checks the Access
 JWT itself).
 
-`llama-server` stays NATIVE on the host (Docker on Mac can't get Metal
-GPU). The backend reaches it via `host.docker.internal:40001`. See
-`deploy/launchd/ai.tigerduck.llm.plist` for the launchd service.
+The LLM is an OpenAI-compatible server outside this repository. In
+production it is a service on the host shared with other apps, running
+natively (Docker on Mac can't get Metal GPU); the backend reaches it via
+`host.docker.internal:40001` with `TIGERDUCK_LLM_API_KEY` as its Bearer
+key. `deploy/launchd/README.md` shows how to check it.
 
 ### One-shot backfill
 ```bash
@@ -300,6 +314,29 @@ into the backend container via `docker-compose.yml`.
   pre-send grace leaves room for the next round; a device still
   unregistered then gets it, as does one whose start did not go out. A
   reminder left out on every device ends `cancelled` (`countdown_start_sent`).
+- An assignment reminder's title states the time left
+  (`push/notification_copy.py`): its offset when it goes out late by less
+  than `REMINDER_ON_TIME` (30 s) or a sixtieth of the offset, whichever is
+  longer, otherwise the time to its `due_epoch`, rounded down to the minute
+  and never under one. Minutes under an hour, hours through 48 hours, days
+  beyond, at most the two largest units that are not zero, in the short unit
+  names of the bundle's language (`i18n.format_units`, which takes CLDR's
+  `other` pattern where Babel would write a long name). A payload with
+  neither an offset nor an integer `due_epoch` keeps the course title. No
+  round sends a reminder once its due time has passed: the pre-send check
+  cancels the first (`due_passed`), and `_send_one` skips the delivery of a
+  retry round (`due_passed`). It goes out `time-sensitive` to an app from
+  `TIME_SENSITIVE_MIN_VERSION` on (`push/client_versions.py`) and as a plain
+  alert to an older one, which lacks the entitlement.
+- Once a sent reminder's due time passes, `wake_at_due_times`
+  (`push/reminders.py`, every `assignment_due_wake_interval_seconds`, 30;
+  0 turns it off) files or rides one sync trigger per user and due time
+  through `enqueue_sync_trigger`, so the app runs and removes the reminder.
+  Only a reminder settled `sent` or `partial_failed` counts, and only for a
+  user `_users_with_a_recipient` still finds; the counted ones are marked
+  `due_wake` in the trigger's transaction and passes take an advisory lock,
+  so a rerun never files a second. A due time more than an hour past gets
+  none.
 - Class reminders and class Live Activity starts (`classPreparing`,
   `inClass`) take the school's course changes (`academic_calendar/changes.py`)
   per day and period: a change applies to the meeting that starts in one of
@@ -307,8 +344,22 @@ into the backend container via `docker-compose.yml`.
   pipeline again right before the first delivery: a cancelled class, or a
   reminder's class moved since, is cancelled (`class_changed`), a start takes
   the new room and times and waits for a later start, and a check that
-  cannot answer cancels the push (`unverified_before_send`). Android paths
-  read none of it; the app applies the feed itself.
+  cannot answer cancels the push (`unverified_before_send`). An assessment's
+  name begins a reminder's body, Chinese for a Chinese device locale
+  (`i18n.is_chinese`) and English otherwise, and an online class reads
+  `course_change_online` for its room in the device's language; both are
+  written per delivery in `_send_one` (`notification_copy`). A start sets
+  `assessment` and, for a new room or an online class, `roomChanged`.
+  Android paths read none of it; the app applies the feed itself.
+- The course change kinds are `cancelled`, `room`, `start`, `end`,
+  `assessment`, `online` and `note`. `note_zh` / `note_en` hold a note's
+  text, an assessment's two names (both required) or an online class's
+  optional description. The feed sends `assessment` and `online`
+  (`LISTED_KINDS`) only to a request that lists them in `kinds`, and any
+  other request each as a note (`as_note`), since released apps drop a kind
+  they do not know; a later kind joins `LISTED_KINDS` with a note fallback.
+  A room change and an online class clash on one meeting; an assessment
+  clashes with assessments alone (`course_change_violations`).
 - An iOS alert's `thread-id` comes from its channel (`thread_id_for` in
   `push/payload.py`): `course`, `assignment`, or `other` for the rest.
   Class and homework reminders carry no collapse id: on iOS a shared one
@@ -352,6 +403,70 @@ into the backend container via `docker-compose.yml`.
   `event_hooks`, so a new Moodle call goes through one of them. An HTTP 429
   pauses the whole worker for `sync_job_backoff_base_seconds`. The push
   pipeline's pre-send check has a fetcher of its own, outside the budget.
+- Course announcements take three settings: `announcement_classifier_url`
+  (the host's classifier service, `deploy/launchd/ai.tigerduck.classifier.plist`;
+  empty turns them off), `course_announcement_requests_per_minute` (20, Moodle
+  requests on a budget of their own beside the sync worker's) and
+  `course_announcements_auto_apply` (false, read at start: a change that passes
+  every check still waits for review in the portal). Extraction asks the
+  bulletins' LLM (`llm_base_url`, `llm_model`); each extraction stores its
+  model, so a model change needs a `--reextract` run.
+- The `course_announcement_poll` job runs every minute when the classifier URL
+  and credential keys are set (`course_announcements/poller.py`). It polls the
+  news forums of the current term's Moodle courses in `user_moodle_courses`,
+  which every `moodle_assignments` run refreshes from the course list it already
+  fetches, that have an eligible holder: enrolled, an active credential and a
+  device `has_syncing_device` accepts. Never-polled courses go first, then the
+  longest overdue, as many as its budget allows; a course is due again 15
+  minutes, 3 hours, 12 hours or a day after a poll, by the age of its latest
+  post. It sends nothing while `is_moodle_available` says no or either budget
+  is paused, and a 429 pauses both, since they share one Moodle limit. A
+  rejected token, refused course or unseen news forum moves the course to the
+  next holder, polled 15 minutes later until every holder has failed once
+  since a poll that read the forum, then after its usual interval; Moodle
+  failing on a course, or any other failure, defers it 15 minutes. The poll never marks a credential
+  invalid. Each tick then classifies what is
+  stored (`ingest.classify_pending`); a version the service gives no result
+  for waits an hour and goes after the others. Ingest queues an extraction when
+  it classifies a version, and only for one of the current term, so a post
+  first classified after its term ended is never extracted; `--reextract`
+  queues the current term's posts alone and does not bring it back. Both queue
+  a post a course change came from whatever its route (`SENT_OR_SOURCED`), so
+  an edit routed `not_sent` can still remove the change.
+- `scripts/import_course_announcements.py` imports the announcement history
+  from a local export through the same store and classification, and refuses
+  the whole export, before storing anything, if a record holds a field outside
+  its format, such as an author's (`course_announcements/history.py`).
+  `--reextract` queues the current term's announcements again for a new model.
+- The `course_announcement_extract` job runs every minute when the classifier
+  URL is set (`course_announcements/extractor.py`). While no bulletin is
+  claimable (`claimable_bulletins`, the LLM's one slot goes to bulletins first,
+  checked before each claim) it claims queued extractions one at a time, the
+  latest post first, until none is due, an attempt fails or 45 seconds of the
+  tick have passed (`TICK_BUDGET`). It asks the LLM with no transaction open
+  and keeps the answer only while the extraction still runs for the
+  announcement's stored version. A failed attempt waits 1, 4 and 16 ticks,
+  then the extraction fails; a claim older than 10 minutes counts as a failed
+  attempt. A stored result supersedes the announcement's earlier pending
+  and informational items and becomes review items (`items.py`) under the lock every
+  `course_changes` writer takes (`checks.lock_courses`), checked with the
+  database's `course_change_violations`. An exam dated on a class day of a
+  course also becomes an `assessment` add item named by its kind
+  (`checks.EXAM_NAMES`), and stays an informational item with its room,
+  times and scope; one of another kind has no English name and waits for an
+  operator, and so does one whose room or time no extracted room, start or
+  end change of its day states (`checks.exam_details`). An assessment takes
+  `exam_info` or `exam_change` from both models in place of `class_change`,
+  and an announcement's dated exams count as its assessments in the
+  contradiction check. With automatic apply on, an
+  extraction's add items are written all or none (`apply.py`), by and audited
+  as `course-announcements`; replace and remove items always wait for review.
+  `course_announcement_past` marks past the items whose days have passed,
+  daily at 00:05 Taipei.
+- Course announcement text may name students: it stays in the
+  `course_announcements` tables and the portal, never in a log line, an
+  exception, an error column or an app-facing response. Errors carry fixed
+  codes, and tests use invented announcements only.
 - An FCM token is `standard` only; Live Activity token kinds are APNs.
 - Registering a push token retires the device's other active tokens of
   the same kind (`_retire_superseded_tokens`; scope-narrowed only for
@@ -361,14 +476,21 @@ into the backend container via `docker-compose.yml`.
   (`sync/merge.py`). A stamp is a clock value, integer microseconds since
   the epoch, kept exactly in the field's `*_updated_at` (a course name per
   locale in `custom_names_updated_at`, a holiday setting in `updated_at`)
-  and sent back as `*_hlc`. Every `/v3` answer carries the server's clock
-  in `X-TigerSync-Clock` (`main.py`), and `/sync/full` also in
-  `server_hlc`. A request's `hlc` later than server time plus
-  `MAX_CLOCK_SKEW` is refused with 409 `clock_ahead` before anything is
-  written, never clamped, so a retry keeps the stamp first stored. An edit
-  sent without one is stamped when it arrives, or refused with 422
-  `hlc_required` when the request carries `X-TigerSync-Protocol: 2`. A
-  value in a bulk upload sent without a time counts as `OLDEST`.
+  and sent back as `*_hlc`. Every `/v3` and `/v4` answer carries the
+  server's clock in `X-TigerSync-Clock` (`main.py`), and `/sync/full` also
+  in `server_hlc`. An edit sent with `age_ms`, the milliseconds its device
+  counted from the edit to the send, is stamped its arrival less that age,
+  held to 0 through `MAX_EDIT_AGE` (a year), whatever `hlc` it also sends.
+  Arrival is when the request reached the app (`ArrivalDep`, set in
+  `main.py`), so time spent authenticating or waiting on the database
+  never makes an edit later; it is the handler's `now` too.
+  A request's `hlc` alone, later than server time plus `MAX_CLOCK_SKEW`, is
+  refused with 409 `clock_ahead` before anything is written, never
+  clamped, so a retry keeps the stamp first stored. An edit sent with
+  neither is stamped when it arrives, or refused with 422 `hlc_required`
+  when the request carries `X-TigerSync-Protocol: 2` or is on `/v4`, which
+  implies it. A value in a bulk upload sent without a time
+  counts as `OLDEST`.
 - A stamp no later than the stored one loses, so a tie keeps the stored
   value; a later stamp with the stored value moves only the stamp, and a
   field with no stamp takes any edit. A write takes `lock_sync_state`
@@ -386,7 +508,7 @@ into the backend container via `docker-compose.yml`.
   recorded too, never moving a stored one back. A hand-added course the
   initial upload brings is stamped when it arrives. Turning course sync
   off everywhere drops tombstones and term resets together.
-- With `X-TigerSync-Protocol: 2`: a delete takes `hlc` and `kind` and
+- With `X-TigerSync-Protocol: 2`: a delete takes a stamp and `kind` and
   writes the tombstone even for a course the server lacks; a removal of a
   school row (`source` other than `user_added`) keeps the row and only
   clears its add. An upload's `adds` replace `force_keys`, and as with
@@ -420,6 +542,41 @@ into the backend container via `docker-compose.yml`.
   hides nothing on the device, today the iPhone's tap-again in Add
   course: the apps' other removals keep a local hide, so their rosters
   leave the course out. A semester reset needs a device id.
+- Only a roster sets which school courses a student is enrolled in. An
+  upload's `roster_terms` names the terms whose courses it carries are the
+  school's whole roster, which the apps send only from course selection's
+  answer or a final transcript. For each such term it lists a school course
+  of, the listed courses become `enrolled` and the term's other
+  `ntust_portal` rows `dropped`, except a row with `added_at` or with a
+  tombstone. Any other listing keeps a row's `enrollment_status`, since
+  delete paths, adds and Android's Moodle fallback send partial or stale
+  lists; a hand-add sets `enrolled`. A roster records its arrival in
+  `user_course_rosters`, and `/sync/full` asks for the current term's in
+  `roster_requests` once that is `sync_roster_request_days` old. Every job
+  that reads a student's courses for class reminders, course changes or a
+  class table reads `enrolled` rows only.
+- An anonymous registration (`device_registrations`) belongs to the
+  `device_secret` its app mints, since its `device_id` is shown in the
+  apps' settings. The row keeps only the secret's SHA-256 hash
+  (`secret_hash`), compared with `hmac.compare_digest`; no response, log
+  line, metric or portal page carries either. `POST /devices/anonymous`
+  binds the secret on create, changes a bound row only with it, and binds
+  one to a row without one only with a push token the row stores (either
+  column) or when it has no token its pushes go to. A request without one
+  keeps that token, may not change `platform`, and is refused while
+  `device_secret_required` is on. `POST /devices/register` links the row
+  only by its secret, or, without one, by a token it stores. Every refusal
+  is 403 `device_secret_invalid` and writes nothing, `updated_at` included
+  (`register_anonymous_device`).
+- `/v4` serves the same handlers, data and tokens as `/v3`
+  (`docs/api-v4.md`); only the routes listed there are mounted
+  (`_V4_SHARED` and the `v4_router`s in `main.py`). A route that differs
+  on `/v4` gets a `v4_router` form in its module that calls the `/v3`
+  code, so both versions log the same changes and queue the same
+  `sync_trigger`. `/v3` keeps its bodies and `HTTPException` details byte
+  for byte; `api_v4.py` turns a `/v4` error body into
+  `{"error", "message", ...}`, so a new prose detail needs its code in
+  `_PROSE` and every code a message in `CODES`.
 - APNs topic for a Live Activity: `{bundle_id}.push-type.liveactivity`
   (the payload builder handles this — do not hardcode elsewhere)
 - Scheduler runs IN-PROCESS in FastAPI's lifespan as a single worker.
@@ -447,6 +604,10 @@ into the backend container via `docker-compose.yml`.
   `server/migrations/versions/` without reviewing first (migrations are
   fine to commit; the warning is to avoid accidentally committing test
   SQL dumps).
+- Do not alter or drop a `user_courses` column the `term_courses` view reads
+  without dropping the view first and creating it again in the same
+  migration: Postgres refuses the change while the view depends on it, and
+  autogenerate does not see views.
 - Do not use the standard `apns-topic: {bundle_id}` for Live
   Activities; iOS will silently drop the push.
 - Do not commit `docker-compose.override.yml` — it's the gitignored

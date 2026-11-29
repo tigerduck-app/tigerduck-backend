@@ -20,8 +20,11 @@ from server.auth.retirement import retire_dead_devices
 from server.bulletins import jobs as bulletin_jobs
 from server.bulletins.llm.base import LLMProvider
 from server.bulletins.user_dispatch import dispatch_user_bulletins
-from server.bulletins.llm.openai_compat import OpenAICompatibleProvider
+from server.bulletins.llm.openai_compat import OpenAICompatibleProvider, llm_options
 from server.config import Settings
+from server.course_announcements.extractor import TICK, build_extractor, run_extraction_tick
+from server.course_announcements.items import mark_past_items
+from server.course_announcements.poller import build_poller, run_poll_tick
 from server.course_catalog.refresh import refresh_course_catalog
 from server.links.checker import run_link_checks
 from server.metrics import instrument_scheduler
@@ -30,7 +33,7 @@ from server.push.router import PushRouter
 from server.push.course_reminders import scan_course_reminders
 from server.push.pipeline import PushPipelineWorker, run_push_tick
 from server.push.retention import prune_terminal_push_jobs
-from server.push.reminders import scan_assignment_reminders
+from server.push.reminders import scan_assignment_reminders, wake_at_due_times
 from server.push.session_reauth import scan_sessionless_devices
 from server.sync.retention import purge_expired_changelog
 from server.syncjobs.executor import SyncWorker, run_sync_tick
@@ -41,14 +44,7 @@ from server.tls_pins.watcher import run_pin_watch
 
 
 def build_llm_provider(settings: Settings) -> LLMProvider:
-    return OpenAICompatibleProvider(
-        base_url=settings.llm_base_url,
-        api_key=settings.llm_api_key,
-        model=settings.llm_model,
-        timeout_seconds=settings.llm_timeout_seconds,
-        max_retries=settings.llm_max_retries,
-        temperature=settings.llm_temperature,
-    )
+    return OpenAICompatibleProvider(**llm_options(settings))
 
 
 def build_scheduler(
@@ -77,8 +73,20 @@ def build_scheduler(
       04:00 Taipei.
     * `sync_jobs_tick` — server-side academic sync executor every 30s
       (only when a `sync_worker` is provided, i.e. credential keys exist).
+    * `course_announcement_poll` — poll the course news forums that are due
+      and classify what is stored, every minute (only with a `sync_worker`,
+      whose tokens and budget it shares, and an
+      `announcement_classifier_url`).
+    * `course_announcement_extract` — send queued course announcements to
+      the LLM one at a time every minute, for up to 45s, while no bulletin
+      waits for it (only with an `announcement_classifier_url`).
+    * `course_announcement_past` — mark past the course announcement items
+      whose days have all passed, daily at 00:05 Taipei (likewise).
     * `push_pipeline_tick` — user push_jobs delivery pipeline every 5s
       (only when a `push_worker` is provided).
+    * `assignment_due_wake` — a sync trigger to the users sent an assignment
+      reminder whose due time has just passed, every 30s (only with a
+      `push_worker`, and not at all with its interval set to 0).
     * `session_reauth_scan` — ask devices left without a session to sign in
       again every 10 min (only with a `push_worker`, which delivers it, and
       not at all with its interval set to 0).
@@ -206,6 +214,47 @@ def build_scheduler(
             coalesce=True,
             misfire_grace_time=30,
         )
+        if settings.announcement_classifier_url:
+            poller = build_poller(settings, sync_worker)
+
+            async def course_announcement_poll() -> None:
+                await run_poll_tick(poller)
+
+            scheduler.add_job(
+                course_announcement_poll,
+                trigger=IntervalTrigger(minutes=1),
+                id="course_announcement_poll",
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=30,
+            )
+    if settings.announcement_classifier_url:
+        extractor = build_extractor(settings, session_factory)
+
+        async def course_announcement_extract() -> None:
+            await run_extraction_tick(extractor)
+
+        scheduler.add_job(
+            course_announcement_extract,
+            trigger=IntervalTrigger(seconds=TICK.total_seconds()),
+            id="course_announcement_extract",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=30,
+        )
+
+        async def course_announcement_past() -> None:
+            await mark_past_items(session_factory, datetime.now(UTC))
+
+        scheduler.add_job(
+            course_announcement_past,
+            # Just after midnight in Taipei, when the day's items become past.
+            trigger=CronTrigger(hour=0, minute=5, timezone="Asia/Taipei"),
+            id="course_announcement_past",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
+        )
     if push_worker is not None:
 
         async def push_pipeline_tick() -> None:
@@ -213,6 +262,9 @@ def build_scheduler(
 
         async def assignment_reminder_scan() -> None:
             await scan_assignment_reminders(session_factory, settings)
+
+        async def assignment_due_wake() -> None:
+            await wake_at_due_times(session_factory)
 
         async def course_reminder_scan() -> None:
             await scan_course_reminders(session_factory, settings)
@@ -241,6 +293,17 @@ def build_scheduler(
             coalesce=True,
             misfire_grace_time=60,
         )
+        if settings.assignment_due_wake_interval_seconds > 0:
+            scheduler.add_job(
+                assignment_due_wake,
+                trigger=IntervalTrigger(
+                    seconds=settings.assignment_due_wake_interval_seconds
+                ),
+                id="assignment_due_wake",
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=30,
+            )
         scheduler.add_job(
             course_reminder_scan,
             trigger=IntervalTrigger(

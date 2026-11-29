@@ -12,6 +12,7 @@ from sqlalchemy import delete, update
 
 from server.academic_calendar.models import AcademicHoliday, CourseChange, SemesterTerm
 from server.auth.models import User
+from server.course_announcements.models import CourseAnnouncement
 from server.db import build_session_factory
 from server.sync.models import UserCourse
 
@@ -118,6 +119,39 @@ async def test_a_change_is_served_in_the_apps_shape(client) -> None:
     }
 
 
+async def test_a_change_from_an_announcement_is_served_without_its_source(client) -> None:
+    """The announcement a change was taken from stays in the portal; the
+    apps' answer keeps its fields, on /v3 and /v4."""
+    await _term_1151(client)
+    posted = datetime(2026, 11, 3, 1, 0, tzinfo=UTC)
+    await _seed(
+        client,
+        CourseAnnouncement(
+            id="101-901", term_code="1151", moodle_course_id=7001, course_codes=["CS2001301"],
+            raw_subject="Invented", raw_message="<p>Invented</p>", subject="Invented",
+            posted_at=posted, modified_at=posted, group_id=-1, has_attachment=False,
+        ),
+    )
+    await _seed(
+        client,
+        _change(
+            date(2026, 11, 5), source_announcement_id="101-901",
+            created_by="course-announcements", updated_by="course-announcements",
+        ),
+    )
+
+    for path in (PATH, "/v4/calendar/course-changes"):
+        response = await client.get(path, params={"term": "1151"})
+        assert response.status_code == 200
+        (change,) = response.json()["changes"]
+        assert set(change) == {
+            "id", "course_no", "kind", "mode", "day", "from", "to", "excluded_weekdays",
+            "periods", "class_days", "room", "start", "end", "note_zh", "note_en",
+            "updated_at",
+        }
+        assert "101-901" not in response.text and "Invented" not in response.text
+
+
 async def test_each_kind_carries_its_own_value(client) -> None:
     await _term_1151(client)
     await _seed(
@@ -140,6 +174,97 @@ async def test_each_kind_carries_its_own_value(client) -> None:
         ("note", None, None, None, "期中考", "Midterm exam"),
     ]
     assert changes[0]["periods"] == ["3", "4"]
+
+
+_EXAM = {"kind": "assessment", "note_zh": "期中考", "note_en": "Midterm exam"}
+
+
+async def _new_kinds(client) -> None:
+    await _term_1151(client)
+    await _seed(
+        client,
+        _change(date(2026, 11, 3)),
+        _change(date(2026, 11, 5), kind="room", room="IB-302"),
+        _change(date(2026, 11, 10), **_EXAM),
+        _change(date(2026, 11, 17), kind="online"),
+        _change(date(2026, 11, 19), kind="online", note_zh="同步視訊"),
+    )
+
+
+def _kinds_and_notes(response) -> list[tuple]:
+    return [
+        (c["kind"], c["room"], c["note_zh"], c["note_en"]) for c in response.json()["changes"]
+    ]
+
+
+async def test_an_app_that_reads_the_new_kinds_gets_them(client) -> None:
+    await _new_kinds(client)
+
+    listed = await _feed(client, term="1151", kinds="assessment,online")
+    repeated = await client.get(
+        PATH, params=[("term", "1151"), ("kinds", "online"), ("kinds", " assessment")]
+    )
+
+    assert _kinds_and_notes(listed) == [
+        ("cancelled", None, None, None),
+        ("room", "IB-302", None, None),
+        ("assessment", None, "期中考", "Midterm exam"),
+        ("online", None, None, None),
+        ("online", None, "同步視訊", None),
+    ]
+    assert _kinds_and_notes(repeated) == _kinds_and_notes(listed)
+    assert repeated.headers["ETag"] == listed.headers["ETag"]
+
+
+async def test_a_released_app_gets_the_new_kinds_as_notes(client) -> None:
+    await _new_kinds(client)
+
+    released = await _feed(client, term="1151")
+    listed = (await _feed(client, term="1151", kinds="assessment,online")).json()["changes"]
+
+    assert _kinds_and_notes(released) == [
+        ("cancelled", None, None, None),
+        ("room", "IB-302", None, None),
+        ("note", None, "期中考", "Midterm exam"),
+        ("note", None, "線上", "Online"),
+        ("note", None, "同步視訊", None),
+    ]
+    assert [
+        (c["id"], c["class_days"], c["day"]) for c in released.json()["changes"]
+    ] == [(c["id"], c["class_days"], c["day"]) for c in listed]
+
+
+async def test_a_client_gets_only_the_kinds_it_lists(client) -> None:
+    await _new_kinds(client)
+
+    online_only = await _feed(client, term="1151", kinds="online,exam")
+    unknown = await _feed(client, term="1151", kinds="exam")
+    empty = await client.get(PATH, params=[("term", "1151"), ("kinds", ""), ("kinds", ",, ,")])
+    oversized = await _feed(client, term="1151", kinds="," * 2000 + "x" * 2000)
+    released = await _feed(client, term="1151")
+
+    assert [kind for kind, *_ in _kinds_and_notes(online_only)] == [
+        "cancelled", "room", "note", "online", "online",
+    ]
+    for other in (unknown, empty, oversized):
+        assert other.status_code == 200
+        assert _kinds_and_notes(other) == _kinds_and_notes(released)
+        assert other.headers["ETag"] == released.headers["ETag"]
+
+
+async def test_listing_the_kinds_answers_the_whole_term_not_304(client) -> None:
+    await _new_kinds(client)
+    released = await _feed(client, term="1151")
+
+    upgraded = await client.get(
+        PATH,
+        params={"term": "1151", "kinds": "assessment,online"},
+        headers={"If-None-Match": released.headers["ETag"]},
+    )
+
+    assert upgraded.status_code == 200
+    assert upgraded.headers["ETag"] != released.headers["ETag"]
+    assert len(upgraded.json()["changes"]) == 5
 
 
 async def test_a_range_resolves_its_class_days(client) -> None:

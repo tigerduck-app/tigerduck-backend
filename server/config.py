@@ -58,6 +58,8 @@ class Settings(BaseSettings):
 
     # --- v3 user accounts / auth ---
     api_v3_base_path: str = "/v3"
+    # The same accounts and data on the v4 wire (docs/api-v4.md).
+    api_v4_base_path: str = "/v4"
     # HS256 signing key for access JWTs. Empty means /v3 auth is unconfigured
     # (login returns 503) in development; production refuses to start.
     auth_jwt_secret: str = ""
@@ -80,11 +82,17 @@ class Settings(BaseSettings):
     # stuffing and against our single server IP getting blocked by Moodle.
     auth_login_max_attempts: int = 5
     auth_login_window_seconds: int = 900
-    # Behind nginx-proxy-manager the socket peer is always the proxy, which
-    # would collapse every user into one per-IP rate-limit bucket. Enable
-    # this ONLY when a trusted proxy strips/sets X-Forwarded-For; when off,
-    # the header is ignored (it is client-spoofable without a proxy).
-    auth_trust_forwarded_for: bool = False
+    # The reverse proxy's addresses and networks, comma-separated, as
+    # uvicorn's --forwarded-allow-ips takes them. Only a request from one of
+    # them has its X-Forwarded-For and X-Forwarded-Proto read, and the client
+    # is the last X-Forwarded-For entry none of them is: the entries left of
+    # it are the client's own, which it can write freely. Empty reads the
+    # headers from nobody; docker-compose.yml sets production's.
+    forwarded_allow_ips: str = ""
+    # On, `POST /devices/anonymous` refuses every request that carries no
+    # device secret the row holds or can bind (403 device_secret_invalid),
+    # which ends what released apps without one can change (MIGRATE.md).
+    device_secret_required: bool = False
 
     # --- Credential envelope encryption ---
     # key_id -> base64-encoded 32-byte AES-256 key. Multiple entries allow
@@ -164,6 +172,9 @@ class Settings(BaseSettings):
     # sync_log_entries and finished sync_runs older than this are deleted
     # nightly. Only operators read them; Loki keeps the logs as long.
     sync_history_retention_days: int = 30
+    # /sync/full asks for the current term's roster when none arrived for
+    # this long: only the apps can read course selection.
+    sync_roster_request_days: int = Field(default=7, ge=1)
 
     # --- Server-side sync jobs (Phase 3) ---
     sync_job_tick_seconds: int = 30
@@ -248,6 +259,10 @@ class Settings(BaseSettings):
 
     # --- Assignment reminders (Phase 4a) ---
     assignment_reminder_scan_interval_seconds: int = 300
+    # How often push/reminders.py asks the devices of a user sent a reminder
+    # whose due time has passed to sync, so the app removes it: within a
+    # minute of the due time with the pipeline's tick. 0 turns it off.
+    assignment_due_wake_interval_seconds: int = 30
     # Server-side default when a user has no `notification` settings
     # document. Deliberately lighter than the client's six-offset default.
     assignment_reminder_default_offsets_hours: list[float] = Field(
@@ -339,23 +354,35 @@ class Settings(BaseSettings):
     # run after 05:00 Taipei time.
     course_catalog_refresh_interval_minutes: int = Field(default=120, ge=0)
 
+    # --- Course announcements (server/course_announcements/) ---
+    # The classifier service (deploy/launchd/ai.tigerduck.classifier.plist),
+    # e.g. http://host.docker.internal:40002. Empty turns course announcements
+    # off: no course news forum is polled.
+    announcement_classifier_url: str = ""
+    # Moodle requests a minute for the course news forums, on a budget of their
+    # own beside sync_job_requests_per_minute.
+    course_announcement_requests_per_minute: int = Field(default=20, ge=1)
+    # On, a course change extracted from an announcement that passes every
+    # check is written to course_changes; off, every one waits for review in
+    # the portal. Read at start.
+    course_announcements_auto_apply: bool = False
+
     # --- LLM (OpenAI-compatible endpoint: llama.cpp, Gemini, vLLM, ...) ---
     llm_base_url: str = "http://localhost:8080/v1"
     llm_api_key: str = "sk-local"
-    llm_model: str = "gemma-4-e4b-it"
-    # 120s is generous because multi-slot llama.cpp fans one backend
-    # GPU across concurrent requests, so effective per-request latency
-    # scales with the backfill `--concurrency`. 30s was too tight for
-    # Gemma-4 E4B on Apple Silicon at 3× concurrency.
+    llm_model: str = "qwen3.5-9b"
+    # Generous because a server sharing one GPU across concurrent requests
+    # slows each of them, so per-request latency grows with the backfill
+    # `--concurrency`.
     llm_timeout_seconds: float = 120.0
     llm_max_retries: int = 2
     llm_temperature: float = 0.2
     # Dev-only escape hatch: when true, server/main.py's _wait_for_llm
     # returns immediately instead of polling the LLM /models endpoint
-    # for up to 60s. Useful when iterating locally without llama-server
+    # for up to 60s. Useful when iterating locally without an LLM server
     # running (e.g. UI / push work that doesn't touch bulletins). The
     # bulletin classification job still tries the LLM on its own ticks
-    # and self-heals once llama-server is back up.
+    # and self-heals once the LLM server is back up.
     skip_llm_probe: bool = False
 
     @model_validator(mode="after")

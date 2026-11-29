@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +29,7 @@ from portal.app.routes.course_changes import (  # noqa: E402
     list_courses,
     update_change,
 )
+from server.academic_calendar.changes import load_course_changes  # noqa: E402
 from server.academic_calendar.models import AcademicHoliday, SemesterTerm  # noqa: E402
 from server.auth.models import User, UserDevice  # noqa: E402
 from server.sync.models import UserCourse  # noqa: E402
@@ -292,6 +293,10 @@ async def test_a_range_must_cover_a_class_day_inside_the_term(term, pool, dates)
         {"kind": "room", "room": "  "},
         {"kind": "note", "note_en": "Quiz"},
         {"kind": "note", "note_zh": " "},
+        {"kind": "assessment", "note_zh": "期中考"},
+        {"kind": "assessment", "note_zh": "期中考", "note_en": " "},
+        {"kind": "assessment", "note_en": "Midterm exam"},
+        {"kind": "online", "note_en": "Video call"},
         {"kind": "moved"},
         {"mode": "week"},
         {"course_no": ""},
@@ -315,6 +320,25 @@ async def test_times_and_notes_are_kept_as_given(term, pool) -> None:
     assert (end["start"], end["end"]) == (None, "11:40")
     assert (note["note_zh"], note["note_en"]) == ("小考", None)
     assert (exam["note_zh"], exam["note_en"]) == ("期中考", "Midterm exam")
+
+
+async def test_an_assessment_takes_both_names_and_an_online_class_any_description(
+    term, pool
+) -> None:
+    _, exam = await _create(
+        pool, kind="assessment", day="2026-11-05", note_zh=" 期中考 ", note_en="Midterm exam",
+        room="IB-302", start="09:10",
+    )
+    _, online = await _create(pool, kind="online", day="2026-11-10", note_zh=" ", note_en=" ")
+    _, described = await _create(
+        pool, kind="online", day="2026-11-19", periods=["2"], note_zh="同步視訊",
+    )
+
+    assert [exam[k] for k in ("kind", "note_zh", "note_en", "room", "start")] == [
+        "assessment", "期中考", "Midterm exam", None, None,
+    ]
+    assert [online[k] for k in ("kind", "note_zh", "note_en")] == ["online", None, None]
+    assert (described["note_zh"], described["note_en"]) == ("同步視訊", None)
 
 
 async def test_values_of_another_kind_are_dropped(term, pool) -> None:
@@ -350,6 +374,49 @@ async def test_periods_are_ones_the_course_meets_on_every_day(
     term, pool, fields, status
 ) -> None:
     assert (await _create(pool, **fields))[0] == status
+
+
+@pytest.mark.parametrize("period", ["\u0000", "\ud800"])
+async def test_a_period_postgres_cannot_hold_is_no_class_of_the_course(
+    term, pool, period
+) -> None:
+    status, body = await _create(
+        pool, mode="range", **{"from": "2026-11-16", "to": "2026-11-30"}, periods=["3", period]
+    )
+    nobody = await _create(pool, course_no="MA1001703", day="2026-11-05", periods=[period])
+
+    assert (status, body["detail"]) == (
+        400, f"the course has no class in period {period} on 2026-11-17"
+    )
+    assert nobody[0] == 404
+
+
+async def test_a_course_reads_its_school_row_before_a_later_hand_added_one(
+    term, pool, db_session
+) -> None:
+    """The courses table, the change check and the apps' feed agree."""
+    student = await _user(db_session, "b4")
+    db_session.add(
+        _course(
+            student, "CS2001301", source="user_added", course_name="自訂",
+            schedule_json={"3": ["5"]}, updated_at=datetime.now(UTC) + timedelta(days=1),
+        )
+    )
+    await db_session.commit()
+
+    ds = _body(await list_courses("1151", pool=pool))["courses"][0]
+    wednesday = await _create(pool, day="2026-11-04")
+    status, change = await _create(pool, day="2026-11-05")
+    feed = await load_course_changes(db_session, ["1151"])
+
+    assert (ds["name"], ds["meetings"]) == (
+        "資料結構", [{"day": 2, "periods": ["3", "4"]}, {"day": 4, "periods": ["2", "3"]}]
+    )
+    assert wednesday == (400, {"detail": "the course has no class on 2026-11-04"})
+    assert (status, change["class_days"]) == (200, ["2026-11-05"])
+    assert [(r.id, r.class_days, sorted(r.meeting_weekdays)) for r in feed] == [
+        (change["id"], [date(2026, 11, 5)], [2, 4]),
+    ]
 
 
 async def test_a_change_of_a_kind_clashes_only_where_its_periods_meet(term, pool) -> None:
@@ -555,6 +622,37 @@ async def test_a_change_of_a_course_nobody_takes_any_more_can_only_be_deleted(
     assert response.status_code == 409
     assert "delete" in _body(response)["detail"]
     assert (await delete_change(change["id"], _OTHER, pool=pool)).status_code == 200
+
+
+async def test_a_room_change_and_an_online_class_on_one_meeting_clash(term, pool) -> None:
+    _, room = await _create(pool, kind="room", room="IB-101", day="2026-11-05")
+
+    status, body = await _create(pool, kind="online", day="2026-11-05", periods=["2"])
+    _, online = await _create(pool, kind="online", day="2026-11-10")
+    edit = await update_change(
+        room["id"], _OTHER, pool=pool,
+        body={"kind": "room", "room": "IB-101", "mode": "day", "day": "2026-11-10"},
+    )
+
+    assert (status, body) == (
+        409, {"detail": "2026-11-05 already has a room change", "day": "2026-11-05", "kind": "room"},
+    )
+    assert edit.status_code == 409
+    assert _body(edit)["kind"] == "online"
+
+
+async def test_an_exam_keeps_its_room_change(term, pool) -> None:
+    names = {"note_zh": "期中考", "note_en": "Midterm exam"}
+    room = await _create(pool, kind="room", room="IB-101", day="2026-11-05")
+    exam = await _create(pool, kind="assessment", day="2026-11-05", **names)
+    second = await _create(pool, kind="assessment", day="2026-11-05", periods=["3"], **names)
+
+    assert (room[0], exam[0]) == (200, 200)
+    assert second[0] == 409
+    assert second[1]["kind"] == "assessment"
+    assert [c["kind"] for c in _body(await list_changes("1151", pool=pool))["changes"]] == [
+        "room", "assessment",
+    ]
 
 
 async def test_notes_share_a_day(term, pool) -> None:

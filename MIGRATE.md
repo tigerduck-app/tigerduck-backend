@@ -32,7 +32,7 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
-## Upgrading to 3.10.1
+## Upgrading to 4.7.1
 
 - **A sign-in ends the device's older sessions (#48).** Signing in revokes
   the live sessions the same account holds on that device
@@ -46,8 +46,300 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   share a device id and an account now end each other's session at every
   sign-in.
 - **No migration and no `.env` change.** `logout` is an existing revoked
-  reason. Rollback: check out 3.10.0 and run `./start.sh`; sessions
+  reason. Rollback: check out 4.7.0 and run `./start.sh`; sessions
   already ended stay ended.
+
+## Upgrading to 4.7.0
+
+- **Course change kinds `assessment` and `online`.** An assessment marks a
+  class meeting in which the whole course is assessed and carries both
+  names; an online class carries an optional description. `GET
+  /calendar/course-changes` sends them only to a request listing them in
+  `kinds`; released apps get each as a note with the same text. A room
+  change and an online class on one meeting clash.
+- **Migration `fefd80be557b`** replaces the `chk_course_change_kind` and
+  `chk_course_change_note` checks and `course_change_violations`, then
+  converts term 1151's notes by id, each only while it is still a note
+  with its Chinese text: 14, 17, 18, 19,
+  20, 21, 33 (期中考) and 23 (期末考), 16 (期中分組簡報, given the English
+  name Midterm group presentation) and 54 (期末報告, renamed 期末簡報 /
+  Final presentation) to `assessment`, and 35 and 36 to `online` with their
+  text as the description. Before the deploy, list those rows read-only and
+  compare.
+- **Class pushes.** A class reminder for an assessment begins with its name
+  in the device's language (`期中考 · 09:10 · IB-101`); an online class shows
+  線上 / Online for its room in reminders and class Live Activity starts,
+  which also carry `assessment`.
+- **Course announcements.** An exam dated on a class day also becomes a
+  pending `assessment` item, which waits for review when the exam states a
+  room or time no extracted change does, and a class moved online an
+  `online` item. The prompt
+  and schema gained the online kind and an exam's name; extractions stored
+  before keep their items, and `scripts/import_course_announcements.py
+  --reextract` asks the current term's posts again.
+- **Portal.** The change dialog offers both kinds, with the assessment
+  presets 期中考, 期末考, 小考, 期中簡報 and 期末簡報; the note keeps 補課.
+- The `app-translation` submodule adds `course_change_assessment` and
+  `course_change_online`: run `git submodule update --init` before
+  `./start.sh`. No `.env` change.
+- Rollback: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic downgrade 22370b5daa3b`
+  on 4.7.0, which turns every assessment and online change into the note a
+  released app reads and gives the converted rows their texts back, then
+  check out 4.6.0 and run `./start.sh`.
+
+## Upgrading to 4.6.0
+
+- **Assignment reminders state the time left** in their title, per recipient
+  locale (`作業提醒：還有 2 小時`, `Assignment reminder: 2 hr left`), instead of
+  the course name, which stays in the body. A reminder whose due time has
+  passed is not sent in any round.
+- **Time Sensitive.** An assignment reminder carries
+  `interruption-level: time-sensitive` to an iPhone or iPad app at 4.0.0 or
+  later (`TIME_SENSITIVE_MIN_VERSION` in `server/push/client_versions.py`).
+- **Wake at the due time.** A new scheduler job, `assignment_due_wake`, files
+  one sync trigger per user and due time once a sent reminder's due time has
+  passed, so the app runs and removes the reminder. It runs every
+  `TIGERDUCK_ASSIGNMENT_DUE_WAKE_INTERVAL_SECONDS` (default 30; 0 turns it
+  off). The first pass after the upgrade wakes the users whose reminders came
+  due in the hour before it.
+- `babel` is now a declared dependency; the image rebuild installs it from
+  the lock.
+- No migration and no `.env` change.
+- Rollback: check out 4.5.1 and run `./start.sh`.
+
+## Upgrading to 4.5.1
+
+- **Course announcement extraction** keeps extracting queued announcements,
+  one at a time, for up to 45 seconds of each minute while no bulletin waits
+  for the LLM, instead of one a minute. A failed extraction still ends the
+  minute.
+- **Portal search** of course announcements finds the matching course names
+  once per request instead of once per announcement.
+- No migration and no `.env` change.
+- Rollback: check out 4.5.0 and run `./start.sh`.
+
+## Upgrading to 4.5.0
+
+- **Portal, Course announcements page** (under Moodle): the review queue of
+  extracted changes with approve, edit and approve, and reject with a
+  reason; the term's announcements with search and extraction filters; each
+  announcement's scores, checks and extracted facts, its text behind the
+  reveal; and Re-extract. The nav shows how many items wait for review.
+- **Course changes.** Approving an item writes the change through the same
+  check as a manual one. Editing or deleting a change an announcement wrote
+  marks its item edited or removed, and a delete supersedes the pending
+  replace and remove items naming that change.
+- **Admin route** `POST /admin/course-announcements/{id}/extract`, on the
+  internal admin listener: queues a classified announcement of any term or
+  route for extraction again. The portal's Re-extract calls it.
+- No migration and no `.env` change.
+- Rollback: check out 4.4.0 and run `./start.sh`.
+
+## Upgrading to 4.4.0
+
+- **Course announcements.** With `TIGERDUCK_ANNOUNCEMENT_CLASSIFIER_URL`
+  set, the backend polls each current-term Moodle course's news forum on its
+  own request budget (`TIGERDUCK_COURSE_ANNOUNCEMENT_REQUESTS_PER_MINUTE`,
+  default 20, counted by
+  `tigerduck_course_announcement_moodle_requests_total`), scores each post
+  with the classifier service and extracts class changes, exams and make-up
+  classes with the LLM, one post a minute while no bulletin waits.
+  `TIGERDUCK_COURSE_ANNOUNCEMENTS_AUTO_APPLY` (default false) keeps it in
+  shadow mode: extracted changes wait for review and nothing is written to
+  `course_changes`. Unset the classifier URL to turn it all off.
+- **Classifier service.** Install it on the host before the upgrade, as
+  `deploy/launchd/README.md` describes (`ai.tigerduck.classifier`, port
+  40002), and append to `.env`:
+  `TIGERDUCK_ANNOUNCEMENT_CLASSIFIER_URL=http://host.docker.internal:40002`
+  and `TIGERDUCK_COURSE_ANNOUNCEMENTS_AUTO_APPLY=false`.
+- **History import.** After the upgrade, once:
+  `docker compose exec -T backend python scripts/import_course_announcements.py - < history.jsonl`.
+  It refuses an export holding author fields, is safe to run again and
+  while polling runs, and prints counts only. `--reextract` queues the
+  current term again after an LLM model change.
+- **One course-change validation.** The portal's course-change rules now
+  live in the database function `course_change_violations`, over the new
+  `term_courses` view, which the portal and the announcement writer share.
+- **Shared LLM.** The LLM is an external OpenAI-compatible server with
+  strict `json_schema` support. `TIGERDUCK_LLM_MODEL` now defaults to
+  `qwen3.5-9b`, and `TIGERDUCK_LLM_API_KEY` is sent as a Bearer token by the
+  backend and by the portal's status check.
+  `deploy/launchd/ai.tigerduck.llm.plist` is gone: discard any local edit to
+  it (`git checkout -- deploy/launchd/ai.tigerduck.llm.plist`) before
+  `git pull`.
+- **Migrations** `bbb33844e87e` (the function and the view), then
+  `22370b5daa3b` (the announcement tables and
+  `course_changes.source_announcement_id`). `./start.sh` does not wait for
+  them: for the few seconds until the backend finishes migrating, the
+  portal's course-change pages answer 500.
+- Rollback: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic downgrade 9e90a76a367e`
+  on 4.4.0, then check out 4.3.0 and run `./start.sh`. The downgrade drops
+  the announcement tables.
+
+## Upgrading to 4.3.0
+
+- **TigerSync edit stamps from `age_ms`.** Every write that takes `hlc` also
+  takes `age_ms`, the milliseconds the device counted from the edit to this
+  send. The backend stamps the edit at the request's arrival less that age,
+  held to 0 through 365 days, and never answers `409 clock_ahead` for it.
+  With both fields, `age_ms` wins. `hlc` alone works as before, and `/v3`
+  without either is unchanged.
+- No migration and no `.env` change.
+- Rollback: check out 4.2.1 and run `./start.sh`.
+
+## Upgrading to 4.2.1
+
+- **v3 bulletin subscription PATCH.** `PATCH /v3/bulletin-subscriptions/{id}`
+  takes `base_revision` as optional, as DELETE already did. With it, a stale
+  revision is still 409 with the server copy; without it, the last writer
+  wins. Android's released builds send none, so their edits to an existing
+  rule failed with 422 until now.
+- **Portal, TLS pins page.** Publish now with no pending pin asks "Publish
+  the pin sets?", and each served certificate shows its full expiry date.
+- No migration and no `.env` change.
+- Rollback: check out 4.2.0 and run `./start.sh`.
+
+## Upgrading to 4.2.0
+
+- **Settings namespace `club_subscriptions`.** `GET` and `PUT
+  /settings/club_subscriptions` (`/v3` and `/v4`), the initial upload and
+  both `/sync/full` snapshots take it like every other namespace: the clubs
+  whose activities a student shows in the class table, with each club's
+  colour, written only by the apps.
+- **Migration `bdeb139d9662`** replaces the `chk_settings_namespace` check
+  on `user_settings_documents` with one that admits the namespace. The check
+  reads every row once; nothing is rewritten.
+- **TLS pin set `clubs`.** Migration `9e90a76a367e` seeds it for
+  `clubs.ntust.edu.tw` alone, which serves a Let's Encrypt chain the
+  `ntust` set's TWCA pins do not cover: ISRG Root X1, X2, YR and YE,
+  expiring 2027-07-21, the host monitored, `auto_publish` off. A re-sign
+  keeps the served document's sets, so after `./start.sh` press Publish
+  now on the portal's TLS pins page (`POST /tls-pins/publish` on the admin
+  listener). TLS pins published then fires once for `clubs`.
+- No `.env` change.
+- Rollback: stop the backend (`docker compose stop backend`), run
+  `docker compose run --rm --no-deps backend alembic stamp 9aa3f2c27919`,
+  then check out 4.1.0 and run `./start.sh`. 4.1.0 answers the namespace's
+  own routes with 422, its snapshots still return the stored documents,
+  and it keeps watching and publishing the `clubs` set; the next upgrade
+  keeps both. `alembic downgrade 9aa3f2c27919` instead deletes every
+  `club_subscriptions` document and the `clubs` set, and a document signed
+  with the set keeps it until the next publish.
+
+## Upgrading to 4.1.0
+
+- **Migration `9aa3f2c27919`** adds `device_registrations.secret_hash`
+  (nullable, no backfill), the SHA-256 hash of the `device_secret` an
+  updated app mints and sends on `POST /devices/anonymous` and
+  `POST /devices/register` (`/v3` and `/v4`). It adds the column without
+  rewriting the table.
+- **Anonymous registrations follow their secret.** A row with a secret
+  changes only with that secret. A row without one, which every row from a
+  released app (iOS 2.9.1, Android 2.4.0) is, binds an updated app's secret
+  only when the request names a push token the row stores, in either token
+  column, or when the row has no token its pushes go to (an Apple row's
+  device token, an Android row's FCM token). Every refusal is 403
+  `device_secret_invalid` (on `/v4` in the error envelope) and writes
+  nothing, `updated_at` included. The log shows `device.secret_bound` and
+  `device.secret_refused` with the device id and a reason.
+- **Released apps from this deploy.** A request without a secret still sets
+  `device_class` and `server_push_enabled`, but no longer replaces a stored
+  push token, and one naming another `platform` is refused. A released app
+  whose push token changed stores its new one after the dispatcher drops
+  the refused one. `POST /devices/register` links the anonymous row only
+  by its secret, or, for a row without one, by a push token the row
+  stores; released apps send that token, and a request that proves
+  neither still registers the signed-in device.
+- **`TIGERDUCK_DEVICE_SECRET_REQUIRED`** (default `false`) refuses every
+  anonymous request without a secret the row holds or can bind; an updated
+  app can still claim its row with its token. Leave it off until both
+  updated apps have been in their stores for 30 days and rows without a
+  secret are under 5% of those announced in the last 14 days, and turn it
+  on 90 days after the later release in any case. Set it in `.env` and run
+  `./start.sh`. Released apps then get 403 and keep running without
+  anonymous pushes.
+- **Gauge.** `tigerduck_anonymous_devices` (sql-exporter) counts rows
+  announced in the last 14 days by `platform` and `secret_bound`. Run
+  `docker compose restart sql-exporter` after `./start.sh`; it reads its
+  collectors only at start.
+- Rollback: stop the backend (`docker compose stop backend`), run
+  `docker compose run --rm --no-deps backend alembic stamp 452fe3a32c93`,
+  then check out 4.0.1 and run `./start.sh`. 4.0.1 ignores the column, and
+  the next upgrade keeps the secrets bound in it. `alembic downgrade
+  452fe3a32c93` instead drops the column and every bound secret.
+
+## Upgrading to 4.0.1
+
+- **Client address behind the proxy.** uvicorn no longer reads forwarding
+  headers itself (`entrypoint.sh`). The backend takes the client address
+  from `X-Forwarded-For` only when the request comes from an address in
+  `TIGERDUCK_FORWARDED_ALLOW_IPS`, which `docker-compose.yml` sets to
+  Docker's private ranges, where nginx-proxy-manager sits. Login rate-limit
+  keys whose window has passed are dropped.
+- **Accounts that are not active.** Their sessions are refused with 401,
+  on every request and on refresh.
+- **Targeted custom pushes.** A custom push sent to chosen users stays out
+  of the stored records and the public feed.
+- **TLS pin watcher.** It logs a pinned host becoming unreachable and
+  recovering. The Grafana alert is split into the watcher job not running
+  and a pinned host not reached; run `docker compose restart grafana` so
+  provisioning loads the new rules.
+- No migration and no `.env` change. Rollback: check out 4.0.0 and run
+  `./start.sh`.
+
+## Upgrading to 4.0.0
+
+- **`/v4` beside `/v3`.** The contract is `docs/api-v4.md`. `/v4` runs on
+  the same handlers, database, change log, `sync_trigger` queue, JWT and
+  rate limits as `/v3`, so a token works on either and a `/v4` write is
+  seen by `/v3` devices as its `/v3` twin would be. `/v3`, its bodies and
+  every push payload are unchanged, and released apps keep working.
+- **What `/v4` changes.** Course colours go only through
+  `PATCH /v4/sync/courses/{course_key}/override`; the upload takes no
+  `course_overrides` or `force_keys`. Every stamped write needs `hlc`
+  (422 `hlc_required`). Bulletin subscription rules carry a `client_id`,
+  and the PUT updates each rule in place. Every non-2xx answer is
+  `{"error", "message", ...}`; an expired revision is 409
+  `sync_revision_expired`. `/version` gains `api_v4_base_path`.
+- **Migration `452fe3a32c93`** adds `client_id` to
+  `user_bulletin_subscriptions` with a random default for every existing
+  row, and a partial unique index on `(device_id, client_id)` for live
+  rows. It rewrites that table under a short lock at startup. No `.env`
+  change. Rollback: stop the backend first, since 4.0.0 reads the column
+  the downgrade drops (`docker compose stop backend`), run `docker compose
+  run --rm --no-deps backend alembic downgrade 9f599ff4ebb6`, then check
+  out 3.10.1 and run `./start.sh`; the downgrade drops the column and the
+  ids apps stored for it.
+
+## Upgrading to 3.10.1
+
+- **Enrollment follows the school's roster.** A course upload names in
+  `roster_terms` the terms whose courses it carries are the school's whole
+  roster; the apps send a term there only from course selection's answer,
+  or on iOS from a past term rebuilt from the final transcript. For each
+  such term the backend sets the listed school courses `enrolled` and the
+  term's other school courses `dropped`, unless the user added one by hand
+  or it has a tombstone. A roster term the upload lists no school course
+  of changes nothing. Any other upload keeps each existing course's status;
+  a hand-add sets `enrolled`, and a new course starts `enrolled`. Released
+  apps send no `roster_terms`, so their uploads drop nothing.
+- **Dropped courses stop ringing.** Class reminders, the check right
+  before one goes out, the course changes and the assignment sync's class
+  table read enrolled courses only.
+- **Roster requests.** `/v3/sync/full` returns `roster_requests`: the
+  current term when no roster of it arrived in the last
+  `TIGERDUCK_SYNC_ROSTER_REQUEST_DAYS` days (default 7), otherwise `[]`.
+  An app that reads it fetches course selection and uploads the roster.
+- **Rows already stale.** On 2026-10-30, before this release, the operator
+  marked the current term's stale rows `dropped` by hand. Earlier terms get
+  no class reminders and are left as they are.
+- **Migration `9f599ff4ebb6`** adds `user_course_rosters`, when each
+  user's roster of a term last arrived. No `.env` change. Rollback: run
+  `docker compose exec backend alembic downgrade 8184b299cf8e`, then check
+  out 3.10.0 and run `./start.sh`. 3.10.0 ignores `roster_terms` and keeps
+  every course's status as it is.
 
 ## Upgrading to 3.10.0
 

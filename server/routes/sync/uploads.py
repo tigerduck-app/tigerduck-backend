@@ -3,8 +3,9 @@ that follows it."""
 
 from __future__ import annotations
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, StrictInt, model_validator
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from server.auth.dependencies import CurrentAuthDep
@@ -14,10 +15,19 @@ from server.auth.models import PushDelivery, PushDeliveryStatus, PushJobStatus, 
 from server.sync.changelog import RevisionExpired, append_change, lock_sync_state, read_changes
 from server.sync.upload import InitialUploadRequest, process_initial_upload
 from server.sync import membership
-from server.sync.merge import OLDEST, ClockProtocolDep, apply_field, edit_time, to_clock
+from server.sync.merge import (
+    OLDEST,
+    ArrivalDep,
+    ClockProtocolDep,
+    apply_field,
+    edit_time,
+    require_stamp,
+    to_clock,
+)
 from server.sync.models import (
     ChangeEntityType,
     CourseSource,
+    EnrollmentStatus,
     UserAssignment,
     UserAssignmentOverride,
     UserBulletinState,
@@ -25,6 +35,7 @@ from server.sync.models import (
     UserChangeLog,
     UserCourse,
     UserCourseOverride,
+    UserCourseRoster,
     UserCourseSkippedDate,
     UserCourseTombstone,
     UserSettingsDocument,
@@ -35,6 +46,7 @@ from server.syncjobs.models import SyncJobType
 from ._shared import _push_back_sync_jobs, _trigger_push_tick, logger
 
 router = APIRouter(prefix="/sync", tags=["sync"])
+v4_router = APIRouter(prefix="/sync", tags=["sync"])
 
 
 @router.post("/initial-upload")
@@ -81,7 +93,9 @@ class CourseOverrideUploadItem(BaseModel):
 class CourseAdd(BaseModel):
     course_key: str = Field(max_length=128)
     # The add's TigerSync clock value. Strict, or true would be stamp 1.
-    hlc: StrictInt = Field(ge=0, le=2**63 - 1)
+    # Optional so a missing one with no `age_ms` is `hlc_required`.
+    hlc: StrictInt | None = Field(default=None, ge=0, le=2**63 - 1)
+    age_ms: StrictInt | None = None
 class CourseUploadRequest(BaseModel):
     courses: list[CourseUploadItem]
     course_overrides: list[CourseOverrideUploadItem] = Field(
@@ -94,6 +108,31 @@ class CourseUploadRequest(BaseModel):
     # Protocol 2's hand-adds, in place of `force_keys`: each names a course
     # in `courses` and is applied by its stamp (`sync/membership.py`).
     adds: list[CourseAdd] = Field(default_factory=list, max_length=50)
+    # The terms whose courses here are the school's whole roster, which the
+    # apps send only from course selection's answer or a final transcript.
+    roster_terms: list[Annotated[str, Field(max_length=16)]] = Field(
+        default_factory=list, max_length=8
+    )
+
+
+class CourseUploadV4Request(BaseModel):
+    """/v4 takes a colour only through the override PATCH and a hand-add only
+    as an add, so the upload has neither field that did, and refuses both."""
+
+    courses: list[CourseUploadItem]
+    adds: list[CourseAdd] = Field(default_factory=list, max_length=50)
+    roster_terms: list[Annotated[str, Field(max_length=16)]] = Field(
+        default_factory=list, max_length=8
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_v3_fields(cls, data):
+        if isinstance(data, dict) and {"course_overrides", "force_keys"} & data.keys():
+            raise ValueError("course_overrides and force_keys are not taken on /v4")
+        return data
+
+
 @router.post("/courses/upload")
 async def upload_courses(
     payload: CourseUploadRequest,
@@ -102,8 +141,8 @@ async def upload_courses(
     request: Request,
     background_tasks: BackgroundTasks,
     speaks_clock: ClockProtocolDep,
+    now: ArrivalDep,
 ):
-    now = datetime.now(UTC)
     payload_keys = {f"client:{c.semester}:{c.course_no}" for c in payload.courses}
     if speaks_clock and not {a.course_key for a in payload.adds} <= payload_keys:
         raise HTTPException(
@@ -111,19 +150,19 @@ async def upload_courses(
         )
     adds: dict[str, datetime] = {}
     for add in payload.adds if speaks_clock else ():
+        require_stamp(True, add.hlc, add.age_ms)
         # A key sent twice keeps its latest stamp.
-        stamp = edit_time(add.hlc, now)
+        stamp = edit_time(add.hlc, now, add.age_ms)
         adds[add.course_key] = max(stamp, adds.get(add.course_key, stamp))
     # Before any row: the override writes take it first too.
     state = await lock_sync_state(session, auth.user_id)
 
-    existing_sources = dict(
-        (await session.execute(
-            select(UserCourse.course_key, UserCourse.source).where(
-                UserCourse.user_id == auth.user_id
-            )
-        )).all()
-    )
+    existing_rows = (await session.execute(
+        select(UserCourse.course_key, UserCourse.source, UserCourse.enrollment_status).where(
+            UserCourse.user_id == auth.user_id
+        )
+    )).all()
+    existing_sources = {r.course_key: r.source for r in existing_rows}
     existing_keys = set(existing_sources)
 
     added_at: dict[str, datetime] = {}
@@ -207,6 +246,12 @@ async def upload_courses(
         # A released app's re-add is stamped when it arrives.
         added_at = dict.fromkeys(payload.force_keys, now)
 
+    # Only a roster or a hand-add sets a course's enrollment: other lists can
+    # be stale or partial, and would bring back a dropped course.
+    roster_terms = set(payload.roster_terms)
+    enrol = set(added_at) | {
+        f"client:{c.semester}:{c.course_no}" for c in payload.courses if c.semester in roster_terms
+    }
     upserted = 0
     skipped = 0
     uploaded_keys: set[str] = set()
@@ -264,11 +309,64 @@ async def upload_courses(
                         else UserCourse.__table__.c.source
                     ),
                     "added_at": added_at.get(course_key, UserCourse.__table__.c.added_at),
+                    "enrollment_status": (
+                        EnrollmentStatus.enrolled.value
+                        if course_key in enrol
+                        else UserCourse.__table__.c.enrollment_status
+                    ),
                 },
             )
         )
         await session.execute(stmt)
         upserted += 1
+
+    # A roster leaves out the term's courses the student dropped or withdrew
+    # from. A course added by hand, or with a tombstone, stays, and a term
+    # the upload lists no school course of is no roster.
+    hand_keys = {a.course_key for a in payload.adds} | set(payload.force_keys)
+    rostered = roster_terms & {
+        c.semester for c in payload.courses
+        if f"client:{c.semester}:{c.course_no}" not in hand_keys
+    }
+    dropped_keys: set[str] = set()
+    if rostered:
+        dropped_keys = set((await session.scalars(
+            update(UserCourse)
+            .where(
+                UserCourse.user_id == auth.user_id,
+                UserCourse.semester.in_(rostered),
+                UserCourse.course_key.not_in(payload_keys),
+                UserCourse.course_key.not_in(
+                    select(UserCourseTombstone.course_key).where(
+                        UserCourseTombstone.user_id == auth.user_id
+                    )
+                ),
+                UserCourse.source == CourseSource.ntust_portal.value,
+                UserCourse.added_at.is_(None),
+                UserCourse.enrollment_status == EnrollmentStatus.enrolled.value,
+            )
+            .values(
+                enrollment_status=EnrollmentStatus.dropped.value,
+                updated_at=now,
+                version=UserCourse.version + 1,
+                updated_by_device_id=auth.device_id,
+            )
+            .returning(UserCourse.course_key)
+        )).all())
+        await session.execute(
+            pg_insert(UserCourseRoster)
+            .values([
+                {"user_id": auth.user_id, "semester": term, "received_at": now}
+                for term in sorted(rostered)
+            ])
+            .on_conflict_do_update(
+                index_elements=["user_id", "semester"], set_={"received_at": now}
+            )
+        )
+    re_enrolled = enrol & uploaded_keys & {
+        r.course_key for r in existing_rows
+        if r.enrollment_status != EnrollmentStatus.enrolled.value
+    }
 
     new_keys = uploaded_keys - existing_keys
     # Under protocol 2 an add to a row the server holds changes what the
@@ -278,11 +376,14 @@ async def upload_courses(
             k for k in listed_by_school if existing_sources.get(k) == CourseSource.user_added
         }
         new_keys |= (set(added_at) | by_school) & uploaded_keys
+    # A change of enrollment changes it too: the apps read the status there.
+    new_keys |= dropped_keys | re_enrolled
     logger.info(
         "sync.upload_courses",
         user_id=str(auth.user_id),
         device_id=str(auth.device_id) if auth.device_id else None,
         upserted=upserted,
+        dropped=len(dropped_keys),
         new_keys=sorted(new_keys) if new_keys else [],
         uploaded_keys=sorted(uploaded_keys),
     )
@@ -424,6 +525,26 @@ async def upload_courses(
         "accepted_keys": sorted(uploaded_keys),
         **({"adds": add_answers} if speaks_clock else {}),
     }
+
+
+@v4_router.post("/courses/upload")
+async def upload_courses_v4(
+    payload: CourseUploadV4Request,
+    auth: CurrentAuthDep,
+    session: SessionDep,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    now: ArrivalDep,
+):
+    shared = CourseUploadRequest(
+        courses=payload.courses,
+        adds=payload.adds,
+        roster_terms=payload.roster_terms,
+    )
+    answer = await upload_courses(
+        shared, auth, session, request, background_tasks, speaks_clock=True, now=now
+    )
+    return {k: v for k, v in answer.items() if k != "overrides_applied"}
 
 
 async def _roster_by_stamp(session, user_id, payload, payload_keys, adds):

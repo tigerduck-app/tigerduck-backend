@@ -19,14 +19,15 @@ from typing import Literal
 import structlog
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import JSONResponse
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from server.auth.dependencies import CurrentAuthDep
-from server.bulletins.models import Bulletin
+from server.bulletins.models import PUBLIC_BULLETIN, Bulletin
 from server.db import SessionDep
 from server.sync import serializers
+from server.sync.changelog import lock_sync_state
 from server.sync.merge import clamp_ts
 from server.sync.models import UserBulletinState, UserBulletinSubscription
 
@@ -34,6 +35,10 @@ subscriptions_router = APIRouter(
     prefix="/bulletin-subscriptions", tags=["bulletin-subscriptions"]
 )
 states_router = APIRouter(prefix="/bulletin-states", tags=["bulletin-states"])
+# /v4 keeps each rule by the id its client made (docs/api-v4.md).
+subscriptions_v4_router = APIRouter(
+    prefix="/bulletin-subscriptions", tags=["bulletin-subscriptions"]
+)
 logger = structlog.get_logger(__name__)
 
 
@@ -46,7 +51,9 @@ class SubscriptionCreate(BaseModel):
 
 
 class SubscriptionPatch(BaseModel):
-    base_revision: int = Field(ge=1)
+    # Android's released builds send none
+    # (https://github.com/tigerduck-app/tigerduck-app-android/issues/676).
+    base_revision: int | None = Field(default=None, ge=1)
     name: str | None = Field(default=None, max_length=128)
     orgs: list[str] | None = None
     tags: list[str] | None = None
@@ -93,9 +100,8 @@ async def _get_owned_subscription(
     return row
 
 
-@subscriptions_router.get("")
-async def list_subscriptions(auth: CurrentAuthDep, session: SessionDep):
-    rows = (
+async def _live_subscriptions(session, auth) -> list[UserBulletinSubscription]:
+    return (
         (
             await session.execute(
                 select(UserBulletinSubscription)
@@ -110,6 +116,11 @@ async def list_subscriptions(auth: CurrentAuthDep, session: SessionDep):
         .scalars()
         .all()
     )
+
+
+@subscriptions_router.get("")
+async def list_subscriptions(auth: CurrentAuthDep, session: SessionDep):
+    rows = await _live_subscriptions(session, auth)
     return {"items": [serializers.subscription_to_dict(s) for s in rows]}
 
 
@@ -160,6 +171,70 @@ async def replace_subscriptions(
     return {"items": [serializers.subscription_to_dict(s) for s in created]}
 
 
+class SubscriptionRuleV4(SubscriptionCreate):
+    client_id: uuid.UUID
+
+
+class SubscriptionsPutV4Body(BaseModel):
+    rules: list[SubscriptionRuleV4]
+
+    @model_validator(mode="after")
+    def _one_rule_per_client_id(self):
+        if len({r.client_id for r in self.rules}) < len(self.rules):
+            raise ValueError("each rule needs its own client_id")
+        return self
+
+
+def _subscription_v4(s: UserBulletinSubscription) -> dict:
+    return {**serializers.subscription_to_dict(s), "client_id": str(s.client_id)}
+
+
+@subscriptions_v4_router.get("")
+async def list_subscriptions_v4(auth: CurrentAuthDep, session: SessionDep):
+    return {"items": [_subscription_v4(s) for s in await _live_subscriptions(session, auth)]}
+
+
+@subscriptions_v4_router.put("")
+async def replace_subscriptions_v4(
+    payload: SubscriptionsPutV4Body, auth: CurrentAuthDep, session: SessionDep
+):
+    """This device's rules become `rules`: a live rule with a sent
+    `client_id` is updated in place, keeping its `id`, and its revision
+    moves when a value changed; new ones are inserted and the rest
+    soft-deleted. Answers the rules in the order sent."""
+    device_id = _device_id(auth)
+    # Two PUTs at once would both insert a new client_id; the second would
+    # fail on the unique index.
+    await lock_sync_state(session, auth.user_id)
+    live = {row.client_id: row for row in await _live_subscriptions(session, auth)}
+    now = datetime.now(UTC)
+    rules = []
+    for rule in payload.rules:
+        values = rule.model_dump(exclude={"client_id"})
+        row = live.pop(rule.client_id, None)
+        if row is None:
+            row = UserBulletinSubscription(
+                user_id=auth.user_id,
+                device_id=device_id,
+                client_id=rule.client_id,
+                **values,
+                created_by_device_id=device_id,
+                updated_by_device_id=device_id,
+            )
+            session.add(row)
+        elif any(getattr(row, field) != value for field, value in values.items()):
+            for field, value in values.items():
+                setattr(row, field, value)
+            row.revision += 1
+            row.updated_by_device_id = device_id
+        rules.append(row)
+    for row in live.values():
+        row.deleted_at = now
+        row.updated_by_device_id = device_id
+    await session.flush()
+    return {"items": [_subscription_v4(s) for s in rules]}
+
+
 @subscriptions_router.post("")
 async def create_subscription(
     payload: SubscriptionCreate, auth: CurrentAuthDep, session: SessionDep
@@ -187,10 +262,10 @@ async def patch_subscription(
     auth: CurrentAuthDep,
     session: SessionDep,
 ):
-    # Atomic compare-and-swap on revision (mirrors settings_docs.py):
-    # UPDATE ... WHERE revision = base_revision so a concurrent writer
-    # that bumps the revision between our SELECT and UPDATE causes
-    # rowcount=0 instead of silently overwriting.
+    # With base_revision, an atomic compare-and-swap on revision (mirrors
+    # settings_docs.py): UPDATE ... WHERE revision = base_revision, so a
+    # concurrent writer that bumps the revision first causes rowcount=0
+    # instead of being silently overwritten. Without it the last writer wins.
     values: dict = {
         "revision": UserBulletinSubscription.revision + 1,
         "updated_by_device_id": auth.device_id,
@@ -206,17 +281,17 @@ async def patch_subscription(
     if payload.enabled is not None:
         values["enabled"] = payload.enabled
 
-    result = await session.execute(
-        update(UserBulletinSubscription)
-        .where(
-            UserBulletinSubscription.id == subscription_id,
-            UserBulletinSubscription.user_id == auth.user_id,
-            UserBulletinSubscription.device_id == _device_id(auth),
-            UserBulletinSubscription.deleted_at.is_(None),
-            UserBulletinSubscription.revision == payload.base_revision,
-        )
-        .values(**values)
+    statement = update(UserBulletinSubscription).where(
+        UserBulletinSubscription.id == subscription_id,
+        UserBulletinSubscription.user_id == auth.user_id,
+        UserBulletinSubscription.device_id == _device_id(auth),
+        UserBulletinSubscription.deleted_at.is_(None),
     )
+    if payload.base_revision is not None:
+        statement = statement.where(
+            UserBulletinSubscription.revision == payload.base_revision
+        )
+    result = await session.execute(statement.values(**values))
     if result.rowcount == 0:
         subscription = await _get_owned_subscription(
             session, auth, subscription_id
@@ -305,8 +380,10 @@ async def put_state(
     auth: CurrentAuthDep,
     session: SessionDep,
 ):
-    bulletin = await session.get(Bulletin, bulletin_id)
-    if bulletin is None:
+    found = await session.scalar(
+        select(Bulletin.id).where(Bulletin.id == bulletin_id, PUBLIC_BULLETIN)
+    )
+    if found is None:
         raise HTTPException(status_code=404, detail="bulletin not found")
 
     # INSERT ... ON CONFLICT DO NOTHING to atomically ensure the row

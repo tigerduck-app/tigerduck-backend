@@ -17,6 +17,10 @@ name: CI
 #
 # No Docker build, no lint gate, no coverage threshold. Add them when they
 # would have caught something.
+#
+# Each job runs only when its own code changed: documentation alone runs
+# nothing. The server suite also runs for portal Python, since the portal's
+# database-backed tests live in server/tests.
 
 on:
   pull_request:
@@ -26,7 +30,40 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      server: ${{ steps.paths.outputs.server }}
+      web: ${{ steps.paths.outputs.web }}
+      app: ${{ steps.paths.outputs.app }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The merge commit and its base.
+          fetch-depth: 2
+
+      - name: Changed paths
+        id: paths
+        run: |
+          # Both sides of a rename, and paths unquoted so non-ASCII names still match.
+          files=$(git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD)
+          files=$(printf '%s\n' "$files" \
+            | grep -vE '\.md$|^(docs|\.greptile|\.github/ISSUE_TEMPLATE)/|^LICENSE' || true)
+          printf '%s\n' "$files"
+          any() { grep -q . && echo true || echo false; }
+          if printf '%s\n' "$files" | grep -qx '\.github/workflows/ci\.yaml'; then
+            printf 'server=true\nweb=true\napp=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "server=$(printf '%s\n' "$files" | grep -vE '^portal/web/' | any)"
+            echo "web=$(printf '%s\n' "$files" | grep -E '^portal/web/' | any)"
+            echo "app=$(printf '%s\n' "$files" | grep -E '^portal/' | grep -vE '^portal/web/' | any)"
+          } >> "$GITHUB_OUTPUT"
+
   server-tests:
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
 
     services:
@@ -55,7 +92,7 @@ jobs:
       TIGERDUCK_TEST_DATABASE_URL: postgresql+asyncpg://tigerduck:tigerduck@localhost:5432/tigerduck_test
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # server/i18n.py reads its push-copy bundles from the
           # app-translation submodule. Without it every test that composes
@@ -63,7 +100,7 @@ jobs:
           submodules: true
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -77,16 +114,18 @@ jobs:
         run: uv run --frozen pytest server/tests -q
 
   portal-web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: portal/web
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           # Vite 8 requires Node 20.19+/22.12+, and vite.config.ts uses
           # `import.meta.dirname`, which needs 20.11+. 22 clears both.
@@ -103,16 +142,18 @@ jobs:
         run: npm run build
 
   portal-app:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: portal
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: true
           cache-dependency-glob: portal/uv.lock

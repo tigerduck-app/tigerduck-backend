@@ -4,7 +4,8 @@ calendar leaves it.
 
 The portal writes the changes (portal/app/routes/course_changes.py) and reads
 them with the same rule; the portal image cannot import `server`, so both
-work the class days out in the database, with `course_class_days`.
+take a course from `term_courses` and work the class days out with
+`course_class_days`, in the database.
 """
 
 from __future__ import annotations
@@ -17,18 +18,19 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.academic_calendar.models import CourseChange
+from server.i18n import translate
 
-# A course's schedule is its latest enrolled row's in the term, a school row
-# first, as the portal's `_LATEST` reads it.
+#: The kinds a client reads only when it lists them in the feed's `kinds`;
+#: any other client gets each as a note (`as_note`), since released apps drop
+#: a change of a kind they do not know.
+LISTED_KINDS = frozenset({"assessment", "online"})
+
 _CHANGES = text(
     """
 WITH latest AS (
-    SELECT DISTINCT ON (semester, course_no) semester, course_no, schedule_json
-    FROM user_courses
-    WHERE semester = ANY(:terms) AND course_no IS NOT NULL
+    SELECT semester, course_no, schedule_json FROM term_courses
+    WHERE semester = ANY(:terms)
       AND (CAST(:course_no AS text) IS NULL OR course_no = :course_no)
-      AND enrollment_status = 'enrolled'
-    ORDER BY semester, course_no, (source = 'ntust_portal') DESC, updated_at DESC
 )
 SELECT c.*, course_class_days(c.term_code, l.schedule_json, c.start_date,
                               c.end_date, c.excluded_weekdays, c.periods) AS class_days,
@@ -91,3 +93,15 @@ def meeting_changes(
         and day.isoweekday() in change.meeting_weekdays
         and (change.periods is None or period in change.periods)
     }
+
+
+def as_note(change: Row) -> tuple[str | None, str | None]:
+    """The texts of the note an assessment or online change goes out as to a
+    client that does not read its kind: the assessment's names, or the online
+    class's description, else `course_change_online` in Chinese and English."""
+    if change.kind == "online" and change.note_zh is None:
+        return (
+            translate("course_change_online", "zh-Hant"),
+            translate("course_change_online", "en"),
+        )
+    return change.note_zh, change.note_en
