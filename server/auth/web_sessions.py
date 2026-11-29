@@ -500,7 +500,7 @@ async def refresh(
     settings: Settings,
     *,
     cookie: str | None,
-    client_ip: str,
+    client_key: str,
     session_limiter: SlidingWindowLimiter,
     unknown_limiter: SlidingWindowLimiter,
     now: datetime,
@@ -519,7 +519,7 @@ async def refresh(
         )
     )
     if found is None:
-        check_limit(unknown_limiter, f"web-refresh:{client_ip}")
+        check_limit(unknown_limiter, f"web-refresh:{client_key}")
         raise _ended(settings)
     check_limit(session_limiter, f"web-refresh:{found}")
     web = await session.get(

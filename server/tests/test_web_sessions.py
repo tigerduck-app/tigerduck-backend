@@ -1365,6 +1365,78 @@ async def test_pairings_go_a_day_after_they_expire(client) -> None:
         assert await s.get(WebPairing, uuid.UUID(old["pairing_id"])) is None
 
 
+async def test_the_pairing_purge_goes_in_batches_without_the_timeout(client, monkeypatch) -> None:
+    """Security review L3: a day of W1 floods must not make one DELETE that
+    the 30 s statement timeout cancels every night, so the table only grows."""
+    from sqlalchemy import event
+
+    from server.auth import retention
+
+    monkeypatch.setattr(retention, "PRUNE_BATCH_ROWS", 2, raising=False)
+    old = [uuid.UUID((await start_pairing(client))["pairing_id"]) for _ in range(5)]
+    fresh = uuid.UUID((await start_pairing(client))["pairing_id"])
+    async with factory(client)() as s:
+        await s.execute(
+            update(WebPairing)
+            .where(WebPairing.id.in_(old))
+            .values(expires_at=datetime.now(UTC) - timedelta(days=1, seconds=1))
+        )
+        await s.commit()
+
+    statements: list[str] = []
+
+    def seen(_conn, _cursor, statement, *_args) -> None:
+        statements.append(" ".join(statement.split()))
+
+    engine = client.app.state.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        assert await prune_web_pairings(factory(client)) == 5
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+    deletes = [i for i, st in enumerate(statements) if st.startswith("DELETE FROM web_pairings")]
+    # 2, 2 and the last 1.
+    assert len(deletes) == 3
+    for at in deletes:
+        # Each batch in a transaction of its own, without the timeouts.
+        assert "set_config('statement_timeout', '0', true)" in statements[at - 1]
+    async with factory(client)() as s:
+        assert await s.scalar(select(func.count()).select_from(WebPairing)) == 1
+        assert await s.get(WebPairing, fresh) is not None
+
+
+async def test_an_ipv6_client_is_limited_by_its_64(client) -> None:
+    """Security review L3: a host or LAN holds a whole /64, so a per-address
+    limit counts IPv6 by it, as it counts an IPv4 address whole."""
+    state = client.app.state
+    state.web_pairing_ip_limiter = SlidingWindowLimiter(2, 60)
+    state.web_pairing_poll_ip_limiter = SlidingWindowLimiter(2, 60)
+    state.web_refresh_unknown_limiter = SlidingWindowLimiter(2, 60)
+    unknown = {"pairing_id": str(uuid.uuid4()), "poll_secret": "x"}
+
+    async def answers(host: str) -> list[int]:
+        transport = ASGITransport(app=client.app, client=(host, 4000))
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            return [
+                (await c.post("/v4/web-auth/pairings", headers=WEB, json={})).status_code,
+                (await poll(c, unknown)).status_code,
+                (await refresh(c, "unknown-cookie")).status_code,
+            ]
+
+    assert await answers("2001:db8:1:2::1") == [200, 404, 401]
+    assert await answers("2001:db8:1:2:ffff:ffff:ffff:ffff") == [200, 404, 401]
+    assert await answers("2001:db8:1:2::3") == [429, 429, 429]
+    # The next /64 is another client, and IPv4 counts by the address.
+    assert await answers("2001:db8:1:3::1") == [200, 404, 401]
+    assert await answers("203.0.113.1") == [200, 404, 401]
+    assert await answers("203.0.113.1") == [200, 404, 401]
+    assert await answers("203.0.113.1") == [429, 429, 429]
+    assert await answers("203.0.113.2") == [200, 404, 401]
+    # An IPv4 address mapped into IPv6 is that IPv4 address.
+    assert await answers("::ffff:203.0.113.2") == [200, 404, 401]
+    assert await answers("::ffff:203.0.113.2") == [429, 429, 429]
+
+
 async def test_the_v4_envelope_carries_a_detail_dicts_fields() -> None:
     from server.api_v4 import envelope
 

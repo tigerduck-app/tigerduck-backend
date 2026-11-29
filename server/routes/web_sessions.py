@@ -73,13 +73,19 @@ def _signed_in(result: web_sessions.SignedIn) -> dict:
     }
 
 
+def _client_key(request: Request) -> str:
+    """The client's key in a per-address limit: its IPv4 address, or its
+    IPv6 /64 (`web_client.limit_key`)."""
+    return web_client.limit_key(_client_ip(request))
+
+
 def _poll_address_limit(request: Request) -> None:
     """W2 and W3's budget per client address, counted before anything else.
     A pairing id that is not a UUID never gets here: FastAPI refuses it
     with 422 first, so no limiter keeps any of it."""
     web_sessions.check_limit(
         request.app.state.web_pairing_poll_ip_limiter,
-        f"web-poll-address:{_client_ip(request)}",
+        f"web-poll-address:{_client_key(request)}",
     )
 
 
@@ -98,7 +104,7 @@ async def create_pairing(
     request: Request, session: SessionDep, settings: SettingsDep, now: ArrivalDep
 ) -> dict:
     web_sessions.check_limit(
-        request.app.state.web_pairing_ip_limiter, f"web-pairing:{_client_ip(request)}"
+        request.app.state.web_pairing_ip_limiter, f"web-pairing:{_client_key(request)}"
     )
     new = await web_sessions.create_pairing(
         session, web_client.describe(request, settings), now
@@ -171,7 +177,7 @@ async def refresh_web_session(
         session,
         settings,
         cookie=request.cookies.get(web_sessions.cookie_name(settings)),
-        client_ip=_client_ip(request),
+        client_key=_client_key(request),
         session_limiter=request.app.state.web_refresh_session_limiter,
         unknown_limiter=request.app.state.web_refresh_unknown_limiter,
         now=now,

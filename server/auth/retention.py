@@ -17,13 +17,19 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import structlog
-from sqlalchemy import Row, delete, func, or_
+from sqlalchemy import Row, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.auth.models import AuthSession, DeviceActiveDay, WebPairing
 from server.config import Settings
-from server.db import INSERT_CHUNK_ROWS, delete_in_batches, session_scope
+from server.db import (
+    INSERT_CHUNK_ROWS,
+    PRUNE_BATCH_ROWS,
+    delete_in_batches,
+    lift_timeouts,
+    session_scope,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -93,18 +99,34 @@ WEB_PAIRING_RETENTION = timedelta(days=1)
 async def prune_web_pairings(
     session_factory: async_sessionmaker[AsyncSession], *, now: datetime | None = None
 ) -> int:
-    """Delete the web pairings that expired over a day ago. A pairing locks
-    nothing else, and a day's are few, so one statement does it."""
+    """Delete the web pairings that expired over a day ago, oldest first,
+    `PRUNE_BATCH_ROWS` per transaction and each without the statement
+    timeout: anyone may create pairings, and a day of them in one statement
+    could run past the timeout every night while the table only grew. A
+    pairing locks nothing else, so no batch takes an account lock."""
     cutoff = (now or datetime.now(UTC)) - WEB_PAIRING_RETENTION
-    async with session_scope(session_factory) as session:
-        deleted = len(
-            (
-                await session.execute(
-                    delete(WebPairing)
-                    .where(WebPairing.expires_at < cutoff)
-                    .returning(WebPairing.id)
-                )
-            ).all()
-        )
+    gone = WebPairing.expires_at < cutoff
+    deleted = 0
+    while True:
+        async with session_scope(session_factory) as session:
+            await lift_timeouts(session)
+            batch = (
+                select(WebPairing.id)
+                .where(gone)
+                .order_by(WebPairing.expires_at)
+                .limit(PRUNE_BATCH_ROWS)
+            )
+            rows = len(
+                (
+                    await session.execute(
+                        delete(WebPairing)
+                        .where(WebPairing.id.in_(batch.scalar_subquery()), gone)
+                        .returning(WebPairing.id)
+                    )
+                ).all()
+            )
+        deleted += rows
+        if rows < PRUNE_BATCH_ROWS:
+            break
     logger.info("web.pairings.retention.done", deleted=deleted, cutoff=cutoff.isoformat())
     return deleted

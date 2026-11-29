@@ -121,11 +121,13 @@ These limiters are in-process, like the existing ones:
 
 Over a limit: 429 `rate_limited`, with a `Retry-After` header and a `retry_after` field, both in seconds.
 
+**A client address,** in these limits and W4's, is an IPv4 address, or an IPv6 address's /64. A host or a LAN is usually given a whole /64, so it counts as one address, as everyone behind a NAT does on IPv4.
+
 Each of the web's limiters (these and W4's) keeps at most 10,000 keys, about 10 MB. Past that, the key idle longest is forgotten, so a flood of new addresses or pairing ids can't grow memory without bound.
 
 ### Storage
 
-Pairings are deleted a day after they expire, by the nightly session retention job. They keep no client address beyond `network`. Nothing logs a code, a poll secret, a cookie or a token.
+Pairings are deleted a day after they expire, by the nightly session retention job, oldest first, 5,000 per transaction (`PRUNE_BATCH_ROWS`) and each without the statement timeout, so however many a day brought, the purge finishes. They keep no client address beyond `network`. Nothing logs a code, a poll secret, a cookie or a token.
 
 ## 3. The web session (B2, B4)
 
@@ -176,7 +178,7 @@ A web session is one `auth_sessions` row with `kind = 'web'`, created at the pic
 - **No rotation,** so several tabs and reloads refresh side by side without signing each other out.
 - **Limits:**
   - 30 per 10 minutes per web session;
-  - 30 per minute per client address, counting only cookies that match no live web session.
+  - 30 per minute per client address (an IPv6 /64, as in section 2), counting only cookies that match no live web session.
 
   It does not share `/auth/refresh`'s per-address limiter, so a campus behind one address gets no 429s.
 - **Kept apart from app refresh:** `/v3` and `/v4` `/auth/refresh` refuse a web session's token with 401 `invalid_refresh_token`. W4 refuses an app's refresh token with 401 `web_session_ended`. Neither route turns one kind into the other.

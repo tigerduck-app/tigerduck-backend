@@ -55,6 +55,18 @@ def test_browsers_and_systems(user_agent: str, expected: tuple) -> None:
     assert parse_user_agent(user_agent) == expected
 
 
+def test_limit_keys_count_ipv4_by_address_and_ipv6_by_its_64() -> None:
+    from server.auth.web_client import limit_key
+
+    assert limit_key("203.0.113.77") == "203.0.113.77"
+    assert limit_key("2001:db8:1234:5678::1") == "2001:db8:1234:5678::/64"
+    assert limit_key("2001:db8:1234:5678:ffff:ffff:ffff:ffff") == "2001:db8:1234:5678::/64"
+    assert limit_key("fe80::1%eth0") == "fe80::/64"
+    assert limit_key("::ffff:203.0.113.77") == "203.0.113.77"
+    assert limit_key("testclient") == "testclient"
+    assert limit_key(None) == "unknown"
+
+
 def test_networks() -> None:
     assert network_of("203.0.113.77") == "203.0.113.0/24"
     assert network_of("2001:db8:1234:5678::1") == "2001:db8:1234::/48"

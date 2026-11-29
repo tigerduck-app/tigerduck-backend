@@ -86,6 +86,22 @@ def parse_user_agent(user_agent: str) -> tuple[str | None, str | None]:
     return browser, system
 
 
+def limit_key(host: str | None) -> str:
+    """The client's key in a per-address rate limit: an IPv4 address whole,
+    an IPv6 one by its /64. A host or a LAN is usually given a whole /64,
+    so counting each address in it would let one client step around the
+    limit by changing address."""
+    try:
+        address = ipaddress.ip_address(host or "")
+    except ValueError:
+        return host or "unknown"
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.IPv6Network((int(address) >> 64 << 64, 64)))
+    return str(address)
+
+
 def network_of(host: str | None) -> str | None:
     """The client's /24 (IPv4) or /48 (IPv6), or None for no address."""
     try:
