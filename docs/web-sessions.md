@@ -129,6 +129,7 @@ Over a limit: 429 `rate_limited`, with a `Retry-After` header and a `retry_after
 - **A counter whose window has passed** goes first, to make room.
 - **While a limiter is still full of live counters,** a new client counts under its network, the /24 or /48 that `network` shows the app (a new pairing, under its poller's), at the same limit. A flood rotating through one network's addresses then shares a single budget, and clients of other networks go on as before.
 - **With 1,000 networks counted that way too,** any further new client counts in one shared counter, at the same limit, until a counter's window passes and makes room.
+- **Once a window passes and makes room,** a new counter, a client's own or a network's, starts with the attempts still in the window of the counter its client would have counted in instead: its network's, or the shared one. They are all taken as made at the last of them, so they leave the window together, a window after it. That errs toward limiting, and keeps two numbers rather than a copy of up to 1,800 times. So a client blocked under its network, or in the shared counter, stays blocked until those attempts leave the window, however room frees.
 
 ### Storage
 
@@ -457,7 +458,7 @@ None of these is a 410: on `/v4`, a 410 means only "update the app" (`docs/api-v
   - mirrors the web's sanitizer: it reads the visible text across markup, removes only a token's run, ends runs at block boundaries, and drops an attribute that carries a token (ruled 2026-11-29);
   - never decodes a field over 256 Ki characters, tokenless or not, runs in a worker thread and checks for about 2 s per response, serving as null every intro and URL it didn't check (security review M2, Codex review).
 - **The two kinds of refresh** each refuse the other's token, so neither can turn a web session into an app session.
-- **The rate limits** in sections 2 and 3, and the two new revocation reasons. Since the security review (M1, I5, L3): W2 and W3 count per client address first, a pairing's own budget only with its poll secret, an IPv6 client by its /64, and no limiter keeps more than 10,000 counters or drops a live one (a new client counts under its network while one is full; Codex review).
+- **The rate limits** in sections 2 and 3, and the two new revocation reasons. Since the security review (M1, I5, L3): W2 and W3 count per client address first, a pairing's own budget only with its poll secret, an IPv6 client by its /64, and no limiter keeps more than 10,000 counters, drops a live one, or hands a client a fresh budget while its attempts are in their window (a new client counts under its network while one is full, and carries those attempts over once there is room; Codex review).
 - **`Cache-Control: no-store`** on W1 to W5 and `/v4/sync/full`, an app's snapshot included (security review L4).
 
 ### Follow-ups for the backend owners
