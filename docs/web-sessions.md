@@ -451,9 +451,11 @@ None of these is a 410: on `/v4`, a 410 means only "update the app" (`docs/api-v
 - **The B8 scrub:**
   - covers every parameter ending in `token`, and `tokenpluginfile.php` keys, on `moodle_url` too;
   - runs for web sessions only, on the way out (ruled 2026-11-29);
-  - mirrors the web's sanitizer: it reads the visible text across markup, removes only a token's run, ends runs at block boundaries, and drops an attribute that carries a token (ruled 2026-11-29).
+  - mirrors the web's sanitizer: it reads the visible text across markup, removes only a token's run, ends runs at block boundaries, and drops an attribute that carries a token (ruled 2026-11-29);
+  - never decodes a field over 256 Ki characters, tokenless or not, runs in a worker thread and reads for about 2 s per response, serving as null what it didn't read (security review M2).
 - **The two kinds of refresh** each refuse the other's token, so neither can turn a web session into an app session.
-- **The rate limits** in sections 2 and 3, and the two new revocation reasons.
+- **The rate limits** in sections 2 and 3, and the two new revocation reasons. Since the security review (M1, I5, L3): W2 and W3 count per client address first, a pairing's own budget only with its poll secret, an IPv6 client by its /64, and no limiter keeps more than 10,000 keys.
+- **`Cache-Control: no-store`** on W1 to W5 and `/v4/sync/full`, an app's snapshot included (security review L4).
 
 ### Follow-ups for the backend owners
 
