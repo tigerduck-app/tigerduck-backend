@@ -467,11 +467,10 @@ def test_an_oversized_field_is_served_null_unread(monkeypatch) -> None:
     assert scrub_html(at_bound) is at_bound
 
 
-def test_past_its_budget_a_response_serves_unread_intros_as_null() -> None:
+def test_past_its_budget_a_response_serves_unread_fields_as_null() -> None:
     """Security review M2: a response's scrub takes at most about its budget,
-    however many intros a student stored. An intro not read by then is
-    served as null, as an unsafe field; `moodle_url` is short and still
-    checked."""
+    however many assignments a student stored. An intro or a `moodle_url`
+    not checked by then is served as null, as an unsafe field."""
     from itertools import count
 
     from server.sync.token_scrub import SCRUB_BUDGET_SECONDS, scrub_assignments
@@ -495,10 +494,61 @@ def test_past_its_budget_a_response_serves_unread_intros_as_null() -> None:
         {"id": 2, "intro_html": "<p>plain</p>", "moodle_url": "https://m/a"},
         {"id": 3, "intro_html": None, "moodle_url": None},
         {"id": 4, "intro_html": "", "moodle_url": None},
-        {"id": 5, "intro_html": None, "moodle_url": "https://m/b"},
+        {"id": 5, "intro_html": None, "moodle_url": None},
     ]
     # Within the budget, it is the per-assignment scrub.
     assert scrub_assignments(rows) == [scrub_assignment(row) for row in rows]
+
+
+def test_nothing_past_the_budget_is_decoded(monkeypatch) -> None:
+    """Codex review P2: past the deadline every URL was still decoded, up to
+    32 passes each, so 20,000 assignments of 512-character nested
+    percent-encoding took 4.46 s against a 2 s budget. Past it, nothing is
+    decoded at all."""
+    from server.sync import token_scrub
+    from server.sync.token_scrub import scrub_assignments
+
+    past = False
+    times = iter([0.0, 0.5, 2.0, 2.0, 2.0, 2.0])
+
+    def clock() -> float:
+        nonlocal past
+        now = next(times)
+        past = now >= 1.0
+        return now
+
+    decoded = token_scrub._decoded
+
+    def spy(text: str):
+        assert not past, "decoded past the deadline"
+        return decoded(text)
+
+    monkeypatch.setattr(token_scrub, "_decoded", spy)
+    rows = [
+        {"id": n, "intro_html": "<p>plain</p>", "moodle_url": f"https://m/a?id={n}"}
+        for n in range(5)
+    ]
+    # The start, then the first row before the 1 s deadline; the rest after.
+    served = scrub_assignments(rows, budget_seconds=1.0, clock=clock)
+    assert served[0] == rows[0]
+    assert served[1:] == [
+        {"id": n, "intro_html": None, "moodle_url": None} for n in range(1, 5)
+    ]
+
+
+def test_many_nested_urls_stop_at_the_budget() -> None:
+    """Codex review P2's reproduction, with a budget of 0.2 s."""
+    import time
+
+    from server.sync.token_scrub import scrub_assignments
+
+    url = "https://m/mod/assign/view.php?x=%" + "25" * 239
+    assert len(url) <= 512
+    rows = [{"id": n, "intro_html": "", "moodle_url": url} for n in range(20_000)]
+    started = time.perf_counter()
+    served = scrub_assignments(rows, budget_seconds=0.2)
+    assert time.perf_counter() - started < 1.0
+    assert all(row["moodle_url"] is None for row in served)
 
 
 @pytest.mark.parametrize(

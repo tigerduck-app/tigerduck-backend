@@ -126,9 +126,9 @@ _BLOCKS = frozenset(
 # could take `_ROUNDS` passes over it: it is served as null, as an unsafe
 # field (docs/web-sessions.md, section 8).
 MAX_SCRUB_CHARS = 256 * 1024
-# A response's scrub reads for about this long at most; an intro it has not
-# read by then is served as null. A student's realistic intros take a tenth
-# of a second or so.
+# A response's scrub checks for about this long at most; an intro or a URL
+# it has not checked by then is served as null, undecoded. A student's
+# realistic intros take a tenth of a second or so.
 SCRUB_BUDGET_SECONDS = 2.0
 # A token's name cut by markup: a head of `token` right before a tag, and its
 # tail right after one, followed by the `=`, more markup or `pluginfile`.
@@ -190,25 +190,29 @@ def scrub_assignments(
     budget_seconds: float = SCRUB_BUDGET_SECONDS,
     clock: Callable[[], float] = time.monotonic,
 ) -> list[dict]:
-    """`/sync/full`'s assignments as a web session gets them, read for about
-    `budget_seconds` at most: past it, an intro not yet read is served as
-    null, as an unsafe field. Its `moodle_url`, short, is still checked.
-    Blocking: `full_sync` runs it in a worker thread."""
+    """`/sync/full`'s assignments as a web session gets them, checked for
+    about `budget_seconds` at most: past it, nothing more is decoded, and
+    every field not checked by then that could carry a token is served as
+    null, as an unsafe field. Blocking: `full_sync` runs it in a worker
+    thread."""
     deadline = clock() + budget_seconds
     served = []
-    for assignment in assignments:
-        if clock() < deadline:
-            served.append(scrub_assignment(assignment))
-            continue
-        intro = assignment.get("intro_html")
-        served.append(
-            {
-                **assignment,
-                "intro_html": None if intro else intro,
-                "moodle_url": scrub_url(assignment.get("moodle_url")),
-            }
-        )
+    for index, assignment in enumerate(assignments):
+        if clock() >= deadline:
+            served.extend(_unchecked(rest) for rest in assignments[index:])
+            break
+        served.append(scrub_assignment(assignment))
     return served
+
+
+def _unchecked(assignment: dict) -> dict:
+    """An assignment the budget left unchecked: its fields that could carry
+    a token, null unless empty."""
+    return {
+        **assignment,
+        "intro_html": None if assignment.get("intro_html") else assignment.get("intro_html"),
+        "moodle_url": None if assignment.get("moodle_url") else assignment.get("moodle_url"),
+    }
 
 
 def _decoded(text: str) -> tuple[str, bool]:

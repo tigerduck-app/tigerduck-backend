@@ -363,7 +363,7 @@ What is served keeps every one of these characters, so emoji sequences and flags
 
 **Then a cheap look:** the whole field, decoded and without what hides nothing, is searched for `token`, or for a head of `token` right before a tag and its tail right after one. A field with neither can't carry a token however its markup falls, and is served exactly as stored without being read. That keeps a tokenless intro, the common case, at about 30 ms per megabyte, a flood of `&` or `<` included. Below the bound the worst case, look and read together, is about 0.2 s and a few megabytes.
 
-**A budget per response:** the scrub of a response's assignments runs in a worker thread, not on the event loop, after the snapshot's database connection is back in the pool. It reads for about 2 s at most (`SCRUB_BUDGET_SECONDS`): an intro it hasn't read by then is served as null, as an unsafe field, while each `moodle_url`, short, is still checked. A student's realistic intros take about a tenth of a second (measured: 500 intros with a token, or 2,000 without), so only a hostile upload reaches the budget; 100 of the slowest fields under the bound stop there, at about 2 s, with 90 of them null.
+**A budget per response:** the scrub of a response's assignments runs in a worker thread, not on the event loop, after the snapshot's database connection is back in the pool. It checks for about 2 s at most (`SCRUB_BUDGET_SECONDS`). Past that nothing more is decoded: every `intro_html` and `moodle_url` not checked by then is served as null, as an unsafe field (an empty one stays empty). A student's realistic intros take about a tenth of a second (measured: 500 intros with a token, or 2,000 without), so only a hostile upload reaches the budget. 100 of the slowest intros under the bound stop there, at about 2 s, with 90 of them null, and so do 20,000, or 200,000, assignments with 512-character nested percent-encoded URLs.
 
 **How:** the HTML is read as a browser's tokenizer reads it, with Python's `html.parser`, which follows the HTML standard for tags, comments and character references. It mirrors the web's sanitizer (`src/lib/sanitize.ts` in tigerduck-app-web):
 1. **Text:** the text a student sees is joined across inline markup, so markup can't cut a token from its name or its value (`?<b>token=</b><secret>`, `tok<!---->en=`, a `>` inside a quoted attribute).
@@ -374,7 +374,7 @@ What is served keeps every one of these characters, so emoji sequences and flags
    - **Raw text:** a token inside a raw-text element (`style`, `script`, `title`, `textarea` and the like) takes the whole element, since a cut inside it could make its end tag early.
    - **Nothing turns live:** where a cut leaves a literal `<` right before a letter, `/`, `!` or `?`, a space keeps them apart, so removed markup never joins a `<` to the text after it.
    - **Foreign content:** inside `<svg>` or `<math>` a browser reads `style`, `script` and the other raw-text elements as markup, where `html.parser` reads text, so the two may differ from there on. A field that needs a cut there is served as null.
-4. **`moodle_url`:** a URL that carries a token is served as null, as the web drops such a link.
+4. **`moodle_url`:** a URL that carries a token is served as null, as the web drops such a link, and so is one the budget above left unchecked.
 5. **No token:** everything else stays byte for byte, and a field without a token is served exactly as stored.
 6. **Linear time:** the read takes about 0.2–0.9 µs per character, in the worker thread, and keeps a few bytes per construct.
 
@@ -455,7 +455,7 @@ None of these is a 410: on `/v4`, a 410 means only "update the app" (`docs/api-v
   - covers every parameter ending in `token`, and `tokenpluginfile.php` keys, on `moodle_url` too;
   - runs for web sessions only, on the way out (ruled 2026-11-29);
   - mirrors the web's sanitizer: it reads the visible text across markup, removes only a token's run, ends runs at block boundaries, and drops an attribute that carries a token (ruled 2026-11-29);
-  - never decodes a field over 256 Ki characters, tokenless or not, runs in a worker thread and reads for about 2 s per response, serving as null what it didn't read (security review M2).
+  - never decodes a field over 256 Ki characters, tokenless or not, runs in a worker thread and checks for about 2 s per response, serving as null every intro and URL it didn't check (security review M2, Codex review).
 - **The two kinds of refresh** each refuse the other's token, so neither can turn a web session into an app session.
 - **The rate limits** in sections 2 and 3, and the two new revocation reasons. Since the security review (M1, I5, L3): W2 and W3 count per client address first, a pairing's own budget only with its poll secret, an IPv6 client by its /64, and no limiter keeps more than 10,000 counters or drops a live one (a new client counts under its network while one is full; Codex review).
 - **`Cache-Control: no-store`** on W1 to W5 and `/v4/sync/full`, an app's snapshot included (security review L4).
