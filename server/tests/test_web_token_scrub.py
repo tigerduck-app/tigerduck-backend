@@ -486,9 +486,9 @@ def test_past_its_budget_a_response_serves_unread_fields_as_null() -> None:
         {"id": 4, "intro_html": "", "moodle_url": None},
         {"id": 5, "intro_html": None, "moodle_url": "https://m/b"},
     ]
-    # Each look at the clock is 0.4 s later: rows 1 and 2 come before the
-    # 1 s budget is spent, the rest after.
-    served = scrub_assignments(rows, budget_seconds=1.0, clock=lambda: next(ticks) * 0.4)
+    # Each look at the clock, one before each field, is 0.2 s later: rows 1
+    # and 2 come before the 1 s budget is spent, the rest after.
+    served = scrub_assignments(rows, budget_seconds=1.0, clock=lambda: next(ticks) * 0.2)
     assert served == [
         {"id": 1, "intro_html": "<a>a</a>", "moodle_url": None},
         {"id": 2, "intro_html": "<p>plain</p>", "moodle_url": "https://m/a"},
@@ -509,7 +509,7 @@ def test_nothing_past_the_budget_is_decoded(monkeypatch) -> None:
     from server.sync.token_scrub import scrub_assignments
 
     past = False
-    times = iter([0.0, 0.5, 2.0, 2.0, 2.0, 2.0])
+    times = iter([0.0, 0.5, 0.5, 2.0, 2.0, 2.0])
 
     def clock() -> float:
         nonlocal past
@@ -528,11 +528,43 @@ def test_nothing_past_the_budget_is_decoded(monkeypatch) -> None:
         {"id": n, "intro_html": "<p>plain</p>", "moodle_url": f"https://m/a?id={n}"}
         for n in range(5)
     ]
-    # The start, then the first row before the 1 s deadline; the rest after.
+    # The start, then the first row's two fields before the 1 s deadline;
+    # the rest after.
     served = scrub_assignments(rows, budget_seconds=1.0, clock=clock)
     assert served[0] == rows[0]
     assert served[1:] == [
         {"id": n, "intro_html": None, "moodle_url": None} for n in range(1, 5)
+    ]
+
+
+def test_no_url_is_decoded_after_its_intro_ran_past_the_budget(monkeypatch) -> None:
+    """Codex review P3: the deadline was checked only before each
+    assignment, so the URL of one whose intro ended past it was still
+    decoded. It is checked again before the URL."""
+    from server.sync import token_scrub
+    from server.sync.token_scrub import scrub_assignments
+
+    now = 0.0
+    decoded = token_scrub._decoded
+
+    def slow(text: str):
+        nonlocal now
+        assert now < 2.0, f"decoded {text!r} past the deadline"
+        now += 2.1
+        return decoded(text)
+
+    monkeypatch.setattr(token_scrub, "_decoded", slow)
+    rows = [
+        {"id": 1, "intro_html": "<p>plain</p>", "moodle_url": "https://m/a"},
+        {"id": 2, "intro_html": "<p>plain</p>", "moodle_url": "https://m/b"},
+        {"id": 3, "intro_html": "<p>plain</p>", "moodle_url": ""},
+    ]
+    served = scrub_assignments(rows, budget_seconds=2.0, clock=lambda: now)
+    # The intro was read whole before the deadline passed: it is served.
+    assert served == [
+        {"id": 1, "intro_html": "<p>plain</p>", "moodle_url": None},
+        {"id": 2, "intro_html": None, "moodle_url": None},
+        {"id": 3, "intro_html": None, "moodle_url": ""},
     ]
 
 

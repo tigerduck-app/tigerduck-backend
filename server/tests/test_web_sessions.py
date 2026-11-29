@@ -1496,13 +1496,13 @@ async def test_a_web_snapshot_is_scrubbed_off_the_event_loop(client, monkeypatch
     from server.sync import token_scrub
 
     threads: list[int] = []
-    scrub = token_scrub.scrub_assignment
+    scrub = token_scrub.scrub_html
 
-    def spy(assignment: dict) -> dict:
+    def spy(text: str | None) -> str | None:
         threads.append(threading.get_ident())
-        return scrub(assignment)
+        return scrub(text)
 
-    monkeypatch.setattr(token_scrub, "scrub_assignment", spy)
+    monkeypatch.setattr(token_scrub, "scrub_html", spy)
     app = await login(client)
     web = await sign_in(client, app)
     async with factory(client)() as s:

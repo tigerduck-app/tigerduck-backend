@@ -193,15 +193,24 @@ def scrub_assignments(
     """`/sync/full`'s assignments as a web session gets them, checked for
     about `budget_seconds` at most: past it, nothing more is decoded, and
     every field not checked by then that could carry a token is served as
-    null, as an unsafe field. Blocking: `full_sync` runs it in a worker
-    thread."""
+    null, as an unsafe field. The clock is read before each field, so an
+    intro that ends past the deadline leaves its URL unchecked too.
+    Blocking: `full_sync` runs it in a worker thread."""
     deadline = clock() + budget_seconds
     served = []
     for index, assignment in enumerate(assignments):
         if clock() >= deadline:
             served.extend(_unchecked(rest) for rest in assignments[index:])
             break
-        served.append(scrub_assignment(assignment))
+        intro = scrub_html(assignment.get("intro_html"))
+        url = assignment.get("moodle_url")
+        served.append(
+            {
+                **assignment,
+                "intro_html": intro,
+                "moodle_url": scrub_url(url) if clock() < deadline else _null(url),
+            }
+        )
     return served
 
 
@@ -210,9 +219,14 @@ def _unchecked(assignment: dict) -> dict:
     a token, null unless empty."""
     return {
         **assignment,
-        "intro_html": None if assignment.get("intro_html") else assignment.get("intro_html"),
-        "moodle_url": None if assignment.get("moodle_url") else assignment.get("moodle_url"),
+        "intro_html": _null(assignment.get("intro_html")),
+        "moodle_url": _null(assignment.get("moodle_url")),
     }
+
+
+def _null(field: str | None) -> str | None:
+    """A field the budget left unchecked: null unless empty."""
+    return None if field else field
 
 
 def _decoded(text: str) -> tuple[str, bool]:
