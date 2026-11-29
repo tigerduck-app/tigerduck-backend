@@ -63,6 +63,33 @@ def test_partial_expiry_only_drops_old_attempts() -> None:
     assert limiter.allow("k") is True
 
 
+def test_a_capped_limiter_forgets_its_least_recently_used_key() -> None:
+    """Security review M1: however many keys arrive, a capped limiter keeps
+    at most `max_keys`, dropping the one idle longest."""
+    limiter = SlidingWindowLimiter(
+        max_attempts=3, window_seconds=60, clock=FakeClock(), max_keys=3
+    )
+    for key in ("a", "b", "c"):
+        limiter.record(key)
+    limiter.record("a")
+    limiter.record("d")
+    assert list(limiter._attempts) == ["c", "a", "d"]
+    for n in range(1000):
+        limiter.record(f"k{n}")
+        assert len(limiter._attempts) <= 3
+    # A key it kept still counts in full.
+    for _ in range(3):
+        limiter.record("k999")
+    assert limiter.allow("k999") is False
+
+
+def test_an_uncapped_limiter_keeps_every_live_key() -> None:
+    limiter = make_limiter(FakeClock())
+    for n in range(1000):
+        limiter.record(f"k{n}")
+    assert len(limiter._attempts) == 1000
+
+
 def test_a_key_left_alone_is_dropped_once_its_window_passes() -> None:
     clock = FakeClock()
     limiter = make_limiter(clock)

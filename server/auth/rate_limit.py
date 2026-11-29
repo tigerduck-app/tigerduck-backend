@@ -9,13 +9,17 @@ Why this exists: the login endpoint verifies the
 submitted Moodle token by calling Moodle, which makes unthrottled logins
 both a credential-validation oracle and a way to get our single server IP
 rate-limited by the school.
+
+A limiter keyed by something a client chooses (an address, a pairing id)
+takes `max_keys`: past it, the key whose last attempt is oldest is
+forgotten, so a flood of new keys cannot grow memory without bound.
 """
 
 from __future__ import annotations
 
 import math
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 
 
@@ -25,11 +29,17 @@ class SlidingWindowLimiter:
         max_attempts: int,
         window_seconds: float,
         clock: Callable[[], float] = time.monotonic,
+        max_keys: int | None = None,
     ) -> None:
+        if max_keys is not None and max_keys < 1:
+            raise ValueError("max_keys must be at least 1")
         self._max_attempts = max_attempts
         self._window = window_seconds
         self._clock = clock
-        self._attempts: dict[str, deque[float]] = {}
+        self._max_keys = max_keys
+        # Least recently recorded first, so the key a cap drops is the one
+        # idle longest.
+        self._attempts: OrderedDict[str, deque[float]] = OrderedDict()
         self._next_sweep = 0.0
 
     def _prune(self, key: str) -> deque[float]:
@@ -69,7 +79,15 @@ class SlidingWindowLimiter:
     def record(self, key: str) -> None:
         now = self._clock()
         self._sweep(now)
-        self._attempts.setdefault(key, deque()).append(now)
+        bucket = self._attempts.get(key)
+        if bucket is None:
+            if self._max_keys is not None:
+                while len(self._attempts) >= self._max_keys:
+                    self._attempts.popitem(last=False)
+            bucket = self._attempts[key] = deque()
+        else:
+            self._attempts.move_to_end(key)
+        bucket.append(now)
 
     def reset(self, key: str) -> None:
         self._attempts.pop(key, None)

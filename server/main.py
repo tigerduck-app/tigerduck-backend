@@ -595,6 +595,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for name, (attempts, window) in (
         ("web_pairing_ip_limiter", web_sessions.PAIRING_CREATE_LIMIT),
         ("web_pairing_poll_limiter", web_sessions.PAIRING_POLL_LIMIT),
+        ("web_pairing_poll_ip_limiter", web_sessions.PAIRING_POLL_ADDRESS_LIMIT),
         ("web_pairing_app_limiter", web_sessions.PAIRING_APP_LIMIT),
         ("web_refresh_session_limiter", web_sessions.REFRESH_SESSION_LIMIT),
         ("web_refresh_unknown_limiter", web_sessions.REFRESH_UNKNOWN_LIMIT),
@@ -602,7 +603,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         setattr(
             app.state,
             name,
-            SlidingWindowLimiter(max_attempts=attempts, window_seconds=window),
+            SlidingWindowLimiter(
+                max_attempts=attempts,
+                window_seconds=window,
+                max_keys=web_sessions.LIMITER_MAX_KEYS,
+            ),
         )
     try:
         app.state.credential_cipher = CredentialCipher.from_settings(settings)

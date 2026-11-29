@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import jwt as pyjwt
 import pytest
 from fastapi import HTTPException
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, func, select, update
 
 from server.api_v4 import CODES
@@ -400,7 +401,6 @@ async def test_a_guess_learns_nothing(client) -> None:
     for bad in (
         {**pairing, "poll_secret": "wrong"},
         {**pairing, "pairing_id": str(uuid.uuid4())},
-        {**pairing, "pairing_id": "not-a-uuid"},
     ):
         for answer in (await poll(client, bad), await cancel(client, bad)):
             assert (answer.status_code, error(answer)) == (404, "pairing_not_found")
@@ -556,6 +556,68 @@ async def test_a_pairing_id_spelled_another_way_shares_its_limit(client) -> None
         assert answer.status_code == 429, spelling
         answer = await cancel(client, {**pairing, "pairing_id": spelling})
         assert answer.status_code == 429, spelling
+
+
+async def test_a_pairing_id_that_is_no_uuid_is_refused_before_any_count(client) -> None:
+    """Security review M1: a made-up path segment of any length is refused
+    before a limiter keeps anything of it."""
+    state = client.app.state
+    pairing = await start_pairing(client)
+    for bad in ("not-a-uuid", "x" * 8000, pairing["pairing_id"] + "0"):
+        for answer in (
+            await poll(client, {**pairing, "pairing_id": bad}),
+            await cancel(client, {**pairing, "pairing_id": bad}),
+        ):
+            assert (answer.status_code, error(answer)) == (422, "invalid_request"), bad
+    assert not state.web_pairing_poll_limiter._attempts
+    assert not state.web_pairing_poll_ip_limiter._attempts
+
+
+async def test_polls_and_cancels_share_a_limit_per_client_address(client) -> None:
+    """Security review M1: counted first, made-up pairing ids too, so one
+    address cannot fill the per-pairing limiter."""
+    state = client.app.state
+    limiter = state.web_pairing_poll_ip_limiter
+    assert (limiter._max_attempts, limiter._window) == (1800, 60)
+    state.web_pairing_poll_ip_limiter = SlidingWindowLimiter(3, 60)
+    pairing = await start_pairing(client)
+    unknown = {**pairing, "pairing_id": str(uuid.uuid4())}
+    assert (await poll(client, unknown)).status_code == 404
+    assert (await cancel(client, unknown)).status_code == 404
+    assert (await poll(client, pairing)).status_code == 200
+    for answer in (await poll(client, pairing), await cancel(client, pairing)):
+        assert (answer.status_code, error(answer)) == (429, "rate_limited")
+    # Another address has a budget of its own.
+    transport = ASGITransport(app=client.app, client=("203.0.113.9", 4000))
+    async with AsyncClient(transport=transport, base_url="http://test") as other:
+        assert (await poll(other, pairing)).status_code == 200
+
+
+async def test_a_wrong_poll_secret_spends_the_addresss_budget_not_the_pairings(client) -> None:
+    """Security review I5: the pairing id is in every access log line of its
+    URL, so knowing it must not let anyone use up the page's budget."""
+    client.app.state.web_pairing_poll_limiter = SlidingWindowLimiter(2, 60)
+    pairing = await start_pairing(client)
+    wrong = {**pairing, "poll_secret": "wrong"}
+    for _ in range(3):
+        assert (await poll(client, wrong)).status_code == 404
+        assert (await cancel(client, wrong)).status_code == 404
+    answer = await poll(client, pairing)
+    assert (answer.status_code, answer.json()["status"]) == (200, "pending")
+
+
+async def test_every_web_limiter_keeps_a_bounded_number_of_keys(client) -> None:
+    state = client.app.state
+    for name in (
+        "web_pairing_ip_limiter",
+        "web_pairing_poll_limiter",
+        "web_pairing_poll_ip_limiter",
+        "web_pairing_app_limiter",
+        "web_refresh_session_limiter",
+        "web_refresh_unknown_limiter",
+    ):
+        assert getattr(state, name)._max_keys == web_sessions.LIMITER_MAX_KEYS, name
+    assert web_sessions.LIMITER_MAX_KEYS == 10_000
 
 
 async def test_a_pairing_outlives_its_deciders_rows_with_its_answer(client) -> None:

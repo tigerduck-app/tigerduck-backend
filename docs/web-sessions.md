@@ -16,8 +16,8 @@ These routes are on `/v4` only, and `/v3` gains none. Errors use the `/v4` envel
 | # | Method, path | Auth | Request | 2xx | Other statuses |
 |---|---|---|---|---|---|
 | W1 | POST `/v4/web-auth/pairings` | none | `{}` | `pairing_id, code, poll_secret, confirmation_number, expires_at, expires_in, poll_interval` | 429 |
-| W2 | POST `/v4/web-auth/pairings/{pairing_id}/poll` | poll secret | `poll_secret` | waiting: `status:"pending", expires_in`; approved: `status:"approved", access_token, token_type, expires_in, user{student_id, display_name}`, plus the cookie | 404 `pairing_not_found`; 409 `pairing_expired`, `pairing_denied`, `pairing_cancelled`, `pairing_used`; 429; 503 `auth_not_configured` |
-| W3 | POST `/v4/web-auth/pairings/{pairing_id}/cancel` | poll secret | `poll_secret` | 204 | 404 `pairing_not_found`, 409 `pairing_used`, 429 |
+| W2 | POST `/v4/web-auth/pairings/{pairing_id}/poll` | poll secret | `poll_secret` | waiting: `status:"pending", expires_in`; approved: `status:"approved", access_token, token_type, expires_in, user{student_id, display_name}`, plus the cookie | 404 `pairing_not_found`; 409 `pairing_expired`, `pairing_denied`, `pairing_cancelled`, `pairing_used`; 422 `invalid_request` (a `pairing_id` that isn't a UUID); 429; 503 `auth_not_configured` |
+| W3 | POST `/v4/web-auth/pairings/{pairing_id}/cancel` | poll secret | `poll_secret` | 204 | 404 `pairing_not_found`, 409 `pairing_used`, 422 `invalid_request` (as W2), 429 |
 | W4 | POST `/v4/web-auth/session/refresh` | cookie | none | `access_token, token_type, expires_in, user{student_id, display_name}` | 401 `web_session_missing`, `web_session_ended`; 429; 503 `auth_not_configured` |
 | W5 | POST `/v4/web-auth/session/sign-out` | cookie, if any | none | 204 | |
 
@@ -78,9 +78,10 @@ Every browser route also answers 403 `origin_not_allowed` (section 3, "Cross-sit
   - **An approval at or after `expires_at`:** 409 `pairing_expired`.
   - **Two W2 racing for the pickup:** one gets the session, the other gets 409 `pairing_used`.
 - **Unknown pairings:** any of these answers 404 `pairing_not_found`, so a guess learns nothing:
-  - an unknown `pairing_id`, or one that isn't a UUID;
+  - an unknown `pairing_id`;
   - a wrong `poll_secret`;
   - an unknown `code`.
+- **A `pairing_id` that isn't a UUID** (W2, W3) is refused with 422 `invalid_request` before anything else runs: no limit counts it and nothing of it is kept. Another spelling of the same UUID (upper case, without hyphens) names the same pairing.
 
 ### Who may approve
 
@@ -114,10 +115,13 @@ The apps show "<browser> on <os>, <city, or else country, or else network>".
 
 These limiters are in-process, like the existing ones:
 - **W1:** 30 per minute per client address. A campus behind one address renews about one pairing per open sign-in screen every 2 minutes.
-- **W2 and W3 together:** 60 per minute per pairing.
+- **W2 and W3 together, per client address:** 1,800 per minute, counted first, whatever the pairing id. That is what 60 sign-in screens polling every 2 seconds send, and 60 is as many as W1's limit keeps open from one address (30 a minute, each living 2 minutes).
+- **W2 and W3 together, per pairing:** 60 per minute, counted only for a request with the pairing's poll secret. A wrong or unknown one spends only its address's budget, so knowing a pairing id, which is in the URL and so in access logs, can't use up the page's budget.
 - **A1 to A3 together:** 20 per minute per account.
 
 Over a limit: 429 `rate_limited`, with a `Retry-After` header and a `retry_after` field, both in seconds.
+
+Each of the web's limiters (these and W4's) keeps at most 10,000 keys, about 10 MB. Past that, the key idle longest is forgotten, so a flood of new addresses or pairing ids can't grow memory without bound.
 
 ### Storage
 

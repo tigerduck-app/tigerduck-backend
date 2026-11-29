@@ -55,10 +55,18 @@ PICKUP_WINDOW = timedelta(seconds=30)
 
 # Rate limits (attempts, window seconds): docs/web-sessions.md, sections 2 and 3.
 PAIRING_CREATE_LIMIT = (30, 60)  # per client address
-PAIRING_POLL_LIMIT = (60, 60)  # W2 and W3 together, per pairing
+# W2 and W3 together, per pairing, counted only with its poll secret.
+PAIRING_POLL_LIMIT = (60, 60)
+# W2 and W3 together, per client address, counted first: what 60 sign-in
+# screens polling every 2 s send, and 60 is as many as W1's limit keeps
+# open from one address (30 a minute, each living 2 minutes).
+PAIRING_POLL_ADDRESS_LIMIT = (1800, 60)
 PAIRING_APP_LIMIT = (20, 60)  # A1 to A3 together, per account
 REFRESH_SESSION_LIMIT = (30, 600)  # per web session
 REFRESH_UNKNOWN_LIMIT = (30, 60)  # cookies of no live web session, per address
+# The keys each web limiter keeps at most; past it, the one idle longest is
+# forgotten. Far above the sign-ins of two minutes, and about 10 MB each.
+LIMITER_MAX_KEYS = 10_000
 
 _EXPIRED = "expired"
 _CONFLICTS = {
@@ -213,13 +221,9 @@ async def create_pairing(session: AsyncSession, client: dict, now: datetime) -> 
 
 
 async def _by_poll_secret(
-    session: AsyncSession, pairing_id: str, poll_secret: str, *, lock: bool = False
+    session: AsyncSession, pairing_id: uuid.UUID, poll_secret: str, *, lock: bool = False
 ) -> WebPairing:
-    try:
-        key = uuid.UUID(pairing_id)
-    except ValueError:
-        raise _not_found() from None
-    stmt = select(WebPairing).where(WebPairing.id == key)
+    stmt = select(WebPairing).where(WebPairing.id == pairing_id)
     if lock:
         stmt = stmt.with_for_update()
     pairing = (
@@ -232,17 +236,26 @@ async def _by_poll_secret(
     return pairing
 
 
+def _count_poll(limiter: SlidingWindowLimiter, pairing: WebPairing) -> None:
+    """A pairing's budget, spent only by a request with its poll secret: its
+    id is in the URL, and so in every access log, and knowing it alone must
+    not use the page's budget up. Wrong guesses spend their address's."""
+    check_limit(limiter, f"web-poll:{pairing.id}")
+
+
 async def poll(
     session: AsyncSession,
     settings: Settings,
     *,
-    pairing_id: str,
+    pairing_id: uuid.UUID,
     poll_secret: str,
+    limiter: SlidingWindowLimiter,
     now: datetime,
 ) -> SignedIn | int:
     """The seconds the pairing has left while it waits, or the web session
     the first poll after its approval makes."""
     pairing = await _by_poll_secret(session, pairing_id, poll_secret)
+    _count_poll(limiter, pairing)
     state = pairing_state(pairing, now)
     if state == WebPairingStatus.pending.value:
         return seconds_left(pairing.expires_at, now)
@@ -322,9 +335,15 @@ async def _cancel_for_no_approver(
 
 
 async def cancel(
-    session: AsyncSession, *, pairing_id: str, poll_secret: str, now: datetime
+    session: AsyncSession,
+    *,
+    pairing_id: uuid.UUID,
+    poll_secret: str,
+    limiter: SlidingWindowLimiter,
+    now: datetime,
 ) -> None:
     pairing = await _by_poll_secret(session, pairing_id, poll_secret, lock=True)
+    _count_poll(limiter, pairing)
     if pairing.status == WebPairingStatus.used.value:
         raise _conflict(WebPairingStatus.used.value)
     if pairing_state(pairing, now) in (

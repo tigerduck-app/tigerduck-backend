@@ -73,12 +73,14 @@ def _signed_in(result: web_sessions.SignedIn) -> dict:
     }
 
 
-def _poll_key(pairing_id: str) -> str:
-    """One key per pairing however its id is spelled, as the lookup reads it."""
-    try:
-        return f"web-poll:{uuid.UUID(pairing_id)}"
-    except ValueError:
-        return f"web-poll:{pairing_id}"
+def _poll_address_limit(request: Request) -> None:
+    """W2 and W3's budget per client address, counted before anything else.
+    A pairing id that is not a UUID never gets here: FastAPI refuses it
+    with 422 first, so no limiter keeps any of it."""
+    web_sessions.check_limit(
+        request.app.state.web_pairing_poll_ip_limiter,
+        f"web-poll-address:{_client_ip(request)}",
+    )
 
 
 def _settings(request: Request) -> Settings:
@@ -114,18 +116,21 @@ async def create_pairing(
 
 @web_auth_router.post("/pairings/{pairing_id}/poll")
 async def poll_pairing(
-    pairing_id: str,
+    pairing_id: uuid.UUID,
     payload: PollSecretRequest,
     request: Request,
     session: SessionDep,
     settings: SettingsDep,
     now: ArrivalDep,
 ) -> Response:
-    web_sessions.check_limit(
-        request.app.state.web_pairing_poll_limiter, _poll_key(pairing_id)
-    )
+    _poll_address_limit(request)
     result = await web_sessions.poll(
-        session, settings, pairing_id=pairing_id, poll_secret=payload.poll_secret, now=now
+        session,
+        settings,
+        pairing_id=pairing_id,
+        poll_secret=payload.poll_secret,
+        limiter=request.app.state.web_pairing_poll_limiter,
+        now=now,
     )
     if isinstance(result, int):
         return JSONResponse({"status": "pending", "expires_in": result})
@@ -142,17 +147,19 @@ async def poll_pairing(
     "/pairings/{pairing_id}/cancel", status_code=status.HTTP_204_NO_CONTENT
 )
 async def cancel_pairing(
-    pairing_id: str,
+    pairing_id: uuid.UUID,
     payload: PollSecretRequest,
     request: Request,
     session: SessionDep,
     now: ArrivalDep,
 ) -> None:
-    web_sessions.check_limit(
-        request.app.state.web_pairing_poll_limiter, _poll_key(pairing_id)
-    )
+    _poll_address_limit(request)
     await web_sessions.cancel(
-        session, pairing_id=pairing_id, poll_secret=payload.poll_secret, now=now
+        session,
+        pairing_id=pairing_id,
+        poll_secret=payload.poll_secret,
+        limiter=request.app.state.web_pairing_poll_limiter,
+        now=now,
     )
 
 
