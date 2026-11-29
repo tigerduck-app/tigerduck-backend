@@ -214,12 +214,15 @@ async def test_a_sign_in_keeps_the_device_registered(client) -> None:
     async with _factory(client)() as session:
         session.add(_anonymous(PHONE, "anon-1"))
         await session.commit()
-    for kind, scope in [
-        ("standard", ""),
-        ("push_to_start", "TigerDuckActivityAttributes"),
-        ("live_activity_update", "classPreparing::A1"),
+    # The push-to-start token is the one the anonymous registration stores:
+    # a registration without a device secret is linked only by a token it
+    # holds (`_may_link` in server/routes/user_devices.py).
+    for kind, scope, value in [
+        ("standard", "", "standard" * 4),
+        ("push_to_start", "TigerDuckActivityAttributes", "a1" * 32),
+        ("live_activity_update", "classPreparing::A1", "live_activity_update" * 4),
     ]:
-        token = {"provider": "apns", "token_kind": kind, "token_value": kind * 4, "scope_key": scope}
+        token = {"provider": "apns", "token_kind": kind, "token_value": value, "scope_key": scope}
         registered = await client.post(
             "/v3/devices/register",
             headers=_bearer(first),
