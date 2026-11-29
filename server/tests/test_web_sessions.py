@@ -666,29 +666,55 @@ def _claim(access: str, name: str):
     return pyjwt.decode(access, options={"verify_signature": False})[name]
 
 
+def _full_object_limiter(attempts: int, window: int) -> SlidingWindowLimiter:
+    """A limiter full after one key, with production's room for buckets:
+    `max_keys=1` alone leaves room for one, and the next object would count
+    in the shared counter (Codex review, round 3)."""
+    return SlidingWindowLimiter(
+        attempts, window, max_keys=1, max_overflow_keys=web_sessions.OVERFLOW_BUCKETS
+    )
+
+
+async def _in_distinct_buckets(make, bucket_of, count: int) -> list:
+    """`count` objects from `make`, no two in one bucket."""
+    found: dict[str, object] = {}
+    while len(found) < count:
+        made = await make()
+        found.setdefault(bucket_of(made), made)
+    return list(found.values())
+
+
+def _used_buckets_only(limiter: SlidingWindowLimiter, count: int) -> None:
+    """Each object in a bucket of its own counter, none in the shared one."""
+    assert len(limiter._overflow) == count
+    assert len(limiter._shared) == 0
+
+
 async def test_a_full_pairing_limiter_counts_a_pairing_in_a_bucket_of_its_id(client) -> None:
     """Codex review P2 (round 2): a new pairing counted under its poller's
     network while the limiter was full, so polling it from another network
     got a fresh budget. It counts in a bucket of its own id now, from
-    wherever it is polled."""
+    wherever it is polled, and each bucket has a budget of its own."""
     state = client.app.state
-    state.web_pairing_poll_limiter = SlidingWindowLimiter(2, 60, max_keys=1)
-    first, second, third = [await start_pairing(client) for _ in range(3)]
-    while _pairing_bucket(third) == _pairing_bucket(second):
-        third = await start_pairing(client)
+    limiter = state.web_pairing_poll_limiter = _full_object_limiter(2, 60)
+    first, second, third, fourth = await _in_distinct_buckets(
+        lambda: start_pairing(client), _pairing_bucket, 4
+    )
     assert (await poll(client, first)).status_code == 200
-    # The limiter is full: the second counts in its id's bucket...
-    assert [(await poll(client, second)).status_code for _ in range(3)] == [200, 200, 429]
+    # The limiter is full: the others count in their ids' buckets...
+    for pairing in (second, third):
+        assert [(await poll(client, pairing)).status_code for _ in range(3)] == [200, 200, 429]
     # ...from any network.
     for host in ("198.51.100.7", "2001:db8:5::1"):
         transport = ASGITransport(app=client.app, client=(host, 4000))
         async with AsyncClient(transport=transport, base_url="http://test") as other:
             assert (await poll(other, second)).status_code == 429, host
             assert (await cancel(other, second)).status_code == 429, host
-    # A pairing of another bucket has a budget of its own, from the same
-    # network, and the first keeps its own count.
-    assert (await poll(client, third)).status_code == 200
+    # A pairing of another bucket has a whole budget of its own, from the
+    # same network, and the first keeps its own count.
+    assert [(await poll(client, fourth)).status_code for _ in range(3)] == [200, 200, 429]
     assert [(await poll(client, first)).status_code for _ in range(2)] == [200, 429]
+    _used_buckets_only(limiter, 3)
 
 
 async def test_a_full_refresh_limiter_keeps_one_session_from_blocking_the_others(client) -> None:
@@ -697,41 +723,44 @@ async def test_a_full_refresh_limiter_keeps_one_session_from_blocking_the_others
     counter, and one of them could block the rest, on any network, for 10
     minutes. A session counts in a bucket of its own id."""
     state = client.app.state
-    state.web_refresh_session_limiter = SlidingWindowLimiter(2, 600, max_keys=1)
+    limiter = state.web_refresh_session_limiter = _full_object_limiter(2, 600)
     app = await login(client)
-    first, second, third = [await sign_in(client, app) for _ in range(3)]
-    while _bucket("web-refresh", _claim(third.access, "sid")) == _bucket(
-        "web-refresh", _claim(second.access, "sid")
-    ):
-        third = await sign_in(client, app)
+    first, second, third, fourth = await _in_distinct_buckets(
+        lambda: sign_in(client, app),
+        lambda web: _bucket("web-refresh", _claim(web.access, "sid")),
+        4,
+    )
     assert (await refresh(client, first.cookie)).status_code == 200
-    assert [(await refresh(client, second.cookie)).status_code for _ in range(3)] == [200, 200, 429]
+    for web in (second, third):
+        assert [(await refresh(client, web.cookie)).status_code for _ in range(3)] == [200, 200, 429]
     transport = ASGITransport(app=client.app, client=("198.51.100.7", 4000))
     async with AsyncClient(transport=transport, base_url="http://test") as other:
         assert (await refresh(other, second.cookie)).status_code == 429
-        assert (await refresh(other, third.cookie)).status_code == 200
-    assert (await refresh(client, third.cookie)).status_code == 200
+        assert (await refresh(other, fourth.cookie)).status_code == 200
+    assert [(await refresh(client, fourth.cookie)).status_code for _ in range(2)] == [200, 429]
+    _used_buckets_only(limiter, 3)
 
 
 async def test_a_full_app_limiter_keeps_one_account_from_blocking_the_others(client) -> None:
     """The same for A1 to A3's per-account limit."""
     state = client.app.state
-    state.web_pairing_app_limiter = SlidingWindowLimiter(2, 60, max_keys=1)
+    limiter = state.web_pairing_app_limiter = _full_object_limiter(2, 60)
     pairing = await start_pairing(client)
-    first = await login(client, student_id="B11015000")
-    second = await login(client, student_id="B11015001")
-    def bucket(app: dict) -> str:
-        return _bucket("web-app", uuid.UUID(_claim(app["access_token"], "sub")))
+    numbers = iter(range(100))
 
-    n = 2
-    third = await login(client, student_id=f"B110150{n:02d}")
-    while bucket(third) == bucket(second):
-        n += 1
-        third = await login(client, student_id=f"B110150{n:02d}")
+    async def account() -> dict:
+        return await login(client, student_id=f"B110150{next(numbers):02d}")
+
+    first, second, third, fourth = await _in_distinct_buckets(
+        account,
+        lambda app: _bucket("web-app", uuid.UUID(_claim(app["access_token"], "sub"))),
+        4,
+    )
     assert (await app_call(client, first, "inspect", pairing)).status_code == 200
-    answers = [(await app_call(client, second, "inspect", pairing)).status_code for _ in range(3)]
-    assert answers == [200, 200, 429]
-    assert (await app_call(client, third, "inspect", pairing)).status_code == 200
+    for app in (second, third, fourth):
+        answers = [(await app_call(client, app, "inspect", pairing)).status_code for _ in range(3)]
+        assert answers == [200, 200, 429]
+    _used_buckets_only(limiter, 3)
 
 
 async def test_an_objects_bucket_is_stable_spread_and_keyed(monkeypatch) -> None:
