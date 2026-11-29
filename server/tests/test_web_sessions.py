@@ -720,11 +720,14 @@ async def test_a_full_app_limiter_keeps_one_account_from_blocking_the_others(cli
     pairing = await start_pairing(client)
     first = await login(client, student_id="B11015000")
     second = await login(client, student_id="B11015001")
-    taken = _bucket("web-app", uuid.UUID(_claim(second["access_token"], "sub")))
-    for n in range(2, 20):
+    def bucket(app: dict) -> str:
+        return _bucket("web-app", uuid.UUID(_claim(app["access_token"], "sub")))
+
+    n = 2
+    third = await login(client, student_id=f"B110150{n:02d}")
+    while bucket(third) == bucket(second):
+        n += 1
         third = await login(client, student_id=f"B110150{n:02d}")
-        if _bucket("web-app", uuid.UUID(_claim(third["access_token"], "sub"))) != taken:
-            break
     assert (await app_call(client, first, "inspect", pairing)).status_code == 200
     answers = [(await app_call(client, second, "inspect", pairing)).status_code for _ in range(3)]
     assert answers == [200, 200, 429]
