@@ -80,8 +80,8 @@ def _client_key(request: Request) -> str:
 
 
 def _client_network(request: Request) -> str:
-    """Where a new client counts while a limiter is full of live counters:
-    its /24 or /48 (`web_client.network_of`)."""
+    """Where a new client counts in a per-address limit while its limiter
+    is full of live counters: its /24 or /48 (`web_client.network_of`)."""
     return web_client.network_of(_client_ip(request)) or "unknown"
 
 
@@ -145,7 +145,6 @@ async def poll_pairing(
         pairing_id=pairing_id,
         poll_secret=payload.poll_secret,
         limiter=request.app.state.web_pairing_poll_limiter,
-        client_network=_client_network(request),
         now=now,
     )
     if isinstance(result, int):
@@ -175,7 +174,6 @@ async def cancel_pairing(
         pairing_id=pairing_id,
         poll_secret=payload.poll_secret,
         limiter=request.app.state.web_pairing_poll_limiter,
-        client_network=_client_network(request),
         now=now,
     )
 
@@ -227,8 +225,8 @@ def _pairing(pairing: WebPairing, now) -> dict:
 
 
 def _app_limit(request: Request, auth: CurrentAuth) -> None:
-    web_sessions.check_limit(
-        request.app.state.web_pairing_app_limiter, f"web-app:{auth.user_id}"
+    web_sessions.check_object_limit(
+        request.app.state.web_pairing_app_limiter, "web-app", auth.user_id
     )
 
 

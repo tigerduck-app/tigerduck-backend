@@ -66,8 +66,15 @@ REFRESH_SESSION_LIMIT = (30, 600)  # per web session
 REFRESH_UNKNOWN_LIMIT = (30, 60)  # cookies of no live web session, per address
 # The keys each web limiter keeps at most, far above the sign-ins of two
 # minutes, and about 10 MB each. A live counter is never dropped: while one
-# is full, a new key counts under its client's network (`check_limit`).
+# is full, a new key counts under a coarser one (`check_limit`).
 LIMITER_MAX_KEYS = 10_000
+# The buckets a limit on one object (a pairing, a web session, an account)
+# counts in while its limiter is full: as many as a limiter keeps overflow
+# keys, so they never reach its shared counter.
+OVERFLOW_BUCKETS = LIMITER_MAX_KEYS // 10
+# Picks an object's bucket. Random per process, as the counters are, so
+# nobody can tell which objects share a bucket and aim at another's.
+_BUCKET_KEY = secrets.token_bytes(16)
 
 _EXPIRED = "expired"
 _CONFLICTS = {
@@ -146,11 +153,29 @@ def check_limit(
 ) -> None:
     """Count an attempt on `key`, or refuse it with 429 `rate_limited`.
     `overflow` is where a new key counts while the limiter is full of live
-    counters: the client's network, so a flood from one network neither
-    frees a blocked client nor shuts out the others."""
+    counters, and must follow from `key` alone. For a limit per client
+    address it is the client's network, so a flood from one network neither
+    frees a blocked client nor shuts out the others; a limit per object
+    takes `check_object_limit`."""
     if not limiter.allow(key, overflow):
         raise rate_limited(limiter.retry_after(key, overflow))
     limiter.record(key, overflow)
+
+
+def check_object_limit(limiter: SlidingWindowLimiter, kind: str, of: object) -> None:
+    """`check_limit` for one object's budget: a pairing's, a web session's or
+    an account's. Its key, and its bucket while the limiter is full, follow
+    from the object alone. Under the caller's network instead, the object
+    would get a fresh budget from another network; under no overflow key,
+    one object could use up the shared counter for every other."""
+    check_limit(limiter, f"{kind}:{of}", overflow_bucket(kind, of))
+
+
+def overflow_bucket(kind: str, of: object) -> str:
+    """The bucket of `kind`'s limit that the object `of` counts in while
+    its limiter is full: from a keyed hash of the object alone."""
+    digest = hashlib.blake2b(str(of).encode(), key=_BUCKET_KEY, digest_size=8).digest()
+    return f"{kind}-bucket:{int.from_bytes(digest, 'big') % OVERFLOW_BUCKETS}"
 
 
 def _ensure_configured(settings: Settings) -> None:
@@ -242,15 +267,11 @@ async def _by_poll_secret(
     return pairing
 
 
-def _count_poll(
-    limiter: SlidingWindowLimiter, pairing: WebPairing, client_network: str
-) -> None:
+def _count_poll(limiter: SlidingWindowLimiter, pairing: WebPairing) -> None:
     """A pairing's budget, spent only by a request with its poll secret: its
     id is in the URL, and so in every access log, and knowing it alone must
     not use the page's budget up. Wrong guesses spend their address's."""
-    check_limit(
-        limiter, f"web-poll:{pairing.id}", f"web-poll-network:{client_network}"
-    )
+    check_object_limit(limiter, "web-poll", pairing.id)
 
 
 async def poll(
@@ -260,13 +281,12 @@ async def poll(
     pairing_id: uuid.UUID,
     poll_secret: str,
     limiter: SlidingWindowLimiter,
-    client_network: str,
     now: datetime,
 ) -> SignedIn | int:
     """The seconds the pairing has left while it waits, or the web session
     the first poll after its approval makes."""
     pairing = await _by_poll_secret(session, pairing_id, poll_secret)
-    _count_poll(limiter, pairing, client_network)
+    _count_poll(limiter, pairing)
     state = pairing_state(pairing, now)
     if state == WebPairingStatus.pending.value:
         return seconds_left(pairing.expires_at, now)
@@ -351,11 +371,10 @@ async def cancel(
     pairing_id: uuid.UUID,
     poll_secret: str,
     limiter: SlidingWindowLimiter,
-    client_network: str,
     now: datetime,
 ) -> None:
     pairing = await _by_poll_secret(session, pairing_id, poll_secret, lock=True)
-    _count_poll(limiter, pairing, client_network)
+    _count_poll(limiter, pairing)
     if pairing.status == WebPairingStatus.used.value:
         raise _conflict(WebPairingStatus.used.value)
     if pairing_state(pairing, now) in (
@@ -538,7 +557,7 @@ async def refresh(
             f"web-refresh-network:{client_network}",
         )
         raise _ended(settings)
-    check_limit(session_limiter, f"web-refresh:{found}")
+    check_object_limit(session_limiter, "web-refresh", found)
     web = await session.get(
         AuthSession, found, with_for_update=True, populate_existing=True
     )

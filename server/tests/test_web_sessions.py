@@ -616,7 +616,9 @@ async def test_every_web_limiter_keeps_a_bounded_number_of_keys(client) -> None:
         "web_refresh_session_limiter",
         "web_refresh_unknown_limiter",
     ):
-        assert getattr(state, name)._max_keys == web_sessions.LIMITER_MAX_KEYS, name
+        limiter = getattr(state, name)
+        assert limiter._max_keys == web_sessions.LIMITER_MAX_KEYS, name
+        assert limiter._max_overflow_keys >= web_sessions.OVERFLOW_BUCKETS, name
     assert web_sessions.LIMITER_MAX_KEYS == 10_000
 
 
@@ -652,18 +654,97 @@ async def test_a_flood_of_new_addresses_resets_no_live_limit(client) -> None:
     assert await answers("198.51.100.7") == served
 
 
-async def test_a_full_pairing_limiter_counts_a_new_pairing_under_its_clients_network(client) -> None:
+def _bucket(kind: str, of) -> str:
+    return web_sessions.overflow_bucket(kind, of)
+
+
+def _pairing_bucket(pairing: dict) -> str:
+    return _bucket("web-poll", uuid.UUID(pairing["pairing_id"]))
+
+
+def _claim(access: str, name: str):
+    return pyjwt.decode(access, options={"verify_signature": False})[name]
+
+
+async def test_a_full_pairing_limiter_counts_a_pairing_in_a_bucket_of_its_id(client) -> None:
+    """Codex review P2 (round 2): a new pairing counted under its poller's
+    network while the limiter was full, so polling it from another network
+    got a fresh budget. It counts in a bucket of its own id now, from
+    wherever it is polled."""
     state = client.app.state
     state.web_pairing_poll_limiter = SlidingWindowLimiter(2, 60, max_keys=1)
     first, second, third = [await start_pairing(client) for _ in range(3)]
+    while _pairing_bucket(third) == _pairing_bucket(second):
+        third = await start_pairing(client)
     assert (await poll(client, first)).status_code == 200
-    # The limiter is full: the next pairings count under 127.0.0.0/24.
-    assert (await poll(client, second)).status_code == 200
+    # The limiter is full: the second counts in its id's bucket...
+    assert [(await poll(client, second)).status_code for _ in range(3)] == [200, 200, 429]
+    # ...from any network.
+    for host in ("198.51.100.7", "2001:db8:5::1"):
+        transport = ASGITransport(app=client.app, client=(host, 4000))
+        async with AsyncClient(transport=transport, base_url="http://test") as other:
+            assert (await poll(other, second)).status_code == 429, host
+            assert (await cancel(other, second)).status_code == 429, host
+    # A pairing of another bucket has a budget of its own, from the same
+    # network, and the first keeps its own count.
     assert (await poll(client, third)).status_code == 200
-    assert (await poll(client, second)).status_code == 429
-    # The first keeps its own count.
-    assert (await poll(client, first)).status_code == 200
-    assert (await poll(client, first)).status_code == 429
+    assert [(await poll(client, first)).status_code for _ in range(2)] == [200, 429]
+
+
+async def test_a_full_refresh_limiter_keeps_one_session_from_blocking_the_others(client) -> None:
+    """Codex review P2 (round 2): W4's per-session limit named no overflow
+    key, so once its limiter was full every further session shared one
+    counter, and one of them could block the rest, on any network, for 10
+    minutes. A session counts in a bucket of its own id."""
+    state = client.app.state
+    state.web_refresh_session_limiter = SlidingWindowLimiter(2, 600, max_keys=1)
+    app = await login(client)
+    first, second, third = [await sign_in(client, app) for _ in range(3)]
+    while _bucket("web-refresh", _claim(third.access, "sid")) == _bucket(
+        "web-refresh", _claim(second.access, "sid")
+    ):
+        third = await sign_in(client, app)
+    assert (await refresh(client, first.cookie)).status_code == 200
+    assert [(await refresh(client, second.cookie)).status_code for _ in range(3)] == [200, 200, 429]
+    transport = ASGITransport(app=client.app, client=("198.51.100.7", 4000))
+    async with AsyncClient(transport=transport, base_url="http://test") as other:
+        assert (await refresh(other, second.cookie)).status_code == 429
+        assert (await refresh(other, third.cookie)).status_code == 200
+    assert (await refresh(client, third.cookie)).status_code == 200
+
+
+async def test_a_full_app_limiter_keeps_one_account_from_blocking_the_others(client) -> None:
+    """The same for A1 to A3's per-account limit."""
+    state = client.app.state
+    state.web_pairing_app_limiter = SlidingWindowLimiter(2, 60, max_keys=1)
+    pairing = await start_pairing(client)
+    first = await login(client, student_id="B11015000")
+    second = await login(client, student_id="B11015001")
+    taken = _bucket("web-app", uuid.UUID(_claim(second["access_token"], "sub")))
+    for n in range(2, 20):
+        third = await login(client, student_id=f"B110150{n:02d}")
+        if _bucket("web-app", uuid.UUID(_claim(third["access_token"], "sub"))) != taken:
+            break
+    assert (await app_call(client, first, "inspect", pairing)).status_code == 200
+    answers = [(await app_call(client, second, "inspect", pairing)).status_code for _ in range(3)]
+    assert answers == [200, 200, 429]
+    assert (await app_call(client, third, "inspect", pairing)).status_code == 200
+
+
+async def test_an_objects_bucket_is_stable_spread_and_keyed(monkeypatch) -> None:
+    """Every bucket fits in a limiter's overflow table, so an object's limit
+    never reaches the shared counter, and without the server's random key
+    nobody can tell which objects share one."""
+    assert web_sessions.OVERFLOW_BUCKETS == 1_000
+    ids = [uuid.uuid4() for _ in range(5_000)]
+    buckets = [_bucket("web-poll", of) for of in ids]
+    assert buckets == [_bucket("web-poll", str(of)) for of in ids]
+    numbers = {int(name.removeprefix("web-poll-bucket:")) for name in buckets}
+    assert numbers <= set(range(web_sessions.OVERFLOW_BUCKETS))
+    assert len(numbers) > 950
+    monkeypatch.setattr(web_sessions, "_BUCKET_KEY", bytes(16))
+    moved = sum(_bucket("web-poll", of) != name for of, name in zip(ids, buckets, strict=True))
+    assert moved > 4_900
 
 
 async def test_a_pairing_outlives_its_deciders_rows_with_its_answer(client) -> None:
