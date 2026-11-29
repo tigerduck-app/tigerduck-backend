@@ -23,6 +23,8 @@ These routes are on `/v4` only, and `/v3` gains none. Errors use the `/v4` envel
 
 Every browser route also answers 403 `origin_not_allowed` (section 3, "Cross-site protection").
 
+**No caching:** every answer of W1 to W5 and of `GET /v4/sync/full`, errors included and an app session's snapshot too, carries `Cache-Control: no-store`. They hold secrets, tokens and a student's data, which must stay out of a shared computer's browser cache and any proxy's. The public reads the web makes (`/v4/calendar/*`, `/v4/bulletins*`) keep their own caching.
+
 **App routes** (Bearer, an app session):
 
 | # | Method, path | Request | 2xx | Other statuses |
@@ -332,7 +334,7 @@ Only these routes answer CORS, and only to those origins. The six GETs need no c
   - `Vary: Origin`;
   - `Access-Control-Allow-Credentials: true`, on the credentialed rows.
 - **Anything else** gets no CORS headers, so a browser refuses it: another origin, another route or method, all of `/v3`, and the app routes A1 to A6. A preflight there gets what it gets today, 405 on `/v4`.
-- **Caching:** every answer of those routes carries `Vary: Origin`. If Cloudflare ever caches them, it must vary on `Origin` too.
+- **Caching:** every answer of those routes carries `Vary: Origin`. If Cloudflare ever caches them, it must vary on `Origin` too. W1 to W5 and `/v4/sync/full` also say `no-store` (section 1), so nothing caches those.
 
 ## 8. No Moodle token in served HTML (B8)
 

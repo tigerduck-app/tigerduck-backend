@@ -1191,6 +1191,52 @@ PUBLIC_GETS = (
 )
 
 
+async def test_no_cache_keeps_a_web_sign_in_or_snapshot_answer(client, monkeypatch) -> None:
+    """Security review L4: W1 to W5 hand out secrets and tokens and the
+    snapshot a student's data, so every answer of theirs, an error too, is
+    `no-store`, and stays out of a shared lab computer's disk cache."""
+    app = await login(client)
+    pairing = await start_pairing(client)
+    answers = {
+        "W1": await client.post("/v4/web-auth/pairings", headers=WEB, json={}),
+        "W1 403": await client.post("/v4/web-auth/pairings", json={}),
+        "W2 pending": await poll(client, pairing),
+        "W2 404": await poll(client, {**pairing, "pairing_id": str(uuid.uuid4())}),
+        "W2 422": await poll(client, {**pairing, "pairing_id": "not-a-uuid"}),
+        "W3": await cancel(client, pairing),
+        "W3 404": await cancel(client, {**pairing, "poll_secret": "wrong"}),
+    }
+    web = await sign_in(client, app)
+    answers |= {
+        "W2 pickup": web.response,
+        "W4": await refresh(client, web.cookie),
+        "W4 401": await refresh(client, "no-such-cookie"),
+        "full, web": await client.get("/v4/sync/full", headers=web_bearer(web)),
+        "full, app": await client.get("/v4/sync/full", headers=bearer(app)),
+        "full 401": await client.get("/v4/sync/full"),
+        "W5": await client.post("/v4/web-auth/session/sign-out", headers=with_cookie(web.cookie)),
+    }
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("server.routes.sync.snapshot._read_full_snapshot", broken)
+    transport = ASGITransport(app=client.app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as unraised:
+        answers["full 500"] = await unraised.get("/v4/sync/full", headers=bearer(app))
+    monkeypatch.undo()
+
+    assert answers["full 500"].status_code == 500
+    for name, answer in answers.items():
+        assert answer.headers.get("cache-control") == "no-store", (name, answer.status_code)
+    # The public reads keep their own caching, and other routes get nothing.
+    for path in PUBLIC_GETS:
+        answer = await client.get(path, headers=WEB)
+        assert "no-store" not in answer.headers.get("cache-control", ""), path
+    assert "cache-control" not in (await client.get("/v4/sync/revision", headers=bearer(app))).headers
+    assert "cache-control" not in (await client.get("/v3/sync/full", headers=bearer(app))).headers
+
+
 async def test_the_public_reads_answer_cors_without_credentials(client) -> None:
     for path in PUBLIC_GETS:
         answer = await client.get(path, headers={"Origin": "https://web.tigerduck.app"})

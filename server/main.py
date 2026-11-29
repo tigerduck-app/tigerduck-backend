@@ -430,6 +430,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers[CLOCK_HEADER] = str(to_clock(datetime.now(UTC)))
         return response
 
+    # TigerDuck Web's sign-in routes hand out secrets and tokens, and the
+    # snapshot a student's data: no cache may keep any answer of theirs, an
+    # error included (docs/web-sessions.md, section 1).
+    v4_base = settings.api_v4_base_path.rstrip("/")
+
+    def _no_store(request, response):
+        path = request.url.path
+        if v4_base and (
+            api_v4.under(path, f"{v4_base}/web-auth") or path == f"{v4_base}/sync/full"
+        ):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     # A /v4 error goes out in its envelope (`server/api_v4.py`), and edits
     # are stamped against the arrival time (`ArrivalDep`).
     @app.middleware("http")
@@ -440,7 +453,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.url.path, settings.api_v4_base_path
         ):
             response = await api_v4.enveloped(response)
-        return _with_clock(request, response)
+        return _no_store(request, _with_clock(request, response))
 
     # TigerDuck Web's CORS (docs/web-sessions.md, section 7). Outside the
     # envelope and the clock, so it sees each answer as it goes out, and a
@@ -460,7 +473,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def _unhandled_error(request, _exc):
         if api_v4.under(request.url.path, settings.api_v4_base_path):
             return web_cors.decorate(
-                request, _with_clock(request, api_v4.error_response(500, None))
+                request,
+                _no_store(request, _with_clock(request, api_v4.error_response(500, None))),
             )
         return _with_clock(
             request, PlainTextResponse("Internal Server Error", status_code=500)
