@@ -5,7 +5,8 @@ deregisters. `preview` lists every row the account's deletion removes, table
 by table through each cascade, and stores the preview (`admin_previews`). The
 deregister runs only on a preview the request names, before it expires and
 once, deletes everything, and records a receipt in admin_audit_log under a
-reference to the student id that only the portal's key can derive.
+reference to the student id that only the portal's key can derive. A repeat
+naming the same student id answers with the first report.
 """
 from __future__ import annotations
 
@@ -213,17 +214,18 @@ async def deregister_student(
     key = _reference_key(request)
     if key is None:
         return _error("reference_key_missing", 503, "deregister key not set")
+    reference = deregister_reference(key, body.student_id)
     async with pool.acquire() as conn:
         for attempt in range(1, _ATTEMPTS + 1):
             try:
                 async with conn.transaction():
-                    outcome = await _deregister(conn, body)
+                    outcome = await _deregister(conn, body, reference)
                     if isinstance(outcome, dict):
                         await audit(
                             conn, request, ACTION,
                             user_id=uuid.UUID(outcome["user_id"]),
                             devices=len(outcome["devices"]),
-                            reference=deregister_reference(key, outcome["student_id"]),
+                            reference=reference,
                             receipt=outcome["receipt"],
                             deleted_counts=outcome["deleted_counts"],
                             detached_counts=outcome["detached_counts"],
@@ -242,20 +244,24 @@ async def deregister_student(
     return outcome if isinstance(outcome, JSONResponse) else JSONResponse(content=outcome)
 
 
-async def _deregister(conn, body: DeregisterRequest) -> JSONResponse | dict:
+async def _deregister(conn, body: DeregisterRequest, reference: str) -> JSONResponse | dict:
     """One attempt, in the caller's transaction: check the preview, delete
-    the account and mark the preview used. Returns the report, or the
-    refusal."""
+    the account and store the report on the preview. Returns the report, or
+    the response to send as it is: a refusal, or the stored report when the
+    same student id repeats a deregister whose answer was lost."""
     preview = await conn.fetchrow(
-        "SELECT subject->>'user_id' AS user_id, expires_at, result IS NOT NULL AS used"
+        "SELECT subject->>'user_id' AS user_id, expires_at, result"
         " FROM admin_previews WHERE id = $1 AND action = $2 FOR UPDATE",
         body.preview_id,
         ACTION,
     )
     if preview is None:
         return _error("preview_not_found", 404, "preview not found")
-    if preview["used"]:
-        return _error("preview_used", 409, "preview already used")
+    if preview["result"] is not None:
+        done = json.loads(preview["result"])
+        if done.pop("reference", None) != reference:
+            return _error("preview_used", 409, "preview already used")
+        return JSONResponse(content={**done, "student_id": student_id_key(body.student_id)})
     if preview["expires_at"] <= datetime.now(UTC):
         return _error("preview_expired", 410, "preview expired")
     user_id = uuid.UUID(preview["user_id"])
@@ -271,24 +277,23 @@ async def _deregister(conn, body: DeregisterRequest) -> JSONResponse | dict:
     if deleted is None:
         return _error("user_not_found", 404)
     device_list, counts, detached = deleted
-    receipt = str(body.preview_id)
-    timestamp = datetime.now(UTC).isoformat()
-    await conn.execute(
-        "UPDATE admin_previews SET result = $2::jsonb WHERE id = $1",
-        body.preview_id,
-        json.dumps({"receipt": receipt, "timestamp": timestamp}),
-    )
-    return {
+    report = {
         "deleted": True,
-        "timestamp": timestamp,
-        "receipt": receipt,
-        "student_id": row["student_id"],
+        "timestamp": datetime.now(UTC).isoformat(),
+        "receipt": str(body.preview_id),
         "user_id": str(user_id),
         "account_created_at": _iso(row["created_at"]),
         "devices": device_list,
         "deleted_counts": counts,
         "detached_counts": detached,
     }
+    # Kept under the reference, never the student id it stands for.
+    await conn.execute(
+        "UPDATE admin_previews SET result = $2::jsonb WHERE id = $1",
+        body.preview_id,
+        json.dumps({**report, "reference": reference}),
+    )
+    return {**report, "student_id": row["student_id"]}
 
 
 async def _delete_account(conn, user_id) -> tuple[list[dict], dict, dict] | None:

@@ -71,7 +71,9 @@ class AdminPreview(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # What the action runs on, as the preview resolved it.
     subject: Mapped[dict] = mapped_column(JSONB)
-    # Set by the action, in its transaction; a repeat of it answers this.
+    # The action's outcome, set in its transaction. A repeat of the same
+    # request answers with it: a custom push resent unchanged, or a
+    # deregister naming the same student id.
     result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
 

@@ -603,14 +603,35 @@ async def test_a_deregister_runs_only_on_a_fresh_preview_of_the_typed_student(
     ]
     kept = await portal_pool.fetchval("SELECT count(*) FROM users")
     first = await _deregister_previewed(portal_pool, preview_id)
-    again = await _deregister_previewed(portal_pool, preview_id)
 
     assert [json.loads(r.body)["error"] for r in refused] == [
         "preview_not_found", "preview_expired", "student_id_mismatch",
     ]
     assert [r.status_code for r in refused] == [404, 410, 409]
     assert kept == 2
-    assert (first.status_code, again.status_code) == (200, 409)
+    assert first.status_code == 200
+    assert await portal_pool.fetchval("SELECT student_id FROM users") == "B2"
+
+
+async def test_a_repeat_naming_the_same_student_answers_with_the_first_report(
+    db_session, portal_pool
+):
+    await _old_rows(db_session)
+    db_session.add(User(student_id="B2"))
+    await db_session.commit()
+    preview_id = (await _preview(portal_pool))["preview_id"]
+
+    first = await _deregister_previewed(portal_pool, preview_id)
+    again = await _deregister_previewed(portal_pool, preview_id, student_id=" b1 ")
+    other = await _deregister_previewed(portal_pool, preview_id, student_id="b2")
+
+    assert (first.status_code, again.status_code) == (200, 200)
+    assert json.loads(again.body) == json.loads(first.body)
+    assert json.loads(first.body)["deleted_counts"]["users"] == 1
+    assert (other.status_code, json.loads(other.body)["error"]) == (409, "preview_used")
+    assert await portal_pool.fetchval(
+        "SELECT count(*) FROM admin_audit_log WHERE action = 'user.deregister'"
+    ) == 1
     assert await portal_pool.fetchval("SELECT student_id FROM users") == "B2"
 
 
