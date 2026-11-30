@@ -1,6 +1,6 @@
 # Portal redesign: requirements agreed with the owner
 
-Settled in the requirements interview of 2026-11-30 (questions Q1-Q25). Open items are marked
+Settled in the requirements interview of 2026-11-30 (questions Q1-Q28). Open items are marked
 **Open**. Read with `MOCK-SPEC.md`; where the two differ, this file wins.
 
 ## Scope and users
@@ -41,7 +41,13 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q25). Open ite
   - It groups versions by app family (Apple: iOS, iPadOS, macOS; Android), not one row per platform.
   - Every version gets its own visible colour however small its count.
   - Clicking a version shows its split by platform, build and OS version.
-  - **Open:** the "Older" bucket holds at most the oldest ~30% of devices, or is removed.
+  - **Q26.** There is no "Older" bucket. The bar has one segment per minor release (4.2, 4.1, 4.0,
+    3.9 ...), shaded from newest (darkest) to oldest; each segment opens its patch versions and
+    builds.
+- **Q27.** The portal sets a minimum supported version per app family. The backend answers older
+  clients with 410 `app_version_retired`, which the iOS app already turns into an update prompt
+  (`APIVersionGate`). Saving first previews how many devices would be cut off. Rejecting requests
+  with no version (Q15) uses the same path once Sam agrees.
 - **Q17.** Retention is lengthened where the data is small, for every table, not only pushes.
   Analysis running. Production facts (2026-11-30): database 522 MB, Docker volumes 656 MB
   (Postgres), 2.0 GB (Prometheus), 122 MB (Loki), 471 GiB free.
@@ -108,7 +114,10 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q25). Open ite
   it "edited by you" and shows both versions side by side for a choice.
 - **Q10, Q11, Q25.** Extraction errors found in the review history
   (`_handoff/reviews/course-announcement-review-analysis.md`) are fixed in the backend extraction
-  rules, one kind at a time, as a backend change of their own ahead of the portal.
+  rules, one kind at a time, as a backend change of their own ahead of the portal. **Q28:** a recorded
+  lecture is `cancelled` with a note; `presentation` becomes an exam kind; an item on a weekday the
+  course never meets is stored as make-up information; giving the LLM the timetable is a later
+  change with a benchmark rerun.
 - **Home greeting and default icon** (from the first brief):
   - Greeting rules: time windows, weekdays, weights, zh-Hant and en text, an on/off per rule, and a
     preview. The app falls back to today's greeting when no rule matches or the app is too old.
