@@ -313,7 +313,8 @@ function Extraction({
         <div className="flex flex-col">
           {checks.map((c) => {
             const change = asChange(c.item, detail.term);
-            const note = checkNote(c, change, course, c.clash === null ? undefined : changes.get(c.clash), detail.labels);
+            const clashing = c.clashes.flatMap((id) => changes.get(id) ?? []);
+            const note = checkNote(c, change, course, clashing, detail.labels);
             return (
               <div key={c.code} className="flex min-h-[26px] items-center gap-2 text-[13px]">
                 {c.ok ? (

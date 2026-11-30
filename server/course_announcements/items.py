@@ -118,7 +118,7 @@ async def record_items(
     # Whether the adds wait for an operator: the extraction asks to replace or
     # remove an applied change, counting a removal another announcement's
     # pending item already asks for, files a make-up class as a change, or
-    # moves an exam applied on another day.
+    # moves an exam the course has on another day.
     needs_review = False
     for code in codes:
         weekdays = await meeting_weekdays(session, term, code)
@@ -128,13 +128,13 @@ async def record_items(
             continue
         stored = await _course_changes(session, term, code)
         others = [(c, p) for c, p in stored if c.source_announcement_id != announcement.id]
-        # An exam on a day without class stays information, unless the course
-        # has it on another day from another source, which an operator removes.
+        # An exam on a day without class stays information, unless it moves
+        # from a day the course has it on from another source.
         exams = [
             exam
             for exam in dated
             if await is_class_day(session, term, code, date.fromisoformat(exam["date"]))
-            or _other_dates(exam_payload(exam), others, None)
+            or (exam["moved"] and _other_dates(exam_payload(exam), others))
         ]
         stated = facts + _unique((exam_payload(exam), exam["evidence"]) for exam in exams)
         sourced = [(change, posted_at) for change, posted_at in stored if posted_at is not None]
@@ -170,11 +170,10 @@ async def record_items(
                 statements=statements,
             )
             if payload["kind"] == "assessment":
-                checks["exam_details"] = exam_details(
-                    (exam for exam in exams if exam_payload(exam) == payload),
-                    (change for change, _ in facts),
-                )
-                earlier = _other_dates(payload, stored, current)
+                sources = [exam for exam in exams if exam_payload(exam) == payload]
+                checks["exam_details"] = exam_details(sources, (change for change, _ in facts))
+                moved = any(exam["moved"] for exam in sources)
+                earlier = _other_dates(payload, stored) if moved else []
                 checks["other_date"] = {"ok": not earlier, "change_ids": earlier}
                 needs_review = needs_review or bool(earlier)
             items.append(
@@ -397,21 +396,18 @@ def _off_day(payload: Mapping[str, Any], evidence: str, weekdays: frozenset[int]
 
 
 def _other_dates(
-    payload: Mapping[str, Any],
-    stored: Iterable[tuple[CourseChange, datetime | None]],
-    current: CourseChange | None,
+    payload: Mapping[str, Any], stored: Iterable[tuple[CourseChange, datetime | None]]
 ) -> list[int]:
-    """The course's assessments of the same name on other days, which a
-    postponed exam leaves for an operator to remove; a quiz's name is no
-    sign, since a course holds many."""
+    """The course's assessments of the same name on other days, one of which
+    an exam the post moves leaves for an operator to remove; a quiz's name is
+    no sign, since a course holds many."""
     if payload["note_zh"] == EXAM_NAMES["quiz"][0]:
         return []
     day = days_of(payload)[0]
     return [
         change.id
         for change, _ in stored
-        if change is not current
-        and change.kind == "assessment"
+        if change.kind == "assessment"
         and change.note_zh == payload["note_zh"]
         and not covers_day(stored_payload(change), day)
     ]

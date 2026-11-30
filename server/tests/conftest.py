@@ -496,6 +496,7 @@ def extracted_exam(**fields) -> dict:
         "kind": "midterm",
         "name": None,
         "date": "2026-11-16",
+        "moved": False,
         "start_time": None,
         "end_time": None,
         "room": None,

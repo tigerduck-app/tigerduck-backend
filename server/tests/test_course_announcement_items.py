@@ -169,7 +169,8 @@ async def test_a_postponed_exam_holds_the_post_and_names_the_applied_old_date(
 
     await announcement_course.extract(
         extraction_answer(
-            labels=["exam_change"], exams=[extracted_exam(date="2026-11-23", evidence=text)]
+            labels=["exam_change"],
+            exams=[extracted_exam(date="2026-11-23", moved=True, evidence=text)],
         ),
         auto_apply=True,
     )
@@ -191,7 +192,8 @@ async def test_an_exam_moved_to_a_day_without_class_still_names_the_applied_old_
 
     await announcement_course.extract(
         extraction_answer(
-            labels=["exam_change"], exams=[extracted_exam(date="2026-11-21", evidence=text)]
+            labels=["exam_change"],
+            exams=[extracted_exam(date="2026-11-21", moved=True, evidence=text)],
         ),
         auto_apply=True,
     )
@@ -201,6 +203,79 @@ async def test_an_exam_moved_to_a_day_without_class_still_names_the_applied_old_
     assert item.checks["other_date"] == {"ok": False, "change_ids": [old]}
     assert (exam.kind, exam.state) == ("exam", "info")
     assert [c.id for c in await announcement_course.changes()] == [old]
+
+
+async def test_a_moved_exam_names_every_assessment_of_its_name_on_another_day(
+    announcement_course,
+):
+    first, second = [
+        await announcement_course.applied(
+            None, day, kind="assessment", note_zh="期中考", note_en="Midterm exam"
+        )
+        for day in (date(2026, 11, 9), date(2026, 11, 16))
+    ]
+    text = "第二次期中考由 11/16 改到 11/23（一）"
+    await announcement_course.post(text=text, scores={"exam_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["exam_change"],
+            exams=[extracted_exam(name="第二次期中考", date="2026-11-23", moved=True,
+                                  evidence=text)],
+        )
+    )
+
+    item, _exam = await announcement_course.items()
+    assert item.checks["other_date"] == {"ok": False, "change_ids": [first, second]}
+
+
+@pytest.mark.parametrize(
+    ("recorded", "exam", "text"),
+    [
+        (("期中考", "Midterm exam", date(2026, 11, 9)),
+         {"name": "第二次期中考", "date": "2026-11-23"}, "第二次期中考 11/23（一）"),
+        (("期末簡報", "Final presentation", date(2027, 1, 4)),
+         {"kind": "presentation", "name": "期末簡報第二場", "date": "2027-01-07"},
+         "期末簡報第二場 1/7（四）"),
+        (("期中考", "Midterm exam", date(2026, 11, 16)),
+         {"name": "期中考補考", "date": "2026-11-19"}, "期中考補考 11/19（四）"),
+    ],
+    ids=["second-midterm", "later-session", "make-up-exam"],
+)
+async def test_another_exam_of_the_same_name_is_no_move(announcement_course, recorded, exam, text):
+    note_zh, note_en, day = recorded
+    await announcement_course.applied(
+        None, day, kind="assessment", note_zh=note_zh, note_en=note_en
+    )
+    await announcement_course.post(text=text, scores=EXAM_INFO)
+
+    await announcement_course.extract(
+        extraction_answer(labels=["exam_info"], exams=[extracted_exam(**exam, evidence=text)]),
+        auto_apply=True,
+    )
+
+    item, _exam = await announcement_course.items()
+    assert item.checks["other_date"] == {"ok": True, "change_ids": []}
+    assert (item.state, len(await announcement_course.changes())) == ("applied", 2)
+
+
+async def test_an_exam_on_a_day_without_class_that_does_not_move_stays_information(
+    announcement_course,
+):
+    await announcement_course.applied(
+        None, date(2026, 11, 16), kind="assessment", note_zh="期中考", note_en="Midterm exam"
+    )
+    text = "第二次期中考 11/21（六）"
+    await announcement_course.post(text=text, scores=EXAM_INFO)
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["exam_info"],
+            exams=[extracted_exam(name="第二次期中考", date="2026-11-21", evidence=text)],
+        )
+    )
+
+    assert [(i.kind, i.state) for i in await announcement_course.items()] == [("exam", "info")]
 
 
 async def test_a_quiz_on_another_date_is_another_quiz(announcement_course):
