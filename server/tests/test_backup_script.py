@@ -43,12 +43,17 @@ case "$4" in
         case "$5" in tigerduck_r2:*) echo encrypted > "$6" ;; esac
         case "$6" in tigerduck_r2:*) if [ "${STUB_FAIL:-}" = upload ]; then exit 1; fi ;; esac ;;
     delete) if [ "${STUB_FAIL:-}" = prune ]; then exit 1; fi ;;
-    # The bucket shrinks by 1 GB for each snapshot restic forgot;
-    # STUB_R2_OUTSIDE of it is outside the restic repository.
+    # The bucket grows by STUB_SNAPSHOT_BYTES for each R2 snapshot taken
+    # and shrinks by 1 GB for each time restic forgot; STUB_R2_OUTSIDE of it
+    # is outside the restic repository, STUB_R2_FULL under full/.
     size)
         forgot=$(grep -c -- "--keep-last" "$STUB_LOG" || true)
-        bytes=$(( ${STUB_R2_BYTES:-1000} - forgot * 1000000000 ))
-        case "$6" in */restic) bytes=$(( bytes - ${STUB_R2_OUTSIDE:-0} )) ;; esac
+        taken=$(cat "$STUB_LOG.r2" 2>/dev/null | wc -l)
+        bytes=$(( ${STUB_R2_BYTES:-1000} + taken * ${STUB_SNAPSHOT_BYTES:-0} - forgot * 1000000000 ))
+        case "$6" in
+            */restic) bytes=$(( bytes - ${STUB_R2_OUTSIDE:-0} )) ;;
+            */full) bytes=${STUB_R2_FULL:-0} ;;
+        esac
         printf '{"count":7,"bytes":%s,"sizeless":0}\\n' "$bytes" ;;
 esac
 """,
@@ -83,9 +88,15 @@ case "$*" in
         if [ "${STUB_FAIL:-}" = pg_dump ]; then exit 1; fi
         echo PLAIN ;;
     *pg_dump*) echo PGDMP ;;
-    *"cat /var/lib/tigerduck/deletions/deletions.jsonl"*)
+    "volume ls -q"*)
+        if [ "${STUB_FAIL:-}" != volume ]; then echo tigerduck_tigerduck_account_deletions; fi ;;
+    # The deletion log, read in a container of its own; the portal starts
+    # each write with a newline. STUB_DELETIONS=missing: no file yet.
+    *":/deletions:ro"*)
         if [ "${STUB_FAIL:-}" = deletions ]; then exit 1; fi
-        echo '{"user_id":"u1"}' ;;
+        if [ "${STUB_DELETIONS:-}" != missing ]; then printf '\\n{"user_id":"u1"}\\n'; fi ;;
+    # The backend, stopped.
+    *tigerduck-internal*) exit 1 ;;
     *pg_restore*)
         echo "restore stdin: $(cat)" >> "$STUB_LOG.env"
         if [ "${STUB_FAIL:-}" = pg_restore ]; then exit 1; fi ;;
@@ -94,6 +105,7 @@ case "$*" in
         if [ "${STUB_FAIL:-}" = table ]; then exit 1; fi
         echo 3 ;;
     *"SELECT count"*) echo 3 ;;
+    *"-v oldest="*) echo "${STUB_OVERDUE:-f}" ;;
     *"-i tigerduck-backup-drill-"*psql*)
         echo "psql restore stdin: $(cat)" >> "$STUB_LOG.env"
         if [ "${STUB_FAIL:-}" = psql_restore ]; then exit 1; fi ;;
@@ -105,6 +117,7 @@ esac
 case "$1" in
     +%u) echo "${STUB_WEEKDAY:-3}" ;;
     +%H) echo "${STUB_HOUR:-22}" ;;
+    +%M) echo "${STUB_MINUTE:-30}" ;;
     +%d) echo "${STUB_DAY:-15}" ;;
     *) exec /bin/date "$@" ;;
 esac
@@ -116,23 +129,37 @@ printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\ndisk 0 0 %s 
     # runs the command a backup streams from, as restic does.
     "restic": """#!/bin/bash
 echo "argv: $*" >> "$STUB_LOG"
-echo "restic env: $RESTIC_REPOSITORY password=$RESTIC_PASSWORD rest=${RESTIC_REST_USERNAME:-}:${RESTIC_REST_PASSWORD:-} aws=${AWS_ACCESS_KEY_ID:-}:${AWS_SECRET_ACCESS_KEY:-} region=${AWS_DEFAULT_REGION:-}" >> "$STUB_LOG.env"
+echo "restic env: $RESTIC_REPOSITORY password=$RESTIC_PASSWORD rest=${RESTIC_REST_USERNAME:-}:${RESTIC_REST_PASSWORD:-} aws=${AWS_ACCESS_KEY_ID:-}:${AWS_SECRET_ACCESS_KEY:-} region=${AWS_DEFAULT_REGION:-} cacert=${RESTIC_CACERT:-}" >> "$STUB_LOG.env"
 case "$RESTIC_REPOSITORY" in rest:*) target=offsite ;; *) target=r2 ;; esac
 case "$1" in
     backup)
         if [ "${STUB_FAIL:-}" = "snapshot-$target" ]; then exit 1; fi
+        case "$*" in *"--tag database"*) database=1 ;; *) database="" ;; esac
         while [ "$1" != -- ]; do shift; done
         shift
         dump="$("$@")" || exit 1
         echo "restic stdin: $dump" >> "$STUB_LOG.env"
+        if [ -n "$database" ] && [ "$target" = r2 ]; then echo taken >> "$STUB_LOG.r2"; fi
         echo '{"message_type":"status","percent_done":1}'
+        if [ "${STUB_FAIL:-}" = summary ]; then exit 0; fi
         echo "{\\"message_type\\":\\"summary\\",\\"data_added\\":1234,\\"data_added_packed\\":567,\\"snapshot_id\\":\\"snap$target\\"}" ;;
+    # STUB_SNAPSHOTS database snapshots and as many deletion logs, less
+    # those forgotten, with those taken since.
     snapshots)
         forgot=$(grep -c -- "--keep-last" "$STUB_LOG" || true)
-        for _ in $(seq 1 $(( ${STUB_SNAPSHOTS:-3} - forgot ))); do printf '{"short_id":"x"}'; done ;;
+        taken=$(cat "$STUB_LOG.r2" 2>/dev/null | wc -l)
+        each=$(( ${STUB_SNAPSHOTS:-3} - forgot + taken ))
+        case "$*" in *"--tag database"*) ;; *) each=$(( each * 2 )) ;; esac
+        for _ in $(seq 1 "$each"); do
+            printf '{"time":"2026-01-04T06:30:00.123+08:00","short_id":"x"}'
+        done ;;
     dump)
         if [ "${STUB_FAIL:-}" = "dump-$target" ]; then exit 1; fi
-        echo "PLAIN-from-$target" ;;
+        case "$*" in
+            *"--tag deletions"*)
+                if [ "${STUB_FAIL:-}" = garbled ]; then echo '{"usr":'; else printf '\\n{"user_id":"u1"}\\n'; fi ;;
+            *) echo "PLAIN-from-$target" ;;
+        esac ;;
     check) if [ "${STUB_FAIL:-}" = "check-$target" ]; then exit 1; fi ;;
 esac
 """,
@@ -260,15 +287,17 @@ def test_backup_removes_its_temporary_files(tmp_path):
     assert not [p for p in tmp_path.glob("tigerduck-backup.*") if p.is_dir()]
 
 
-def test_a_run_while_another_holds_the_lock_exits_cleanly(tmp_path):
+def test_a_run_while_another_holds_the_lock_is_skipped_and_recorded(tmp_path):
     with open(tmp_path / "tigerduck-backup.lock", "a") as held:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-        result, calls, _ = _run(tmp_path, "nightly")
+        result, calls, log = _run(tmp_path, "nightly")
 
-    assert result.returncode == 0, result.stderr
-    assert "still going" in result.stdout
-    assert calls == ""
+    assert result.returncode == 1
+    assert "another run is still going; this one is skipped" in result.stderr
+    assert "pg_dump" not in calls
+    sql = Path(f"{log}.sql").read_text()
+    assert "kind=backup :: INSERT INTO ops.backup_status (kind, last_failure_at)" in sql
 
 
 def test_a_lock_file_nobody_holds_does_not_block(tmp_path):

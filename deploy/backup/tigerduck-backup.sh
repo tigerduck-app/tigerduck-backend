@@ -41,19 +41,23 @@ RETENTION="30d"
 DRILL_IMAGE="postgres:17-alpine"
 DRILL_TABLES="users user_devices device_push_tokens user_courses user_assignments push_jobs bulletins"
 SETTINGS="TIGERDUCK_BACKUP_S3_ENDPOINT TIGERDUCK_BACKUP_S3_BUCKET TIGERDUCK_BACKUP_S3_ACCESS_KEY_ID TIGERDUCK_BACKUP_S3_SECRET_ACCESS_KEY TIGERDUCK_BACKUP_PASSPHRASE"
-RESTIC_SETTINGS="TIGERDUCK_BACKUP_RESTIC_PASSWORD TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY TIGERDUCK_BACKUP_RESTIC_OFFSITE_USER TIGERDUCK_BACKUP_RESTIC_OFFSITE_PASSWORD TIGERDUCK_BACKUP_FULL_OFFSITE_REMOTE"
+RESTIC_SETTINGS="TIGERDUCK_BACKUP_RESTIC_PASSWORD TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY TIGERDUCK_BACKUP_RESTIC_OFFSITE_USER TIGERDUCK_BACKUP_RESTIC_OFFSITE_PASSWORD TIGERDUCK_BACKUP_RESTIC_OFFSITE_CACERT TIGERDUCK_BACKUP_FULL_OFFSITE_REMOTE"
 # Under the bucket: the restic repository and the newest full file.
 RESTIC_PREFIX="restic"
 FULL_PREFIX="full"
 SNAPSHOT_FILE="tigerduck.sql"
 # The accounts the portal deleted, which the backend deletes again as it
-# starts; it reads the log read-only from this volume.
-APP_CONTAINER="tigerduck-internal"
-DELETIONS_LOG="/var/lib/tigerduck/deletions/deletions.jsonl"
+# starts: deletions.jsonl in this compose volume, which the portal creates
+# with its first entry.
+COMPOSE_PROJECT="tigerduck"
+DELETIONS_VOLUME="tigerduck_account_deletions"
 DELETIONS_FILE="deletions.jsonl"
 R2_RETENTION="30d"
 # R2's free tier holds 10 GB; R2's oldest snapshots give way before 9.
 R2_BUDGET_BYTES=9000000000
+# restic's prune leaves up to 5% of a repository unused by default: the
+# blobs of forgotten snapshots, which must not outlive R2's 30 days.
+PRUNE="--prune --max-unused 0"
 # Kept free for a restore, in KiB: 20 GiB.
 MIN_FREE_KB=20971520
 
@@ -95,12 +99,12 @@ cleanup() {
 }
 
 # A kernel lock on fd 9, which this shell holds until it exits however it
-# exits, so a killed run leaves nothing stale. macOS has no flock(1); its perl does it.
+# exits, so a killed run leaves nothing stale. macOS has no flock(1); its perl
+# does it. A run that finds it taken is skipped and recorded as failed.
 acquire_lock() {
     exec 9>>"${LOCK}"
     if ! perl -MFcntl=:flock -e 'open(my $fh, ">&=", 9) or die "fd 9: $!\n"; flock($fh, LOCK_EX | LOCK_NB) or exit 1'; then
-        log "another run is still going; exiting"
-        exit 0
+        die "another run is still going; this one is skipped"
     fi
 }
 
@@ -153,7 +157,7 @@ load_settings() {
 # read from the host-only file alone.
 load_restic_settings() {
     local name
-    if grep -Eq '^TIGERDUCK_BACKUP_(RESTIC|FULL)_[A-Z_]*=.' "${ENV_FILE}"; then
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?TIGERDUCK_BACKUP_(RESTIC|FULL)_[A-Z_]*=.' "${ENV_FILE}"; then
         die "restic settings are in ${ENV_FILE}, which the containers read; move them to ${HOST_ENV_FILE}"
     fi
     for name in ${RESTIC_SETTINGS}; do
@@ -335,11 +339,17 @@ restic_on() {
         offsite)
             [ -n "${TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY}" ] ||
                 die "no off-site repository: TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY is not set"
-            RESTIC_REPOSITORY="${TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY}" \
-            RESTIC_REST_USERNAME="${TIGERDUCK_BACKUP_RESTIC_OFFSITE_USER}" \
-            RESTIC_REST_PASSWORD="${TIGERDUCK_BACKUP_RESTIC_OFFSITE_PASSWORD}" \
-            RESTIC_PASSWORD="${TIGERDUCK_BACKUP_RESTIC_PASSWORD}" \
-                restic "$@" 9>&-
+            (
+                # A rest-server certificate no public authority signed.
+                if [ -n "${TIGERDUCK_BACKUP_RESTIC_OFFSITE_CACERT}" ]; then
+                    export RESTIC_CACERT="${TIGERDUCK_BACKUP_RESTIC_OFFSITE_CACERT}"
+                fi
+                RESTIC_REPOSITORY="${TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY}" \
+                RESTIC_REST_USERNAME="${TIGERDUCK_BACKUP_RESTIC_OFFSITE_USER}" \
+                RESTIC_REST_PASSWORD="${TIGERDUCK_BACKUP_RESTIC_OFFSITE_PASSWORD}" \
+                RESTIC_PASSWORD="${TIGERDUCK_BACKUP_RESTIC_PASSWORD}" \
+                    restic "$@" 9>&-
+            )
             ;;
         r2)
             RESTIC_REPOSITORY="s3:${TIGERDUCK_BACKUP_S3_ENDPOINT%/}/${TIGERDUCK_BACKUP_S3_BUCKET}/${RESTIC_PREFIX}" \
@@ -370,18 +380,22 @@ r2_usage() {
     printf '%s %s' "${count}" "${bytes}"
 }
 
-r2_snapshot_count() {
+r2_database_snapshots() {
     local count
-    count="$(restic_on r2 snapshots --json | { grep -o '"short_id"' || true; } | wc -l | tr -d ' ')" ||
+    count="$(restic_on r2 snapshots --json --tag database | { grep -o '"short_id"' || true; } | wc -l | tr -d ' ')" ||
         die "listing the R2 snapshots failed"
     printf '%s' "${count}"
 }
 
-# keep_r2_within_budget EXTRA: forget R2's oldest snapshots, one at a time,
-# until the bucket and EXTRA more bytes fit in R2_BUDGET_BYTES. Nothing is
-# forgotten when the rest of the bucket alone does not fit.
+# keep_r2_within_budget EXTRA: forget R2's oldest database snapshots, one at
+# a time with as many deletion logs, until the bucket and EXTRA more bytes
+# (less than zero for a file it replaces) fit in R2_BUDGET_BYTES. It keeps
+# one database snapshot, and forgets nothing when the rest of the bucket
+# alone does not fit. A forget is recorded as a failed r2_budget: the morning
+# prune leaves nothing much past 30 days, so the guard cuts into them.
 keep_r2_within_budget() {
     local usage bytes outside count previous=""
+    : >"${WORK}/r2_budget_checked"
     while :; do
         usage="$(r2_usage)"
         bytes="${usage#* }"
@@ -390,14 +404,18 @@ keep_r2_within_budget() {
         outside=$((bytes - ${usage#* }))
         [ $((outside + $1)) -le "${R2_BUDGET_BYTES}" ] ||
             die "R2 holds ${outside} bytes outside the restic repository; with $1 more that is over the budget of ${R2_BUDGET_BYTES}"
-        count="$(r2_snapshot_count)"
+        count="$(r2_database_snapshots)"
         [ "${count}" -gt 1 ] ||
-            die "R2 holds ${bytes} bytes with ${count} snapshot left, over the budget of ${R2_BUDGET_BYTES}"
+            die "R2 holds ${bytes} bytes with ${count} database snapshot left, over the budget of ${R2_BUDGET_BYTES}"
         [ -z "${previous}" ] || [ "${count}" -lt "${previous}" ] ||
-            die "forgetting R2's oldest snapshot left ${count} snapshots"
+            die "forgetting R2's oldest database snapshot left ${count}"
         previous="${count}"
-        log "R2 holds ${bytes} bytes: forgetting its oldest snapshot"
-        restic_on r2 forget --group-by '' --keep-last $((count - 1)) --prune >/dev/null ||
+        log "R2 holds ${bytes} bytes: forgetting its oldest database snapshot and deletion log"
+        : >"${WORK}/r2_budget_forgot"
+        record last_failure_at r2_budget || true
+        # Grouped by tag, so each tag keeps its newest count - 1.
+        restic_on r2 forget --tag database --tag deletions --group-by tags \
+            --keep-last $((count - 1)) ${PRUNE} >/dev/null ||
             die "forgetting R2's oldest snapshot failed"
     done
 }
@@ -414,14 +432,26 @@ VALUES (:'target', :'id', :'added'::bigint, :'stored'::bigint,
 SQL
 }
 
+# deletions_volume: the compose volume of the deletion log, by its labels.
+deletions_volume() {
+    local volume
+    volume="$(docker volume ls -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" \
+        --filter "label=com.docker.compose.volume=${DELETIONS_VOLUME}")" ||
+        die "listing the docker volumes failed"
+    [ -n "${volume}" ] || die "no ${DELETIONS_VOLUME} volume: run ./start.sh with a backend that keeps the deletion log"
+    printf '%s' "${volume}"
+}
+
 # snapshot_to TARGET: a plain dump, uncompressed so that restic finds what the
 # last one already holds; restic compresses and encrypts it. A dump that
 # fails leaves no snapshot. Privileges name roles a restore may not have;
 # monitor-role grants them again at start. Then the account deletion log,
 # which restic cannot take into the same snapshot as a stream: taken after
-# the dump, it names every account deleted before the dump.
+# the dump, it names every account deleted before the dump. It is read in a
+# container of its own, which needs neither the backend nor the portal up;
+# a volume without the file yet is an empty log.
 snapshot_to() {
-    local target="$1" output summary id added stored usage objects="" bytes=""
+    local target="$1" output summary id added stored usage objects="" bytes="" volume logged=1
     if [ "${target}" = r2 ]; then
         keep_r2_within_budget 0
     fi
@@ -432,17 +462,25 @@ snapshot_to() {
         printf '%s\n' "${output}" | tail -n 5 >&2
         die "the snapshot into ${target} failed"
     }
-    summary="$(printf '%s\n' "${output}" | grep '"message_type":"summary"' | tail -n 1)"
+    summary="$(printf '%s\n' "${output}" | grep '"message_type":"summary"' | tail -n 1)" ||
+        die "restic reported no summary of the snapshot into ${target}"
     id="$(json_field snapshot_id "${summary}")"
     [ -n "${id}" ] || die "restic reported no snapshot in ${target}"
     added="$(json_field data_added "${summary}")"
     stored="$(json_field data_added_packed "${summary}")"
     log "snapshot ${id} in ${target}: added to the repository ${added} bytes (${stored} stored)"
-    restic_on "${target}" backup --quiet --host tigerduck --tag deletions \
-        --stdin-filename "${DELETIONS_FILE}" --stdin-from-command -- \
-        docker exec "${APP_CONTAINER}" cat "${DELETIONS_LOG}" ||
-        die "the snapshot of ${DELETIONS_LOG} into ${target} failed"
+    if volume="$(deletions_volume)"; then
+        restic_on "${target}" backup --quiet --host tigerduck --tag deletions \
+            --stdin-filename "${DELETIONS_FILE}" --stdin-from-command -- \
+            docker run --rm --network none -v "${volume}:/deletions:ro" --entrypoint sh \
+            "${DRILL_IMAGE}" -c "test ! -e /deletions/${DELETIONS_FILE} || cat /deletions/${DELETIONS_FILE}" ||
+            logged=""
+    else
+        logged=""
+    fi
     if [ "${target}" = r2 ]; then
+        # Again with the new snapshot in.
+        keep_r2_within_budget 0
         usage="$(r2_usage)"
         objects="${usage% *}"
         bytes="${usage#* }"
@@ -451,9 +489,10 @@ snapshot_to() {
     record_snapshot "${target}" "${id}" "${added}" "${stored}" "${objects}" "${bytes}" ||
         die "could not record the snapshot in ops.backup_snapshots (run ./start.sh so monitor-role creates it)"
     if [ "${target}" = r2 ] && [ -n "${MORNING}" ]; then
-        restic_on r2 forget --keep-within "${R2_RETENTION}" --prune >/dev/null ||
+        restic_on r2 forget --keep-within "${R2_RETENTION}" ${PRUNE} >/dev/null ||
             die "forgetting R2's snapshots past ${R2_RETENTION} failed"
     fi
+    [ -n "${logged}" ] || die "the snapshot of the account deletion log into ${target} failed"
 }
 
 full_files_in_r2() {
@@ -465,7 +504,7 @@ full_files_in_r2() {
 # R2 keeps the newest only; the off-site target keeps each, and prunes them
 # itself after 3 years.
 cmd_full() {
-    local name size olds old
+    local name size usage olds old
     name="tigerduck-$(date -u +%Y%m%dT%H%M%SZ).dump.gpg"
     docker exec "${DB_CONTAINER}" pg_dump -U tigerduck -d tigerduck --format=custom --no-owner |
         gpg_with_passphrase --symmetric --cipher-algo AES256 --compress-algo none \
@@ -479,7 +518,9 @@ cmd_full() {
     else
         log "no off-site target for full files: TIGERDUCK_BACKUP_FULL_OFFSITE_REMOTE is not set"
     fi
-    keep_r2_within_budget "${size}"
+    # Less last week's, which it replaces.
+    usage="$(r2_usage "${BUCKET}/${FULL_PREFIX}")"
+    keep_r2_within_budget $((size - ${usage#* }))
     r2 copyto "${WORK}/${name}" "${BUCKET}/${FULL_PREFIX}/${name}" ||
         die "upload of ${name} to R2 failed"
     olds="$(full_files_in_r2)"
@@ -506,16 +547,43 @@ drill_full() {
 # drill_snapshot TARGET: TARGET's latest dump into the drill, and its latest
 # deletion log read back.
 drill_snapshot() {
-    local deletions
+    local deletions lines
     start_drill
     restic_on "$1" dump --tag database latest "/${SNAPSHOT_FILE}" |
         docker exec -i "${DRILL_CONTAINER}" psql -U tigerduck -d tigerduck -X -q \
             -v ON_ERROR_STOP=1 >/dev/null ||
         die "restoring the latest snapshot in $1 failed"
     check_restored "latest snapshot in $1"
-    deletions="$(restic_on "$1" dump --tag deletions latest "/${DELETIONS_FILE}" | wc -l | tr -d ' ')" ||
+    restic_on "$1" dump --tag deletions latest "/${DELETIONS_FILE}" >"${WORK}/${DELETIONS_FILE}" ||
         die "reading the latest deletion log in $1 failed"
+    # The portal starts each write with a newline; every other line names one account.
+    deletions="$(grep -c '"user_id"' "${WORK}/${DELETIONS_FILE}" || true)"
+    lines="$(grep -c . "${WORK}/${DELETIONS_FILE}" || true)"
+    rm -f "${WORK}/${DELETIONS_FILE}"
+    [ "${lines}" -eq "${deletions}" ] ||
+        die "the latest deletion log in $1 has $((lines - deletions)) lines that name no account"
     log "the latest deletion log in $1 names ${deletions} accounts"
+}
+
+# A maintainer prunes the off-site repository by hand each month
+# (deploy/backup/README.md), since its delete rights and the password stay
+# off every machine that runs unattended. Its oldest snapshot past 3 years
+# and 40 days means a prune was missed.
+check_offsite_age() {
+    local oldest overdue
+    oldest="$(restic_on offsite snapshots --json | { grep -o '"time":"[^"]*"' || true; } | head -n 1)" ||
+        die "listing the off-site snapshots failed"
+    oldest="${oldest#\"time\":\"}"
+    oldest="${oldest%\"}"
+    [ -n "${oldest}" ] || return 0
+    overdue="$(docker exec -i "${DB_CONTAINER}" psql -U tigerduck -d tigerduck -X -A -t \
+        -v ON_ERROR_STOP=1 -v oldest="${oldest}" <<'SQL'
+SELECT :'oldest'::timestamptz < now() - interval '3 years 40 days';
+SQL
+)" || die "could not compare the off-site repository's oldest snapshot, ${oldest}"
+    [ "${overdue}" = f ] ||
+        die "the off-site repository's oldest snapshot, ${oldest}, is over 3 years old: prune it (deploy/backup/README.md)"
+    log "the off-site repository's oldest snapshot is from ${oldest}"
 }
 
 check_repository() {
@@ -559,7 +627,9 @@ part() {
 }
 
 # The full file's drill restores the newest in R2, which is last week's when
-# this run's full file failed; that drill fails with it.
+# this run's full file failed, and a snapshot's drill the latest, which is an
+# older one when this run's snapshot into that repository failed; those
+# drills fail with them.
 drill_restic() {
     local target
     case "${FAILED} " in
@@ -567,7 +637,11 @@ drill_restic() {
         *) part drill_full drill_full ;;
     esac
     for target in ${RESTIC_TARGETS}; do
-        part "drill_snapshot_${target}" drill_snapshot "${target}"
+        case "${FAILED} " in
+            *" snapshot_${target} "*)
+                part "drill_snapshot_${target}" die "this run's snapshot into ${target} failed" ;;
+            *) part "drill_snapshot_${target}" drill_snapshot "${target}" ;;
+        esac
     done
 }
 
@@ -578,10 +652,22 @@ check_all() {
     done
 }
 
+# record_run KIND PREFIX: KIND, a whole run of the parts named PREFIX*, as
+# they went in this run.
+record_run() {
+    case "${FAILED} " in
+        *" $2"*) record last_failure_at "$1" || true ;;
+        *) record last_success_at "$1" ||
+            die "could not record the $1 in ops.backup_status (run ./start.sh so monitor-role creates it)" ;;
+    esac
+}
+
 cmd_snapshot() {
-    local target
-    # The 06:30 run, or that run started late after the Mac slept.
-    if [ "$(date +%H)" -lt 14 ]; then
+    local target minute
+    # The 06:30 run, or that run started late after the Mac slept: between
+    # 06:30 and 14:30. A 22:30 run started after midnight is not one.
+    minute=$((10#$(date +%H) * 60 + 10#$(date +%M)))
+    if [ "${minute}" -ge 390 ] && [ "${minute}" -lt 870 ]; then
         MORNING=1
     fi
     part disk check_disk
@@ -591,8 +677,13 @@ cmd_snapshot() {
     if [ -n "${MORNING}" ] && [ "$(date +%u)" = 7 ]; then
         part full cmd_full
         drill_restic
+        record_run drill-restic drill_
+        case " ${RESTIC_TARGETS} " in
+            *" offsite "*) part offsite_prune check_offsite_age ;;
+        esac
         if [ "$(date +%d)" -le 7 ]; then
             check_all
+            record_run check check_
         fi
     fi
 }
@@ -660,6 +751,9 @@ main() {
         check) check_all ;;
         restic) restic_on "$@" ;;
     esac
+    if [ -e "${WORK}/r2_budget_checked" ] && [ ! -e "${WORK}/r2_budget_forgot" ]; then
+        record last_success_at r2_budget || true
+    fi
     [ -z "${FAILED}" ] || die "failed:${FAILED}"
     # A run of parts is recorded whole too, so that a run that could not
     # start is cleared by the next that succeeds.
