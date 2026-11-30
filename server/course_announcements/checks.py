@@ -337,7 +337,7 @@ async def check_change(
     codes = {row.code for row in found}
     broken = sorted(codes - _NOT_CLASS_DAY) + ([] if well_formed else ["format"])
     wanted = _LABELS.get(payload["kind"], _CLASS_CHANGE)
-    return {
+    checks = {
         "evidence": {"ok": bool(evidence.strip()) and evidence in announcement.text},
         "term": {
             "ok": term_days is not None and term_days[0] <= first and last <= term_days[1]
@@ -362,6 +362,45 @@ async def check_change(
             )
         },
     }
+    if payload["kind"] == "room":
+        rooms = await _timetable_rooms(session, term, course_no, payload, first, last)
+        checks["timetable"] = {"ok": rooms != {(payload["room"] or "").strip().upper()}}
+    return checks
+
+
+_TIMETABLE_ROOMS = text(
+    """
+SELECT classroom,
+       CASE jsonb_typeof(classroom_map) WHEN 'object' THEN classroom_map ELSE '{}' END AS rooms
+FROM term_courses WHERE semester = :term AND course_no = :course
+"""
+)
+
+
+async def _timetable_rooms(
+    session: AsyncSession,
+    term: str,
+    course_no: str,
+    payload: Mapping[str, Any],
+    first: date,
+    last: date,
+) -> set[str]:
+    """The rooms the course's timetable gives the class times a change
+    reaches, upper-cased as a normalized room is, or the course's one room
+    when it gives none for them."""
+    row = (await session.execute(_TIMETABLE_ROOMS, {"term": term, "course": course_no})).first()
+    if row is None:
+        return set()
+    weekdays = {str(day) for day in _weekdays(payload, first, last)}
+    periods = payload["periods"]
+    rooms = {
+        room
+        for key, room in row.rooms.items()
+        if isinstance(room, str)
+        and key.partition("-")[0] in weekdays
+        and (periods is None or key.partition("-")[2] in periods)
+    } or {row.classroom or ""}
+    return {room.strip().upper() for room in rooms} - {""}
 
 
 def stated_weekdays(evidence: str) -> set[int]:

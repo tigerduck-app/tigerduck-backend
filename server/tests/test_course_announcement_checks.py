@@ -31,8 +31,9 @@ from server.tests.conftest import extracted_change, extracted_exam
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 POSTED = datetime(2026, 11, 13, 9, 0, tzinfo=UTC)
-# Monday periods 3-4 and Thursday 6-7.
+# Monday periods 3-4 in TR-313 and Thursday 6-7 in IB-201.
 MEETS = {"1": ["3", "4"], "4": ["6", "7"]}
+ROOMS = {"1-3": "TR-313", "1-4": "TR-313", "4-6": "IB-201", "4-7": "IB-201"}
 TEXT = "停課通知\n\n11/19（四）停課，11/19 第 6、7 節改到 IB-302。"
 
 
@@ -71,6 +72,7 @@ async def course(db_session):
         UserCourse(
             user_id=user.id, semester="1151", course_key="client:1151:CS1001301",
             course_no="CS1001301", course_name="資料結構", schedule_json=MEETS,
+            classroom_map=ROOMS,
         )
     )
     await db_session.commit()
@@ -181,6 +183,50 @@ async def test_a_value_its_kind_needs_missing_breaks_the_rules(db_session, cours
     checks = await _check(db_session, fact)
 
     assert checks["rules"] == {"ok": False, "codes": ["format"], "change_ids": []}
+
+
+@pytest.mark.parametrize(
+    ("fields", "ok"),
+    [
+        ({"room": "IB-201"}, False),
+        ({"room": "IB-201", "periods": ["6"]}, False),
+        ({"room": "TR-313"}, True),
+        ({"room": "IB-302"}, True),
+        ({"room": "TR-313", "mode": "range", "start_date": "2026-11-16"}, True),
+        ({"room": "TR-313", "mode": "range", "start_date": "2026-11-16",
+          "end_date": "2026-11-30", "excluded_weekdays": [2, 3, 4, 5, 6, 7]}, False),
+    ],
+    ids=["own-room", "own-room-period", "mondays-room", "another", "range", "mondays"],
+)
+async def test_a_room_change_to_the_courses_own_room_fails_the_timetable_check(
+    db_session, course, fields, ok
+):
+    checks = await _check(db_session, extracted_change(kind="room", evidence="停課", **fields))
+
+    assert checks["timetable"] == {"ok": ok}
+
+
+async def test_the_timetable_check_reads_its_rooms_in_any_case_and_falls_back_to_the_courses(
+    db_session, course
+):
+    user = await db_session.scalar(select(User))
+    db_session.add(
+        UserCourse(
+            user_id=user.id, semester="1151", course_key="client:1151:CS1001302",
+            course_no="CS1001302", course_name="資料結構", schedule_json=MEETS,
+            classroom="TR-412", classroom_map={"1-3": "tr-411", "1-4": "tr-411"},
+        )
+    )
+    await db_session.commit()
+
+    async def ok(room, day="2026-11-19"):
+        fact = extracted_change(kind="room", room=room, start_date=day, end_date=day, evidence="")
+        return (await _check(db_session, fact, course_no="CS1001302"))["timetable"]["ok"]
+
+    assert not await ok("TR-411", "2026-11-16")
+    assert not await ok("TR-412")
+    assert await ok("TR-413")
+    assert "timetable" not in await _check(db_session)
 
 
 async def test_a_day_change_spanning_days_breaks_the_rules(db_session, course):
@@ -366,13 +412,13 @@ async def test_building_codes_come_from_the_terms_timetable_rooms(db_session, co
             ),
             UserCourse(
                 user_id=user.id, semester="1142", course_key="client:1142:EE1001301",
-                course_no="EE1001301", course_name="電路學", classroom="IB-101",
+                course_no="EE1001301", course_name="電路學", classroom="AU-101",
             ),
         ]
     )
     await db_session.commit()
 
-    assert await room_buildings(db_session, "1151") == {"TR", "E1"}
+    assert await room_buildings(db_session, "1151") == {"TR", "IB", "E1"}
     assert normalize_room("e1137", await room_buildings(db_session, "1151")) == "E1-137"
     assert normalize_room("EE503", frozenset()) == "EE503"
 

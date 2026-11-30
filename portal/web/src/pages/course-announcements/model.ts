@@ -175,6 +175,7 @@ const CHECKS: [string, string, string][] = [
   ["visibility", "Whole course", "Group post"],
   ["contradiction", "Not contradicted", "Contradicted"],
   ["exam_details", "Exam room and time extracted", "Exam room or time"],
+  ["timetable", "Differs from timetable", "Same as timetable"],
 ];
 
 export type Check = {

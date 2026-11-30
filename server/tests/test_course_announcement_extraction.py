@@ -82,6 +82,12 @@ async def test_the_rules_say_what_is_no_exam_and_where_a_moved_exam_goes():
     assert "改成考試的那次課不是 `cancelled`" in exams
 
 
+async def test_the_rules_hold_a_class_as_usual_when_it_goes_ahead_or_resumes():
+    held = RULES.split("## held_as_usual", 1)[1].split("##", 1)[0]
+    assert "照常進行" in held and "恢復上課" in held
+    assert "不寫成 course_changes 的 `note`" in held
+
+
 async def test_a_room_change_keeps_its_room_and_periods():
     room = _change(
         kind="room", room="IB-302", periods=["3", "4"], evidence="11/19 第 3、4 節改到 IB-302"
