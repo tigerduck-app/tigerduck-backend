@@ -18,7 +18,7 @@ from itertools import batched
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +26,7 @@ from server.academic_calendar.terms import current_term_code
 from server.admin_audit import AdminAuditLog, AdminPreview
 from server.auth.models import PushJob, User
 from server.bulletins.models import Bulletin
-from server.db import INSERT_CHUNK_ROWS, SessionDep
+from server.db import INSERT_CHUNK_ROWS, SessionDep, in_array
 from server.models import CustomPushSend
 from server.push.custom_push_targeting import (
     TargetClass,
@@ -225,13 +225,19 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="audience expired")
 
     audience = held.subject
-    if audience["by_user"] and audience["devices"]:
-        # The audit row keeps the reason, and never a student id.
-        student_id = await session.scalar(
-            select(User.student_id).where(User.id == uuid.UUID(audience["devices"][0][1]))
+    # The audit row keeps the reason, and never a student id.
+    owners = {uuid.UUID(user_id) for _, user_id in audience["devices"]}
+    named = await session.scalar(
+        select(User.id)
+        .where(
+            in_array(User.id, owners),
+            User.student_id != "",
+            func.strpos(req.reason.upper(), User.student_id) > 0,
         )
-        if student_id and student_id in req.reason.upper():
-            raise HTTPException(status_code=422, detail="reason names the student id")
+        .limit(1)
+    )
+    if named is not None:
+        raise HTTPException(status_code=422, detail="reason names the student id")
     request_id = held.id.hex
     kind = "record" if audience["keeps_record"] else "popup"
     # The audience held, less the devices that stopped taking pushes since,

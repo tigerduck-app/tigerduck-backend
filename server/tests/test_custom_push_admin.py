@@ -387,10 +387,15 @@ async def test_two_sends_of_one_request_at_once_send_it_once(
     assert await _count(db_session, AdminAuditLog) == 1
 
 
-async def test_a_send_to_one_student_refuses_a_reason_naming_them(admin_client, db_session):
-    await _device(db_session, "B11015001")
+@pytest.mark.parametrize("target", ["user", "device", "everyone"])
+async def test_a_send_refuses_a_reason_naming_a_student_it_reaches(
+    admin_client, db_session, target
+):
+    phone = await _device(db_session, "B11015001")
+    await _device(db_session, "B22222222")
     await db_session.commit()
-    held = await _hold(admin_client, target_classes=["iphone"], user_id="b11015001")
+    by = {"user": {"user_id": "b11015001"}, "device": {"device_id": str(phone.id)}}
+    held = await _hold(admin_client, target_classes=["iphone"], **by.get(target, {}))
 
     resp = await _send(admin_client, held["request_id"], reason="Asked by b11015001")
 
