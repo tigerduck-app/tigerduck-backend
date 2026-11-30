@@ -5,7 +5,9 @@ written to `ops.backup_status` (one row per kind), which sql-exporter exports;
 the `td-backup-failed` alert fires on any kind whose last run failed, and
 `td-snapshot-stale`, `td-snapshot-drill-stale`, `td-full-stale` and
 `td-check-stale` when R2 has had no snapshot for 12 hours, no restored one
-for 8 days, no full file for 8 days or no check for 36 days.
+for 8 days, no full file for 8 days or no check for 36 days, and
+`td-snapshot-offsite-stale` when the off-site repository, once it had one,
+has had no snapshot for 12 hours, as when `backup.env` lost its settings.
 
 | Job | When (host time, Taipei) | What | Kept |
 |---|---|---|---|
@@ -170,7 +172,9 @@ kill %1
 ```
 
 Plain `http` is inside the SSH tunnel. restic asks for the repository
-password. Every Sunday the snapshot job checks
+password. The prune locks the repository, so start it right after a
+snapshot run (06:30, 14:30, 22:30): a run that meets the lock fails and
+pages, and the next run catches up. Every Sunday the snapshot job checks
 the off-site repository's oldest snapshot, and once it is over 3 years and
 40 days old, `offsite_prune` fails and `td-backup-failed` fires until a prune
 has run.
