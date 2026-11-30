@@ -14,8 +14,9 @@ export type ItemState =
   | "info" | "skipped" | "edited" | "removed";
 export type Action = "add" | "replace" | "remove";
 /** Each check by name. `rules` lists the rules the change breaks and the
- * changes it clashes with; `contradiction` names the announcement that
- * contradicts the item. */
+ * changes it clashes with; `other_date` the assessments of the same name on
+ * other days, one of which an exam the post moves leaves; `contradiction`
+ * names the announcement that contradicts the item. */
 export type Checks = Record<
   string,
   { ok: boolean; codes?: string[]; change_ids?: number[]; announcement_id?: string | null }
@@ -29,14 +30,17 @@ type ItemFields = {
   evidence: string | null;
   checks: Checks | null;
   passes_checks: boolean;
+  /** Whether approving may pass the Course changes checks. */
+  approvable: boolean;
   /** The change a replace or remove acts on, a pending add clashed with, or an item wrote. */
   existing_change_id: number | null;
 };
 
 /** A course change item. */
 export type Item = ItemFields & { kind: "course_change"; course_no: string };
-/** An exam or make-up class, which names no course. */
-export type InfoItem = ItemFields & { kind: "makeup" | "exam"; course_no: null };
+/** An exam, which names no course, or a make-up class, which names its course
+ * when the post lists one or the class was stated as a change of one. */
+export type InfoItem = ItemFields & { kind: "makeup" | "exam"; course_no: string | null };
 
 export type ReviewItem = Item & { announcement_id: string; subject: string; posted_at: string };
 
@@ -61,6 +65,8 @@ export type Listed = {
   route: "unclassified" | "not_sent" | "sent";
   extraction: ExtractionStatus | null;
   extracted: boolean;
+  /** Whether the newest finished extraction was certain of every fact it gave. */
+  certain: boolean | null;
   differs: boolean;
   items: Record<"pending" | "applied" | "rejected" | "removed" | "past" | "exams", number>;
 };
@@ -106,6 +112,7 @@ export type Detail = {
   } | null;
   /** The model of the newest finished extraction, whose items these are. */
   model: string | null;
+  certain: boolean | null;
   items: DetailItem[];
   skipped_codes: string[];
   moodle_url: string;
@@ -175,6 +182,8 @@ const CHECKS: [string, string, string][] = [
   ["visibility", "Whole course", "Group post"],
   ["contradiction", "Not contradicted", "Contradicted"],
   ["exam_details", "Exam room and time extracted", "Exam room or time"],
+  ["timetable", "Differs from timetable", "Same as timetable"],
+  ["other_date", "No other date", "On another date"],
 ];
 
 export type Check = {
@@ -184,8 +193,8 @@ export type Check = {
   ok: boolean;
   /** The announcement that contradicts the item. */
   by: string | null;
-  /** The change the item clashes with. */
-  clash: number | null;
+  /** The changes the item clashes with, or the assessments of the same name on other days. */
+  clashes: number[];
 };
 
 /** An item's checks in a fixed order, codes this page does not know last. */
@@ -198,14 +207,14 @@ export function checksOf(checks: Checks | null): Check[] {
   ];
   return codes.map((code) => {
     const v = checks[code];
-    const clash = v.change_ids?.[0] ?? null;
+    const clashes = v.change_ids ?? [];
     return {
       code,
       label: known.get(code)?.label ?? code,
-      failed: clash !== null ? "Existing change" : (known.get(code)?.failed ?? code),
+      failed: clashes.length > 0 && code === "rules" ? "Existing change" : (known.get(code)?.failed ?? code),
       ok: v.ok === true,
       by: v.announcement_id ?? null,
-      clash,
+      clashes,
     };
   });
 }
@@ -230,7 +239,7 @@ export function checkNote(
   check: Check,
   change: Change | null,
   course: Course | undefined,
-  clashing: Change | undefined,
+  clashing: readonly Change[],
   labels: readonly string[],
 ): string {
   if (check.ok || !change) return "";
@@ -243,7 +252,8 @@ export function checkNote(
     case "labels":
       return [labels.join(", "), KIND[change.kind]?.label.toLowerCase()].filter(Boolean).join(" · ");
     case "rules":
-      return clashing ? `${KIND[clashing.kind].label} · ${dateText(clashing)}` : "";
+    case "other_date":
+      return clashing.map((c) => `${KIND[c.kind].label} · ${dateText(c)}`).join(", ");
     default:
       return "";
   }
@@ -259,6 +269,7 @@ export function statusOf(a: Listed): [string, Tone] {
   if (n.applied) return ["Applied", "success"];
   if (n.rejected) return ["Rejected", "neutral"];
   if (n.removed) return ["Removed", "neutral"];
+  if (a.certain === false) return ["Not certain", "warning"];
   if (n.exams) return ["Exam", "info"];
   if (n.past) return ["Past", "neutral"];
   return ["No changes", "neutral"];
@@ -278,6 +289,7 @@ export const EXAM_KIND: Record<string, string> = {
   midterm: "Midterm",
   final: "Final",
   quiz: "Quiz",
+  presentation: "Presentation",
   other: "Exam",
 };
 

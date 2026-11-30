@@ -696,6 +696,41 @@ async def test_the_review_list_shows_pending_items_with_the_change_each_meets(
     assert await _audit(pool) == [("user.list", {"route": "/api/r", "count": 3})]
 
 
+async def test_an_item_whose_approval_would_be_refused_is_not_approvable(term, pool, db_session):
+    announcement = await _announcement(db_session)
+    extraction = await _extraction(db_session, announcement)
+
+    def rules(*codes: str) -> dict:
+        return {"rules": {"ok": not codes, "codes": list(codes), "change_ids": []}}
+
+    saturday = _change("assessment", day="2026-11-21", note_zh="期中考", note_en="Midterm exam")
+    checked = {
+        "passes": {"term": {"ok": True}, "class_day": {"ok": True}, **rules()},
+        "off-day": {"class_day": {"ok": False}, **rules()},
+        "outside-term": {"term": {"ok": False}, **rules()},
+        "missing-periods": rules("missing_periods"),
+        "clash": rules("clash"),
+        "format": rules("format", "several_meetings"),
+        "unchecked": None,
+    }
+    items = {
+        name: await _item(
+            db_session, extraction, saturday if name == "off-day" else None, checks=checks
+        )
+        for name, checks in checked.items()
+    }
+    await db_session.commit()
+
+    body = _body(await list_reviews("1151", _request(), pool=pool))
+
+    approvable = {i["id"]: i["approvable"] for i in body["items"]}
+    assert approvable == {
+        items[name].id: name in ("passes", "clash", "format", "unchecked") for name in items
+    }
+    refused = await approve_item(items["off-day"].id, _request(), pool=pool)
+    assert refused.status_code == 400
+
+
 async def test_the_announcement_list_searches_filters_and_pages(term, pool, db_session):
     for n in range(12):
         await _announcement(
@@ -732,6 +767,18 @@ async def test_the_announcement_list_searches_filters_and_pages(term, pool, db_s
     ]
     assert [r.status_code for r in bad] == [400] * 5
     assert (await page(q="停" * 200))["counts"]["all"] == 0
+
+
+async def test_an_extraction_that_was_not_certain_is_listed_as_such(term, pool, db_session):
+    announcement = await _announcement(db_session)
+    extraction = await _extraction(db_session, announcement)
+    extraction.certain = False
+    await db_session.commit()
+
+    listed = _body(await list_announcements("1151", _request(), pool=pool))["announcements"]
+
+    assert [(a["id"], a["certain"]) for a in listed] == [(announcement.id, False)]
+    assert _body(await get_announcement(announcement.id, _request(), pool=pool))["certain"] is False
 
 
 async def test_the_detail_shows_the_newest_extraction_and_skipped_codes(term, pool, db_session):

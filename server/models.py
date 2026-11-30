@@ -229,13 +229,10 @@ class CustomPushDispatch(Base):
 
 class CustomPushSend(Base):
     """One row per operator custom push, powering the portal's "recent sends"
-    list. The portal writes and reads it with raw SQL (see
-    `portal/app/routes/custom_push.py`); nothing in `server/` uses it.
+    list. The admin listener writes it (`server/routes/custom_push.py`) and
+    the portal reads it with raw SQL (`portal/app/routes/custom_push.py`).
 
-    It is mapped here purely so it exists in `Base.metadata`. Alembic diffs the
-    database against that metadata, so an unmapped table reads as one the
-    models no longer want and autogenerate emits `op.drop_table` for it. Keep
-    this class in sync with `b2e4c6a8f0d1_custom_push_sends.py`."""
+    Keep this class in sync with `b2e4c6a8f0d1_custom_push_sends.py`."""
 
     __tablename__ = "custom_push_sends"
 

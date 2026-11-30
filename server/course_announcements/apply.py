@@ -2,15 +2,16 @@
 of an extraction are written to `course_changes`, all or none.
 
 They apply only when every one passes every check, the extraction asks to
-replace or remove nothing, and no earlier item of the announcement for the
-same course, day and kind was rejected or removed by an operator. Otherwise,
-and always with the setting off, they wait for review in the portal.
+replace or remove nothing and files no make-up class as a change, and no
+earlier item of the announcement for the same course, day and kind was
+rejected or removed by an operator. Otherwise, and always with the setting
+off, they wait for review in the portal.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, time
 
 import structlog
 from sqlalchemy import and_, or_, select
@@ -51,15 +52,17 @@ async def apply_items(
     context: Announcement,
     items: Sequence[CourseAnnouncementItem],
     *,
-    edits_applied: bool,
+    needs_review: bool,
     term_days: TermDates | None,
+    first_period_start: time,
     now: datetime,
 ) -> int:
     """Write the add items among `items`, one extraction's, if they may
-    apply: not when `edits_applied`, the extraction asking to replace or
-    remove an applied change, whether or not an item of its own does. The
-    caller holds the lock of every course code they name. Returns how many
-    were written."""
+    apply: not when `needs_review`, the extraction asking to replace or
+    remove an applied change (whether or not an item of its own does),
+    filing a make-up class as a change, or moving an exam applied on
+    another day. The caller holds the lock of every course code they name.
+    Returns how many were written."""
     adds = [
         item
         for item in items
@@ -68,14 +71,17 @@ async def apply_items(
     if (
         not adds
         or not all(item.passes_checks for item in adds)
-        or edits_applied
+        or needs_review
         or await _decided_against(session, announcement.id, adds)
     ):
         return 0
     try:
         async with session.begin_nested():
             for item in adds:
-                await _write(session, announcement, context, item, term_days=term_days, now=now)
+                await _write(
+                    session, announcement, context, item,
+                    term_days=term_days, first_period_start=first_period_start, now=now,
+                )
     except _Held:
         return 0
     logger.info("course_announcements.applied", announcement_id=announcement.id, changes=len(adds))
@@ -89,6 +95,7 @@ async def _write(
     item: CourseAnnouncementItem,
     *,
     term_days: TermDates | None,
+    first_period_start: time,
     now: datetime,
 ) -> None:
     # Again, since an earlier item of the same extraction may now clash with it.
@@ -100,6 +107,7 @@ async def _write(
         payload=item.payload,
         evidence=item.evidence or "",
         announcement=context,
+        first_period_start=first_period_start,
     )
     if not passes(checks):
         raise _Held

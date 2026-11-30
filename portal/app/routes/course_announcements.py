@@ -43,6 +43,10 @@ _ITEM_COUNTS = ("pending", "applied", "rejected", "removed", "past", "exams")
 _TERM = "SELECT 1 FROM semester_terms WHERE code = $1"
 # "{discussion id}-{first post id}"; anything else could rewrite the forwarded path.
 _ANNOUNCEMENT_ID = re.compile(r"[0-9]{1,20}-[0-9]{1,20}")
+# The rules of the course's class times an approval refuses an item for as
+# it stands. A clash can be removed first; an item that breaks the format was
+# checked with every period, so its other rules may not hold.
+_REFUSED_RULES = frozenset({"missing_periods", "several_meetings", "not_one_meeting"})
 
 _REVIEW = """
 SELECT i.id, i.course_no, i.kind, i.action, i.payload, i.evidence, i.checks,
@@ -80,7 +84,7 @@ WITH named AS (
            OR strpos(lower(coalesce(t.course_name_en, '')), lower($2)) > 0)
 ), listed AS (
     SELECT a.id, a.course_codes, a.subject, a.text, a.posted_at, a.labels, a.scores,
-           a.route, latest.status AS extraction, done.id AS done_id,
+           a.route, latest.status AS extraction, done.id AS done_id, done.certain,
            prev.id IS NOT NULL AND prev.model IS DISTINCT FROM done.model
                AND prev.raw_output IS DISTINCT FROM done.raw_output AS differs,
            coalesce(n.pending, 0) AS pending, coalesce(n.applied, 0) AS applied,
@@ -92,7 +96,7 @@ WITH named AS (
         WHERE e.announcement_id = a.id ORDER BY e.id DESC LIMIT 1
     ) AS latest ON true
     LEFT JOIN LATERAL (
-        SELECT e.id, e.version, e.model, e.raw_output
+        SELECT e.id, e.version, e.model, e.raw_output, e.certain
         FROM course_announcement_extractions AS e
         WHERE e.announcement_id = a.id AND e.status = 'done' ORDER BY e.id DESC LIMIT 1
     ) AS done ON true
@@ -152,6 +156,18 @@ def _labels(row) -> list[dict]:
     )
 
 
+def _approvable(checks: dict | None) -> bool:
+    """Whether approving the item may pass the Course changes checks: its
+    days are in the term and class days of the course, and it breaks no
+    rule of the course's class times."""
+    if not checks:
+        return True
+    if any(checks.get(code, {}).get("ok") is False for code in ("term", "class_day")):
+        return False
+    codes = set(checks.get("rules", {}).get("codes") or ())
+    return "format" in codes or not codes & _REFUSED_RULES
+
+
 def _item_to_dict(row) -> dict:
     checks = json.loads(row["checks"]) if row["checks"] else None
     return {
@@ -163,6 +179,7 @@ def _item_to_dict(row) -> dict:
         "evidence": row["evidence"],
         "checks": checks,
         "passes_checks": row["passes_checks"],
+        "approvable": _approvable(checks),
         # The change a replace or remove item acts on or an item wrote, or
         # for a pending add, the first it clashed with when extracted.
         "existing_change_id": (
@@ -256,6 +273,7 @@ async def list_announcements(
                     "route": r["route"],
                     "extraction": r["extraction"],
                     "extracted": r["done_id"] is not None,
+                    "certain": r["certain"],
                     "differs": r["differs"],
                     "items": {k: r[k] for k in _ITEM_COUNTS},
                 }

@@ -37,7 +37,7 @@ const MONTH_NAMES = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
 ];
-// The first three are the names server/course_announcements/checks.py gives an extracted exam.
+// The names server/course_announcements/checks.py gives an extracted exam (EXAM_NAMES).
 const ASSESSMENT_PRESETS: [string, string][] = [
   ["期中考", "Midterm exam"],
   ["期末考", "Final exam"],

@@ -32,6 +32,51 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.8.0
+
+- **Deregister and custom push run on a stored preview.** `admin_previews`
+  (migration `c4e1a7b9d2f6`) keeps what the operator was shown, and the
+  action runs only on it, within 10 minutes and once; the nightly audit
+  purge drops a preview a day after it expires, or once a recorded push
+  sent to it has gone out. The backend runs the
+  migration as it starts, and the portal does not wait for the backend:
+  until the migration has run, the new portal's deregister answers 500.
+- **Deregister.** `POST /api/deregister/preview` counts every table the
+  account's deletion cascades to and the rows it only unlinks, and fails
+  when a count fails. `POST /api/deregister` takes `preview_id`,
+  `student_id` and a `reason` that does not name the student id, checked by
+  the portal's reason rule (`portal/app/operator_text.json`).
+  A repeat on a used preview answers with the first report when it names
+  the same student id, and 409 otherwise. The report counts the devices
+  and lists none of them, and the preview keeps only the counts once used.
+  The lookup lists a student id's earlier receipts also when an account
+  holds that id again.
+- **Custom push.** The backend's admin listener (`/admin/custom-push`) now
+  counts, holds and sends, by the push pipeline's own rule: a device with
+  only an expired token or a Mac no longer counts.
+  `POST /api/custom-push/audiences` holds the audience, and the send names
+  it by the `request_id` it returns, with a `reason` the portal checks by
+  the same rule; a push to one student or device takes no reason naming
+  that student's id.
+  Sending the same id again answers the first send, or 409 when the
+  title, body, sound or reason differ, and
+  `GET /api/custom-push/{request_id}` says whether it was sent. The send
+  goes to the devices held that still take pushes, and a recorded push to
+  the anonymous devices held, not to those registered since; the bulletin
+  row names its audience, not the devices.
+- **New `.env` key `TIGERDUCK_PORTAL_DEREGISTER_KEY`.** A deregister's
+  audit row keeps an HMAC of the student id under it and lists what was
+  deleted; the Deregister page's lookup finds that receipt by the id.
+  The lookup is now `POST /api/deregister/lookup` with `q` in its body,
+  so no student id or name reaches a URL or an access log.
+  `./start.sh` generates the key into `.env` when it is missing. Keep it:
+  a new key no longer finds earlier receipts. A production portal without
+  it refuses to deregister.
+- Rollback: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`,
+  which drops `admin_previews`, then check out 4.7.1 and run `./start.sh`.
+  The key stays in `.env`, unread.
+
 ## Upgrading to 4.7.1
 
 - **A sign-in ends the device's older sessions (#48).** Signing in revokes
@@ -45,6 +90,33 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `auth.refresh.revoked_token` with `reason=logout`. Two installs that
   share a device id and an account now end each other's session at every
   sign-in.
+- **Course announcement extraction.** The prompt and schema gain the
+  `presentation` exam kind, an exam's `moved` mark and rules for changes
+  that reach only some students, what is no exam, a postponed exam, a class
+  held as usual or back in person, recorded lectures (cancelled), periods
+  written as W2 and 24-hour times. New items leave out a change the course
+  already has, show a class on a weekday the course never meets as a
+  make-up class with its course code (holding the post's other changes for
+  review, a room and a time stated apart as one class) when the post is
+  certain and names no weekday or the date's, end a range up to a month
+  past the term on its last day, write a room as one two students'
+  timetables list in the term (EE503 becomes EE-503; one upload changes no
+  room), read W2 and 9-10 as periods, and fail a room change to the
+  course's own room (`timetable`), a time over 30 minutes before the
+  configured first period and an exam the post moves while the course has
+  its name on other days, also when it moves to a day without class
+  (`other_date`, listing every such date and holding the post for review;
+  the operator removes the one the post moves). A class held as usual
+  revokes a cancellation, and an online class only when held in person. A
+  change its own post drops stays while another post still states it,
+  until the last one drops it. The
+  portal lists an extraction that was not certain as "Not certain" and
+  offers no Approve the Course changes checks would refuse.
+  Extractions stored before keep their items and values;
+  `scripts/import_course_announcements.py --reextract` asks the current
+  term's posts again, and gives a replace item for each applied change
+  whose room was stored without its hyphen (EE503) where two students'
+  timetables list the room, which an operator approves or rejects.
 - **Production refuses to start without APNs or FCM.** With
   `TIGERDUCK_ENV=production`, a missing APNs key id, team id or key file, or
   a missing FCM project id or service account, stops the backend at startup

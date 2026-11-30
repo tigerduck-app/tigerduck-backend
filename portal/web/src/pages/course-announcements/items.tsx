@@ -84,10 +84,12 @@ export function CheckPills({ item }: { item: Item }) {
 export function ItemActions({ item, onApprove, onEdit, onReject, busy }: ItemHandlers & { item: Item }) {
   return (
     <div className="inline-flex items-center gap-1 phone:max-w-[110px] phone:flex-wrap phone:justify-end">
-      <Button variant="ink" size="sm" className="rounded-[9px] [&_svg]:size-3.5" disabled={busy} onClick={() => onApprove(item)}>
-        <CheckIcon strokeWidth={2.4} />
-        Approve
-      </Button>
+      {item.approvable && (
+        <Button variant="ink" size="sm" className="rounded-[9px] [&_svg]:size-3.5" disabled={busy} onClick={() => onApprove(item)}>
+          <CheckIcon strokeWidth={2.4} />
+          Approve
+        </Button>
+      )}
       {onEdit && (
         <Button
           variant="quiet"

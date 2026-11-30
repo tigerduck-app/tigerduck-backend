@@ -15,10 +15,11 @@ import pytest_asyncio
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from portal.app.config import Settings as PortalSettings  # noqa: E402
 from portal.app.db import _asyncpg_dsn  # noqa: E402
-from portal.app.routes.custom_push import _PreviewRequest, preview  # noqa: E402
 from portal.app.routes.deregister import (  # noqa: E402
     DeregisterRequest,
+    PreviewRequest,
     deregister_student,
     preview_student,
 )
@@ -38,7 +39,9 @@ TYPED = " b99900001 "
 
 def _request() -> SimpleNamespace:
     return SimpleNamespace(
-        state=SimpleNamespace(actor="ops@example.com"), url=SimpleNamespace(path="/api/x")
+        state=SimpleNamespace(actor="ops@example.com"),
+        url=SimpleNamespace(path="/api/x"),
+        app=SimpleNamespace(state=SimpleNamespace(settings=PortalSettings(env="development"))),
     )
 
 
@@ -78,6 +81,14 @@ async def _deleted(pool, user_id, _response) -> bool:
     return not await pool.fetchval("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)", user_id)
 
 
+async def _deregister(pool):
+    preview = await preview_student(PreviewRequest(student_id=TYPED), _request(), pool=pool)
+    body = DeregisterRequest(
+        preview_id=json.loads(preview.body)["preview_id"], student_id=TYPED, reason="Asked to"
+    )
+    return await deregister_student(body, _request(), pool=pool)
+
+
 @pytest.mark.parametrize(
     ("call", "found"),
     [
@@ -100,11 +111,8 @@ async def _deleted(pool, user_id, _response) -> bool:
         (lambda p: student_timetable(_request(), student_id=TYPED, term=None, pool=p), _viewed),
         (lambda p: sync_events(_request(), student_id=TYPED, limit=10, pool=p), _viewed),
         (lambda p: sync_courses(_request(), student_id=TYPED, pool=p), _viewed),
-        (lambda p: preview_student(_request(), pool=p, student_id=TYPED), _viewed),
-        (
-            lambda p: deregister_student(DeregisterRequest(student_id=TYPED), _request(), pool=p),
-            _deleted,
-        ),
+        (lambda p: preview_student(PreviewRequest(student_id=TYPED), _request(), pool=p), _viewed),
+        (_deregister, _deleted),
     ],
     ids=[
         "sync logs",
@@ -146,14 +154,3 @@ async def test_a_live_activity_end_now_finds_the_job(pool) -> None:
         _request(), student_id=TYPED, job_id=job_id, pool=pool
     )
     assert response.status_code == 200
-
-
-async def test_a_custom_push_to_a_typed_student_id_reaches_the_student(pool) -> None:
-    _, device_id = await _student(pool)
-    await pool.execute(
-        "INSERT INTO device_push_tokens (device_id, provider, token_kind, token_hash,"
-        " token_value, status) VALUES ($1, 'apns', 'standard', 'h', 'tok', 'active')",
-        device_id,
-    )
-    response = await preview(_PreviewRequest(target_classes=["iphone"], user_id=TYPED), pool=pool)
-    assert json.loads(response.body)["matched"]["total"] == 1
