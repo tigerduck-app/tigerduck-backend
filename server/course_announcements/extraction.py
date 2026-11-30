@@ -2,8 +2,11 @@
 is read: the course changes, the days held as usual, the make-up classes and
 the exams it states, each with a span quoted from the text.
 
-The rules and schema are the benchmarked ones with the days held as usual,
-the online class and an exam's name added, and the text is the unmasked one
+The rules and schema started as the benchmarked ones. Since then they gained
+the days held as usual, the online class, an exam's name and the
+`presentation` kind, and rules for changes that reach only some students,
+what is no exam, postponed exams, recorded lectures, periods and 24-hour
+times; the benchmark has not been run on these. The text is the unmasked one
 the portal shows, against which the evidence is checked.
 """
 
