@@ -23,6 +23,7 @@ from sqlalchemy.types import Date, SmallInteger, Text
 
 from server.academic_calendar.models import CourseChange, SemesterTerm
 from server.academic_calendar.terms import TermDates
+from server.config import Settings
 from server.push.course_reminders import PERIOD_RANK
 
 ROOM_MAX = 128
@@ -77,6 +78,11 @@ ZH_WEEKDAYS = "一二三四五六日"
 # The letters NTUST's timetable writes before a period: M2 is Monday's second.
 _WEEKDAY_LETTERS = "MTWRFSU"
 _PERIODS = tuple(PERIOD_RANK)
+# No class starts or ends before the first period starts; an earlier time is
+# an evening one read on a 12-hour clock.
+_FIRST_PERIOD_START = Settings.model_fields["course_period_start_times"].get_default(
+    call_default_factory=True
+)["1"]
 _PERIOD_SPAN = re.compile(r"(10|[1-9A-D])\s*[-–~]\s*(10|[1-9A-D])")
 _WEEKDAY_CHARS = {char: n for n, char in enumerate(ZH_WEEKDAYS, start=1)} | {"天": 7}
 _ZH_WEEKDAY = re.compile(r"(?:週|周|星期|禮拜)([一二三四五六日天])|[（(]([一二三四五六日])[）)]")
@@ -453,9 +459,14 @@ def _well_formed(payload: Mapping[str, Any], first: date, last: date) -> bool:
         if kind not in _OPTIONAL_FIELDS or payload[field] is not None
     )
     room = payload["room"]
+    times = all(
+        payload[field] is None or payload[field] >= _FIRST_PERIOD_START
+        for field in ("start_time", "end_time")
+    )
     return (
         days
         and values
+        and times
         and (periods is None or (bool(periods) and set(periods) <= set(PERIOD_RANK)))
         and (room is None or len(room.strip()) <= ROOM_MAX)
     )

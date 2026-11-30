@@ -263,6 +263,25 @@ async def test_the_timetable_check_reads_its_rooms_in_any_case_and_falls_back_to
     assert "timetable" not in await _check(db_session)
 
 
+@pytest.mark.parametrize(
+    ("kind", "time", "ok"),
+    [
+        ("start", "07:00", False),
+        ("start", "08:09", False),
+        ("start", "08:10", True),
+        ("start", "19:00", True),
+        ("end", "07:50", False),
+        ("end", "15:00", True),
+    ],
+)
+async def test_a_time_before_the_first_period_breaks_the_rules(db_session, course, kind, time, ok):
+    fact = extracted_change(kind=kind, **{f"{kind}_time": time})
+
+    checks = await _check(db_session, fact)
+
+    assert checks["rules"] == {"ok": ok, "codes": [] if ok else ["format"], "change_ids": []}
+
+
 async def test_a_day_change_spanning_days_breaks_the_rules(db_session, course):
     fact = extracted_change(end_date="2026-11-23")
 

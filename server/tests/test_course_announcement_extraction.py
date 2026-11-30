@@ -93,6 +93,11 @@ async def test_the_rules_choose_an_exams_kind_even_when_it_is_not_named():
     assert "沒寫考試名稱也一樣" in rule and "都不是才用 `other`" in rule
 
 
+async def test_the_rules_ask_for_times_on_the_24_hour_clock():
+    (rule,) = [line for line in RULES.splitlines() if "`start` / `end`" in line]
+    assert "24 小時制" in rule and "19:00" in rule
+
+
 async def test_the_rules_take_the_period_out_of_a_weekday_code():
     (rule,) = [line for line in RULES.splitlines() if line.startswith("- `periods`")]
     assert "W2" in rule and "星期代碼" in rule
