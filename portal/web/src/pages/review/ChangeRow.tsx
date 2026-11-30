@@ -14,11 +14,11 @@ import { monthDayTime } from "@/lib/format";
 import { DetailCell } from "@/pages/course-changes/tables";
 import { changeError, dateText, KIND, type Change, type Course, type Kind } from "@/pages/course-changes/model";
 import { CheckPills, ChangeDetail, KindPills } from "@/pages/course-announcements/items";
-import { asChange, checksOf, STATE_PILL, type Item } from "@/pages/course-announcements/model";
+import { asChange, STATE_PILL, type Item } from "@/pages/course-announcements/model";
 import { ChangeForm } from "./ChangeForm";
 import { RejectForm } from "./RejectForm";
 import { bodyOf, fieldsOfChange, fieldsOfItem, isLive, isPending, rejectBody, rejectionText, REJECT_REASONS, type ChangeFields } from "./model";
-import { HARD_CHECKS, type Decision, type InboxItem, type ResolveBody } from "./types";
+import type { Decision, InboxItem, ResolveBody } from "./types";
 
 export type Row = { type: "item"; item: InboxItem } | { type: "added"; change: Change };
 
@@ -98,7 +98,6 @@ export function ChangeRow({
 
   const state = item ? STATE_PILL[item.state] : null;
   const label = course ? `${course.course_no} ${course.name_en ?? course.name}` : courseNo;
-  const hardFailed = item ? checksOf(item.checks).filter((c) => !c.ok && (HARD_CHECKS as readonly string[]).includes(c.code)) : [];
   return (
     <li className="flex flex-col gap-3 rounded-lg border bg-surface px-4 py-3 text-sm" aria-label={`${label}, ${item ? item.state : "added by hand"}`}>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
@@ -127,7 +126,6 @@ export function ChangeRow({
           )}
           {item?.state === "rejected" && item.rejection && <span className="text-xs text-muted-foreground">{rejectionText(item.rejection)}</span>}
           {pending && !choosing && <CheckPills item={item as Item} />}
-          {held && hardFailed.length > 0 && <span className="text-xs text-ink-3">Fails {hardFailed.map((c) => c.failed.toLowerCase()).join(", ")}</span>}
         </div>
         {mode === "view" && !choosing && (
           <div className="flex flex-wrap items-center gap-1">
