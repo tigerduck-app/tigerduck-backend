@@ -74,6 +74,7 @@ function legacy(url: URL): DevicesPayload {
   const offset = Math.max(0, Number(url.searchParams.get("offset") ?? 0));
   const s = (url.searchParams.get("search") ?? "").trim().toLowerCase();
   const found = rows().filter((r) => r.user_id && (!s || OPTS.match(r, s)));
+  const classOf = new Map(allDevices().map((d) => [d.device_id, d.device_class]));
   const items = found.slice(offset, offset + limit).map(
     (r): DeviceRow => ({
       device_id: r.device_id,
@@ -83,7 +84,7 @@ function legacy(url: URL): DevicesPayload {
       student_id: r.student_id,
       display_name: r.display_name,
       platform: r.platform,
-      device_class: r.platform,
+      device_class: classOf.get(r.device_id) ?? "",
       bundle_id: r.platform === "android" || r.platform === "wearos" ? "" : "app.tigerduck.ios",
       apns_env: r.platform === "android" || r.platform === "wearos" ? "" : "production",
       server_push_enabled: r.push === "on",

@@ -141,7 +141,7 @@ const MODELS: Record<string, string[]> = {
   android: ["Google Pixel 9", "Samsung SM-S9310", "Samsung SM-A5560", "Xiaomi 2312DRA50G", "ASUS ASUS_AI2401", "OPPO CPH2581"],
   wearos: ["Google Pixel Watch 3", "Samsung SM-R960"],
 };
-const CLASS: Record<string, string> = { ios: "iphone", ipados: "ipad", macos: "mac", watchos: "watch", android: "android", wearos: "wear" };
+const CLASS: Record<string, string> = { ios: "iphone", ipados: "ipad", macos: "mac", android: "android" };
 
 const pick = <T,>(rand: () => number, list: readonly T[]) => list[Math.floor(rand() * list.length)];
 const hex = (rand: () => number, n: number) => Array.from({ length: n }, () => Math.floor(rand() * 16).toString(16)).join("");
@@ -177,7 +177,7 @@ function device(rand: () => number, platform: string, version: string, build: st
     client_device_id: `${apple ? "A" : "G"}${hex(rand, 11).toUpperCase()}`,
     user_uuid: user,
     platform,
-    device_class: CLASS[platform] ?? platform,
+    device_class: CLASS[platform] ?? "",
     model: pick(rand, MODELS[platform] ?? ["Unknown"]),
     app_version: version || null,
     app_build: build,
