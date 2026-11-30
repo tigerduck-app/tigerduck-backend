@@ -311,8 +311,14 @@ this one wins.
   register, where both apps already send it (Android since 2.4.0); no other request needs a version.
   It switches on only after R9 shows how many sign-ins and registers arrive without one. Android
   sends `app_version` as "4.1.0" (Play) or "4.1.0-fdroid" (F-Droid) and will send the build as
-  `app_build` (VERSION_CODE text) once the backend confirms the name. **Open:** whether Sam agrees
-  with Q59's minimum-version gate on signed-in requests.
+  `app_build` (VERSION_CODE text) once the backend confirms the name. Whether Sam agrees
+  with Q59's minimum-version gate on signed-in requests. *(Settled the same day: Sam agrees.)*
+- **Q59, with Sam (2026-11-30).** Sam agrees to the gate on signed-in requests, with sign-in and
+  device register never blocked and separate Play and F-Droid minimums. Android will register again
+  at the first start after an app update (both flavours); until that build is the minimum enforced,
+  or the daily counts show F-Droid devices refreshing their stored version, a channel's gate stays
+  off. iOS registers at every launch once onboarded, and the Mac registers passively at every launch.
+  The `app_build` field name is confirmed.
 - **Q60.** Crash records:
   - keep the exception type and symbolicated top frames, never the exception message;
   - the release pipelines upload iOS dSYMs and Android R8 mappings so frames can be symbolicated;
