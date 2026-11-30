@@ -1,0 +1,116 @@
+# Portal redesign: requirements agreed with the owner
+
+Settled in the requirements interview of 2026-11-30 (questions Q1-Q25). Open items are marked
+**Open**. Read with `MOCK-SPEC.md`; where the two differ, this file wins.
+
+## Scope and users
+
+- **Q1.** The whole portal is redesigned: navigation, page groups and the shared layout. It ships in
+  phases. Phase 1 is the shared layout (responsive, done in the mock) and the pages below; the other
+  pages move into the new groups unchanged.
+- **Q2.** The users are the two maintainers, no other roles. The home page answers "is everything
+  OK": a few status lights (servers, sync, push), each opening its detail.
+- **Q12. Open.** The UI framework: shadcn dashboard blocks and charts with TanStack Table v9, or
+  react-admin (ra-core with shadcn-admin-kit). Effort is no concern; the better result wins. A
+  side-by-side spike decides.
+- **Q13.** Infrastructure monitoring (servers, database, logs) stays in Grafana; the portal links to
+  its dashboards. Product trends (app versions, sync and push success) come from backend APIs and are
+  drawn in the portal.
+
+## Navigation groups
+
+- **Q3, Q6.** Separate areas:
+  - Overview: the status lights.
+  - Analytics: trends and distributions.
+  - Diagnostics: entered from one student search.
+  - Content: course announcements, course changes, semester dates, custom push, the home greeting,
+    the default app icon.
+  - Operations: backup, logs, TLS pins, deregister, stack.
+
+## Analytics
+
+- **Q4.** Trends over time, at least 7- and 30-day ranges, longer where retention allows (Q17).
+- **Q14.** Record each device's app version per day, so adoption curves exist from now on (past
+  history cannot be rebuilt). At least 20 more candidate records are being analysed for the owner to
+  pick from.
+- **Q15.** Both apps report their build number with the version; builds without one show as
+  "unknown". **Decision for later:** the backend will reject requests that report no app version,
+  which forces old clients to update and blocks malformed or malicious clients. Needs Sam's
+  agreement and the Android app's support before it ships.
+- **Q16.** The app version chart:
+  - It groups versions by app family (Apple: iOS, iPadOS, macOS; Android), not one row per platform.
+  - Every version gets its own visible colour however small its count.
+  - Clicking a version shows its split by platform, build and OS version.
+  - **Open:** the "Older" bucket holds at most the oldest ~30% of devices, or is removed.
+- **Q17.** Retention is lengthened where the data is small, for every table, not only pushes.
+  Analysis running. Production facts (2026-11-30): database 522 MB, Docker volumes 656 MB
+  (Postgres), 2.0 GB (Prometheus), 122 MB (Loki), 471 GiB free.
+
+## Diagnostics
+
+- **Q5.** The questions it answers: why a student got no push, why their data did not sync, why a
+  course change or announcement is wrong.
+- **Q19.** One student page, keyed by student id, replaces `/users/:id` and `/inspect`:
+  - Top: a summary and the student's devices.
+  - Middle: one timeline of sign-ins, syncs, pushes, course changes and admin interventions.
+  - The advanced tools of `/inspect` move into tabs.
+- **Q18.** Why no push:
+  - Pushes that were created but skipped or cancelled show their reason on the timeline.
+  - Pushes that were never created are not logged one by one. A "check" action instead takes a push
+    kind (for example a class reminder), evaluates on the spot whether this device would get it
+    now, and names the condition that blocks it.
+- **Q8, Q5.** Admin interventions on the student page:
+  - change the student's sync switches recorded on the backend;
+  - re-run a sync;
+  - clear stuck sync jobs;
+  - resend a push or send a test push;
+  - end a session or deregister a device;
+  - reset the Moodle sign-in failure state.
+
+  More kinds are added as cases come up. No generic database editor.
+- **Q9.** Every intervention that changes a student's state:
+  - takes a one-line reason;
+  - shows before and after values before it runs;
+  - writes the audit log and appears on the student's timeline;
+  - does not notify the student.
+
+  Reversible ones get one-click undo from the timeline.
+- **Q20.** Logs read Loki:
+  - a time range within the 30 days kept;
+  - a filter by student or device, on lines that already carry those ids (no new ids written to
+    logs);
+  - live mode is kept;
+  - the Grafana dashboards are linked from the navigation.
+- **Q21.** Close these gaps:
+  - an audit log page, whose rows also appear on the student timeline;
+  - a course change shows and links the announcement it came from;
+  - each custom push records its delivered and failed counts.
+
+  A deeper gap hunt is running.
+
+## Content
+
+- **Q7.** Course announcement review works like an inbox:
+  - The announcement detail lists its extracted changes, which can be edited, deleted or added to
+    (several per announcement, the course code and announcement link prefilled) in place.
+  - "Done" moves to the next announcement.
+- **Q22.** Rejecting takes one fixed reason; the note is optional, and required for "other". A
+  separate checkbox marks "handled on Course changes". The reasons are in
+  `_handoff/copy-review/portal-reject-reasons.md` (approved).
+- **Q23.** Record review details:
+  - how an item was approved and the submitted values (the field-level edits);
+  - the reject reason code;
+  - the "handled manually" flag;
+  - the source announcement of a hand-added change;
+  - a change's values before each edit or delete, in a history table of its own (not the audit
+    log, since notes can hold names).
+- **Q24.** Re-extraction never replaces a change a maintainer edited by hand. The review page marks
+  it "edited by you" and shows both versions side by side for a choice.
+- **Q10, Q11, Q25.** Extraction errors found in the review history
+  (`_handoff/reviews/course-announcement-review-analysis.md`) are fixed in the backend extraction
+  rules, one kind at a time, as a backend change of their own ahead of the portal.
+- **Home greeting and default icon** (from the first brief):
+  - Greeting rules: time windows, weekdays, weights, zh-Hant and en text, an on/off per rule, and a
+    preview. The app falls back to today's greeting when no rule matches or the app is too old.
+  - The default icon is a priority list (A > B > C) chosen from icons the app ships. Neither iOS nor
+    Android can use a downloaded image as the home screen icon.
