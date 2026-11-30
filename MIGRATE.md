@@ -171,21 +171,6 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `c4e1a7b9d2f6`, replaces the `chk_course_change_note` check so a
   cancelled change may hold a note; every other kind keeps its rule and no
   row changes.
-- Rollback: stop the backend, run
-  `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`,
-  which drops the notes of cancelled changes, `admin_previews`, the new
-  indexes and columns and `version_reporting_days`, then check out 4.7.1,
-  put back this release's `monitoring/loki/loki.yml` and the
-  `--storage.tsdb.retention.time=365d` line in `docker-compose.yml`, and
-  run `./start.sh`: with 4.7.1's 30 days, Prometheus and Loki delete
-  everything older at their next compaction. The days stay on Taipei days,
-  which 4.7.1 reads only for their times. The `cleared` announcement
-  versions stay, under route checks put back `NOT VALID`: 4.7.1 lists them
-  as not sent and never classifies or extracts them. Rows the purges
-  deleted stay deleted. The deregister key stays in `.env`, unread.
-
-## Upgrading to 4.7.1
-
 - **A sign-in ends the device's older sessions (#48).** Signing in revokes
   the live sessions the same account holds on that device
   (`client_device_id`), as `logout`, so a copied older refresh token stops
@@ -340,15 +325,27 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   brings back go without holding the port closed. A purge that fails logs
   `retention.startup_failed` and waits for its nightly run. The health
   check's start period is now 300 s, for deleting many logged accounts.
-- **No migration;** `./start.sh` creates the `tigerduck_account_deletions`
-  volume. `logout` is an existing revoked reason. Before deploying, check
-  that `.env` sets `TIGERDUCK_APNS_KEY_ID`, `TIGERDUCK_APNS_TEAM_ID`,
+- **`./start.sh` creates the `tigerduck_account_deletions` volume.**
+  `logout` is an existing revoked reason. Before deploying, check that
+  `.env` sets `TIGERDUCK_APNS_KEY_ID`, `TIGERDUCK_APNS_TEAM_ID`,
   `TIGERDUCK_APNS_KEY_PATH`, `TIGERDUCK_FCM_PROJECT_ID` and
   `TIGERDUCK_FCM_CREDENTIALS_PATH`, and that the APNs key and the FCM
-  service account they name are in `./server/secrets`. Rollback: check out
-  4.7.0 and run `./start.sh`; sessions already ended stay ended, and the
-  volume stays unused. Exports taken on this release carry bundle version
-  2, which the 4.7.0 portal refuses.
+  service account they name are in `./server/secrets`.
+- Rollback: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`,
+  which drops the notes of cancelled changes, `admin_previews`, the new
+  indexes and columns and `version_reporting_days`, then check out 4.7.0,
+  put back this release's `monitoring/loki/loki.yml` and the
+  `--storage.tsdb.retention.time=365d` line in `docker-compose.yml`, and
+  run `./start.sh`: with 4.7.0's 30 days, Prometheus and Loki delete
+  everything older at their next compaction. The days stay on Taipei days,
+  which 4.7.0 reads only for their times. The `cleared` announcement
+  versions stay, under route checks put back `NOT VALID`: 4.7.0 lists them
+  as not sent and never classifies or extracts them. Rows the purges
+  deleted stay deleted, sessions already ended stay ended, the deletion log
+  volume stays unused and the deregister key stays in `.env`, unread.
+  Exports taken on this release carry bundle version 2, which the 4.7.0
+  portal refuses.
 
 ## Upgrading to 4.7.0
 
