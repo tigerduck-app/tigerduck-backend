@@ -148,6 +148,12 @@ esac
     "df": """#!/bin/bash
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\ndisk 0 0 %s 0%% /\\n' "${STUB_HOST_FREE_KB:-104857600}"
 """,
+    # The system's grep; STUB_FAIL=grep fails it on the repository's last
+    # deletion log, as a read error would.
+    "grep": """#!/bin/bash
+case "$*" in *deletions.previous*) if [ "${STUB_FAIL:-}" = grep ]; then exit 2; fi ;; esac
+exec /usr/bin/grep "$@"
+""",
     # Logs argv and its settings, which come only through the environment;
     # runs the command a backup streams from, as restic does.
     "restic": """#!/bin/bash

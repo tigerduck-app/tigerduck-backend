@@ -315,7 +315,7 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   stop the portal and the backend, delete its line from `deletions.jsonl`,
   restore by hand a dump taken before the Deregister, then `./start.sh`,
   and once restic snapshots run, store the shorter log once with
-  `TIGERDUCK_BACKUP_ACCEPT_SHORTER_DELETION_LOG=1
+  `TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=<its user id>
   deploy/backup/tigerduck-backup.sh snapshot`; until then each snapshot
   refuses a log missing a line of the last one.
   The log lives in a volume on this host. A rebuilt host replays it only

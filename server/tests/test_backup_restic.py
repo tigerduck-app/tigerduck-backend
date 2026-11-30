@@ -40,6 +40,10 @@ FORGET_OLDEST = "forget --tag database --tag deletions --group-by tags --keep-la
 PRUNE = "--prune --max-unused 0"
 AGE_PRUNE = f"forget --keep-within 30d {PRUNE}"
 LOG_LINE = '{"user_id":"u1"}'
+# The account the stubs' last deletion log names, and one it does not.
+LOGGED_ID = "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1"
+OTHER_ID = "0b7e4c1d-2f3a-4b5c-8d9e-0f1a2b3c4d5e"
+LOGGED_LINE = f'{{"user_id": "{LOGGED_ID}", "at": "2026-11-30T00:00:00+00:00"}}'
 OK, FAILED = "last_success_at", "last_failure_at"
 
 
@@ -453,14 +457,68 @@ def test_the_deletion_log_stored_is_the_one_read_and_compared(tmp_path):
     assert Path(f"{log}.deletions-r2").read_text().count('{"user_id":"u1"}') == 1
 
 
-def test_a_shorter_deletion_log_is_stored_once_asked(tmp_path):
+def test_an_account_brought_back_lets_its_lines_go(tmp_path):
     result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
-                                   TIGERDUCK_BACKUP_ACCEPT_SHORTER_DELETION_LOG="1")
+                                   TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=LOGGED_ID)
 
     assert result.returncode == 0, result.stderr
-    assert "without comparing it to the last one" in result.stdout
-    assert "6f1c1a52" not in Path(f"{log}.deletions-r2").read_text()
+    assert LOGGED_ID not in Path(f"{log}.deletions-r2").read_text()
     assert _outcomes(log)["snapshot_r2"] == OK
+
+
+# The volume, recreated before the run that names the account, lost another.
+def test_an_account_brought_back_lets_no_other_line_go(tmp_path):
+    previous = tmp_path / "calls.log.deletions-r2"
+    previous.write_text(f'\n{{"user_id": "{LOGGED_ID}"}}\n{{"user_id": "{OTHER_ID}"}}\n')
+
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
+                                   TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=LOGGED_ID)
+
+    assert result.returncode == 1
+    assert "the account deletion log lacks 1 lines of the last one in r2" in result.stderr
+    assert DELETIONS not in calls
+    assert OTHER_ID in previous.read_text()
+
+
+def test_an_account_brought_back_is_named_by_its_user_id(tmp_path):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
+                                   TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=".*")
+
+    assert result.returncode == 1
+    assert "TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID is not a user id" in result.stderr
+    assert DELETIONS not in calls
+
+
+def test_a_failed_comparison_stores_no_deletion_log(tmp_path):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
+                                   STUB_FAIL="grep")
+
+    assert result.returncode == 1
+    assert DELETIONS not in calls
+    assert _outcomes(log)["snapshot_r2"] == FAILED
+
+
+# The off-site log holds a deletion R2's missed, its store having failed;
+# the volume, recreated since, has R2's lines alone. No repository takes it.
+def test_a_log_one_repository_has_more_of_is_stored_in_none(tmp_path):
+    (tmp_path / "calls.log.deletions-offsite").write_text(
+        f'\n{LOGGED_LINE}\n{{"user_id": "{OTHER_ID}"}}\n'
+    )
+
+    result, calls, log = _snapshot(tmp_path)
+
+    assert result.returncode == 1
+    assert "the account deletion log lacks 1 lines of the last one in offsite" in result.stderr
+    assert DELETIONS not in calls
+    assert _outcomes(log)["snapshot_r2"] == FAILED
+    assert calls.count(READ_DELETIONS) == 1
+
+
+def test_a_line_a_killed_portal_cut_off_may_go(tmp_path):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_FAIL="torn")
+
+    assert result.returncode == 0, result.stderr
+    assert DELETIONS in calls
 
 
 def test_a_failed_listing_of_deletion_logs_stores_no_log(tmp_path):
