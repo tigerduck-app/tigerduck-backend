@@ -11,13 +11,13 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import structlog
-from sqlalchemy import BigInteger, DateTime, Index, Text, delete, func, text
+from sqlalchemy import BigInteger, DateTime, Index, Text, func, text
 from sqlalchemy.dialects.postgresql import INET, JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
 
 from server.config import Settings
-from server.db import Base, lift_timeouts
+from server.db import Base, delete_in_batches
 
 logger = structlog.get_logger(__name__)
 
@@ -56,16 +56,13 @@ async def prune_admin_audit_log(
     cutoff = datetime.now(timezone.utc) - timedelta(
         days=settings.admin_audit_retention_days
     )
-    async with session_factory() as session:
-        await lift_timeouts(session)
-        result = await session.execute(
-            delete(AdminAuditLog).where(AdminAuditLog.ts < cutoff)
-        )
-        await session.commit()
-    deleted = result.rowcount or 0
+    deleted, stopped_early = await delete_in_batches(
+        session_factory, AdminAuditLog, AdminAuditLog.ts < cutoff
+    )
     logger.info(
         "admin_audit.retention.done",
         deleted=deleted,
+        stopped_early=stopped_early,
         cutoff=cutoff.isoformat(),
         retention_days=settings.admin_audit_retention_days,
     )

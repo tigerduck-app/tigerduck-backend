@@ -8,6 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, s
 from pydantic import BaseModel, Field, StrictInt, model_validator
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from server.auth.activity import record_active_day
 from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
 from server.push.sync_trigger import enqueue_sync_trigger
@@ -513,6 +514,7 @@ async def upload_courses(
         device = await session.get(UserDevice, auth.device_id)
         if device:
             device.last_seen_at = datetime.now(UTC)
+            await record_active_day(session, device.id, device.last_seen_at)
     await session.commit()
     return {
         "upserted": upserted,

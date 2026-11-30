@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import delete, func, select, text, update
 from server.academic_calendar.models import UserHolidayOverride
 from server.academic_calendar.terms import current_term_code
+from server.auth.activity import record_active_day
 from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
 from server.sync import serializers
@@ -49,6 +50,7 @@ async def poll_revision(auth: CurrentAuthDep, session: SessionDep):
         device = await session.get(UserDevice, auth.device_id)
         if device:
             device.last_seen_at = datetime.now(UTC)
+            await record_active_day(session, device.id, device.last_seen_at)
             await session.commit()
     state = await session.get(UserSyncState, auth.user_id)
     return {"revision": state.current_revision if state else 0}
@@ -136,6 +138,7 @@ async def full_sync(
         device = await session.get(UserDevice, auth.device_id)
         if device:
             device.last_seen_at = datetime.now(UTC)
+            await record_active_day(session, device.id, device.last_seen_at)
 
     await session.commit()
 

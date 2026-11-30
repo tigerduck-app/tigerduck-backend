@@ -46,8 +46,10 @@ server/
 ├── metrics.py                 # Prometheus metrics, served on their own :9000 (not :40000)
 ├── auth/                      # v3 identity: models, JWT, Moodle creds, cipher;
 │                              #   retirement.py deregisters gone devices daily;
-│                              #   retention.py prunes expired sessions, keeping
-│                              #   each device's active days
+│                              #   activity.py keeps the days a device is seen and
+│                              #   how often the apps send their version;
+│                              #   retention.py prunes expired sessions and the
+│                              #   device history
 ├── sync/                      # v3 sync models + changelog retention
 ├── syncjobs/                  # server-side academic sync executor; retention.py
 │                              #   prunes the sync log and finished runs
@@ -58,7 +60,8 @@ server/
 │                              #   classify, route to the LLM), the poll job,
 │                              #   the history import, the LLM's question
 │                              #   (extraction.py) and its job (extractor.py),
-│                              #   checks, review items and automatic apply
+│                              #   checks, review items and automatic apply;
+│                              #   retention.py clears old terms' announcement text
 ├── course_catalog/            # NTUST's course list per term and language: models
 │                              #   and the 2-hourly refresh from its course query
 ├── academic_calendar/         # semester terms, school holidays and course changes
@@ -226,10 +229,9 @@ into the backend container via `docker-compose.yml`.
   `external_accounts` rows in id order, as `lock_accounts` does for sign-in
   and sign-out, then its `users` row `FOR UPDATE`, and only then deletes; a
   sign-in writes the `users` row only after `lock_accounts`. A retention
-  batch (`delete_in_batches`) locks its rows' `users` rows and then, for
-  `auth_sessions`, their `user_devices` rows, each `FOR KEY SHARE` in id
-  order, before deleting them, so a sign-in deleting the device of
-  another account waits for the batch. The sync executor takes no
+  batch (`delete_in_batches`) of a table with a `user_id` locks those
+  `users` rows `FOR KEY SHARE` in id order before deleting its rows. The
+  sync executor takes no
   account lock: it locks a job, then needs the `users` row for its run, so
   a deregister can still deadlock with it. The deregister tries its
   transaction again on a deadlock (40P01), up to 3 times, and a purge

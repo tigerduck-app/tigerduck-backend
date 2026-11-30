@@ -1,0 +1,109 @@
+"""user_devices takes the app build; device_active_days moves to Taipei days
+with the app version, build and channel and takes the days of the sessions
+still kept; version_reporting_days counts requests by whether they sent the
+app version; the history tables kept a year get the indexes their purges and
+readers need
+
+Revision ID: 985325bf4826
+Revises: fefd80be557b
+Create Date: 2026-11-30 21:00:00.000000
+
+"""
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+from alembic import op
+
+# revision identifiers, used by Alembic.
+revision: str = '985325bf4826'
+down_revision: str | Sequence[str] | None = 'fefd80be557b'
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+_INDEXES = {
+    "idx_push_jobs_finished": "push_jobs (updated_at)"
+    " WHERE status IN ('sent', 'partial_failed', 'failed', 'cancelled')",
+    "idx_push_jobs_device": "push_jobs (device_id) WHERE device_id IS NOT NULL",
+    "idx_push_deliveries_finished": "push_deliveries (updated_at) WHERE status <> 'pending'",
+    "idx_push_deliveries_token": "push_deliveries (push_token_id)"
+    " WHERE push_token_id IS NOT NULL",
+    "idx_push_deliveries_device": "push_deliveries (device_id) WHERE device_id IS NOT NULL",
+    "idx_sync_log_entries_ts": "sync_log_entries (ts)",
+}
+
+
+def upgrade() -> None:
+    """The indexes are built without blocking writes; a second run changes
+    nothing."""
+    op.execute("ALTER TABLE user_devices ADD COLUMN IF NOT EXISTS app_build varchar(32)")
+    op.execute(
+        "ALTER TABLE device_active_days ADD COLUMN IF NOT EXISTS app_version varchar(32),"
+        " ADD COLUMN IF NOT EXISTS app_build varchar(32),"
+        " ADD COLUMN IF NOT EXISTS channel varchar(16)"
+    )
+    # Each row's first and last time, and each session still kept, on the
+    # Taipei day it falls on. The backend writes the days as it sees the
+    # device from now on.
+    op.execute(
+        "CREATE TEMP TABLE old_active_days ON COMMIT DROP AS"
+        " SELECT device_id, first_at, last_at, app_version, app_build, channel"
+        " FROM device_active_days"
+    )
+    op.execute("DELETE FROM device_active_days")
+    op.execute(
+        """
+        INSERT INTO device_active_days
+            (device_id, day, first_at, last_at, app_version, app_build, channel)
+        SELECT device_id, (at AT TIME ZONE 'Asia/Taipei')::date, min(at), max(at),
+               max(app_version), max(app_build), max(channel)
+        FROM (
+            SELECT device_id, unnest(ARRAY[first_at, last_at]) AS at,
+                   app_version, app_build, channel
+            FROM old_active_days
+            UNION ALL
+            SELECT device_id, created_at, NULL, NULL, NULL
+            FROM auth_sessions
+            WHERE device_id IS NOT NULL
+        ) AS seen
+        GROUP BY 1, 2
+        """
+    )
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS version_reporting_days (
+            day      date NOT NULL,
+            endpoint varchar(32) NOT NULL,
+            family   varchar(16) NOT NULL,
+            missing  integer NOT NULL DEFAULT 0,
+            blank    integer NOT NULL DEFAULT 0,
+            present  integer NOT NULL DEFAULT 0,
+            PRIMARY KEY (day, endpoint, family)
+        )
+        """
+    )
+    with op.get_context().autocommit_block():
+        for name, definition in _INDEXES.items():
+            # A build that failed leaves an invalid index, which IF NOT EXISTS keeps.
+            invalid = op.get_bind().scalar(
+                sa.text(
+                    "SELECT NOT indisvalid FROM pg_index WHERE indexrelid = to_regclass(:i)"
+                ),
+                {"i": name},
+            )
+            if invalid:
+                op.execute(f"DROP INDEX CONCURRENTLY {name}")
+            op.execute(f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {definition}")
+
+
+def downgrade() -> None:
+    """device_active_days keeps its Taipei days, which the release before
+    reads only for their times."""
+    with op.get_context().autocommit_block():
+        for name in _INDEXES:
+            op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+    op.execute("DROP TABLE IF EXISTS version_reporting_days")
+    op.execute(
+        "ALTER TABLE device_active_days DROP COLUMN IF EXISTS app_version,"
+        " DROP COLUMN IF EXISTS app_build, DROP COLUMN IF EXISTS channel"
+    )
+    op.execute("ALTER TABLE user_devices DROP COLUMN IF EXISTS app_build")

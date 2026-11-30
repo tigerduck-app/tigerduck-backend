@@ -26,7 +26,7 @@ from pathlib import Path
 import certifi
 import httpx
 import structlog
-from sqlalchemy import ColumnElement, delete, select, update
+from sqlalchemy import ColumnElement, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.bulletins.dedup import (
@@ -40,9 +40,10 @@ from server.bulletins.llm.base import LLMError, LLMProvider
 from server.bulletins.models import Bulletin, BulletinProcessingState
 from server.bulletins.scraper import fetch_list
 from server.config import Settings
-from server.db import lift_timeouts
+from server.db import delete_in_batches
 from server.metrics import observe_bulletin_scrape
 from server.push.router import PushRouter
+from server.sync.models import BulletinUserMatch
 from server.tls_chain import (
     AIA_FETCH_DEADLINE_SECONDS,
     INCOMPLETE_CHAIN_CODES,
@@ -421,30 +422,35 @@ async def retention_job(
     settings: Settings,
 ) -> int:
     """Prune bulletins that fell off the source list and are now older than
-    `bulletin_retention_days`. `bulletin_dispatches` rows cascade-delete
-    via FK, so we only need to target the parent table.
+    `bulletin_retention_days`, and user matches older than
+    `bulletin_match_retention_days`. A bulletin's `bulletin_dispatches` and
+    matches cascade-delete via FK.
 
     Only rows with `is_deleted=true` are eligible — anything still visible
     on the bulletin board keeps refreshing its `last_seen_at` through the
     scrape job and therefore never falls past the cutoff here.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(
-        days=settings.bulletin_retention_days
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=settings.bulletin_retention_days)
+    match_cutoff = now - timedelta(days=settings.bulletin_match_retention_days)
+    deleted, stopped_early = await delete_in_batches(
+        session_factory,
+        Bulletin,
+        Bulletin.is_deleted.is_(True),
+        Bulletin.last_seen_at < cutoff,
     )
-    async with session_factory() as session:
-        await lift_timeouts(session)
-        result = await session.execute(
-            delete(Bulletin).where(
-                Bulletin.is_deleted.is_(True),
-                Bulletin.last_seen_at < cutoff,
-            )
+    matches = 0
+    if not stopped_early:
+        matches, stopped_early = await delete_in_batches(
+            session_factory, BulletinUserMatch, BulletinUserMatch.matched_at < match_cutoff
         )
-        await session.commit()
-    deleted = result.rowcount or 0
     logger.info(
         "bulletins.retention_job.done",
         deleted=deleted,
+        matches=matches,
+        stopped_early=stopped_early,
         cutoff=cutoff.isoformat(),
         retention_days=settings.bulletin_retention_days,
+        match_retention_days=settings.bulletin_match_retention_days,
     )
-    return deleted
+    return deleted + matches

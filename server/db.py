@@ -11,7 +11,7 @@ from typing import Annotated, Any
 
 import structlog
 from fastapi import Depends, Request
-from sqlalchemy import ColumnElement, Row, any_, delete, literal, select, text
+from sqlalchemy import ColumnElement, Row, any_, delete, literal, select, text, tuple_
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
@@ -124,26 +124,25 @@ async def delete_in_batches(
     *where: ColumnElement[bool],
     returning: Sequence[Any] = (),
     then: Callable[[AsyncSession, Sequence[Row[Any]]], Awaitable[None]] | None = None,
-    lock_devices: bool = False,
 ) -> tuple[int, bool]:
-    """Delete `model`'s rows that match `where`, oldest id first and
+    """Delete `model`'s rows that match `where`, in primary key order and
     `PRUNE_BATCH_ROWS` per transaction; return how many went and whether it
     stopped early.
 
-    Each batch reads on from the last id the one before read. `then` runs in
-    each batch's transaction with the rows it deleted: their `id` and the
-    `returning` columns. `model` has a `user_id`: a batch first locks the
-    accounts of its rows, then with `lock_devices` their `device_id` devices
-    (server/AGENTS.md has the order). A batch aborted as
-    a deadlock is tried again; after `PRUNE_BATCH_ATTEMPTS` it stops early, and
-    the next night's run picks up the rest.
+    Each batch reads on from the last key the one before read. `then` runs in
+    each batch's transaction with the rows it deleted: their primary key and
+    the `returning` columns. A `model` with a `user_id` first locks the
+    accounts of a batch's rows (server/AGENTS.md has the order). A batch
+    aborted as a deadlock is tried again; after `PRUNE_BATCH_ATTEMPTS` it stops
+    early, and the next night's run picks up the rest.
     """
-    deleted, after = 0, 0
+    key = tuple(model.__table__.primary_key.columns)
+    deleted, after = 0, None
     while True:
         for attempt in range(1, PRUNE_BATCH_ATTEMPTS + 1):
             try:
                 batch, rows = await _delete_batch(
-                    factory, model, where, after, returning, then, lock_devices
+                    factory, model, key, where, after, returning, then
                 )
                 break
             except DBAPIError as exc:
@@ -152,7 +151,7 @@ async def delete_in_batches(
                 logger.warning(
                     "retention.batch.deadlock",
                     table=model.__tablename__,
-                    after_id=after,
+                    after_key=str(after),
                     attempt=attempt,
                 )
                 if attempt < PRUNE_BATCH_ATTEMPTS:
@@ -162,55 +161,60 @@ async def delete_in_batches(
             logger.error(
                 "retention.batch.gave_up",
                 table=model.__tablename__,
-                after_id=after,
+                after_key=str(after),
                 deleted=deleted,
             )
             return deleted, True
         deleted += len(rows)
         if len(batch) < PRUNE_BATCH_ROWS:
             return deleted, False
-        after = batch[-1].id
+        after = tuple(batch[-1])[: len(key)]
 
 
 async def _delete_batch(
     factory: async_sessionmaker[AsyncSession],
     model: Any,
+    key: tuple[Any, ...],
     where: Sequence[ColumnElement[bool]],
-    after: int,
+    after: tuple[Any, ...] | None,
     returning: Sequence[Any],
     then: Callable[[AsyncSession, Sequence[Row[Any]]], Awaitable[None]] | None,
-    lock_devices: bool,
 ) -> tuple[Sequence[Row[Any]], Sequence[Row[Any]]]:
     """One batch of `delete_in_batches`: the rows it read, and those it deleted."""
     # server.auth.models imports this module.
-    from server.auth.models import User, UserDevice
+    from server.auth.models import User
 
+    accounts = [model.user_id] if hasattr(model, "user_id") else []
     async with session_scope(factory) as session:
         # The last batch reads every row the purge keeps, past the limit.
         await lift_timeouts(session)
+        past = (
+            []
+            if after is None
+            else [tuple_(*key) > tuple_(*(literal(v, c.type) for v, c in zip(after, key)))]
+        )
         batch = (
             await session.execute(
-                select(model.id, model.user_id, *([model.device_id] if lock_devices else []))
-                .where(model.id > after, *where)
-                .order_by(model.id)
+                select(*key, *accounts)
+                .where(*past, *where)
+                .order_by(*key)
                 .limit(PRUNE_BATCH_ROWS)
             )
         ).all()
-        locks = [(User.id, {row.user_id for row in batch})]
-        if lock_devices:
-            locks.append((UserDevice.id, {row.device_id for row in batch} - {None}))
-        for key, ids in locks:
+        if accounts:
             await session.execute(
-                select(key)
-                .where(in_array(key, ids))
-                .order_by(key)
+                select(User.id)
+                .where(in_array(User.id, {row.user_id for row in batch}))
+                .order_by(User.id)
                 .with_for_update(read=True, key_share=True)
             )
+        if len(key) == 1:
+            among = in_array(key[0], [row[0] for row in batch])
+        else:
+            among = tuple_(*key).in_([tuple(row[: len(key)]) for row in batch])
         rows = (
             await session.execute(
-                delete(model)
-                .where(in_array(model.id, [row.id for row in batch]), *where)
-                .returning(model.id, *returning)
+                delete(model).where(among, *where).returning(*key, *returning)
             )
         ).all()
         if then is not None and rows:

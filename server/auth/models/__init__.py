@@ -28,10 +28,12 @@ from .device import (
     DeviceActiveDay,
     DevicePushToken,
     UserDevice,
+    VersionReportingDay,
 )
 from .push import (
     PUSH_JOB_DEDUPE_ACTIVE_STATUSES,
     PUSH_JOB_DEDUPE_ACTIVE_WHERE,
+    PUSH_JOB_FINISHED_WHERE,
     PushDelivery,
     PushJob,
 )
@@ -48,6 +50,7 @@ __all__ = [
     "PushDeliveryStatus",
     "PUSH_JOB_DEDUPE_ACTIVE_STATUSES",
     "PUSH_JOB_DEDUPE_ACTIVE_WHERE",
+    "PUSH_JOB_FINISHED_WHERE",
     "PUSH_TOKEN_ACTIVE_WHERE",
     "PushJob",
     "PushJobStatus",
@@ -59,4 +62,5 @@ __all__ = [
     "UserDevice",
     "UserDevicePlatform",
     "UserStatus",
+    "VersionReportingDay",
 ]

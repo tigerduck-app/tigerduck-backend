@@ -69,9 +69,17 @@ class Settings(BaseSettings):
     auth_access_token_ttl_seconds: int = 900  # 15 min
     auth_refresh_token_ttl_days: int = 90
     # Days an auth_sessions row is kept past its expiry, pruned nightly; with
-    # the 90-day token, 120 from issue, past the portal's 91-day activity
+    # the 90-day token, 97 from issue, past the portal's 91-day activity
     # chart.
-    auth_session_retention_days: int = 30
+    auth_session_retention_days: int = 7
+    # Days a device_active_days row and a version_reporting_days row are
+    # kept, by their day.
+    device_active_day_retention_days: int = 365
+    version_report_retention_days: int = 365
+    # Days a soft-deleted user_devices row is kept past its deleted_at, and a
+    # push token that is no longer active past its last update.
+    retired_device_retention_days: int = 365
+    push_token_retention_days: int = 365
     # A token sent again this soon after it was replaced is taken for a late
     # duplicate of the request that replaced it. That changes only how the
     # send is recorded, in the logs and reuse_detected_at, never whether it
@@ -171,7 +179,7 @@ class Settings(BaseSettings):
     sync_changelog_retention_days: int = 30
     # sync_log_entries and finished sync_runs older than this are deleted
     # nightly. Only operators read them; Loki keeps the logs as long.
-    sync_history_retention_days: int = 30
+    sync_history_retention_days: int = 365
     # /sync/full asks for the current term's roster when none arrived for
     # this long: only the apps can read course selection.
     sync_roster_request_days: int = Field(default=7, ge=1)
@@ -219,9 +227,11 @@ class Settings(BaseSettings):
     push_job_stale_lock_minutes: int = 5
     # Delay before a job with still-pending deliveries gets another round.
     push_retry_round_delay_seconds: int = 60
-    push_job_retention_days: int = 7
+    # Finished push_jobs, with their push_deliveries, are deleted this long
+    # after they were created.
+    push_job_retention_days: int = 365
     # Portal audit rows (admin_audit.py) older than this are deleted daily.
-    admin_audit_retention_days: int = 365
+    admin_audit_retention_days: int = 1095
     # Pre-send check (push/presend.py). An assignment reminder or countdown
     # start whose submission state nobody could confirm is retried this often
     # until this long after its fire time, and then cancelled.
@@ -336,6 +346,9 @@ class Settings(BaseSettings):
     # still visible on the bulletin board keep refreshing last_seen_at and
     # stay forever; only the ones that fell off the list and aged out go.
     bulletin_retention_days: int = 365
+    # bulletin_user_matches older than this are deleted; the bulletin's
+    # bulletin_user_match_runs row stays, so it is never matched again.
+    bulletin_match_retention_days: int = 365
     # More CA certificates for bulletin fetches, PEM, on top of certifi's roots
     # and server/bulletins/ntust_intermediates.pem: for a CA NTUST moves to
     # before a release bundles it. A root in it becomes a trust anchor.
@@ -366,6 +379,10 @@ class Settings(BaseSettings):
     # check is written to course_changes; off, every one waits for review in
     # the portal. Read at start.
     course_announcements_auto_apply: bool = False
+    # Days after its term's last day (semester_terms.end_date) a course
+    # announcement keeps its subject and text. A term with no semester_terms
+    # row keeps them.
+    announcement_text_retention_days: int = 365
 
     # --- LLM (OpenAI-compatible endpoint: llama.cpp, Gemini, vLLM, ...) ---
     llm_base_url: str = "http://localhost:8080/v1"

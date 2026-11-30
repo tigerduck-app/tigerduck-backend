@@ -41,6 +41,12 @@ PUSH_JOB_DEDUPE_ACTIVE_WHERE = sa.text(
     "status IN (" + ", ".join(f"'{s}'" for s in PUSH_JOB_DEDUPE_ACTIVE_STATUSES) + ")"
 )
 
+#: The statuses a push job ends in, as SQL text for the same reason: the
+#: predicate of `idx_push_jobs_finished`.
+PUSH_JOB_FINISHED_WHERE = sa.text(
+    "status IN ('sent', 'partial_failed', 'failed', 'cancelled')"
+)
+
 
 class PushJob(Base):
     """One logical notification to a user (fan-out happens in
@@ -141,6 +147,19 @@ class PushJob(Base):
             "locked_at",
             postgresql_where=sa.text("status = 'processing'"),
         ),
+        # The jobs finished lately, which sql-exporter counts every 30 seconds,
+        # out of a year of finished jobs.
+        Index(
+            "idx_push_jobs_finished",
+            "updated_at",
+            postgresql_where=PUSH_JOB_FINISHED_WHERE,
+        ),
+        # Deleting a device sets null on its jobs.
+        Index(
+            "idx_push_jobs_device",
+            "device_id",
+            postgresql_where=sa.text("device_id IS NOT NULL"),
+        ),
     )
 class PushDelivery(Base):
     """One push_job sent to one specific token. Provider / token columns are
@@ -220,5 +239,23 @@ class PushDelivery(Base):
             "status",
             "next_retry_at",
             postgresql_where=sa.text("status = 'pending'"),
+        ),
+        # The deliveries finished lately, which sql-exporter counts every 30
+        # seconds, out of a year of them.
+        Index(
+            "idx_push_deliveries_finished",
+            "updated_at",
+            postgresql_where=sa.text("status <> 'pending'"),
+        ),
+        # Deleting a push token or a device sets null on its deliveries.
+        Index(
+            "idx_push_deliveries_token",
+            "push_token_id",
+            postgresql_where=sa.text("push_token_id IS NOT NULL"),
+        ),
+        Index(
+            "idx_push_deliveries_device",
+            "device_id",
+            postgresql_where=sa.text("device_id IS NOT NULL"),
         ),
     )

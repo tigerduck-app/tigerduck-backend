@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from server.models import DevicePlatform, DeviceRegistration
 
+from server.auth.activity import count_version_report, record_active_day
 from server.auth.dependencies import CurrentAuthDep
 from server.auth.service import forget_credentials_once_signed_out, lock_accounts
 from server.auth.models import (
@@ -341,6 +342,7 @@ async def register_device(
         device.device_class = payload.device_class
     if payload.app_version is not None:
         device.app_version = payload.app_version
+        device.app_build = payload.app_build or None
     if payload.os_version is not None:
         device.os_version = payload.os_version
     if payload.device_model is not None:
@@ -366,6 +368,7 @@ async def register_device(
     device.deleted_at = None
     device.last_seen_at = now
     await session.flush()
+    await record_active_day(session, device.id, now)
 
     push_token_id: int | None = None
     if payload.push_token is not None:
@@ -394,6 +397,9 @@ async def register_device(
         device_id=str(device.id),
         platform=device.platform,
         has_push_token=payload.push_token is not None,
+    )
+    await count_version_report(
+        session, "devices/register", payload.platform, payload.app_version, now
     )
     return DeviceRegisterV3Response(
         device_id=str(device.id), push_token_id=push_token_id

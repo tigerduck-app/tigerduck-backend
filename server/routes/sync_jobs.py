@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 
+from server.auth.activity import record_active_day
 from server.auth.dependencies import CurrentAuthDep
 from server.auth.models import CredentialStatus, ExternalAccount, UserDevice
 from server.auth.service import PROVIDER_NTUST_SSO
@@ -146,11 +147,13 @@ async def run_now(
     if auth.device_id is not None:
         # The executor claims only for a device seen lately; this one asks
         # now. After the job's lock, in a sign-in's order: job, then device.
-        await session.execute(
+        seen = await session.execute(
             update(UserDevice)
             .where(UserDevice.id == auth.device_id, UserDevice.user_id == auth.user_id)
             .values(last_seen_at=now)
         )
+        if seen.rowcount:
+            await record_active_day(session, auth.device_id, now)
 
     if job.status == SyncJobStatus.disabled.value:
         raise HTTPException(

@@ -29,6 +29,12 @@ DeviceClass = Literal["iphone", "ipad", "mac", "android", "android_tablet"]
 # unpadded base64url.
 DeviceSecret = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
 
+# The build number the app reports beside its version: Android's versionCode,
+# Apple's CFBundleVersion. Printable ASCII; blank is the same as absent.
+AppBuild = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=32, pattern=r"^[!-~]*$")
+]
+
 
 # Which form factors a platform can honestly report. Custom-push targeting
 # matches on `device_class` alone once one is stored, so a mismatched pair
@@ -62,6 +68,7 @@ class DeviceInfo(BaseModel):
     # to matching on `platform`, which is what every pre-column row does.
     device_class: DeviceClass | None = None
     app_version: str | None = Field(default=None, max_length=32)
+    app_build: AppBuild | None = None
     os_version: str | None = Field(default=None, max_length=32)
     # Hardware model, see UserDevice.device_model. Optional: absent leaves
     # the stored value alone, so a client that predates the field never
