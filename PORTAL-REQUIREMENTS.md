@@ -1,6 +1,6 @@
 # Portal redesign: requirements agreed with the owner
 
-Settled in the requirements interview of 2026-11-30 (questions Q1-Q46). Open items are marked
+Settled in the requirements interview of 2026-11-30 (questions Q1-Q69). Open items are marked
 **Open**. Read with `MOCK-SPEC.md`; where the two differ, this file wins.
 
 ## Scope and users
@@ -195,3 +195,152 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q46). Open ite
     preview. The app falls back to today's greeting when no rule matches or the app is too old.
   - The default icon is a priority list (A > B > C) chosen from icons the app ships. Neither iOS nor
     Android can use a downloaded image as the home screen icon.
+
+## Review round (Q50-Q69)
+
+Settled after an independent Opus and Codex review of this file
+(`_handoff/reviews/codex-portal-requirements-review.md`). Where an item here refines an earlier one,
+this one wins.
+
+### Privacy and backups
+
+- **Q50.** The published privacy policy (tigerduck-web `src/lib/messages.ts`) promises four things these
+  requirements break:
+  - backups kept 30 days;
+  - server logs kept 30 days;
+  - push records deleted after 7 days;
+  - no crash reports from the App Store build.
+
+  Before Q42 (retention, backups) or Q45 (crash reports) deploys, the policy (zh-Hant and en), the
+  App Store privacy label and `PrivacyInfo.xcprivacy` (crash data), and Play's data safety form are
+  updated and published. The new text is reviewed by the owner first.
+- **Q51.** Backup formats:
+  - restic receives an uncompressed plain dump (`pg_dump --format=plain`), because compressed
+    dumps do not deduplicate;
+  - the weekly standalone file is a compressed custom-format dump, GPG-encrypted, taken from
+    Sunday's 06:30 run;
+  - R2 has its own complete restic repository.
+
+  Keeping every snapshot for 3 years is confirmed only after two weeks of measured growth (restic's
+  added size per snapshot). If growth would exceed the budget, fall back to every snapshot for 14
+  days, one a day for 1 year and one a week for 3 years.
+- **Q52.** Keys and the transition:
+  - Both maintainers keep offline copies of the restic password and the GPG passphrase.
+  - Until the off-site machine exists, today's R2 daily backup keeps running beside the new restic
+    backups. The old path stops only after the new one has passed a real restore.
+  - Restores run only on the host. The portal never holds restic credentials.
+- **Q53.** Every account deletion also appends a minimal record (internal id and time) outside the
+  database. A restore replays these deletions before writers resume. This is part of the G1 restore
+  fix.
+- **Q69.** Three backups a day, at 06:30, 14:30 and 22:30 Taipei time, replacing Q34's two.
+
+### Phasing and navigation
+
+- **Q54.** Phase 1 contains:
+  - the new shell, with every existing page placed in a group;
+  - server-side paging for the device and user lists;
+  - the review inbox (Q7, Q22-Q24, Q43, Q44);
+  - an Overview with only the lights whose data exists today: pending reviews, TLS pin expiry,
+    backup status, and the push rate. Every other light shows "no data" until its record (G7, G9,
+    R10, R24) lands.
+
+  Every light has written green, amber and red thresholds and a stale or unknown state. The push
+  rate is labelled as accepted by Apple or Google, not as delivered. The student page and the
+  interventions are phase 2; they need Q56 and records R1, R2 and R20.
+- **Q55.** Navigation:
+  - Overview.
+  - Analytics: App versions, Activity, Push, Sync.
+  - Diagnostics: Students, Devices, Recent crashes, Logs, Audit log.
+  - Content: Course announcements, Course changes, Semester dates, Bulletins, Custom push, Device
+    lists, Home (greeting, icon).
+  - Operations: Moodle sync, Stack, Backup, TLS pins, Links, Deregister.
+- **Q68.** Lists use numbered pages with the page in the URL. "Select all N matching" runs on the
+  server by filter, without loading every row.
+
+### Interventions and audit
+
+- **Q56.** An admin change to a sync switch holds until the student changes that switch in the app,
+  or the app reports it again; after that the app's value wins. No app change is needed.
+  - An admin change never runs the shared-data cleanup and never counts in its "does any device
+    still need this data" decision.
+  - Q9's "no notification" means no extra notice about the intervention. A resend or test push
+    still reaches the student.
+  - Only the sync switch has one-click undo. Undo refuses when the value changed since.
+- **Q57.** Audit rows are kept 3 years and outlive the account, so they hold only the actor, the
+  action, the target's internal id and a reason code. The free-text reason and the before and after
+  values live in a per-student table that is deleted with the account.
+- **Q63.** Student ids stay out of URLs and logs:
+  - URLs and API paths use internal ids. A search by student id or name sends the text in a POST
+    body.
+  - Device search takes either device id.
+  - A device without an account opens a device page. A student with no devices still opens.
+  - A deleted account shows its deletion receipt, without the student id.
+  - A log search by student needs a time range and is audited, without storing the search text.
+
+### Review inbox
+
+- **Q58.** "Approve N and next":
+  - approves only the shown, undecided change items that pass every hard check (term, class day,
+    clash, contradiction). Items failing a check are approved one at a time;
+  - needs unsaved edits to be saved first;
+  - runs in one transaction and, on any conflict, approves nothing and names the item;
+  - names removals in the button ("Approve 3 (1 removal) and next"). With nothing to approve, the
+    button reads "Next".
+- **Q64.** "Edited by you" names the maintainer who edited ("Edited by <name>"). Decisions are
+  appended, never overwritten. If re-extraction brings back a change that was reviewed and then
+  deleted, recreating it takes an explicit choice.
+- **Q65.** Student-visible effects of the extraction fixes, accepted:
+  - A recorded lecture is a cancellation, so that class gets no reminder.
+  - Presentations appear among the app's assessments.
+  - A single-day change on a weekday the course never meets becomes make-up information, outside
+    the change feed.
+  - Auto-apply stays off until the extraction benchmark is rerun and passes.
+
+### Versions, crashes, home
+
+- **Q59.** The minimum-version gate:
+  - checks the version stored for the device (`user_devices.app_version`), on signed-in requests
+    only;
+  - leaves sign-in, registration and other recovery routes alone;
+  - cannot set a minimum above the newest version seen in the last 14 days;
+  - gives F-Droid its own minimum.
+
+  R9 (requests without a version) and Q14's daily version per device ship in the first backend
+  change.
+- **Q60.** Crash records:
+  - keep the exception type and symbolicated top frames, never the exception message;
+  - the release pipelines upload iOS dSYMs and Android R8 mappings so frames can be symbolicated;
+  - Android adds its own uncaught-exception handler that saves the trace for the next launch,
+    because ApplicationExitInfo has no Java or Kotlin traces and Android 10 lacks it;
+  - the Watch, widgets and Wear OS are out of scope;
+  - a crash belongs to the account signed in when it happened, or only to the device when that is
+    unknown.
+- **Q61.** A change to the default icon list applies once, at the app's next launch. The effects
+  are accepted and documented:
+  - iOS shows a system alert;
+  - Android may close the window that is open;
+  - macOS does not support it.
+- **Q62.** Greeting rules:
+  - Times are Taipei time.
+  - Among matching rules one is drawn by weight, and it stays fixed for that time window that day.
+  - Chinese-family locales show the zh-Hant text and English shows en; every other locale shows
+    the app's built-in greeting.
+  - The app refreshes the rules once a day and falls back to the built-in greeting after 7 days
+    offline.
+
+### Charts and retention details
+
+- **Q66.** Chart definitions:
+  - "Active" means the backend saw a signed-in request from the device on that Taipei day. It is
+    not R17's foreground retention.
+  - The version chart has one segment per minor release with exact counts, drilling down to
+    patches and builds.
+  - Watch and Wear OS count within their family and are listed separately in the drill-down.
+  - Every chart shows the date its data starts.
+- **Q67.** When retention starts counting:
+  - history: 1 year from creation;
+  - announcement text, which can name people: 1 year after its term ends;
+  - course changes and extracted items have no personal data and stay forever, as today;
+  - Q23's edit history: 1 year after its term ends;
+  - R24's 15-minute buckets: 1 year, with daily aggregates kept forever;
+  - 20 GB of disk always stays free for a restore.
