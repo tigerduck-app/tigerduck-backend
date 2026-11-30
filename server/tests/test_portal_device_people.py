@@ -217,7 +217,7 @@ async def test_the_preview_lists_what_the_deregister_then_deletes(pool):
     assert preview["display_name"] == "王小明"
     assert preview["deleted_counts"]["auth_sessions"] == 1
     assert preview["deleted_counts"] == report["deleted_counts"]
-    assert preview["devices"] == report["devices"]
+    assert len(preview["devices"]) == report["devices"]
     assert await pool.fetchval("SELECT count(*) FROM users") == 0
 
 

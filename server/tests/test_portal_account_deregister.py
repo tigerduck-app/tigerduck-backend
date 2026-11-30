@@ -49,6 +49,7 @@ from server.syncjobs.models import SyncJob, SyncLogEntry, SyncRun, UserMoodleCou
 from server.syncjobs.retention import prune_sync_history  # noqa: E402
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier  # noqa: E402
 from server.tests.test_auth_refresh import LOGIN_BODY, do_login  # noqa: E402
+from server.tests.test_custom_push_admin import _waiting_on_locks  # noqa: E402
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -173,10 +174,10 @@ async def _blocked_by(task: asyncio.Task, factory, pid: int) -> str:
     raise AssertionError(f"{task!r} ended without waiting on backend {pid}")
 
 
-async def _old_rows(db_session) -> User:
+async def _old_rows(db_session, student_id: str = "B1") -> User:
     """An account with an NTUST account, and a session, a sync log row and a
     sync run past their windows."""
-    user = User(student_id="B1")
+    user = User(student_id=student_id)
     db_session.add(user)
     await db_session.flush()
     account = ExternalAccount(user_id=user.id, provider="ntust_sso", external_user_id="b1")
@@ -549,6 +550,115 @@ async def test_a_row_kept_with_its_cascade_column_null_counts_as_unlinked(
     assert preview["detached_counts"] == {"half_linked.seen_by": 1}
 
 
+async def _times_out(conn, user_id):
+    # As the portal pool's command_timeout ends a statement.
+    await conn.execute("SELECT pg_sleep(5)", timeout=0.05)
+
+
+async def test_a_count_that_outlasts_the_pool_timeout_fails_the_preview(
+    db_session, portal_pool, monkeypatch
+):
+    await _old_rows(db_session)
+    monkeypatch.setattr(deregister_route, "_impact", _times_out)
+
+    response = await preview_student(PreviewRequest(student_id="b1"), _REQUEST, pool=portal_pool)
+
+    assert (response.status_code, json.loads(response.body)["error"]) == (500, "count_failed")
+    assert await portal_pool.fetchval("SELECT count(*) FROM admin_previews") == 0
+
+
+async def test_a_deregister_that_outlasts_the_pool_timeout_deletes_nothing(
+    db_session, portal_pool, monkeypatch
+):
+    await _old_rows(db_session)
+    preview = await _preview(portal_pool)
+    monkeypatch.setattr(deregister_route, "_impact", _times_out)
+
+    response = await _deregister_previewed(portal_pool, preview["preview_id"])
+
+    assert (response.status_code, json.loads(response.body)["error"]) == (504, "timed_out")
+    assert await portal_pool.fetchval("SELECT count(*) FROM users") == 1
+    assert await portal_pool.fetchval("SELECT result FROM admin_previews") is None
+
+
+async def test_a_blank_student_id_is_refused(db_session, portal_pool):
+    await _old_rows(db_session)
+    preview = await _preview(portal_pool)
+
+    responses = [
+        await preview_student(PreviewRequest(student_id="  "), _REQUEST, pool=portal_pool),
+        await _deregister_previewed(portal_pool, preview["preview_id"], student_id="  "),
+    ]
+
+    assert [(r.status_code, json.loads(r.body)["error"]) for r in responses] == [
+        (400, "student_id_required"), (400, "student_id_required"),
+    ]
+    assert await portal_pool.fetchval("SELECT count(*) FROM users") == 1
+
+
+def test_a_student_id_is_trimmed_before_its_length_is_checked() -> None:
+    padded = f"  {'B' * 64}  "
+
+    assert PreviewRequest(student_id=padded).student_id == "B" * 64
+
+
+async def test_two_deregisters_of_one_preview_at_once_delete_it_once(
+    db_session, portal_pool, prepared_engine
+):
+    await _old_rows(db_session)
+    preview_id = (await _preview(portal_pool))["preview_id"]
+    factory = build_session_factory(prepared_engine)
+
+    async with factory() as holder:
+        await holder.execute(
+            text("SELECT 1 FROM admin_previews WHERE id = :id FOR UPDATE"),
+            {"id": uuid.UUID(preview_id)},
+        )
+        both = [
+            asyncio.create_task(_deregister_previewed(portal_pool, preview_id))
+            for _ in range(2)
+        ]
+        await _waiting_on_locks(factory, 2)
+        await holder.rollback()
+    first, second = await asyncio.gather(*both)
+
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert json.loads(first.body) == json.loads(second.body)
+    assert await portal_pool.fetchval(
+        "SELECT count(*) FROM admin_audit_log WHERE action = 'user.deregister'"
+    ) == 1
+
+
+async def test_a_used_preview_keeps_counts_and_no_device_or_account(db_session, portal_pool):
+    user = await _old_rows(db_session)
+    preview = await _preview(portal_pool)
+
+    report = json.loads((await _deregister_previewed(portal_pool, preview["preview_id"])).body)
+
+    kept = await portal_pool.fetchval("SELECT result::text FROM admin_previews")
+    assert report["devices"] == len(preview["devices"]) == 1
+    assert "user_id" not in report
+    for identifier in (str(user.id), preview["devices"][0]["device_id"], "iphone-1"):
+        assert identifier not in kept
+
+
+async def test_the_lookup_lists_receipts_beside_a_new_account_with_the_id(
+    db_session, portal_pool
+):
+    await _old_rows(db_session)
+    preview = await _preview(portal_pool)
+    await _deregister_previewed(portal_pool, preview["preview_id"])
+    db_session.add(User(student_id="B1"))
+    await db_session.commit()
+
+    found = json.loads(
+        (await lookup_students(LookupRequest(q="b1"), _REQUEST, pool=portal_pool)).body
+    )
+
+    assert [s["student_id"] for s in found["students"]] == ["B1"]
+    assert [r["receipt"] for r in found["deregistered"]] == [preview["preview_id"]]
+
+
 async def test_a_count_that_fails_during_the_deregister_deletes_nothing(
     db_session, portal_pool, extra_table
 ):
@@ -652,23 +762,26 @@ def test_a_reason_may_hold_a_wide_space() -> None:
 async def test_the_audit_keeps_a_reference_and_a_receipt_in_place_of_the_student_id(
     db_session, portal_pool
 ):
-    await _old_rows(db_session)
-    preview = await _preview(portal_pool)
+    typed = "m11215Kx042"
+    await _old_rows(db_session, typed.upper())
+    preview = await _preview(portal_pool, typed)
 
-    await _deregister_previewed(portal_pool, preview["preview_id"])
+    await _deregister_previewed(portal_pool, preview["preview_id"], typed)
 
     row = await portal_pool.fetchrow(
         "SELECT detail FROM admin_audit_log WHERE action = 'user.deregister'"
     )
+    kept = await portal_pool.fetchval("SELECT result::text FROM admin_previews")
     found = json.loads(
-        (await lookup_students(LookupRequest(q=" b1 "), _REQUEST, pool=portal_pool)).body
+        (await lookup_students(LookupRequest(q=f" {typed} "), _REQUEST, pool=portal_pool)).body
     )
     detail = json.loads(row["detail"])
-    assert detail["reference"] == deregister_reference("development", "B1")
+    assert detail["reference"] == deregister_reference("development", typed.upper())
     assert detail["receipt"] == preview["preview_id"]
     assert detail["deleted_counts"] == preview["deleted_counts"]
     assert detail["reason"] == "Asked to"
-    assert "B1" not in row["detail"]
+    assert typed.upper() not in row["detail"].upper()
+    assert typed.upper() not in kept.upper()
     assert found["students"] == []
     assert [r["receipt"] for r in found["deregistered"]] == [preview["preview_id"]]
 

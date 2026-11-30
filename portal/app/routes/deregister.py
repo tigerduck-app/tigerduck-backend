@@ -17,12 +17,13 @@ import random
 import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 import asyncpg
 from asyncpg.exceptions import DeadlockDetectedError
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from ..audit import audit
 from ..db import get_pool
@@ -37,11 +38,14 @@ _ATTEMPTS = 3
 ACTION = "user.deregister"
 PREVIEW_TTL = timedelta(minutes=10)
 
+# Trimmed before its length is checked; a blank one answers 400.
+StudentId = Annotated[str, StringConstraints(strip_whitespace=True, max_length=64)]
+
 
 class DeregisterRequest(BaseModel):
     preview_id: uuid.UUID
     # Typed by the operator; it must name the previewed account.
-    student_id: str = Field(min_length=1, max_length=64)
+    student_id: StudentId
     reason: str = Field(min_length=1, max_length=200)
 
     @field_validator("reason")
@@ -62,7 +66,7 @@ class DeregisterRequest(BaseModel):
 
 
 class PreviewRequest(BaseModel):
-    student_id: str = Field(min_length=1, max_length=64)
+    student_id: StudentId
 
 
 class LookupRequest(BaseModel):
@@ -132,9 +136,7 @@ async def lookup_students(
     async with pool.acquire() as conn:
         rows = await conn.fetch(_LOOKUP_SQL, q.strip(), student_id_key(q))
         receipts = (
-            await conn.fetch(_RECEIPTS_SQL, deregister_reference(key, q))
-            if key and not rows
-            else []
+            await conn.fetch(_RECEIPTS_SQL, deregister_reference(key, q)) if key else []
         )
         await audit(conn, request, "user.list", count=len(rows))
     return JSONResponse(
@@ -164,6 +166,8 @@ async def preview_student(
 ) -> JSONResponse:
     """What `deregister_student` would delete, in its report's shape, and
     the preview it runs on."""
+    if not body.student_id:
+        return _error("student_id_required", 400)
     if _reference_key(request) is None:
         return _error("reference_key_missing", 503, "deregister key not set")
     async with pool.acquire() as conn, conn.transaction():
@@ -178,7 +182,7 @@ async def preview_student(
             # A savepoint, so a failed count leaves the transaction usable.
             async with conn.transaction():
                 device_list, counts, detached = await _snapshot(conn, row["id"])
-        except (CountFailed, asyncpg.PostgresError):
+        except (CountFailed, asyncpg.PostgresError, TimeoutError):
             logger.exception("deregister preview could not count the deletion")
             return _error("count_failed", 500, "could not count every row")
         preview = await conn.fetchrow(
@@ -211,6 +215,8 @@ async def deregister_student(
     request: Request,
     pool=Depends(get_pool),
 ) -> JSONResponse:
+    if not body.student_id:
+        return _error("student_id_required", 400)
     key = _reference_key(request)
     if key is None:
         return _error("reference_key_missing", 503, "deregister key not set")
@@ -220,11 +226,12 @@ async def deregister_student(
             try:
                 async with conn.transaction():
                     outcome = await _deregister(conn, body, reference)
-                    if isinstance(outcome, dict):
+                    if isinstance(outcome, tuple):
+                        user_id, outcome = outcome
                         await audit(
                             conn, request, ACTION,
-                            user_id=uuid.UUID(outcome["user_id"]),
-                            devices=len(outcome["devices"]),
+                            user_id=user_id,
+                            devices=outcome["devices"],
                             reference=reference,
                             receipt=outcome["receipt"],
                             deleted_counts=outcome["deleted_counts"],
@@ -241,14 +248,21 @@ async def deregister_student(
             except CountFailed:
                 logger.exception("deregister could not count the deletion")
                 return _error("count_failed", 500, "could not count every row")
+            except TimeoutError:
+                # The pool's command_timeout ended a statement; the transaction rolled back.
+                logger.exception("deregister timed out")
+                return _error("timed_out", 504, "timed out, nothing deleted")
     return outcome if isinstance(outcome, JSONResponse) else JSONResponse(content=outcome)
 
 
-async def _deregister(conn, body: DeregisterRequest, reference: str) -> JSONResponse | dict:
+async def _deregister(
+    conn, body: DeregisterRequest, reference: str
+) -> JSONResponse | tuple[uuid.UUID, dict]:
     """One attempt, in the caller's transaction: check the preview, delete
-    the account and store the report on the preview. Returns the report, or
-    the response to send as it is: a refusal, or the stored report when the
-    same student id repeats a deregister whose answer was lost."""
+    the account and store the report on the preview. Returns the account's
+    id and the report, or the response to send as it is: a refusal, or the
+    stored report when the same student id repeats a deregister whose answer
+    was lost."""
     preview = await conn.fetchrow(
         "SELECT subject->>'user_id' AS user_id, expires_at, result"
         " FROM admin_previews WHERE id = $1 AND action = $2 FOR UPDATE",
@@ -277,13 +291,13 @@ async def _deregister(conn, body: DeregisterRequest, reference: str) -> JSONResp
     if deleted is None:
         return _error("user_not_found", 404)
     device_list, counts, detached = deleted
+    # Counts only: it outlives the account, as the stored result does.
     report = {
         "deleted": True,
         "timestamp": datetime.now(UTC).isoformat(),
         "receipt": str(body.preview_id),
-        "user_id": str(user_id),
         "account_created_at": _iso(row["created_at"]),
-        "devices": device_list,
+        "devices": len(device_list),
         "deleted_counts": counts,
         "detached_counts": detached,
     }
@@ -293,7 +307,7 @@ async def _deregister(conn, body: DeregisterRequest, reference: str) -> JSONResp
         body.preview_id,
         json.dumps({**report, "reference": reference}),
     )
-    return {**report, "student_id": row["student_id"]}
+    return user_id, {**report, "student_id": row["student_id"]}
 
 
 async def _delete_account(conn, user_id) -> tuple[list[dict], dict, dict] | None:
