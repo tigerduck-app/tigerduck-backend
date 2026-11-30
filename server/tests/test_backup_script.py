@@ -95,11 +95,16 @@ case "$*" in
     *pg_dump*) echo PGDMP ;;
     "volume ls -q"*)
         if [ "${STUB_FAIL:-}" != volume ]; then echo tigerduck_tigerduck_account_deletions; fi ;;
-    # The deletion log, read in a container of its own; the portal starts
+    # The deletion log, read in a container of its own: its last argument
+    # runs against a folder standing in for the volume. The portal starts
     # each write with a newline. STUB_DELETIONS=missing: no file yet.
     *":/deletions:ro"*)
         if [ "${STUB_FAIL:-}" = deletions ]; then exit 1; fi
-        if [ "${STUB_DELETIONS:-}" != missing ]; then printf '\\n{"user_id":"u1"}\\n'; fi ;;
+        dir="$STUB_LOG.deletions"
+        mkdir -p "$dir"
+        if [ "${STUB_DELETIONS:-}" != missing ]; then printf '\\n{"user_id":"u1"}\\n' > "$dir/deletions.jsonl"; fi
+        for script; do :; done
+        sh -c "${script//\\/deletions\\//$dir/}" ;;
     # The backend, stopped.
     *tigerduck-internal*) exit 1 ;;
     *pg_restore*)
@@ -142,7 +147,14 @@ case "$1" in
         case "$*" in *"--tag database"*) database=1 ;; *) database="" ;; esac
         while [ "$1" != -- ]; do shift; done
         shift
-        dump="$("$@")" || exit 1
+        "$@" > "$STUB_LOG.stream" || exit 1
+        # As restic 0.20 does, an empty stream is refused.
+        if [ ! -s "$STUB_LOG.stream" ]; then
+            echo "error: failed to save: no data read" >&2
+            echo "Warning: at least one source file could not be read" >&2
+            exit 3
+        fi
+        dump="$(cat "$STUB_LOG.stream")"
         echo "restic stdin: $dump" >> "$STUB_LOG.env"
         if [ -n "$database" ] && [ "$target" = r2 ]; then echo taken >> "$STUB_LOG.r2"; fi
         echo '{"message_type":"status","percent_done":1}'
@@ -162,7 +174,7 @@ case "$1" in
         if [ "${STUB_FAIL:-}" = "dump-$target" ]; then exit 1; fi
         case "$*" in
             *"--tag deletions"*)
-                if [ "${STUB_FAIL:-}" = garbled ]; then echo '{"user_id":'; elif [ "${STUB_FAIL:-}" = torn ]; then printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "a\\n'; else printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n'; fi ;;
+                if [ "${STUB_DELETIONS:-}" = missing ]; then printf '\\n'; elif [ "${STUB_FAIL:-}" = garbled ]; then echo '{"user_id":'; elif [ "${STUB_FAIL:-}" = torn ]; then printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "a\\n'; else printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n'; fi ;;
             *) echo "PLAIN-from-$target" ;;
         esac ;;
     check) if [ "${STUB_FAIL:-}" = "check-$target" ]; then exit 1; fi ;;

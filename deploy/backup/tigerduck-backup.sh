@@ -480,10 +480,12 @@ snapshot_to() {
     stored="$(json_field data_added_packed "${summary}")"
     log "snapshot ${id} in ${target}: added to the repository ${added} bytes (${stored} stored)"
     if volume="$(deletions_volume)"; then
+        # restic refuses an empty stream, so the log starts with a newline,
+        # as each portal write does; a volume with no log yet is that alone.
         restic_on "${target}" backup --quiet --host tigerduck --tag deletions \
             --stdin-filename "${DELETIONS_FILE}" --stdin-from-command -- \
             docker run --rm --network none -v "${volume}:/deletions:ro" --entrypoint sh \
-            "${DRILL_IMAGE}" -c "test ! -e /deletions/${DELETIONS_FILE} || cat /deletions/${DELETIONS_FILE}" ||
+            "${DRILL_IMAGE}" -c "echo; test ! -e /deletions/${DELETIONS_FILE} || cat /deletions/${DELETIONS_FILE}" ||
             logged=""
     else
         logged=""

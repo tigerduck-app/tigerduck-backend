@@ -34,7 +34,7 @@ DELETIONS = (
     "backup --quiet --host tigerduck --tag deletions --stdin-filename deletions.jsonl"
     " --stdin-from-command -- docker run --rm --network none"
     " -v tigerduck_tigerduck_account_deletions:/deletions:ro --entrypoint sh postgres:17-alpine"
-    " -c test ! -e /deletions/deletions.jsonl || cat /deletions/deletions.jsonl"
+    " -c echo; test ! -e /deletions/deletions.jsonl || cat /deletions/deletions.jsonl"
 )
 FORGET_OLDEST = "forget --tag database --tag deletions --group-by tags --keep-last"
 PRUNE = "--prune --max-unused 0"
@@ -430,6 +430,14 @@ def test_a_deletion_log_that_names_no_account_fails_its_drill(tmp_path):
     assert result.returncode == 1
     assert "the latest deletion log in r2 names no account in its 1 lines" in result.stderr
     assert _outcomes(log)["drill_snapshot_r2"] == FAILED
+
+
+def test_an_empty_deletion_log_passes_the_drill(tmp_path):
+    result, _, log = _snapshot(tmp_path, "drill-restic", STUB_DELETIONS="missing")
+
+    assert result.returncode == 0, result.stderr
+    assert "the latest deletion log in r2 names 0 accounts, 0 lines none" in result.stdout
+    assert _outcomes(log)["drill_snapshot_r2"] == OK
 
 
 def test_a_line_a_killed_portal_cut_off_passes_the_drill(tmp_path):
