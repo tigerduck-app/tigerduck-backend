@@ -73,7 +73,8 @@ class CourseChangeOut(BaseModel):
     start: str | None
     end: str | None
     #: A note's text (English None falls back to Chinese), an assessment's
-    #: names, or an online class's optional description.
+    #: names, or an online or cancelled class's optional description (a
+    #: recorded lecture's is 錄影授課 / Recorded lecture).
     note_zh: str | None
     note_en: str | None
     updated_at: datetime

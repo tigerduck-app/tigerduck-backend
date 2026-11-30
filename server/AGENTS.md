@@ -353,8 +353,9 @@ into the backend container via `docker-compose.yml`.
   Android paths read none of it; the app applies the feed itself.
 - The course change kinds are `cancelled`, `room`, `start`, `end`,
   `assessment`, `online` and `note`. `note_zh` / `note_en` hold a note's
-  text, an assessment's two names (both required) or an online class's
-  optional description. The feed sends `assessment` and `online`
+  text, an assessment's two names (both required) or an online or cancelled
+  class's optional description; released apps ignore a cancelled class's,
+  so it goes out as it is. The feed sends `assessment` and `online`
   (`LISTED_KINDS`) only to a request that lists them in `kinds`, and any
   other request each as a note (`as_note`), since released apps drop a kind
   they do not know; a later kind joins `LISTED_KINDS` with a note fallback.
@@ -459,7 +460,10 @@ into the backend container via `docker-compose.yml`.
   end change of its day states (`checks.exam_details`). An assessment named
   as one the course has on another day, a quiz aside, fails `other_date`
   with that change's id and holds the extraction's adds for review, so an
-  operator removes the old date. A change the course already has, whoever
+  operator removes the old date. A recorded lecture is a cancellation with
+  the note 錄影授課 / Recorded lecture (`checks.RECORDED_LECTURE`), the only
+  note an extracted cancellation keeps; a cancellation stated without it
+  restates one that has it. A change the course already has, whoever
   recorded it, makes no item; one other than a cancellation for one day of
   a weekday the course never meets on, from a certain extraction whose
   evidence names no weekday or the date's, is a make-up class's informational item
