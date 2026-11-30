@@ -93,7 +93,13 @@ async def _deregister(pool):
     ("call", "found"),
     [
         (lambda p: sync_logs(_request(), student_id=TYPED, after_id=0, limit=10, pool=p), _viewed),
-        (lambda p: push_routes.clear_push_queue(_request(), student_id=TYPED, pool=p), _viewed),
+        (
+            lambda p: push_routes.clear_push_queue(
+                _request(), push_routes.ClearRequest(job_ids=[1], reason="test"),
+                student_id=TYPED, pool=p,
+            ),
+            _viewed,
+        ),
         (
             lambda p: push_routes.force_sync_trigger(student_id=TYPED, pool=p, request=_request()),
             _viewed,

@@ -10,31 +10,25 @@ naming the same student id answers with the first report.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-import random
 import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import asyncpg
-from asyncpg.exceptions import DeadlockDetectedError
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from ..audit import audit
-from ..db import get_pool
+from ..db import get_pool, transaction_retrying_deadlocks
 from ..student_ids import deregister_reference, student_id_key
 
 router = APIRouter(prefix="/api/deregister")
 logger = logging.getLogger(__name__)
 
-# The sync executor locks a job before the users row its run needs, the other
-# way round from here, so Postgres may abort this as a deadlock (server/AGENTS.md).
-_ATTEMPTS = 3
 ACTION = "user.deregister"
 PREVIEW_TTL = timedelta(minutes=10)
 
@@ -222,36 +216,34 @@ async def deregister_student(
         return _error("reference_key_missing", 503, "deregister key not set")
     reference = deregister_reference(key, body.student_id)
     async with pool.acquire() as conn:
-        for attempt in range(1, _ATTEMPTS + 1):
-            try:
-                async with conn.transaction():
-                    outcome = await _deregister(conn, body, reference)
-                    if isinstance(outcome, tuple):
-                        user_id, outcome = outcome
-                        await audit(
-                            conn, request, ACTION,
-                            user_id=user_id,
-                            devices=outcome["devices"],
-                            reference=reference,
-                            receipt=outcome["receipt"],
-                            deleted_counts=outcome["deleted_counts"],
-                            detached_counts=outcome["detached_counts"],
-                            reason=body.reason,
-                        )
-                break
-            except DeadlockDetectedError:
-                if attempt == _ATTEMPTS:
-                    raise
-                logger.warning("deregister aborted as a deadlock, attempt %d", attempt)
-                # Jittered, so the transaction it lost to can finish first.
-                await asyncio.sleep(random.uniform(0.1, 0.5))
-            except CountFailed:
-                logger.exception("deregister could not count the deletion")
-                return _error("count_failed", 500, "could not count every row")
-            except TimeoutError:
-                # The pool's command_timeout ended a statement; the transaction rolled back.
-                logger.exception("deregister timed out")
-                return _error("timed_out", 504, "timed out, nothing deleted")
+        async def attempt() -> JSONResponse | dict:
+            outcome = await _deregister(conn, body, reference)
+            if isinstance(outcome, JSONResponse):
+                return outcome
+            user_id, report = outcome
+            await audit(
+                conn, request, ACTION,
+                user_id=user_id,
+                devices=report["devices"],
+                reference=reference,
+                receipt=report["receipt"],
+                deleted_counts=report["deleted_counts"],
+                detached_counts=report["detached_counts"],
+                reason=body.reason,
+            )
+            return report
+
+        try:
+            # The sync executor locks a job before the users row its run needs,
+            # the other way round from here, so Postgres may abort this as a deadlock.
+            outcome = await transaction_retrying_deadlocks(conn, attempt, what="deregister")
+        except CountFailed:
+            logger.exception("deregister could not count the deletion")
+            return _error("count_failed", 500, "could not count every row")
+        except TimeoutError:
+            # The pool's command_timeout ended a statement; the transaction rolled back.
+            logger.exception("deregister timed out")
+            return _error("timed_out", 504, "timed out, nothing deleted")
     return outcome if isinstance(outcome, JSONResponse) else JSONResponse(content=outcome)
 
 
