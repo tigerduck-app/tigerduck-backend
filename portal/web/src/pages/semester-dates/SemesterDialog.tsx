@@ -334,7 +334,7 @@ function Month({
   return (
     <div className="min-w-0 flex-[1_1_260px]">
       <div className="mb-1.5 text-center text-sm font-semibold">{title}</div>
-      <div role="grid" aria-label={title} className="grid grid-cols-7 gap-y-0.5">
+      <div role="group" aria-label={title} className="grid grid-cols-7 gap-y-0.5">
         {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((w) => (
           <span key={w} className="py-1 text-center text-[11px] text-ink-3">
             {w}

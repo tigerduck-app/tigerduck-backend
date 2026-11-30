@@ -205,15 +205,15 @@ export function AnnouncementPage() {
   const newButton = (
     <Button variant="ink" size="form" onClick={() => open(null)}>
       <Plus />
-      New announcement
+      New bulletin
     </Button>
   );
 
   return (
     <>
       <PageHeading
-        group="Push"
-        title="Announcement"
+        group="Content"
+        title="Bulletins"
         actions={
           <>
             <Button

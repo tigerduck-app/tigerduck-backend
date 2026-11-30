@@ -57,7 +57,7 @@ export function StackPage() {
   return (
     <>
       <PageHeading
-        group="System"
+        group="Operations"
         title="Stack"
         actions={
           <>

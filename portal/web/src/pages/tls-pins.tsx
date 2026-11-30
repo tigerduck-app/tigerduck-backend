@@ -206,7 +206,7 @@ export function TlsPinsPage() {
   return (
     <>
       <PageHeading
-        group="System"
+        group="Operations"
         title="TLS pins"
         meta="/.well-known/tigerduck/tls-pins.json · watcher hourly"
         actions={

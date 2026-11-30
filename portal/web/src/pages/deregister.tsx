@@ -99,7 +99,7 @@ export function DeregisterPage() {
   return (
     <>
       <PageHeading
-        group="Devices"
+        group="Operations"
         title="Deregister student"
         meta={
           <span className="font-sans">

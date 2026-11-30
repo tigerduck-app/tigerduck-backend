@@ -89,8 +89,8 @@ export function MoodlePage() {
   return (
     <>
       <PageHeading
-        group="Moodle"
-        title="Sync"
+        group="Operations"
+        title="Moodle sync"
         // server/config.py's sync_job_tick_seconds and sync_job_batch_size; the portal cannot read them.
         meta={status?.interval_seconds ? `Tick 30 s · batch 5 · every ${every(status.interval_seconds)} per student` : undefined}
         actions={

@@ -146,7 +146,7 @@ export function SemesterDatesPage() {
   return (
     <>
       <PageHeading
-        group="Academic"
+        group="Content"
         title="Semester dates"
         meta="/v3/calendar/semesters · every app"
         actions={
