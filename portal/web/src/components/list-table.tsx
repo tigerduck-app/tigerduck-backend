@@ -163,6 +163,7 @@ export function ListTable<R extends RowData>({
   loading,
   rowHref,
   linkColumn,
+  rowLabel,
   empty = "Nothing matches.",
   className,
 }: {
@@ -172,6 +173,8 @@ export function ListTable<R extends RowData>({
   rowHref?: (row: R) => string;
   /** The column whose cell carries the row's link. */
   linkColumn?: string;
+  /** The link's name, when the cell's text does not say where it goes. */
+  rowLabel?: (row: R) => string;
   empty?: string;
   className?: string;
 }) {
@@ -248,7 +251,7 @@ export function ListTable<R extends RowData>({
                     {row.getVisibleCells().map((cell) => (
                       <td key={cell.id} className="h-11 px-3 whitespace-nowrap first:pl-4 last:pr-4">
                         {href && cell.column.id === linkColumn ? (
-                          <Link data-row-link to={href} className="font-medium text-ink hover:text-link hover:underline">
+                          <Link data-row-link to={href} aria-label={rowLabel?.(row.original)} className="font-medium text-ink hover:text-link hover:underline">
                             <table.FlexRender cell={cell} />
                           </Link>
                         ) : (
