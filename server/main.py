@@ -66,7 +66,7 @@ from server.routes.sync import uploads as sync_uploads
 from server.routes import sync_jobs as sync_jobs_routes
 from server.routes import user_devices as user_devices_routes
 from server.push.pipeline import PushPipelineWorker
-from server.scheduler.runtime import build_scheduler
+from server.scheduler.runtime import build_scheduler, run_retention_purges
 from server.syncjobs.budget import RequestBudget
 from server.syncjobs.executor import SyncWorker, default_worker_id
 from server.syncjobs.moodle_client import HttpAssignmentFetcher, HttpCourseFetcher
@@ -286,6 +286,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # connection while it sends, and API requests must not queue behind it.
     jobs_engine = build_engine(settings)
     jobs_session_factory = build_session_factory(jobs_engine)
+    await run_retention_purges(jobs_session_factory, settings)
     async with session_scope(session_factory) as seed_session:
         await ensure_default_policies(seed_session)
     app.state.tls_pin_signer = load_signer(settings.tls_pin_signing_key_path)

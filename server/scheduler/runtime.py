@@ -43,6 +43,26 @@ from server.tls_pins.document import PinSigner, ensure_current_document
 from server.tls_pins.watcher import run_pin_watch
 
 
+# The nightly purges by job id, in the order they run.
+RETENTION_PURGES = (
+    ("bulletin_retention", bulletin_jobs.retention_job),
+    ("sync_changelog_retention", purge_expired_changelog),
+    ("push_job_retention", prune_terminal_push_jobs),
+    ("admin_audit_retention", prune_admin_audit_log),
+    ("sync_history_retention", prune_sync_history),
+    ("auth_session_retention", prune_expired_sessions),
+)
+
+
+async def run_retention_purges(
+    session_factory: async_sessionmaker[AsyncSession], settings: Settings
+) -> None:
+    """Every purge once. A restored dump brings back the rows they removed,
+    so the backend runs them as it starts, before any writer of its own."""
+    for _, purge in RETENTION_PURGES:
+        await purge(session_factory, settings)
+
+
 def build_llm_provider(settings: Settings) -> LLMProvider:
     return OpenAICompatibleProvider(**llm_options(settings))
 
@@ -119,26 +139,8 @@ def build_scheduler(
     async def custom_push_dispatch() -> None:
         await dispatch_pending_custom_pushes(session_factory, router, settings)
 
-    async def bulletin_retention() -> None:
-        await bulletin_jobs.retention_job(session_factory, settings)
-
-    async def sync_changelog_retention() -> None:
-        await purge_expired_changelog(session_factory, settings)
-
-    async def push_job_retention() -> None:
-        await prune_terminal_push_jobs(session_factory, settings)
-
-    async def admin_audit_retention() -> None:
-        await prune_admin_audit_log(session_factory, settings)
-
     async def device_retirement() -> None:
         await retire_dead_devices(session_factory)
-
-    async def sync_history_retention() -> None:
-        await prune_sync_history(session_factory, settings)
-
-    async def auth_session_retention() -> None:
-        await prune_expired_sessions(session_factory, settings)
 
     scheduler.add_job(
         bulletin_scrape,
@@ -184,19 +186,12 @@ def build_scheduler(
     )
     # Wall-clock, as device_retirement: an interval restarts at every deploy.
     # Apart, so the purges do not all take a connection of the pool at once.
-    retention_jobs = (
-        bulletin_retention,
-        sync_changelog_retention,
-        push_job_retention,
-        admin_audit_retention,
-        sync_history_retention,
-        auth_session_retention,
-    )
-    for order, retention in enumerate(retention_jobs):
+    for order, (job_id, purge) in enumerate(RETENTION_PURGES):
         scheduler.add_job(
-            retention,
+            purge,
+            args=(session_factory, settings),
             trigger=CronTrigger(hour=3, minute=5 * order, timezone="Asia/Taipei"),
-            id=retention.__name__,
+            id=job_id,
             max_instances=1,
             coalesce=True,
             misfire_grace_time=3600,
