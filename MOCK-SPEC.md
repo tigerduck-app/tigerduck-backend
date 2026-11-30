@@ -165,17 +165,21 @@ are in each page's `types.ts`; the fixture in `src/mock/` is the reference answe
 
 ### 2.1 Overview `/`, phase 1 (Q2, Q39, Q54)
 
-A one-line summary ("2 need attention · 3 no data · updated 14:05"), then a 4-column bento the
-owner chose on 2026-11-30, sized by weight, with no orphan cell (2 columns on tablets, 1 on
-phones; `grid-flow-row-dense` fills the gaps):
+A one-line summary ("2 need attention · 3 no data · updated 14:05"), then a bento the owner chose
+on 2026-11-30, sized by weight, with no orphan cell: 4 columns from 896 px of page width, 2 below
+that, 1 on phones (`grid-flow-row-dense` fills the gaps). The whole page fits 1440x900 and
+1280x800 without scrolling in every state: the cards are compact and the chart takes the height
+left (`--chart-h`, `clamp(150px, 100svh - 610px, 340px)`).
 
 - Students, full width: the account total as a line (right axis) and active accounts per interval
-  as bars (left axis) in one chart, with the total and the latest interval's count as headline
-  numbers. Interval 10, 15, 30 or 60 minutes (15 by default), spanning 6, 12, 24 and 48 hours.
-- Announcements to review, one cell: waiting now (with the oldest wait), reviewed in 30 days, and
-  the approve and reject rates of those 30 days. Amber while anything waits.
-- Push, two cells: accepted share, counts and the 24-hour sparkline.
-- Backend and jobs, Moodle sync queue, School servers, Last backup, TLS pin expiry: one cell each.
+  as bars (left axis) in one chart. The two headline numbers sit top left with the legend's
+  markers; the legend ("Total", "Active · 15 min") sits top right beside the interval switch.
+  Interval 10, 15, 30 or 60 minutes (15 by default), spanning 6, 12, 24 and 48 hours.
+- Announcements to review, one cell: waiting now, with reviewed in 30 days and the approve and
+  reject rates of those 30 days beside it. Amber while anything waits.
+- Push, two cells: accepted share and counts, with the 24-hour sparkline beside them.
+- Backend and jobs, Moodle sync queue, School servers, Last backup, TLS pin expiry: one cell each,
+  the value and only the detail the state needs (Backend and jobs shows none while all is well).
 
 Each card links to the page that fixes it. A light's dot always comes with its state word for screen
 readers. A light with no data shows "No data", nothing more; which record it waits for (`needs`)
