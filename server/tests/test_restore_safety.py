@@ -62,12 +62,16 @@ async def _backend(test_settings, monkeypatch, deletions_log: Path):
     app.state.scheduler_at = {}
     replay, purges = main.replay_account_deletions, main.run_retention_purges
 
+    def running() -> bool:
+        scheduler = getattr(app.state, "scheduler", None)
+        return scheduler is not None and scheduler.running
+
     async def replay_recorded(*args):
-        app.state.scheduler_at["replay"] = getattr(app.state, "scheduler", None)
+        app.state.scheduler_at["replay"] = running()
         return await replay(*args)
 
     def purges_recorded(*args):
-        app.state.scheduler_at["purges"] = getattr(app.state, "scheduler", None)
+        app.state.scheduler_at["purges"] = running()
         return purges(*args)
 
     monkeypatch.setattr(main, "replay_account_deletions", replay_recorded)
@@ -93,7 +97,36 @@ async def test_the_retention_purges_start_before_the_scheduler_without_holding_s
         remaining = await db_session.scalar(text("SELECT count(*) FROM admin_audit_log"))
 
     assert remaining == 0
-    assert app.state.scheduler_at == {"replay": None, "purges": None}
+    assert app.state.scheduler_at == {"replay": False, "purges": False}
+
+
+async def test_a_startup_step_that_fails_starts_no_purge(
+    test_settings, db_session, monkeypatch, tmp_path
+) -> None:
+    from server import main
+
+    started = []
+
+    async def seed_fails(session):
+        raise RuntimeError("seed failed")
+
+    def purges(*args):
+        started.append(args)
+        return asyncio.sleep(0)
+
+    monkeypatch.setattr(main, "ensure_default_policies", seed_fails)
+    monkeypatch.setattr(main, "run_retention_purges", purges)
+    app = main.create_app(
+        test_settings.model_copy(
+            update={"skip_llm_probe": True, "account_deletions_log": tmp_path / "deletions.jsonl"}
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="seed failed"):
+        async with main.lifespan(app):
+            pass
+
+    assert started == []
 
 
 async def test_a_purge_that_never_ends_holds_no_startup(
@@ -330,7 +363,7 @@ async def test_an_account_deleted_after_a_dump_is_deleted_again_before_writers_s
             ) + await pool.fetchval("SELECT count(*) FROM users WHERE id = $1", user_id)
 
     assert left == 0
-    assert app.state.scheduler_at["replay"] is None
+    assert app.state.scheduler_at["replay"] is False
     (record,) = _logged(portal_deletions_log)
     assert set(record) == {"user_id", "at"}
     assert record["user_id"] == str(user_id)
@@ -510,70 +543,93 @@ def _backup_routes(monkeypatch):
     return backup
 
 
+_REVISION = "d07bc39dde6c"
+
+
+async def _dump(pool, user_id) -> tuple[dict, list]:
+    """What a dump taken now holds: `user_id`'s rows, and the tables."""
+    async with pool.acquire() as conn:
+        rows = {t: await _rows(conn, t, user_id) for t in ("users", "external_accounts")}
+        return rows, sorted(await restore_db.live_objects(conn))
+
+
+async def _staged_restore(
+    backup, monkeypatch, tmp_path, test_settings, pool, dump, *, wipe_audit=False
+):
+    """The restore's request and the slot `dump` is staged in. Without
+    pg_dump and pg_restore here, the tools are faked: a restore puts back the
+    dumped rows (and with `wipe_audit` empties the audit log, which the dump
+    predates), and an export writes the ids of the students the database
+    then holds."""
+    dumped, objects = dump
+
+    async def pg_dump(database_url, path):
+        students = await pool.fetch("SELECT id FROM users")
+        path.write_text(json.dumps(sorted(str(r["id"]) for r in students)))
+
+    async def pg_restore(database_url, dump):
+        async with pool.acquire() as conn:
+            if wipe_audit:
+                await conn.execute("DELETE FROM admin_audit_log")
+            for table, rows in dumped.items():
+                await _put_back(conn, table, rows)
+
+    async def read_dump(database_url, dump, *args):
+        return "".join(f"1; 1259 1 {kind} public {name} x\n" for kind, name in objects)
+
+    async def dump_revision(database_url, dump):
+        return _REVISION
+
+    async def no_writers(conn):
+        return []
+
+    monkeypatch.setattr(backup, "_pg_dump", pg_dump)
+    monkeypatch.setattr(backup, "_pg_restore", pg_restore)
+    monkeypatch.setattr(backup, "_read_dump", read_dump)
+    monkeypatch.setattr(backup, "_dump_revision", dump_revision)
+    monkeypatch.setattr(backup, "writers", no_writers)
+    monkeypatch.setattr(backup, "PRE_RESTORE_DIR", tmp_path / "pre-restore")
+    monkeypatch.setattr(
+        restore_db, "MIGRATIONS_DIR", REPO_ROOT / "server" / "migrations" / "versions"
+    )
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(settings=test_settings, pool=pool)),
+        state=SimpleNamespace(actor="ops@example.com"),
+        url=SimpleNamespace(path="/api/backup/restore"),
+    )
+    slot = backup._new_slot()
+    (slot / "postgres.dump").write_bytes(b"taken before the deregister")
+    manifest = backup._manifest(test_settings.env, _REVISION, "20261101T000000Z")
+    await backup._finish_stage(request, slot, "x.tar.gz", manifest)
+    return request, slot
+
+
+async def _accounts(pool, user_id) -> int:
+    return await pool.fetchval(
+        "SELECT count(*) FROM external_accounts WHERE user_id = $1", user_id
+    ) + await pool.fetchval("SELECT count(*) FROM users WHERE id = $1", user_id)
+
+
 async def test_a_portal_restore_and_its_rollback_delete_the_logged_accounts_before_returning(
     test_settings, db_session, monkeypatch, tmp_path, portal_deletions_log
 ) -> None:
     """A dump taken before a Deregister, restored through the portal and then
-    exported, with no backend start. Without pg_dump and pg_restore here, the
-    tools are faked: a restore puts back the rows the dump held, and an export
-    writes the ids of the students the database then holds."""
+    exported, with no backend start."""
     from portal.app.routes.deregister import DeregisterRequest, deregister_student
 
     backup = _backup_routes(monkeypatch)
-    revision = "d07bc39dde6c"
     async with _pool(test_settings) as pool:
         user_id = await _student(pool, "B10000009")
-        async with pool.acquire() as conn:
-            dumped = {t: await _rows(conn, t, user_id) for t in ("users", "external_accounts")}
-            objects = sorted(await restore_db.live_objects(conn))
+        dump = await _dump(pool, user_id)
         await deregister_student(DeregisterRequest(student_id="B10000009"), _REQUEST, pool=pool)
-
-        async def pg_dump(database_url, path):
-            students = await pool.fetch("SELECT id FROM users")
-            path.write_text(json.dumps(sorted(str(r["id"]) for r in students)))
-
-        async def pg_restore(database_url, dump):
-            async with pool.acquire() as conn:
-                for table, rows in dumped.items():
-                    await _put_back(conn, table, rows)
-
-        async def read_dump(database_url, dump, *args):
-            return "".join(f"1; 1259 1 {kind} public {name} x\n" for kind, name in objects)
-
-        async def dump_revision(database_url, dump):
-            return revision
-
-        async def no_writers(conn):
-            return []
-
-        monkeypatch.setattr(backup, "_pg_dump", pg_dump)
-        monkeypatch.setattr(backup, "_pg_restore", pg_restore)
-        monkeypatch.setattr(backup, "_read_dump", read_dump)
-        monkeypatch.setattr(backup, "_dump_revision", dump_revision)
-        monkeypatch.setattr(backup, "writers", no_writers)
-        monkeypatch.setattr(backup, "PRE_RESTORE_DIR", tmp_path / "pre-restore")
-        monkeypatch.setattr(
-            restore_db, "MIGRATIONS_DIR", REPO_ROOT / "server" / "migrations" / "versions"
+        request, slot = await _staged_restore(
+            backup, monkeypatch, tmp_path, test_settings, pool, dump
         )
-        request = SimpleNamespace(
-            app=SimpleNamespace(state=SimpleNamespace(settings=test_settings, pool=pool)),
-            state=SimpleNamespace(actor="ops@example.com"),
-            url=SimpleNamespace(path="/api/backup/restore"),
-        )
-        slot = backup._new_slot()
-        (slot / "postgres.dump").write_bytes(b"taken before the deregister")
-        manifest = backup._manifest(test_settings.env, revision, "20261101T000000Z")
-        await backup._finish_stage(request, slot, "x.tar.gz", manifest)
-
-        async def accounts() -> int:
-            return await pool.fetchval(
-                "SELECT count(*) FROM external_accounts WHERE user_id = $1", user_id
-            ) + await pool.fetchval("SELECT count(*) FROM users WHERE id = $1", user_id)
 
         restored = await backup.restore(
             backup.RestoreRequest(id=slot.name, reason="Undo a bad deploy"), request
         )
-        after_restore = await accounts()
+        after_restore = await _accounts(pool, user_id)
         export = await backup.export_bundle(request)
         with tarfile.open(export.path, mode="r:gz") as tar:
             (member,) = [m for m in tar.getmembers() if m.name.endswith("postgres.dump")]
@@ -586,10 +642,43 @@ async def test_a_portal_restore_and_its_rollback_delete_the_logged_accounts_befo
             backup.RestoreRequest(id=json.loads(staged.body)["id"], reason="Undo the restore"),
             request,
         )
-        after_rollback = await accounts()
+        after_rollback = await _accounts(pool, user_id)
 
     assert (after_restore, after_rollback) == (0, 0)
     assert str(user_id) not in exported
     journal = backup._restores()
     assert [e["event"] for e in journal] == ["restored", "restored"]
     assert [e["removed_accounts"] for e in journal] == [[str(user_id)], [str(user_id)]]
+
+
+async def test_a_restore_whose_audit_row_fails_commits_none_of_its_follow_up(
+    test_settings, db_session, monkeypatch, tmp_path, portal_deletions_log
+) -> None:
+    """The carried audit rows, the deletion replay and the restore's own audit
+    row share one transaction: when the last fails, the others roll back."""
+    from portal.app.routes.deregister import DeregisterRequest, deregister_student
+
+    backup = _backup_routes(monkeypatch)
+    async with _pool(test_settings) as pool:
+        user_id = await _student(pool, "B10000010")
+        dump = await _dump(pool, user_id)
+        await deregister_student(DeregisterRequest(student_id="B10000010"), _REQUEST, pool=pool)
+        request, slot = await _staged_restore(
+            backup, monkeypatch, tmp_path, test_settings, pool, dump, wipe_audit=True
+        )
+
+        async def audit_fails(conn, request, action, **detail):
+            raise RuntimeError("admin_audit_log is locked")
+
+        monkeypatch.setattr(backup, "audit", audit_fails)
+        with pytest.raises(HTTPException) as failed:
+            await backup.restore(
+                backup.RestoreRequest(id=slot.name, reason="Undo a bad deploy"), request
+            )
+        audit_rows = await pool.fetchval("SELECT count(*) FROM admin_audit_log")
+        left = await _accounts(pool, user_id)
+
+    assert failed.value.status_code == 500
+    assert "not reapplied" in failed.value.detail
+    assert (audit_rows, left) == (0, 2)
+    assert backup._restores()[0]["database_changed"] is True
