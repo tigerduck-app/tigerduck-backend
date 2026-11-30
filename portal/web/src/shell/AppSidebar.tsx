@@ -1,6 +1,6 @@
 import { NavLink, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ChartNoAxesCombined, ExternalLink } from "lucide-react";
+import { ChartNoAxesCombined, ExternalLink, LogOut } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
@@ -17,12 +17,13 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { AppIcon } from "@/components/app-icon";
+import { useEnv } from "@/hooks/use-env";
 import { api } from "@/lib/api";
 import { HOME_KEY } from "@/pages/home/format";
 import type { AppHome } from "@/pages/home/types";
 import type { BackendVersion } from "@/types/api";
 import { live, MOCK } from "./live";
-import { NAV, navItemOf, navShown, useGrafanaUrl, type NavItem } from "./nav";
+import { NAV, navItemOf, navShown, type NavItem } from "./nav";
 
 /** The Course announcements badge; the review screen invalidates this key after each decision. */
 export const PENDING_KEY = ["course-announcements", "pending"];
@@ -48,7 +49,7 @@ function useDefaultIcon() {
 }
 
 export function AppSidebar() {
-  const grafana = useGrafanaUrl();
+  const env = useEnv().data;
   const version = useQuery({
     queryKey: ["version"],
     queryFn: () => api<BackendVersion>("/api/version"),
@@ -87,15 +88,28 @@ export function AppSidebar() {
         </SidebarContent>
         <SidebarFooter>
           <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton asChild tooltip="Grafana">
-                <a href={grafana} target="_blank" rel="noreferrer">
-                  <ChartNoAxesCombined />
-                  <span>Grafana</span>
-                  <ExternalLink className="ml-auto opacity-60" aria-label="opens in a new tab" />
-                </a>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
+            {env && (
+              <SidebarMenuItem>
+                <SidebarMenuButton asChild tooltip="Grafana">
+                  <a href={env.grafana_url} target="_blank" rel="noreferrer">
+                    <ChartNoAxesCombined />
+                    <span>Grafana</span>
+                    <ExternalLink className="ml-auto opacity-60" aria-label="opens in a new tab" />
+                  </a>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            )}
+            {env?.access && (
+              <SidebarMenuItem>
+                {/* Cloudflare answers the logout path at its edge: a full page load, not a router link. */}
+                <SidebarMenuButton asChild tooltip={`Sign out ${env.access.email}`}>
+                  <a href={env.access.logout_url} aria-label={`Sign out ${env.access.email}`}>
+                    <LogOut />
+                    <span className="truncate">{env.access.email}</span>
+                  </a>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            )}
           </SidebarMenu>
         </SidebarFooter>
         <SidebarRail />

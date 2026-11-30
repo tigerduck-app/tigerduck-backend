@@ -1,4 +1,4 @@
-import { rangeText, WEEKDAYS } from "@/lib/academic";
+import { rangeText, todayIso, WEEKDAYS } from "@/lib/academic";
 import { compareVersions } from "@/lib/version";
 import type { AppFamily, AppVersion, Greeting } from "./types";
 
@@ -33,7 +33,7 @@ export const num = (n: number) => n.toLocaleString("en-US");
 export function taipeiNow(): { date: string; time: string } {
   const d = new Date();
   return {
-    date: d.toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" }),
+    date: todayIso(),
     time: d.toLocaleTimeString("en-GB", { timeZone: "Asia/Taipei", hour: "2-digit", minute: "2-digit" }),
   };
 }

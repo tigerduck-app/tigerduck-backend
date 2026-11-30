@@ -294,7 +294,8 @@ export function Pager({
   perPage: number;
   total: number;
   onPage: (page: number) => void;
-  onPerPage: (perPage: number) => void;
+  /** Without it the page size is fixed and no size picker shows. */
+  onPerPage?: (perPage: number) => void;
 }) {
   const pages = Math.max(1, Math.ceil(total / perPage));
   const first = total ? (page - 1) * perPage + 1 : 0;
@@ -305,18 +306,20 @@ export function Pager({
         <span className="tabular-nums">
           {fmt(first)}–{fmt(last)} of {fmt(total)}
         </span>
-        <Select value={String(perPage)} onValueChange={(v) => onPerPage(Number(v))}>
-          <SelectTrigger aria-label="Rows per page" className="h-8 w-auto gap-1 px-2 text-[13px] tabular-nums">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {[...new Set([...PER_PAGE_OPTIONS, perPage])].sort((a, b) => a - b).map((n) => (
-              <SelectItem key={n} value={String(n)} className="tabular-nums">
-                {n} / page
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {onPerPage && (
+          <Select value={String(perPage)} onValueChange={(v) => onPerPage(Number(v))}>
+            <SelectTrigger aria-label="Rows per page" className="h-8 w-auto gap-1 px-2 text-[13px] tabular-nums">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {[...new Set([...PER_PAGE_OPTIONS, perPage])].sort((a, b) => a - b).map((n) => (
+                <SelectItem key={n} value={String(n)} className="tabular-nums">
+                  {n} / page
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
       </div>
       {pages > 1 && (
         <nav aria-label="Pages" className="flex items-center gap-1">

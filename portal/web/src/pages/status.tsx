@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Dot, ErrorAlert, PageHeading } from "@/components/page";
 import type { AccountState, StatusPayload, UserStats } from "@/types/api";
 import { ColumnChart, Spark } from "./status/charts";
+import { compareVersions } from "@/lib/version";
 import { ACCOUNT, num } from "./status/format";
 import { Card } from "./status/Card";
 import { UsersPanel } from "./status/UsersPanel";
@@ -71,7 +72,6 @@ export function StatusPage() {
   return (
     <>
       <PageHeading
-       
         title="Status"
         actions={
           stats.dataUpdatedAt > 0 && (
@@ -252,16 +252,6 @@ function Overview({ stats }: { stats: UserStats }) {
       </div>
     </>
   );
-}
-
-function compareVersions(a: string, b: string): number {
-  const x = a.split(".");
-  const y = b.split(".");
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (Number(x[i]) || 0) - (Number(y[i]) || 0);
-    if (d) return d;
-  }
-  return a.localeCompare(b);
 }
 
 // Each platform's three newest versions; the rest, and devices that never

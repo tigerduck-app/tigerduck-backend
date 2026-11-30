@@ -20,6 +20,7 @@ import type {
   CustomPushSendState,
   DeviceList,
 } from "@/types/api";
+import { live } from "@/shell/live";
 import { CustomPushDialog } from "./custom-push/CustomPushDialog";
 import { CLASSES, ClassIcon, KINDS } from "./custom-push/kinds";
 
@@ -62,7 +63,7 @@ function KindPill({ kind }: { kind: CustomPushRecentItem["kind"] }) {
   );
 }
 
-const count = (n: number | null) => (n === null ? "—" : n.toLocaleString("en-US"));
+const count = (n: number | null | undefined) => (n == null ? "—" : n.toLocaleString("en-US"));
 
 const columns: Column<RecentSend>[] = [
   {
@@ -193,7 +194,7 @@ export function CustomPushPage() {
   const sends = recentQ.data;
   const table = useTable({
     rows: sends?.slice(0, SHOWN) ?? [],
-    columns,
+    columns: live("pushOutcomes") ? columns : columns.filter((c) => c.key !== "accepted" && c.key !== "failed"),
     initialSort: { key: "sent", dir: "desc" },
   });
   const going = sends?.filter((s) => s.is_queueing) ?? [];
@@ -293,7 +294,7 @@ export function CustomPushPage() {
         )}
         {sends && sends.length === 0 && <EmptyState icon={Send} title="No sends yet" action={newButton} />}
         {sends && sends.length > 0 && (
-          <DataTable table={table} rowKey={(r) => r.id} minWidth={1000} empty="No sends match" />
+          <DataTable table={table} rowKey={(r) => r.id} minWidth={live("pushOutcomes") ? 1000 : 860} empty="No sends match" />
         )}
       </Panel>
 

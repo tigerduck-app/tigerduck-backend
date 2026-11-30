@@ -3,11 +3,12 @@
 // PageFrame; the split views fill the column themselves.
 
 import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
-import { Navigate, Route, Routes, useParams } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { live } from "@/shell/live";
 import { AppSidebar } from "@/shell/AppSidebar";
+import { PageBoundary } from "@/shell/PageBoundary";
 import { PageFrame } from "@/shell/Page";
 import { SiteHeader } from "@/shell/SiteHeader";
 
@@ -57,6 +58,7 @@ function LegacyStudent() {
 }
 
 export function App() {
+  const { pathname } = useLocation();
   return (
     <TooltipProvider delayDuration={300}>
       <SidebarProvider>
@@ -74,50 +76,52 @@ export function App() {
         <SidebarInset className="min-w-0">
           <SiteHeader />
           <main id="main" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
-            <Suspense fallback={null}>
-            <Routes>
-              <Route index element={live("overview") ? <OverviewPage /> : framed(<StatusPage />)} />
+            <PageBoundary key={pathname}>
+              <Suspense fallback={null}>
+                <Routes>
+                  <Route index element={live("overview") ? <OverviewPage /> : framed(<StatusPage />)} />
 
-              <Route path="analytics" element={<Navigate to="/analytics/versions" replace />} />
-              <Route path="analytics/versions" element={live("versions") ? <VersionsPage /> : <Navigate to="/" replace />} />
-              <Route path="analytics/activity" element={<ActivityPage />} />
-              <Route path="analytics/push" element={<PushPage />} />
-              <Route path="analytics/sync" element={<SyncPage />} />
+                  <Route path="analytics" element={<Navigate to="/analytics/versions" replace />} />
+                  <Route path="analytics/versions" element={live("versions") ? <VersionsPage /> : <Navigate to="/" replace />} />
+                  <Route path="analytics/activity" element={<ActivityPage />} />
+                  <Route path="analytics/push" element={<PushPage />} />
+                  <Route path="analytics/sync" element={<SyncPage />} />
 
-              <Route path="students" element={live("students") ? <StudentsPage /> : <Navigate to="/" replace />} />
-              <Route path="students/:id/*" element={live("phase2") ? <StudentPage /> : <LegacyStudent />} />
-              <Route path="devices" element={live("devices") ? <DevicesPage /> : framed(<LegacyDevicesPage />)} />
-              <Route path="devices/:id" element={live("phase2") ? <DevicePage /> : <Navigate to="/devices" replace />} />
-              <Route path="crashes" element={live("phase2") ? <CrashesPage /> : <Navigate to="/" replace />} />
-              <Route path="logs" element={live("phase2") ? <LogsPage /> : framed(<LegacyLogsPage />)} />
-              <Route path="audit" element={live("phase2") ? <AuditPage /> : <Navigate to="/" replace />} />
+                  <Route path="students" element={live("students") ? <StudentsPage /> : <Navigate to="/" replace />} />
+                  <Route path="students/:id/*" element={live("phase2") ? <StudentPage /> : <LegacyStudent />} />
+                  <Route path="devices" element={live("devices") ? <DevicesPage /> : framed(<LegacyDevicesPage />)} />
+                  <Route path="devices/:id" element={live("phase2") ? <DevicePage /> : <Navigate to="/devices" replace />} />
+                  <Route path="crashes" element={live("phase2") ? <CrashesPage /> : <Navigate to="/" replace />} />
+                  <Route path="logs" element={live("phase2") ? <LogsPage /> : framed(<LegacyLogsPage />)} />
+                  <Route path="audit" element={live("phase2") ? <AuditPage /> : <Navigate to="/" replace />} />
 
-              <Route
-                path="course-announcements/:id?"
-                element={live("review") ? <ReviewPage /> : framed(<LegacyCourseAnnouncementsPage />)}
-              />
-              <Route path="course-changes" element={framed(<CourseChangesPage />)} />
-              <Route path="semester-dates" element={framed(<SemesterDatesPage />)} />
-              <Route path="bulletins" element={framed(<AnnouncementPage />)} />
-              <Route path="custom-push" element={framed(<CustomPushPage />)} />
-              <Route path="lists" element={framed(<ListsPage />)} />
-              <Route path="lists/:id" element={framed(<ListDetailPage />)} />
-              <Route path="home" element={live("phase2") ? <HomePage /> : <Navigate to="/" replace />} />
+                  <Route
+                    path="course-announcements/:id?"
+                    element={live("review") ? <ReviewPage /> : framed(<LegacyCourseAnnouncementsPage />)}
+                  />
+                  <Route path="course-changes" element={framed(<CourseChangesPage />)} />
+                  <Route path="semester-dates" element={framed(<SemesterDatesPage />)} />
+                  <Route path="bulletins" element={framed(<AnnouncementPage />)} />
+                  <Route path="custom-push" element={framed(<CustomPushPage />)} />
+                  <Route path="lists" element={framed(<ListsPage />)} />
+                  <Route path="lists/:id" element={framed(<ListDetailPage />)} />
+                  <Route path="home" element={live("phase2") ? <HomePage /> : <Navigate to="/" replace />} />
 
-              <Route path="moodle" element={framed(<MoodlePage />)} />
-              <Route path="stack" element={framed(<StackPage />)} />
-              <Route path="backup" element={<BackupPage />} />
-              <Route path="tls-pins" element={framed(<TlsPinsPage />)} />
-              <Route path="links" element={framed(<LinksPage />)} />
-              <Route path="deregister" element={framed(<DeregisterPage />)} />
+                  <Route path="moodle" element={framed(<MoodlePage />)} />
+                  <Route path="stack" element={framed(<StackPage />)} />
+                  <Route path="backup" element={<BackupPage />} />
+                  <Route path="tls-pins" element={framed(<TlsPinsPage />)} />
+                  <Route path="links" element={framed(<LinksPage />)} />
+                  <Route path="deregister" element={framed(<DeregisterPage />)} />
 
-              {/* Old addresses: one student page replaces both (Q19), in phase 2. */}
-              <Route path="users/:id" element={live("phase2") ? <Navigate to="/students" replace /> : framed(<UserDetailPage />)} />
-              <Route path="inspect" element={live("phase2") ? <Navigate to="/students" replace /> : framed(<DataInspectionPage />)} />
-              <Route path="announcement" element={<Navigate to="/bulletins" replace />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-            </Suspense>
+                  {/* Old addresses: one student page replaces both (Q19), in phase 2. */}
+                  <Route path="users/:id" element={live("phase2") ? <Navigate to="/students" replace /> : framed(<UserDetailPage />)} />
+                  <Route path="inspect" element={live("phase2") ? <Navigate to="/students" replace /> : framed(<DataInspectionPage />)} />
+                  <Route path="announcement" element={<Navigate to="/bulletins" replace />} />
+                  <Route path="*" element={<Navigate to="/" replace />} />
+                </Routes>
+              </Suspense>
+            </PageBoundary>
           </main>
         </SidebarInset>
       </SidebarProvider>

@@ -31,7 +31,6 @@ export function AnnouncementList({
   courses,
   selected,
   onSelect,
-  showPii,
 }: {
   term: string;
   state: ListState;
@@ -39,7 +38,6 @@ export function AnnouncementList({
   courses: ReadonlyMap<string, Course>;
   selected: string | null;
   onSelect: (id: string) => void;
-  showPii: boolean;
 }) {
   const q = state.query.trim();
   const listQ = useQuery({
@@ -65,7 +63,7 @@ export function AnnouncementList({
         key: "announcement",
         label: "Announcement",
         className: "w-full max-w-0 py-2.5",
-        cell: (a: Listed) => <ListedCell a={a} name={courses.get(a.course_codes[0])?.name} showPii={showPii} onSelect={onSelect} />,
+        cell: (a: Listed) => <ListedCell a={a} name={courses.get(a.course_codes[0])?.name} onSelect={onSelect} />,
       },
       {
         key: "extraction",
@@ -159,7 +157,6 @@ export function AnnouncementList({
               perPage={data.per_page}
               total={total}
               onPage={(page) => onState({ ...state, page })}
-              onPerPage={() => {}}
             />
           </>
         )
@@ -171,12 +168,10 @@ export function AnnouncementList({
 function ListedCell({
   a,
   name,
-  showPii,
   onSelect,
 }: {
   a: Listed;
   name: string | undefined;
-  showPii: boolean;
   onSelect: (id: string) => void;
 }) {
   return (
@@ -198,7 +193,7 @@ function ListedCell({
           ))}
         </span>
       )}
-      {showPii && a.excerpt && <span className="w-full truncate text-xs text-ink-3">{a.excerpt}</span>}
+      {a.excerpt && <span className="w-full truncate text-xs text-ink-3">{a.excerpt}</span>}
     </button>
   );
 }

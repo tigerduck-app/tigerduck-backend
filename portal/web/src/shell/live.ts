@@ -10,6 +10,8 @@ const READY = {
   students: false,
   devices: false,
   versions: false,
+  pushOutcomes: false,
+  changeSources: false,
   phase2: false,
 } as const;
 

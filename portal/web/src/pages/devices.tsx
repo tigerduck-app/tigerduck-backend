@@ -89,7 +89,6 @@ export function DevicesPage() {
   return (
     <>
       <PageHeading
-       
         title="Devices"
         meta={
           q.data && (

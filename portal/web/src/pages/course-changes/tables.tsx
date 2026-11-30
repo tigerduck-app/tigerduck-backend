@@ -1,6 +1,7 @@
 // The Course changes page's tables: courses, one course's changes, and the term's.
 
 import { Link } from "react-router-dom";
+import { live } from "@/shell/live";
 import { ArrowRight, Newspaper, Pencil, Trash2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { monthDay } from "@/lib/format";
@@ -42,6 +43,7 @@ const sourceColumn: Column<Change> = {
       <span className="text-ink-3">—</span>
     ),
 };
+const sourceColumns = live("changeSources") ? [sourceColumn] : [];
 
 export function courseColumns(selected: string | undefined, onPick: (no: string) => void): Column<Course>[] {
   return [
@@ -180,7 +182,7 @@ export function courseChangeColumns(
       className: "whitespace-nowrap py-2.5 text-[13px] tabular-nums text-ink-3",
       cell: (c) => monthDay(c.created_at),
     },
-    sourceColumn,
+    ...sourceColumns,
     {
       key: "actions",
       label: "",
@@ -281,7 +283,7 @@ export function AllChanges({
         className: "whitespace-nowrap py-2.5 text-[13px] tabular-nums text-ink-3",
         cell: (c) => monthDay(c.created_at),
       },
-      sourceColumn,
+      ...sourceColumns,
       {
         key: "actions",
         label: "",

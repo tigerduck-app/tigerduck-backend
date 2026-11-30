@@ -38,7 +38,7 @@ export function ActivityPage() {
           <Tiles
             tiles={[
               { label: "Students", value: num(s.users.total), note: `+${num(s.users.new_7d)} this week`, spark: cumulative },
-              { label: "Active, last 7 days", value: num(s.active.last_7d), note: `${Math.round((s.active.last_7d / s.users.total) * 100)}% of students`, spark: s.active.daily.slice(-20).map((d) => d.users) },
+              { label: "Active, last 7 days", value: num(s.active.last_7d), note: `${s.users.total ? Math.round((s.active.last_7d / s.users.total) * 100) : 0}% of students`, spark: s.active.daily.slice(-20).map((d) => d.users) },
               {
                 label: "Signed-in devices",
                 value: num(deviceTotal),

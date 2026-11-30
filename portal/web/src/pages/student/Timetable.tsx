@@ -3,6 +3,7 @@
 // cancelled struck through and the school's coming room changes, online
 // classes and assessments tagged.
 
+import { todayIso } from "@/lib/academic";
 import { cn } from "@/lib/cn";
 import { changeFor } from "@/pages/moodle/Timetable";
 import type { UserDetail } from "@/types/api";
@@ -86,7 +87,7 @@ export function Timetable({ user }: { user: Week }) {
   const dayCount = Math.max(5, ...all.map((b) => b.day));
   const periodCount = Math.max(10, ...all.map((b) => b.to + 1));
   const todayIndex = Math.round(
-    (Date.parse(new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" })) - Date.parse(weekStart)) /
+    (Date.parse(todayIso()) - Date.parse(weekStart)) /
       86_400_000,
   );
   const meetings = all.length;

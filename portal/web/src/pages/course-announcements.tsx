@@ -32,9 +32,6 @@ export function CourseAnnouncementsPage() {
   const [picked, setPicked] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [list, setList] = useState<ListState>({ query: "", filter: "all", page: 1 });
-  // Announcement text names students; hidden again on every load.
-  // The owner keeps a course announcement's text shown (2026-11-30).
-  const showPii = true;
   const [editing, setEditing] = useState<{ key: number; item: Item } | null>(null);
   const [rejecting, setRejecting] = useState<{ key: number; item: Item } | null>(null);
   const opened = useRef(0);
@@ -165,7 +162,6 @@ export function CourseAnnouncementsPage() {
   return (
     <>
       <PageHeading
-       
         title="Course announcements"
         meta={
           term && (
@@ -255,7 +251,6 @@ export function CourseAnnouncementsPage() {
               courses={courses}
               selected={shown}
               onSelect={select}
-              showPii={showPii}
             />
           </Panel>
           {detailQ.isLoading && <Skeleton className="h-96" />}
@@ -269,8 +264,6 @@ export function CourseAnnouncementsPage() {
               detail={detailQ.data}
               courses={courses}
               changes={changes}
-              showPii={showPii}
-              onShowPii={() => {}}
               onSelect={select}
               canEdit={canEdit}
               handlers={handlers}

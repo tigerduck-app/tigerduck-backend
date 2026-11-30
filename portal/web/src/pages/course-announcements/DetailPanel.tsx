@@ -30,8 +30,6 @@ export function DetailPanel({
   detail,
   courses,
   changes,
-  showPii,
-  onShowPii,
   onSelect,
   canEdit,
   handlers,
@@ -41,8 +39,6 @@ export function DetailPanel({
   detail: Detail;
   courses: ReadonlyMap<string, Course>;
   changes: ReadonlyMap<number, Change>;
-  showPii: boolean;
-  onShowPii: () => void;
   onSelect: (id: string) => void;
   canEdit: (item: Item) => boolean;
   handlers: ItemHandlers;
@@ -96,7 +92,7 @@ export function DetailPanel({
         </Button>
       </div>
 
-      <Body detail={detail} showPii={showPii} onShowPii={onShowPii} />
+      <Body detail={detail} />
 
       <div className="grid grid-cols-2 gap-4 phone:grid-cols-1">
         <Scores detail={detail} />
@@ -203,18 +199,8 @@ function Fact({
   );
 }
 
-function Body({ detail, showPii, onShowPii }: { detail: Detail; showPii: boolean; onShowPii: () => void }) {
+function Body({ detail }: { detail: Detail }) {
   const box = "rounded-xl bg-ground px-4 py-3.5 text-sm leading-[1.65]";
-  if (!showPii) {
-    return (
-      <div className={cn(box, "flex items-center justify-between gap-3 text-ink-3")}>
-        <span>Text hidden</span>
-        <Button variant="line" size="sm" onClick={onShowPii}>
-          Show
-        </Button>
-      </div>
-    );
-  }
   if (detail.text === null) return null;
   // The text is the title, a blank line and the body; the heading shows the title.
   const cut = detail.text.indexOf("\n\n");
