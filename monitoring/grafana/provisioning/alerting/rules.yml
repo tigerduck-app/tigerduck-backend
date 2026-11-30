@@ -562,8 +562,114 @@ groups:
         annotations:
           summary: No backup restore drill has succeeded for over 8 days. See ~/Library/Logs/tigerduck-backup.log on the host.
 
+      # The restic kinds exist once the snapshot job first recorded them
+      # (deploy/backup/README.md); until then there is no data, and no alert.
+      - uid: td-snapshot-stale
+        title: Restic snapshot stale
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: 'time() - max(tigerduck_backup_last_success_timestamp_seconds{kind="snapshot_r2"})'
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [43200]}}]}
+        for: 30m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: No restic snapshot has reached R2 for over 12 hours. See ~/Library/Logs/tigerduck-backup.log on the host.
+
+      # The off-site kinds too, once recorded: a backup.env that lost its
+      # off-site settings leaves R2 alone, and only this notices.
+      - uid: td-snapshot-offsite-stale
+        title: Off-site restic snapshot stale
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: 'time() - max(tigerduck_backup_last_success_timestamp_seconds{kind="snapshot_offsite"})'
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [43200]}}]}
+        for: 30m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: No restic snapshot has reached the off-site repository for over 12 hours, or its settings left backup.env. See ~/Library/Logs/tigerduck-backup.log on the host.
+
+      - uid: td-snapshot-drill-stale
+        title: Restic restore drill stale
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: 'time() - max(tigerduck_backup_last_success_timestamp_seconds{kind="drill_snapshot_r2"})'
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [691200]}}]}
+        for: 30m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: No restore drill of a restic snapshot has succeeded for over 8 days. See ~/Library/Logs/tigerduck-backup.log on the host.
+
+      # A Sunday run that was skipped or started after 14:30 does none of the
+      # weekly or monthly work, which no failure reports.
+      - uid: td-full-stale
+        title: Weekly full file stale
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: 'time() - max(tigerduck_backup_last_success_timestamp_seconds{kind="full"})'
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [691200]}}]}
+        for: 30m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: No weekly full file has been stored for over 8 days. See ~/Library/Logs/tigerduck-backup.log on the host.
+
+      - uid: td-check-stale
+        title: Monthly restic check stale
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: 'time() - max(tigerduck_backup_last_success_timestamp_seconds{kind="check_r2"})'
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [3110400]}}]}
+        for: 30m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: No monthly restic check has passed for over 36 days. See ~/Library/Logs/tigerduck-backup.log on the host.
+
       - uid: td-backup-failed
-        title: Off-site backup or drill failed
+        title: Off-site backup, drill, check or disk check failed
         condition: C
         data:
           - refId: A
@@ -580,7 +686,7 @@ groups:
         noDataState: OK
         execErrState: Error
         annotations:
-          summary: The last off-site backup or restore drill (kind label) failed; it resolves on the next success. See ~/Library/Logs/tigerduck-backup.log on the host.
+          summary: The last run of this part of the backups (kind label; disk is under 20 GiB free for a restore) failed; it resolves on the next success. See ~/Library/Logs/tigerduck-backup.log on the host.
 
       # --- Links (server/links/checker.py) ---------------------------------
       # The failure label holds the check that started the failure, stored on

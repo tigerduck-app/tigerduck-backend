@@ -23,8 +23,10 @@
 #                     adding to the queue.
 #
 # Also creates ops.backup_status, where deploy/backup/tigerduck-backup.sh
-# records its last success and failure for sql-exporter. It lives outside
-# Alembic's schema, so autogenerate never proposes dropping it.
+# records its last success and failure for sql-exporter, and
+# ops.backup_snapshots, where it records what each restic snapshot added.
+# They live outside Alembic's schema, so autogenerate never proposes dropping
+# them.
 set -eu
 
 : "${MONITOR_DB_PASSWORD:?TIGERDUCK_MONITOR_DB_PASSWORD is not set in .env. ./start.sh generates one; or add it yourself: python -c 'import secrets; print(secrets.token_urlsafe(32))'}"
@@ -47,6 +49,18 @@ CREATE TABLE IF NOT EXISTS ops.backup_status (
     kind text PRIMARY KEY,
     last_success_at timestamptz,
     last_failure_at timestamptz
+);
+-- added_bytes before compression, stored_bytes after; the bucket's objects and
+-- bytes after an R2 snapshot.
+CREATE TABLE IF NOT EXISTS ops.backup_snapshots (
+    taken_at timestamptz NOT NULL DEFAULT now(),
+    target text NOT NULL,
+    snapshot_id text NOT NULL,
+    added_bytes bigint NOT NULL,
+    stored_bytes bigint NOT NULL,
+    bucket_objects bigint,
+    bucket_bytes bigint,
+    PRIMARY KEY (target, snapshot_id)
 );
 SQL
 
