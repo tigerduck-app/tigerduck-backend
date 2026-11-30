@@ -102,7 +102,7 @@ class Settings(BaseSettings):
                 "TIGERDUCK_CF_ACCESS_TEAM_DOMAIN", ""
             ).strip(),
             cf_access_aud=env.get("TIGERDUCK_CF_ACCESS_AUD", "").strip(),
-            deregister_reference_key=env.get("TIGERDUCK_PORTAL_DEREGISTER_KEY", ""),
+            deregister_reference_key=env.get("TIGERDUCK_PORTAL_DEREGISTER_KEY", "").strip(),
             backend_public_url=env.get(
                 "TIGERDUCK_BACKEND_PUBLIC_URL", default_backend
             ),
