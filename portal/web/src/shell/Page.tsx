@@ -11,7 +11,7 @@ export function PageFrame({ children, fill = false }: { children: ReactNode; fil
       {fill ? (
         children
       ) : (
-        <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 pt-6 pb-12 md:px-8">{children}</div>
+        <div className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-6 px-4 pt-6 pb-8 md:px-8">{children}</div>
       )}
     </div>
   );

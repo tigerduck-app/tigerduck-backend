@@ -167,16 +167,20 @@ are in each page's `types.ts`; the fixture in `src/mock/` is the reference answe
 
 A one-line summary ("2 need attention · 3 no data · updated 14:05"), then a bento the owner chose
 on 2026-11-30, sized by weight, with no orphan cell: 4 columns from 896 px of page width, 2 below
-that, 1 on phones (`grid-flow-row-dense` fills the gaps). The whole page fits 1440x900 and
-1280x800 without scrolling in every state: the cards are compact and the chart takes the height
-left (`--chart-h`, `clamp(150px, 100svh - 610px, 340px)`).
+that, 1 on phones (`grid-flow-row-dense` fills the gaps). The page fills the window height: the
+cards keep their natural height and the Students row is the grid's `1fr` row, so the chart takes
+what is left (`grid-rows-[minmax(min(250px,28svh),1fr)]`, with `PageFrame` stretching to the
+window). Measured with no blank band and no scroll at 1288x701, 1280x800, 1440x900, 1920x1080
+and 2560x1440; below about 700 px of height the chart stops shrinking and the page scrolls. On
+phones the Students card is 380 px tall.
 
 - Students, full width: the account total as a line (right axis) and active accounts per interval
-  as bars (left axis) in one chart. The two headline numbers sit top left with the legend's
-  markers; the legend ("Total", "Active · 15 min") sits top right beside the interval switch.
+  as bars (left axis) in one chart. The two headline numbers sit top left, the active count with
+  the bars' marker; the legend ("Total", "Active · 15 min") sits top right beside the interval
+  switch.
   Interval 10, 15, 30 or 60 minutes (15 by default), spanning 6, 12, 24 and 48 hours.
-- Announcements to review, one cell: waiting now, with reviewed in 30 days and the approve and
-  reject rates of those 30 days beside it. Amber while anything waits.
+- Announcements to review, one cell: waiting now, then two lines at the other cards' secondary
+  size, "182 reviewed · 30 d" and "92% approved · 8% rejected". Amber while anything waits.
 - Push, two cells: accepted share and counts, with the 24-hour sparkline beside them.
 - Backend and jobs, Sync queue (Moodle), School servers, Last backup, TLS pin expiry: one cell each,
   the value and only the detail the state needs (Backend and jobs shows none while all is well).

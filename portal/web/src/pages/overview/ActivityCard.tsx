@@ -34,14 +34,14 @@ export function ActivityCard() {
   const activeLabel = `Active · ${interval === 60 ? "1 h" : `${interval} min`}`;
 
   return (
-    <section aria-labelledby={id} className="flex min-w-0 flex-1 flex-col gap-3 rounded-[14px] border border-line bg-surface px-6 pt-3.5 pb-3 phone:px-4">
+    <section aria-labelledby={id} className="flex min-w-0 flex-1 flex-col gap-4 rounded-[14px] border border-line bg-surface px-6 pt-4 pb-4 phone:px-4">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <div className="flex flex-col gap-1">
           <h2 id={id} className="text-[13px] font-medium text-ink-2">
             Students
           </h2>
           <dl className="flex flex-wrap gap-x-7 gap-y-1">
-            <Figure label="Total" value={last ? num(last.total) : "…"} />
+            <Figure label="Total" value={last ? num(last.total) : "…"} marker={false} />
             <Figure label={activeLabel} value={last ? num(last.active) : "…"} accent />
           </dl>
         </div>
@@ -76,7 +76,7 @@ export function ActivityCard() {
       {a ? (
         <ChartContainer
           config={config}
-          className="aspect-auto h-(--chart-h) w-full"
+          className="aspect-auto min-h-0 w-full flex-1"
           role="img"
           aria-label={`Active students per ${interval} minutes from ${stamp(a.from)} to ${stamp(a.to)}, ${last?.active ?? 0} in the last; ${last?.total ?? 0} in total`}
         >
@@ -91,7 +91,7 @@ export function ActivityCard() {
           </ComposedChart>
         </ChartContainer>
       ) : (
-        <Skeleton className="h-(--chart-h) w-full rounded-xl" />
+        <Skeleton className="min-h-0 w-full flex-1 rounded-xl" />
       )}
     </section>
   );
@@ -101,13 +101,13 @@ const Marker = ({ accent }: { accent?: boolean }) => (
   <span aria-hidden="true" className={accent ? "size-2.5 shrink-0 rounded-[3px] bg-chart-1" : "h-0.5 w-3 shrink-0 rounded-full bg-ink-2"} />
 );
 
-/** A headline number with the legend's marker; the legend names it. */
-function Figure({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
+/** A headline number, with the legend's marker where the series needs tying to it. */
+function Figure({ label, value, accent, marker = true }: { label: string; value: string; accent?: boolean; marker?: boolean }) {
   return (
     <div>
       <dt className="sr-only">{label}</dt>
       <dd className="flex items-center gap-2 text-[30px] leading-[1.2] font-semibold tracking-[-0.01em] tabular-nums">
-        <Marker accent={accent} />
+        {marker && <Marker accent={accent} />}
         {value}
       </dd>
     </div>

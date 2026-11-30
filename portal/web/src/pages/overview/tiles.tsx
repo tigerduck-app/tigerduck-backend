@@ -18,7 +18,7 @@ function Frame({ light: l, timed = true, className, children }: { light: Light; 
   return (
     <article
       className={cn(
-        "relative flex min-w-0 flex-1 flex-col gap-1.5 rounded-[14px] border border-line bg-surface px-5 pt-3.5 pb-3.5 transition-colors hover:bg-row-hover",
+        "relative flex min-h-[136px] min-w-0 flex-1 flex-col gap-2 rounded-[14px] border border-line bg-surface px-5 pt-4 pb-4 transition-colors hover:bg-row-hover",
         l.state === "bad" && "border-dot-bad/50",
         className,
       )}
@@ -47,7 +47,7 @@ export function LightTile({ light: l, wide = false }: { light: Light; wide?: boo
     <Frame light={l}>
       <div className="flex min-w-0 items-end gap-5">
         <div className="flex min-w-0 flex-col gap-1">
-          <p className={cn(VALUE, STATE[l.state].text)}>{valueOf(l)}</p>
+          <p className={cn(VALUE, wide && "text-[32px] leading-[1.2]", STATE[l.state].text)}>{valueOf(l)}</p>
           {lineOf(l) && <p className="line-clamp-2 text-[13px] text-ink-2">{lineOf(l)}</p>}
         </div>
         {wide && l.history && <Spark values={l.history.map((p) => p.value)} className="mt-0 h-12 min-w-24 flex-1" />}
@@ -64,16 +64,15 @@ export function ReviewTile({ light, stats }: { light: Light; stats: ReviewStats 
   const decided = stats.approved_30d + stats.rejected_30d;
   return (
     <Frame light={light} timed={false} className={cn(waiting && "border-dot-warn/60 bg-badge-warning hover:bg-badge-warning")}>
-      <div className={cn("flex items-start justify-between gap-4", waiting ? "text-badge-warning-fg" : "text-ink-2")}>
-        <p className={cn(VALUE, waiting ? "text-badge-warning-fg" : "text-ink")}>{num(stats.pending)}</p>
-        <dl className="grid grid-cols-[auto_auto] gap-x-3 text-xs leading-[1.45]">
-          <dt>Reviewed · 30 d</dt>
-          <dd className="text-right font-semibold tabular-nums">{num(stats.reviewed_30d)}</dd>
-          <dt>Approved</dt>
-          <dd className="text-right font-semibold tabular-nums">{rate(stats.approved_30d, decided)}</dd>
-          <dt>Rejected</dt>
-          <dd className="text-right font-semibold tabular-nums">{rate(stats.rejected_30d, decided)}</dd>
-        </dl>
+      <p className={cn(VALUE, waiting ? "text-badge-warning-fg" : "text-ink")}>{num(stats.pending)}</p>
+      <div className={cn("text-[13px]", waiting ? "text-badge-warning-fg" : "text-ink-2")}>
+        <p>
+          <b className="font-semibold tabular-nums">{num(stats.reviewed_30d)}</b> reviewed · 30 d
+        </p>
+        <p>
+          <b className="font-semibold tabular-nums">{rate(stats.approved_30d, decided)}</b> approved ·{" "}
+          <b className="font-semibold tabular-nums">{rate(stats.rejected_30d, decided)}</b> rejected
+        </p>
       </div>
     </Frame>
   );
