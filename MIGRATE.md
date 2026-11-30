@@ -59,6 +59,13 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   per student notified) under one `operation_id`. `POST
   /api/moodle/retry-all` and `/retry-all-jobs` are replaced by
   `/api/moodle/retry`.
+- **Data inspection's Clear queue cancels only the pushes ticked** in the
+  list the dialog opened with, Live Activity ends unticked by default, and
+  takes a one-line reason. A push a tick is sending is left alone and
+  counted as already sending. Its `push.clear` audit row lists each
+  cancelled push. **Run push tick** is now audited by the backend: a
+  `push.tick` row before the tick starts and a `push.tick_result` row with
+  its outcome when it ends, under one `operation_id`.
 - **No migration and no `.env` change.** `logout` is an existing revoked
   reason. Rollback: check out 4.7.0 and run `./start.sh`; sessions
   already ended stay ended.

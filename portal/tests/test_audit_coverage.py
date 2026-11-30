@@ -18,6 +18,7 @@ READ_ONLY_WRITES = {("custom_push.py", "preview")}
 # X-Admin-Actor.
 BACKEND_AUDITED_WRITES = {
     ("course_announcements.py", "reextract"),
+    ("moodle/push.py", "force_push_tick"),
     ("links.py", "create_link"),
     ("links.py", "test_link"),
     ("links.py", "update_link"),

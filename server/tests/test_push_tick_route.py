@@ -13,8 +13,10 @@ import socket
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from server import main as main_module
+from server.admin_audit import AdminAuditLog
 from server.push import pipeline as pipeline_module
 
 
@@ -181,3 +183,107 @@ async def test_the_admin_listener_serves_it_while_the_app_runs(
     with pytest.raises(httpx.ConnectError):
         async with httpx.AsyncClient() as http:
             await http.post(url)
+
+
+async def _audit_rows(client) -> list[tuple[str, str, dict]]:
+    async with client.app.state.session_factory() as session:
+        rows = await session.execute(
+            select(AdminAuditLog.actor, AdminAuditLog.action, AdminAuditLog.detail)
+            .order_by(AdminAuditLog.id)
+        )
+        return [tuple(row) for row in rows]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_operators_tick_is_journaled_before_it_runs(
+    admin_client, client, worker, monkeypatch
+):
+    """The tick can outlast the answer, so its audit row cannot wait for it."""
+    seen_before_running: list = []
+
+    async def tick(_worker):
+        seen_before_running.extend(await _audit_rows(client))
+        return 4
+
+    monkeypatch.setattr(pipeline_module, "run_push_tick", tick)
+    monkeypatch.setattr(main_module, "_running_ticks", set())
+    monkeypatch.setattr(main_module, "_joinable_tick", None)
+
+    resp = await admin_client.post("/push-tick", headers={"X-Admin-Actor": "ops@example.com"})
+    await asyncio.wait(set(main_module._running_ticks), timeout=2)
+
+    assert resp.json() == {"ok": True, "done": True, "processed": 4}
+    [(actor, action, journal)] = seen_before_running
+    assert (actor, action) == ("ops@example.com", "push.tick")
+    assert await _audit_rows(client) == [
+        ("ops@example.com", "push.tick", journal),
+        (
+            "ops@example.com",
+            "push.tick_result",
+            {"operation_id": journal["operation_id"], "processed": 4},
+        ),
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_tick_still_sending_records_its_result_when_it_ends(
+    admin_client, client, worker, monkeypatch
+):
+    release = asyncio.Event()
+
+    async def tick(_worker):
+        await release.wait()
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(pipeline_module, "run_push_tick", tick)
+    monkeypatch.setattr(main_module, "_PUSH_TICK_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(main_module, "_running_ticks", set())
+    monkeypatch.setattr(main_module, "_joinable_tick", None)
+
+    resp = await admin_client.post("/push-tick", headers={"X-Admin-Actor": "ops@example.com"})
+    assert resp.json() == {"ok": True, "done": False}
+    assert [action for _, action, _ in await _audit_rows(client)] == ["push.tick"]
+
+    release.set()
+    await asyncio.wait(set(main_module._running_ticks), timeout=2)
+    [_, (_, action, result)] = await _audit_rows(client)
+    assert (action, result["error"]) == ("push.tick_result", "RuntimeError")
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_tick_that_cannot_be_journaled_does_not_run(
+    admin_client, client, worker, monkeypatch
+):
+    started = 0
+
+    async def tick(_worker):
+        nonlocal started
+        started += 1
+        return 0
+
+    def unreachable():
+        raise ConnectionRefusedError("database unreachable")
+
+    monkeypatch.setattr(pipeline_module, "run_push_tick", tick)
+    monkeypatch.setattr(main_module, "_joinable_tick", None)
+    monkeypatch.setattr(client.app.state, "session_factory", unreachable)
+
+    with pytest.raises(ConnectionRefusedError):
+        await admin_client.post("/push-tick", headers={"X-Admin-Actor": "ops@example.com"})
+
+    assert started == 0
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_follow_up_tick_writes_no_row(admin_client, client, worker, monkeypatch):
+    """The portal's own action already wrote its row; the tick it asks for
+    after it names no operator."""
+    async def tick(_worker):
+        return 1
+
+    monkeypatch.setattr(pipeline_module, "run_push_tick", tick)
+    monkeypatch.setattr(main_module, "_joinable_tick", None)
+
+    await admin_client.post("/push-tick")
+
+    assert await _audit_rows(client) == []

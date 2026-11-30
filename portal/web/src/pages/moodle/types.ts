@@ -229,7 +229,7 @@ export type SyncEventsResponse = {
   push_jobs?: SourceJob[];
   push_deliveries?: PushDeliveryRow[];
   queued_jobs?: QueuedJob[];
-  /** Every pending push Clear queue cancels; `queued_jobs` lists the first 300. */
+  /** Every pending push; `queued_jobs` lists the first 300, which Clear queue offers. */
   queued_total?: number;
   topology?: {
     revision: number;

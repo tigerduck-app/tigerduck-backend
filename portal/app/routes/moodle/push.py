@@ -3,12 +3,15 @@ trigger a client sync."""
 
 from __future__ import annotations
 import time
+from typing import Annotated
 import httpx
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
-from ...audit import audit
+from pydantic import BaseModel, Field
+from ...audit import Reason, audit
 from ...db import get_pool
 from ...student_ids import student_id_key
+from ..course_changes import BIGINT_MAX
 from ._shared import logger
 
 router = APIRouter(prefix="/api/moodle")
@@ -87,63 +90,68 @@ async def run_pipeline_now(request: Request | None, *, what: str) -> None:
 
 @router.post("/push-tick")
 async def force_push_tick(request: Request) -> JSONResponse:
-    """Proxy to the backend's /push-tick endpoint on its admin listener.
+    """Run a push tick now. The backend records it under the operator in
+    admin_audit_log before it starts, and its result when it ends."""
+    return await forward_to_backend(request, "POST", "/push-tick")
 
-    Carries the shared secret: `/push-tick` sits behind
-    `require_shared_secret`, so an unauthenticated proxy call is refused
-    the moment `TIGERDUCK_API_SHARED_SECRET` is set — which it always is
-    outside dev, where the dependency short-circuits on an empty secret.
-    """
-    try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(
-                f"{BACKEND_ADMIN_URL}/push-tick",
-                headers=_internal_headers(request),
-            )
-            # A non-JSON body (an HTML 502 from a proxy, say) must not
-            # become a bare exception with no reason attached — carry the
-            # status and whatever text came back instead.
-            try:
-                payload = resp.json()
-            except ValueError:
-                payload = {
-                    "ok": False,
-                    "error": f"HTTP {resp.status_code}: {resp.text[:300]}",
-                }
-        if resp.status_code < 400:
-            try:
-                async with get_pool(request).acquire() as conn:
-                    await audit(conn, request, "push.tick")
-            except Exception:
-                # The tick already ran; answering 500 would tell the operator it did not.
-                logger.exception("push tick ran but its audit row was not written")
-        return JSONResponse(payload, status_code=resp.status_code)
-    except Exception as e:
-        logger.exception("force push tick proxy failed")
-        return JSONResponse({"ok": False, "error": str(e)}, 500)
+
+class ClearRequest(BaseModel):
+    # Data inspection lists at most 300 queued pushes (inspection.py).
+    job_ids: list[Annotated[int, Field(ge=1, le=BIGINT_MAX)]] = Field(
+        min_length=1, max_length=300
+    )
+    reason: Reason
+
+
 @router.post("/push-clear")
 async def clear_push_queue(
     request: Request,
+    body: ClearRequest,
     student_id: str = Query(..., min_length=1),
     pool=Depends(get_pool),
 ) -> JSONResponse:
-    """Cancel all pending/processing push jobs for a user."""
+    """Cancel the listed pushes of a user still to go out. A push a tick is
+    sending holds its row lock until the send ends (`_process_job` in
+    server/push/pipeline.py), so it is reported in flight, not waited for."""
     async with pool.acquire() as conn, conn.transaction():
         user = await conn.fetchrow(
             "SELECT id FROM users WHERE student_id = $1", student_id_key(student_id)
         )
         if not user:
             return JSONResponse({"ok": False, "error": "user not found"}, 404)
-        result = await conn.execute(
-            "UPDATE push_jobs SET status = 'cancelled', cancelled_at = now() "
-            "WHERE user_id = $1 AND status IN ('pending', 'processing')",
-            user["id"],
+        cancelled = await conn.fetch(
+            "WITH free AS ("
+            "  SELECT id, status FROM push_jobs"
+            "  WHERE user_id = $1 AND id = ANY($2::bigint[])"
+            "    AND status IN ('pending', 'processing')"
+            "  ORDER BY id FOR UPDATE SKIP LOCKED"
+            ") "
+            "UPDATE push_jobs p SET status = 'cancelled', cancelled_at = now() "
+            "FROM free f WHERE p.id = f.id "
+            "RETURNING p.id, f.status, p.channel, p.scenario, p.payload->>'kind' AS kind",
+            user["id"], body.job_ids,
         )
-        count = int(result.split()[-1])
-        await audit(
-            conn, request, "push.clear", user_id=user["id"], cancelled=count
+        in_flight = await conn.fetch(
+            "SELECT id FROM push_jobs WHERE user_id = $1 AND id = ANY($2::bigint[]) "
+            "AND status IN ('pending', 'processing') ORDER BY id",
+            user["id"], body.job_ids,
         )
-    return JSONResponse({"ok": True, "cancelled": count})
+        settled = sorted(
+            set(body.job_ids) - {r["id"] for r in cancelled} - {r["id"] for r in in_flight}
+        )
+        if cancelled:
+            await audit(
+                conn, request, "push.clear", user_id=user["id"], reason=body.reason,
+                cancelled=[dict(r) for r in sorted(cancelled, key=lambda r: r["id"])],
+                in_flight=[r["id"] for r in in_flight],
+                settled=settled,
+            )
+    return JSONResponse({
+        "ok": True,
+        "cancelled": len(cancelled),
+        "in_flight": len(in_flight),
+        "settled": len(settled),
+    })
 @router.post("/push-sync-trigger")
 async def force_sync_trigger(
     student_id: str = Query(..., min_length=1),

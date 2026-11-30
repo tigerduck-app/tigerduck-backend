@@ -5,10 +5,10 @@
 import { useState, type ReactNode } from "react";
 import { BellRing, Check, Info, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { FormDialog, fieldClass } from "@/components/page";
+import { FormDialog, Pill, fieldClass } from "@/components/page";
 import { cn } from "@/lib/cn";
-import { Segmented } from "./controls";
-import { clock, deviceNoun, pushLabel } from "./format";
+import { ReasonField, Segmented } from "./controls";
+import { clock, dayClock, deviceNoun, pushLabel } from "./format";
 import { kindOf } from "./DevicePanel";
 import { takesPush } from "./Topology";
 import type { QueuedJob, SyncDevice } from "./types";
@@ -25,13 +25,9 @@ function Who({ studentId, name, extra }: { studentId: string; name: string | nul
 
 const GROUP = { la: "Live Activity", rem: "Reminder", sys: "System" } as const;
 
-/** What a queued job is, short enough to list beside others of its group. */
-function shortLabel(j: QueuedJob): string {
-  if (j.channel === "schedule") return j.kind === "live_activity_end" ? "end" : pushLabel(j).replace("Live Activity start", "Start");
-  if (j.channel === "course") return "Class";
-  if (j.channel === "assignment") return "assignment due";
-  return pushLabel(j);
-}
+const isLiveActivityEnd = (j: QueuedJob) => j.channel === "schedule" && j.kind === "live_activity_end";
+
+export type ClearBody = { job_ids: number[]; reason: string };
 
 export function ClearQueueDialog({
   jobs,
@@ -48,15 +44,26 @@ export function ClearQueueDialog({
   name: string | null;
   pending: boolean;
   onClose: () => void;
-  onConfirm: () => void;
+  onConfirm: (body: ClearBody) => void;
 }) {
+  // The queue refreshes every few seconds; the clear takes the list the dialog opened with.
+  const [listed] = useState(jobs);
+  // An end left queued is what takes its Live Activity off the lock screen.
+  const [picked, setPicked] = useState(() => new Set(listed.filter((j) => !isLiveActivityEnd(j)).map((j) => j.id)));
+  const [reason, setReason] = useState("");
+  const toggle = (id: number) =>
+    setPicked((s) => {
+      const next = new Set(s);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const groups = new Map<string, QueuedJob[]>();
-  for (const j of jobs) {
+  for (const j of listed) {
     const kind = kindOf(j);
     const label = kind ? GROUP[kind as keyof typeof GROUP] : pushLabel(j);
     groups.set(label, [...(groups.get(label) ?? []), j]);
   }
-  const n = total;
+  const n = picked.size;
   return (
     <FormDialog
       open
@@ -69,30 +76,63 @@ export function ClearQueueDialog({
           Cancel {n} queued {n === 1 ? "push" : "pushes"}?
         </span>
       }
-      meta={<Who studentId={studentId} name={name} extra="· every device" />}
+      meta={
+        <Who
+          studentId={studentId}
+          name={name}
+          extra={total > listed.length ? `· every device · ${listed.length} of ${total} listed` : "· every device"}
+        />
+      }
       width={520}
       footer={
         <>
           <Button variant="line" size="form" onClick={onClose}>
             Keep them
           </Button>
-          <Button variant="danger" size="form" disabled={pending} onClick={onConfirm}>
+          <Button
+            variant="danger"
+            size="form"
+            disabled={pending || n === 0 || reason.trim() === ""}
+            onClick={() => onConfirm({ job_ids: [...picked], reason: reason.trim() })}
+          >
             Cancel {n} {n === 1 ? "push" : "pushes"}
           </Button>
         </>
       }
     >
-      <ul className="flex flex-col rounded-xl border border-line">
+      <ul className="flex max-h-[320px] flex-col overflow-y-auto rounded-xl border border-line">
         {[...groups].map(([label, list]) => (
-          <li key={label} className="flex items-center gap-3 border-b border-divider px-4 py-2.5 last:border-b-0">
-            <span className="font-semibold">{label}</span>
-            <span className="min-w-0 flex-1 truncate text-[13px] text-ink-3">
-              {[...new Set(list.map(shortLabel))].join(", ")}
-            </span>
-            <span className="font-semibold tabular-nums">{list.length}</span>
+          <li key={label} className="border-b border-divider last:border-b-0">
+            <div className="flex items-center gap-3 px-4 pb-1 pt-2.5">
+              <span className="font-semibold">{label}</span>
+              <span className="ml-auto text-[13px] tabular-nums text-ink-3">
+                {list.filter((j) => picked.has(j.id)).length} / {list.length}
+              </span>
+            </div>
+            <ul aria-label={label} className="flex flex-col pb-1.5">
+              {list.map((j) => (
+                <li key={j.id}>
+                  <label className="flex min-h-9 cursor-pointer items-center gap-2.5 px-4 py-1">
+                    <input
+                      type="checkbox"
+                      checked={picked.has(j.id)}
+                      onChange={() => toggle(j.id)}
+                      className="size-4 shrink-0 accent-ink"
+                    />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="text-[13px] [overflow-wrap:anywhere]">{pushLabel(j)}</span>
+                      {j.title && <span className="truncate text-xs text-ink-3">{j.title}</span>}
+                    </span>
+                    {j.status === "processing" && <Pill tone="warning">Sending</Pill>}
+                    <span className="whitespace-nowrap text-xs tabular-nums text-ink-3">{dayClock(j.fire_at)}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
           </li>
         ))}
       </ul>
+      <ReasonField value={reason} onChange={setReason} />
     </FormDialog>
   );
 }

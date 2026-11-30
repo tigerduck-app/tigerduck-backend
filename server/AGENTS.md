@@ -273,7 +273,10 @@ into the backend container via `docker-compose.yml`.
   that outranks the next one, and if one is waiting hands the rest of the
   batch back and claims again. `POST /push-tick` (X-Push-Token)
   forces one: it waits up to 20s, then answers `done: false` and lets the
-  tick finish on its own; a call while that tick runs joins it.
+  tick finish on its own; a call while that tick runs joins it. With the
+  operator in `X-Admin-Actor` (the portal's Run push tick) it commits a
+  `push.tick` audit row before the tick starts and a `push.tick_result` row
+  under the same `operation_id` when the tick ends.
 - The operator endpoints, `POST /push-tick`, `/v3/admin/sync-policies` and
   `/admin/links`, live on a separate FastAPI app that the admin listener
   (`TIGERDUCK_ADMIN_PORT`, 9001) serves inside the API process, bound to
@@ -626,8 +629,8 @@ into the backend container via `docker-compose.yml`.
   call (`portal/app/audit.py`) inside its transaction;
   `portal/tests/test_audit_coverage.py` fails for one without it. A route
   that hands the change to the admin listener (the Links page) passes the
-  operator in `X-Admin-Actor` instead, and the backend writes the row. `detail` takes counts and filters, never a student id,
-  a typed search, a push body or a token.
+  operator in `X-Admin-Actor` instead, and the backend writes the row. `detail` takes counts, filters and the operator's
+  reason, never a student id, a typed search, a push body or a token.
 - Do not let the portal drive backend lifecycle (start/stop/restart).
   Its docker socket mount is read-only on purpose; container lifecycle
   belongs to the host operator running `./start.sh`. The import flow

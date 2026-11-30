@@ -11,6 +11,7 @@ import contextlib  # noqa: E402
 import json  # noqa: E402
 import socket  # noqa: E402
 import time  # noqa: E402
+import uuid  # noqa: E402
 from contextlib import asynccontextmanager  # noqa: E402
 from datetime import UTC, datetime
 from typing import AsyncIterator  # noqa: E402
@@ -23,10 +24,11 @@ from fastapi.exceptions import RequestValidationError  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware  # noqa: E402
 
-from server.security import require_shared_secret  # noqa: E402
+from server.security import OptionalAdminActor, require_shared_secret  # noqa: E402
 from fastapi.responses import JSONResponse, PlainTextResponse, Response  # noqa: E402
 
 from server import __version__, api_v4, metrics
+from server.admin_audit import AdminAuditLog
 from server.auth.crypto import CredentialCipher, CredentialCipherError
 from server.auth.moodle import HttpMoodleVerifier
 from server.auth.rate_limit import SlidingWindowLimiter
@@ -85,9 +87,9 @@ logger = structlog.get_logger(__name__)
 # is still sending. Under the portal's 30s timeout on the call.
 _PUSH_TICK_WAIT_SECONDS = 20.0
 
-# Ticks `/push-tick` started that have not ended. The loop holds only weak
-# references to tasks, so one nothing else references could be collected
-# mid-send.
+# Ticks `/push-tick` started, and the writes of their results, that have not
+# ended. The loop holds only weak references to tasks, so one nothing else
+# references could be collected mid-send.
 _running_ticks: set[asyncio.Task] = set()
 
 
@@ -123,6 +125,30 @@ def _forced_tick(worker) -> asyncio.Task:
     task.add_done_callback(_forget_tick)
     _joinable_tick = (task, time.monotonic())
     return task
+
+
+async def _audit_tick(
+    session_factory, actor: str, action: str, detail: dict
+) -> None:
+    async with session_scope(session_factory) as session:
+        session.add(AdminAuditLog(actor=actor, action=action, detail=detail))
+
+
+async def _record_tick_result(
+    session_factory, tick: asyncio.Task, actor: str, operation_id: str
+) -> None:
+    """Records how a tick an operator forced ended, however long after the
+    answer to their call."""
+    await asyncio.wait({tick})
+    if tick.cancelled():
+        outcome = {"error": "CancelledError"}
+    elif tick.exception() is not None:
+        outcome = {"error": type(tick.exception()).__name__}
+    else:
+        outcome = {"processed": tick.result()}
+    await _audit_tick(
+        session_factory, actor, "push.tick_result", {"operation_id": operation_id, **outcome}
+    )
 
 
 # How long shutdown waits for such a tick. Under Docker's 10s stop grace
@@ -509,7 +535,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.admin_app = admin
 
     @admin.post("/push-tick", tags=["meta"], dependencies=[Depends(require_shared_secret)])
-    async def force_push_tick() -> JSONResponse:
+    async def force_push_tick(
+        actor: OptionalAdminActor = None,
+    ) -> JSONResponse:
         """Run a push tick, and answer with its outcome if it ends in time.
 
         A tick drains every due job, which after a large send outlasts the
@@ -518,11 +546,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         failed with its error; one still sending is reported as such
         (`done: false`) and carries on, never cut off and never reported as
         a success it has not had.
+
+        With an operator in `X-Admin-Actor`, a `push.tick` audit row is
+        committed before the tick starts and a `push.tick_result` row under
+        its operation id when it ends; a tick the portal asks for after an
+        action it audited itself names none.
         """
         worker = getattr(app.state, "push_worker", None)
         if worker is None:
             return JSONResponse({"ok": False, "error": "push_worker not available"})
+        operation_id = str(uuid.uuid4())
+        if actor is not None:
+            await _audit_tick(
+                app.state.session_factory, actor, "push.tick", {"operation_id": operation_id}
+            )
         task = _forced_tick(worker)
+        if actor is not None:
+            recorder = asyncio.create_task(
+                _record_tick_result(app.state.session_factory, task, actor, operation_id)
+            )
+            _running_ticks.add(recorder)
+            recorder.add_done_callback(_forget_tick)
         try:
             processed = await asyncio.wait_for(
                 asyncio.shield(task), timeout=_PUSH_TICK_WAIT_SECONDS

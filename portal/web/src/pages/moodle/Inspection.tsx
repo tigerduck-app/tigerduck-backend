@@ -17,7 +17,13 @@ import { LoadError } from "./controls";
 import { DevicePanel } from "./DevicePanel";
 import { ago, clock, errorText, post } from "./format";
 import { JobCards, RunHistory } from "./History";
-import { ClearQueueDialog, LiveActivityDialog, ReauthDialog, type LiveActivityBody } from "./InspectDialogs";
+import {
+  ClearQueueDialog,
+  LiveActivityDialog,
+  ReauthDialog,
+  type ClearBody,
+  type LiveActivityBody,
+} from "./InspectDialogs";
 import { LiveLog } from "./LiveLog";
 import { StudentSearch } from "./StudentSearch";
 import { Timetable } from "./Timetable";
@@ -110,8 +116,19 @@ function Student({
     onError: failed,
   });
   const clear = useMutation({
-    mutationFn: () => post<{ cancelled: number }>(`/api/moodle/push-clear?student_id=${sid}`),
-    onSuccess: (r) => done(`Cancelled ${r.cancelled} pending pushes`),
+    mutationFn: (body: ClearBody) =>
+      post<{ cancelled: number; in_flight: number; settled: number }>(`/api/moodle/push-clear?student_id=${sid}`, body),
+    onSuccess: (r) =>
+      done(
+        [
+          `Cancelled ${r.cancelled} ${r.cancelled === 1 ? "push" : "pushes"}`,
+          r.in_flight > 0 && `${r.in_flight} already sending`,
+          r.settled > 0 && `${r.settled} already done`,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        r.in_flight + r.settled > 0,
+      ),
     onError: failed,
   });
   const reauth = useMutation({
@@ -234,7 +251,7 @@ function Student({
           name={name}
           pending={clear.isPending}
           onClose={() => setDialog(null)}
-          onConfirm={() => clear.mutate()}
+          onConfirm={(body) => clear.mutate(body)}
         />
       )}
       {dialog?.kind === "reauth" && (
