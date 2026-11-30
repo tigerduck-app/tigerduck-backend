@@ -276,7 +276,8 @@ into the backend container via `docker-compose.yml`.
   tick finish on its own; a call while that tick runs joins it. With the
   operator in `X-Admin-Actor` (the portal's Run push tick) it commits a
   `push.tick` audit row before the tick starts and a `push.tick_result` row
-  under the same `operation_id` when the tick ends.
+  under the same `operation_id` when the tick ends, marked `interrupted`
+  if shutdown stops waiting for it first.
 - The operator endpoints, `POST /push-tick`, `/v3/admin/sync-policies` and
   `/admin/links`, live on a separate FastAPI app that the admin listener
   (`TIGERDUCK_ADMIN_PORT`, 9001) serves inside the API process, bound to

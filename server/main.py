@@ -87,14 +87,18 @@ logger = structlog.get_logger(__name__)
 # is still sending. Under the portal's 30s timeout on the call.
 _PUSH_TICK_WAIT_SECONDS = 20.0
 
-# Ticks `/push-tick` started, and the writes of their results, that have not
-# ended. The loop holds only weak references to tasks, so one nothing else
-# references could be collected mid-send.
+# Ticks `/push-tick` started that have not ended. The loop holds only weak
+# references to tasks, so one nothing else references could be collected
+# mid-send.
 _running_ticks: set[asyncio.Task] = set()
+
+# Each unfinished writer of a `push.tick_result` row, and the tick it waits for.
+_tick_recorders: dict[asyncio.Task, asyncio.Task] = {}
 
 
 def _forget_tick(task: asyncio.Task) -> None:
     _running_ticks.discard(task)
+    _tick_recorders.pop(task, None)
     if not task.cancelled() and task.exception() is not None:
         logger.error("push.force_tick_failed", exc_info=task.exception())
 
@@ -138,9 +142,15 @@ async def _record_tick_result(
     session_factory, tick: asyncio.Task, actor: str, operation_id: str
 ) -> None:
     """Records how a tick an operator forced ended, however long after the
-    answer to their call."""
-    await asyncio.wait({tick})
-    if tick.cancelled():
+    answer to their call, or that shutdown stopped waiting for it."""
+    try:
+        await asyncio.wait({tick})
+    except asyncio.CancelledError:
+        # `_finish_running_ticks` gave up on the tick; the row still goes.
+        asyncio.current_task().uncancel()
+    if not tick.done():
+        outcome = {"error": "interrupted"}
+    elif tick.cancelled():
         outcome = {"error": "CancelledError"}
     elif tick.exception() is not None:
         outcome = {"error": type(tick.exception()).__name__}
@@ -151,17 +161,25 @@ async def _record_tick_result(
     )
 
 
-# How long shutdown waits for such a tick. Under Docker's 10s stop grace
-# period, so the wait is not itself cut short by SIGKILL.
-_SHUTDOWN_TICK_WAIT_SECONDS = 8.0
+# How long shutdown waits for such a tick, then for the rows recording how
+# each ended. Together under Docker's 10s stop grace period, so the wait is
+# not itself cut short by SIGKILL.
+_SHUTDOWN_TICK_WAIT_SECONDS = 7.0
+_SHUTDOWN_RECORD_WAIT_SECONDS = 1.0
 
 
 async def _finish_running_ticks(timeout: float) -> None:
     """Let ticks `/push-tick` started finish before shutdown closes the
     router and database they send through. A delivery cut off mid-send
-    leaves its job in `processing` until stale recovery, minutes later."""
+    leaves its job in `processing` until stale recovery, minutes later.
+    One still running after `timeout` is recorded as interrupted."""
     if _running_ticks:
         await asyncio.wait(set(_running_ticks), timeout=timeout)
+    for recorder, tick in list(_tick_recorders.items()):
+        if not tick.done():
+            recorder.cancel()
+    if _tick_recorders:
+        await asyncio.wait(set(_tick_recorders), timeout=_SHUTDOWN_RECORD_WAIT_SECONDS)
 
 
 # Also bounds the wait for a pool connection, so an exhausted pool reads as not ready.
@@ -566,7 +584,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             recorder = asyncio.create_task(
                 _record_tick_result(app.state.session_factory, task, actor, operation_id)
             )
-            _running_ticks.add(recorder)
+            _tick_recorders[recorder] = task
             recorder.add_done_callback(_forget_tick)
         try:
             processed = await asyncio.wait_for(

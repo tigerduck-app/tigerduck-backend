@@ -194,6 +194,13 @@ async def _audit_rows(client) -> list[tuple[str, str, dict]]:
         return [tuple(row) for row in rows]
 
 
+async def _settle() -> None:
+    """Waits for the forced ticks and the writes of their results."""
+    pending = {*main_module._running_ticks, *main_module._tick_recorders}
+    if pending:
+        await asyncio.wait(pending, timeout=2)
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_an_operators_tick_is_journaled_before_it_runs(
     admin_client, client, worker, monkeypatch
@@ -207,10 +214,11 @@ async def test_an_operators_tick_is_journaled_before_it_runs(
 
     monkeypatch.setattr(pipeline_module, "run_push_tick", tick)
     monkeypatch.setattr(main_module, "_running_ticks", set())
+    monkeypatch.setattr(main_module, "_tick_recorders", {})
     monkeypatch.setattr(main_module, "_joinable_tick", None)
 
     resp = await admin_client.post("/push-tick", headers={"X-Admin-Actor": "ops@example.com"})
-    await asyncio.wait(set(main_module._running_ticks), timeout=2)
+    await _settle()
 
     assert resp.json() == {"ok": True, "done": True, "processed": 4}
     [(actor, action, journal)] = seen_before_running
@@ -238,6 +246,7 @@ async def test_a_tick_still_sending_records_its_result_when_it_ends(
     monkeypatch.setattr(pipeline_module, "run_push_tick", tick)
     monkeypatch.setattr(main_module, "_PUSH_TICK_WAIT_SECONDS", 0.05)
     monkeypatch.setattr(main_module, "_running_ticks", set())
+    monkeypatch.setattr(main_module, "_tick_recorders", {})
     monkeypatch.setattr(main_module, "_joinable_tick", None)
 
     resp = await admin_client.post("/push-tick", headers={"X-Admin-Actor": "ops@example.com"})
@@ -245,7 +254,7 @@ async def test_a_tick_still_sending_records_its_result_when_it_ends(
     assert [action for _, action, _ in await _audit_rows(client)] == ["push.tick"]
 
     release.set()
-    await asyncio.wait(set(main_module._running_ticks), timeout=2)
+    await _settle()
     [_, (_, action, result)] = await _audit_rows(client)
     assert (action, result["error"]) == ("push.tick_result", "RuntimeError")
 
@@ -287,3 +296,27 @@ async def test_a_follow_up_tick_writes_no_row(admin_client, client, worker, monk
     await admin_client.post("/push-tick")
 
     assert await _audit_rows(client) == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_shutdown_records_a_tick_it_stops_waiting_for_as_interrupted(
+    admin_client, client, worker, monkeypatch
+):
+    release = asyncio.Event()
+
+    async def tick(_worker):
+        await release.wait()
+        return 0
+
+    monkeypatch.setattr(pipeline_module, "run_push_tick", tick)
+    monkeypatch.setattr(main_module, "_PUSH_TICK_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(main_module, "_running_ticks", set())
+    monkeypatch.setattr(main_module, "_tick_recorders", {})
+    monkeypatch.setattr(main_module, "_joinable_tick", None)
+
+    await admin_client.post("/push-tick", headers={"X-Admin-Actor": "ops@example.com"})
+    await main_module._finish_running_ticks(timeout=0.05)
+
+    [_, (_, action, result)] = await _audit_rows(client)
+    assert (action, result["error"]) == ("push.tick_result", "interrupted")
+    release.set()
