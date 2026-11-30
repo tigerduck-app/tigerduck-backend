@@ -241,12 +241,8 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
         replace(classes, among=[uuid.UUID(device_id) for device_id in audience["devices"]]),
         now,
     )
-    anonymous = (
-        await resolve_target_device_ids(
-            session, replace(classes, among=audience["anonymous_devices"])
-        )
-        if audience["anonymous_devices"]
-        else []
+    anonymous = await resolve_target_device_ids(
+        session, replace(classes, among=audience["anonymous_devices"])
     )
     matched = len(audience["devices"])
     queued = len(devices) + len(anonymous)
