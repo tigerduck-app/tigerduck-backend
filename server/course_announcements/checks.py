@@ -66,9 +66,9 @@ _VIOLATIONS = text(
     bindparam("excluded", type_=ARRAY(SmallInteger)),
     bindparam("periods", type_=ARRAY(Text)),
 )
-_NO_MEETINGS = text(
-    "SELECT EXISTS (SELECT 1 FROM course_change_violations("
-    ":term, :course, NULL, NULL, NULL, NULL, '{}', NULL) WHERE code = 'no_meetings')"
+_MEETING_WEEKDAYS = text(
+    "SELECT m.weekday FROM term_courses AS t CROSS JOIN LATERAL course_meetings(t.schedule_json)"
+    " AS m WHERE t.semester = :term AND t.course_no = :course"
 )
 _NOT_CLASS_DAY = {"no_meetings", "no_class_day", "holiday"}
 
@@ -268,9 +268,12 @@ async def lock_courses(
     return None if row is None else (row.start_date, row.end_date)
 
 
-async def has_schedule(session: AsyncSession, term: str, course_no: str) -> bool:
-    """Whether a student takes the course in the term with class times."""
-    return not await session.scalar(_NO_MEETINGS, {"term": term, "course": course_no})
+async def meeting_weekdays(session: AsyncSession, term: str, course_no: str) -> frozenset[int]:
+    """The ISO weekdays the course meets on in the term, none when no student
+    takes it with class times."""
+    return frozenset(
+        await session.scalars(_MEETING_WEEKDAYS, {"term": term, "course": course_no})
+    )
 
 
 async def is_class_day(session: AsyncSession, term: str, course_no: str, day: date) -> bool:

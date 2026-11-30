@@ -18,8 +18,8 @@ from server.course_announcements.checks import (
     check_change,
     contradiction,
     exam_payload,
-    has_schedule,
     lock_courses,
+    meeting_weekdays,
     normalize_room,
     passes,
     room_buildings,
@@ -357,9 +357,9 @@ async def test_a_post_visible_from_its_post_time_passes(db_session, course):
     assert checks["visibility"]["ok"]
 
 
-async def test_a_course_without_class_times_has_no_schedule(db_session, course):
-    assert await has_schedule(db_session, "1151", "CS1001301")
-    assert not await has_schedule(db_session, "1151", "CS1001302")
+async def test_a_course_meets_on_the_weekdays_of_its_class_times(db_session, course):
+    assert await meeting_weekdays(db_session, "1151", "CS1001301") == {1, 4}
+    assert await meeting_weekdays(db_session, "1151", "CS1001302") == set()
 
 
 BUILDINGS = frozenset({"AU", "E1", "E2", "EE", "HHC", "IB", "MA", "RB", "T4", "TR"})

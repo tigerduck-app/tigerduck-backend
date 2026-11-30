@@ -6,9 +6,10 @@ for the course (`exam_payload`); every exam stays information, which keeps
 its room, times and scope in view. A course change becomes an add item, or
 a replace item when the announcement already has an applied change of that
 kind on its day, and no item when the course already has the same change,
-whoever recorded it. An applied change of the announcement that the extraction
-no longer states, or whose day this or a later announcement of the course
-holds as usual, becomes a remove item. A code no student has class times
+whoever recorded it. A change other than a cancellation for one day of a
+weekday the course never meets on is a make-up class. An applied change of
+the announcement that the extraction no longer states, or whose day this or
+a later announcement of the course holds as usual, becomes a remove item. A code no student has class times
 for is listed as skipped. An item whose days have all passed in Taipei is
 past, at extraction or by the daily pass.
 """
@@ -34,11 +35,12 @@ from server.course_announcements.checks import (
     contradiction,
     course_statements,
     covers_day,
+    days_of,
     exam_details,
     exam_payload,
-    has_schedule,
     is_class_day,
     lock_courses,
+    meeting_weekdays,
     normalize_room,
     normalize_rooms,
     passes,
@@ -103,11 +105,14 @@ async def record_items(
         )
     )
     items: list[CourseAnnouncementItem] = []
-    # Whether the extraction asks to replace or remove an applied change,
-    # counting a removal another announcement's pending item already asks for.
-    edits_applied = False
+    makeups = _info(output["makeup_classes"])
+    # Whether the adds wait for an operator: the extraction asks to replace or
+    # remove an applied change, counting a removal another announcement's
+    # pending item already asks for, or files a make-up class as a change.
+    needs_review = False
     for code in codes:
-        if not await has_schedule(session, term, code):
+        weekdays = await meeting_weekdays(session, term, code)
+        if not weekdays:
             if facts:
                 items.append(_item(extraction, code, state=ItemState.skipped))
             continue
@@ -127,8 +132,12 @@ async def record_items(
             # A post restating a change another post or an operator recorded.
             if current is None and any(_same(stored_payload(c), payload) for c, _ in stored):
                 continue
-            edits_applied = edits_applied or current is not None
+            if current is None and _off_day(payload, weekdays):
+                makeups.append((_makeup(payload), evidence))
+                continue
+            needs_review = needs_review or current is not None
             checks = await check_change(
+                needs_review = True
                 session,
                 term=term,
                 term_days=term_days,
@@ -173,7 +182,7 @@ async def record_items(
             )
             if reason is None:
                 continue
-            edits_applied = True
+            needs_review = True
             if change.id in removing:
                 continue
             removing.add(change.id)
@@ -187,12 +196,12 @@ async def record_items(
                     evidence=reason or None,
                 )
             )
-    for kind, key in ((ItemKind.makeup, "makeup_classes"), (ItemKind.exam, "exams")):
-        for fact in output[key]:
-            payload = {field: value for field, value in fact.items() if field != "evidence"}
+    shown = ((ItemKind.makeup, _unique(makeups)), (ItemKind.exam, _info(output["exams"])))
+    for kind, info in shown:
+        for payload, evidence in info:
             items.append(
                 _item(extraction, None, kind=kind, state=ItemState.info, payload=payload,
-                      evidence=fact["evidence"])
+                      evidence=evidence)
             )
     today = now.astimezone(SCHOOL_TZ).date()
     for item in items:
@@ -207,7 +216,7 @@ async def record_items(
             announcement,
             context,
             items,
-            edits_applied=edits_applied,
+            needs_review=needs_review,
             term_days=term_days,
             now=now,
         )
@@ -328,6 +337,33 @@ def _unique(
     for payload, evidence in facts:
         seen.setdefault(json.dumps(payload, sort_keys=True), (payload, evidence))
     return list(seen.values())
+
+
+def _info(facts: Iterable[Mapping[str, Any]]) -> list[tuple[dict[str, Any], str]]:
+    """Extracted make-up classes or exams as information payloads, each with
+    its evidence."""
+    return [
+        ({field: value for field, value in fact.items() if field != "evidence"}, fact["evidence"])
+        for fact in facts
+    ]
+
+
+def _off_day(payload: Mapping[str, Any], weekdays: frozenset[int]) -> bool:
+    """Whether a change other than a cancellation is for one day of a weekday
+    the course never meets on, which makes it a make-up class."""
+    return (
+        payload["mode"] == "day"
+        and payload["kind"] != "cancelled"
+        and days_of(payload)[0].isoweekday() not in weekdays
+    )
+
+
+def _makeup(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """A change as a make-up class's information payload."""
+    return {
+        "date": payload["start_date"],
+        **{field: payload[field] for field in ("start_time", "end_time", "periods", "room")},
+    }
 
 
 async def _course_changes(

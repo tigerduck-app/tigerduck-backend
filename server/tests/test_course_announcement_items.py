@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from server.auth.models import User
 from server.course_announcements.history import queue_reextraction
 from server.course_announcements.ingest import queue_extractions
 from server.course_announcements.items import mark_past_items
@@ -19,6 +20,7 @@ from server.course_announcements.models import (
     CourseAnnouncementExtraction,
 )
 from server.scheduler.runtime import build_scheduler
+from server.sync.models import UserCourse
 from server.tests.conftest import (
     AnnouncementCourse,
     extracted_change,
@@ -393,6 +395,85 @@ async def test_a_class_moved_online_is_an_online_item(announcement_course):
     )
     assert (item.payload["room"], item.payload["note_zh"]) == (None, None)
     assert item.passes_checks
+
+
+async def test_a_class_on_a_weekday_the_courses_never_meet_on_is_make_up_information(
+    announcement_course,
+):
+    async with announcement_course.factory() as session:
+        user = await session.scalar(select(User))
+        session.add(
+            UserCourse(
+                user_id=user.id, semester="1151", course_key="client:1151:CS1001302",
+                course_no="CS1001302", course_name="資料結構", schedule_json={"2": ["3"]},
+            )
+        )
+        await session.commit()
+    text = "11/21（六）9:10 線上上課"
+    await announcement_course.post(
+        text=text, scores={"class_change": 0.98}, codes=("CS1001301", "CS1001302")
+    )
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            course_changes=[
+                extracted_change(kind="online", start_date="2026-11-21", end_date="2026-11-21",
+                                 evidence=text)
+            ],
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert (item.course_no, item.kind, item.action, item.state) == (None, "makeup", None, "info")
+    assert item.payload == {
+        "date": "2026-11-21", "start_time": None, "end_time": None, "periods": None, "room": None,
+    }
+    assert item.evidence == text
+
+
+async def test_a_make_up_filed_as_a_change_holds_the_posts_other_changes_for_review(
+    announcement_course,
+):
+    text = "11/19（四）停課，11/21（六）線上補課"
+    await announcement_course.post(text=text, scores={"class_cancel": 0.98, "class_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_cancel", "class_change"],
+            course_changes=[
+                extracted_change(evidence="11/19（四）停課"),
+                extracted_change(kind="online", start_date="2026-11-21", end_date="2026-11-21",
+                                 evidence="11/21（六）線上補課"),
+            ],
+        ),
+        auto_apply=True,
+    )
+
+    items = await announcement_course.items()
+    assert [(i.kind, i.state) for i in items] == [("course_change", "pending"), ("makeup", "info")]
+    assert items[0].passes_checks
+    assert await announcement_course.changes() == []
+
+
+async def test_a_cancellation_on_a_weekday_the_course_never_meets_on_waits_for_review(
+    announcement_course,
+):
+    await announcement_course.post(text="11/21（六）補課取消")
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_cancel"],
+            course_changes=[
+                extracted_change(start_date="2026-11-21", end_date="2026-11-21",
+                                 evidence="11/21（六）補課取消")
+            ],
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert (item.kind, item.action, item.state) == ("course_change", "add", "pending")
+    assert not item.checks["class_day"]["ok"]
 
 
 async def test_an_edit_changing_an_applied_room_is_a_replace_item(announcement_course):

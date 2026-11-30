@@ -2,9 +2,10 @@
 of an extraction are written to `course_changes`, all or none.
 
 They apply only when every one passes every check, the extraction asks to
-replace or remove nothing, and no earlier item of the announcement for the
-same course, day and kind was rejected or removed by an operator. Otherwise,
-and always with the setting off, they wait for review in the portal.
+replace or remove nothing and files no make-up class as a change, and no
+earlier item of the announcement for the same course, day and kind was
+rejected or removed by an operator. Otherwise, and always with the setting
+off, they wait for review in the portal.
 """
 
 from __future__ import annotations
@@ -51,14 +52,14 @@ async def apply_items(
     context: Announcement,
     items: Sequence[CourseAnnouncementItem],
     *,
-    edits_applied: bool,
+    needs_review: bool,
     term_days: TermDates | None,
     now: datetime,
 ) -> int:
     """Write the add items among `items`, one extraction's, if they may
-    apply: not when `edits_applied`, the extraction asking to replace or
-    remove an applied change, whether or not an item of its own does. The
-    caller holds the lock of every course code they name. Returns how many
+    apply: not when `needs_review`, the extraction asking to replace or
+    remove an applied change, whether or not an item of its own does, or
+    filing a make-up class as a change. The caller holds the lock of every course code they name. Returns how many
     were written."""
     adds = [
         item
@@ -68,7 +69,7 @@ async def apply_items(
     if (
         not adds
         or not all(item.passes_checks for item in adds)
-        or edits_applied
+        or needs_review
         or await _decided_against(session, announcement.id, adds)
     ):
         return 0
