@@ -56,7 +56,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   term on its last day, write rooms as the timetable does (EE503 becomes
   EE-503), read W2 and 9-10 as periods, and fail a room change to the
   course's own room (`timetable`), a time before the configured first
-  period and an exam the course has on another day (`other_date`, holding
+  period and an exam the course has on another day, also when it moves to a
+  day without class (`other_date`, holding
   the post for review so the old date is removed by hand). A class held as
   usual now revokes only a cancellation.
   Extractions stored before keep their items and values;

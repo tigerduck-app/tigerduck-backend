@@ -459,7 +459,9 @@ into the backend container via `docker-compose.yml`.
   end change of its day states (`checks.exam_details`). An assessment named
   as one the course has on another day, a quiz aside, fails `other_date`
   with that change's id and holds the extraction's adds for review, so an
-  operator removes the old date. A change the course already has, whoever
+  operator removes the old date; an exam moved to a day without class from
+  a date another source recorded becomes such an item too. A change the
+  course already has, whoever
   recorded it, makes no item; one other than a cancellation for one day of
   a weekday the course never meets on, from a certain extraction whose
   evidence names no weekday or the date's, is a make-up class's informational item

@@ -126,13 +126,17 @@ async def record_items(
             if facts:
                 items.append(_item(extraction, code, state=ItemState.skipped))
             continue
+        stored = await _course_changes(session, term, code)
+        others = [(c, p) for c, p in stored if c.source_announcement_id != announcement.id]
+        # An exam on a day without class stays information, unless the course
+        # has it on another day from another source, which an operator removes.
         exams = [
             exam
             for exam in dated
             if await is_class_day(session, term, code, date.fromisoformat(exam["date"]))
+            or _other_dates(exam_payload(exam), others, None)
         ]
         stated = facts + _unique((exam_payload(exam), exam["evidence"]) for exam in exams)
-        stored = await _course_changes(session, term, code)
         sourced = [(change, posted_at) for change, posted_at in stored if posted_at is not None]
         own = [change for change, _ in sourced if change.source_announcement_id == announcement.id]
         replaced = _pair(own, [payload for payload, _ in stated])
@@ -378,15 +382,15 @@ def _info(facts: Iterable[Mapping[str, Any]]) -> list[tuple[dict[str, Any], str]
 
 
 def _off_day(payload: Mapping[str, Any], evidence: str, weekdays: frozenset[int]) -> bool:
-    """Whether a change other than a cancellation is for one day of a weekday
-    the course never meets on, which makes it a make-up class. Evidence that
-    names weekdays, none of them the date's, means the date may be wrong
-    instead."""
+    """Whether a change other than a cancellation or an exam is for one day of
+    a weekday the course never meets on, which makes it a make-up class.
+    Evidence that names weekdays, none of them the date's, means the date may
+    be wrong instead."""
     weekday = days_of(payload)[0].isoweekday()
     stated = stated_weekdays(evidence)
     return (
         payload["mode"] == "day"
-        and payload["kind"] != "cancelled"
+        and payload["kind"] not in ("cancelled", "assessment")
         and weekday not in weekdays
         and (not stated or weekday in stated)
     )
