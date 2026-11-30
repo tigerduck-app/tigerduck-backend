@@ -32,6 +32,21 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.8.0
+
+- **Backups (deploy/backup/README.md).** Not before the privacy policy
+  changes, like the rest of this release. Once the snapshot job is
+  installed, `pg_dump` runs at 06:30, 14:30 and 22:30 Taipei besides the
+  04:30 nightly dump, each streaming into restic for as long as the upload
+  takes. Deploy a release whose migration builds an index or takes a lock
+  outside all four, as for the 04:30 one: the concurrent builds wait for the
+  dump, and past the 10-second lock timeout the upgrade fails and restarts
+  with the container.
+- **The nightly backup checks the disk.** As soon as this checkout is on the
+  host, `nightly` first checks for 20 GiB free on the host and in the
+  database volume, for a restore. Under that it still backs up, but exits 1
+  and records `disk` as failed, so `td-backup-failed` fires.
+
 ## Upgrading to 4.7.1
 
 - **A sign-in ends the device's older sessions (#48).** Signing in revokes

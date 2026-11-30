@@ -3,8 +3,9 @@
 `tigerduck-backup.sh` runs on the host from two launchd jobs. Every outcome is
 written to `ops.backup_status` (one row per kind), which sql-exporter exports;
 the `td-backup-failed` alert fires on any kind whose last run failed, and
-`td-snapshot-stale` and `td-snapshot-drill-stale` when R2 has had no snapshot
-for 12 hours or no restored one for 8 days.
+`td-snapshot-stale`, `td-snapshot-drill-stale`, `td-full-stale` and
+`td-check-stale` when R2 has had no snapshot for 12 hours, no restored one
+for 8 days, no full file for 8 days or no check for 36 days.
 
 | Job | When (host time, Taipei) | What | Kept |
 |---|---|---|---|
@@ -17,22 +18,31 @@ for 12 hours or no restored one for 8 days.
 
 Kinds in `ops.backup_status`: `backup`, `drill`, `disk`, `snapshot_offsite`,
 `snapshot_r2`, `full`, `drill_full`, `drill_snapshot_offsite`,
-`drill_snapshot_r2`, `check_offsite`, `check_r2`, and `snapshot`,
-`drill-restic` and `check` for a whole run, which fails when it cannot start
-or any part fails. Each snapshot's
+`drill_snapshot_r2`, `check_offsite`, `check_r2`, `r2_budget` (failed when
+R2's guard forgot a snapshot, below), `offsite_prune` (failed when the
+off-site repository's oldest snapshot is over 3 years and 40 days old), and
+`snapshot`, `drill-restic` and `check` for a whole run, which fails when it
+cannot start or any part fails; the scheduled run records `drill-restic` and
+`check` for its Sunday parts too. Each snapshot's
 added size (restic's "Added to the repository", before and after
 compression) is in `ops.backup_snapshots`, with R2's object count and bytes
 after each R2 snapshot.
 
 Each restic run takes two snapshots per repository: the dump (tag
 `database`, `/tigerduck.sql`), then `deletions.jsonl` from the
-`tigerduck_account_deletions` volume (tag `deletions`, `/deletions.jsonl`),
-read through the backend container. restic cannot put a stream and a file in
-one snapshot; taken after the dump, the log names every account deleted
-before it. A run that cannot read the log fails its snapshot part.
+`tigerduck_account_deletions` volume (tag `deletions`, `/deletions.jsonl`).
+It is read in a container of its own, with no network and the volume
+read-only, so a stopped backend or portal does not stop it; until the portal
+writes its first entry the volume holds no file, which is an empty log.
+restic cannot put a stream and a file in one snapshot; taken after the dump,
+the log names every account deleted before it. A run that finds no such
+volume or cannot read the log fails its snapshot part, once the dump's
+snapshot is recorded and R2's 30-day prune has run.
 
-A run that the Mac slept through starts when it wakes. The Sunday parts run
-only when that start is before 14:00.
+A run that the Mac slept through starts when it wakes, and the Sunday parts
+belong to the 06:30 run: they run only when that start is between 06:30 and
+14:30, so a Saturday 22:30 run that starts after midnight does none. A run
+that finds another still going is skipped and recorded as failed.
 
 ## Before anything deploys
 
@@ -40,16 +50,18 @@ The published privacy policy promises backups kept 30 days. Install nothing
 below until the updated policy is live.
 
 The snapshot job also reads the account deletion log, so it needs a backend
-that keeps one: the `tigerduck_account_deletions` volume, mounted in the
-backend container at `/var/lib/tigerduck/deletions`.
+that keeps one: the compose volume `tigerduck_account_deletions`, which
+`./start.sh` creates with that release.
 
 ## Keys
 
 Both maintainers keep an offline copy of the restic password
 (`TIGERDUCK_BACKUP_RESTIC_PASSWORD`) and the GPG passphrase
-(`TIGERDUCK_BACKUP_PASSPHRASE`), for example on paper in a safe, beside the
-password manager's copy. Without the restic password no snapshot can be read;
-without the passphrase no full file or nightly dump can.
+(`TIGERDUCK_BACKUP_PASSPHRASE`), each on paper in their own safe, beside
+their password manager's copy. Without the restic password no snapshot can
+be read; without the passphrase no full file or nightly dump can. The restic
+password is otherwise only in this host's `backup.env`, which the snapshots
+need: never on the off-site machine, and no unattended job prunes with it.
 
 ## Install on the host
 
@@ -59,7 +71,7 @@ without the passphrase no full file or nightly dump can.
 2. Write the settings to `~/.config/tigerduck/backup.env`, which the
    containers never read, and `chmod 600` it. The script refuses restic
    settings found in `.env`, since the backend and portal containers load
-   all of `.env`; the portal never holds restic credentials.
+   all of `.env`; the portal never holds the restic password.
 
    ```bash
    # python -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -68,14 +80,22 @@ without the passphrase no full file or nightly dump can.
    TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY=rest:https://<host>:8000/tigerduck/
    TIGERDUCK_BACKUP_RESTIC_OFFSITE_USER=tigerduck
    TIGERDUCK_BACKUP_RESTIC_OFFSITE_PASSWORD=
+   # Only for a rest-server certificate no public authority signed: its CA file.
+   TIGERDUCK_BACKUP_RESTIC_OFFSITE_CACERT=
    # Off-site full files: any rclone remote. Unset: R2 keeps the newest only.
-   TIGERDUCK_BACKUP_FULL_OFFSITE_REMOTE=:sftp,host=<host>,user=tigerduck,key_file=/Users/xinshoutw/.ssh/tigerduck_backup:/srv/tigerduck/full
+   TIGERDUCK_BACKUP_FULL_OFFSITE_REMOTE=:sftp,host=<host>,user=tigerduck,key_file=/Users/xinshoutw/.ssh/tigerduck_backup,known_hosts_file=/Users/xinshoutw/.ssh/known_hosts:/srv/tigerduck/full
    ```
 
+   The full-file remote is on rclone's command line, so it names a key file,
+   never a `pass=`; `known_hosts_file` makes rclone check the host's key,
+   which it otherwise skips.
+
    R2 uses the bucket and token of the nightly dumps
-   (`TIGERDUCK_BACKUP_S3_*`), under `restic/` and `full/`. The host file is
-   read before `.env`, so those and `TIGERDUCK_BACKUP_PASSPHRASE` can move
-   there too, out of the containers' reach.
+   (`TIGERDUCK_BACKUP_S3_*`), under `restic/` and `full/`. While they stay in
+   `.env`, the backend and portal can reach the bucket and could delete the
+   restic repository, though not read it. The host file is read before
+   `.env`, so they and `TIGERDUCK_BACKUP_PASSPHRASE` can move there, out of
+   the containers' reach.
 3. Create the repositories:
    `deploy/backup/tigerduck-backup.sh restic r2 init`, and, once the
    off-site rest-server runs (below), `deploy/backup/tigerduck-backup.sh
@@ -118,29 +138,61 @@ The log is `~/Library/Logs/tigerduck-backup.log`, shared with the nightly job.
   ```
 
   Then initialize it from the host, as step 3 says.
-- Pruning runs there, monthly, against the repository directory with the
-  restic password in a file only root reads:
+- A second rest-server over the same folder, without `--append-only`, for
+  the maintainers' prune. It listens on the machine's loopback only and has
+  its own password file, so only someone who can log in to the machine
+  reaches it, over SSH:
 
   ```bash
-  restic -r /srv/restic/tigerduck --password-file /root/tigerduck-restic \
-      forget --keep-within 3y --prune
+  htpasswd -B -c /srv/restic/.htpasswd-prune tigerduck
+  rest-server --path /srv/restic --private-repos \
+      --htpasswd-file /srv/restic/.htpasswd-prune --listen 127.0.0.1:8001
   ```
 
 - Full files are kept 3 years there:
   `find /srv/tigerduck/full -name 'tigerduck-*.dump.gpg' -mtime +1095 -delete`.
 
+## Pruning the off-site repository
+
+A maintainer prunes it by hand, monthly, from their own computer. Forgetting
+takes delete rights and the restic password together, which no machine that
+runs unattended holds: this host has the password but append-only rights,
+and the off-site machine the rights but no password. Both passwords come from
+the maintainer's password manager and are typed, not stored:
+
+```bash
+ssh -N -L 8001:127.0.0.1:8001 <off-site host> &
+export RESTIC_REST_USERNAME=tigerduck
+read -rs RESTIC_REST_PASSWORD && export RESTIC_REST_PASSWORD   # .htpasswd-prune's
+restic -r rest:http://127.0.0.1:8001/tigerduck/ forget --keep-within 3y --prune --max-unused 0
+unset RESTIC_REST_PASSWORD
+kill %1
+```
+
+Plain `http` is inside the SSH tunnel. restic asks for the repository
+password. Every Sunday the snapshot job checks
+the off-site repository's oldest snapshot, and once it is over 3 years and
+40 days old, `offsite_prune` fails and `td-backup-failed` fires until a prune
+has run.
+
 ## R2's free tier
 
 The guard keeps the whole bucket, the nightly dumps included, under 9 GB
-(the free tier is 10 GB): before each R2 snapshot and before the full file,
-it forgets R2's oldest snapshots and prunes until the bucket fits, and fails
-when one snapshot is left. The operations stay far below the free tier's
+(the free tier is 10 GB): before and after each R2 snapshot and before the
+full file (counting last week's out, which it replaces), it forgets R2's
+oldest database snapshot with one deletion log and prunes, until the bucket
+fits. It keeps one database snapshot and fails then, and fails without
+forgetting when the rest of the bucket alone does not fit. Each time it
+forgets, it records `r2_budget` as failed, since the snapshot was inside R2's
+30 days, and the next run that forgets nothing clears it. Every R2 prune
+runs with `--max-unused 0`, so no forgotten snapshot's data outlives the 30
+days in a partly used pack. The operations stay far below the free tier's
 1 million Class A (writes, lists) and 10 million Class B (reads) a month:
 
 | Per month | Class A | Class B |
 |---|---|---|
 | 90 snapshots: packs, index, snapshot, lock, lists, the size check | about 1,500 | about 500 |
-| 30 prunes (`forget --keep-within 30d --prune`) | about 1,000 | about 1,500 |
+| 30 prunes (`forget --keep-within 30d --prune --max-unused 0`), which repack every pack a forgotten snapshot shared | about 1,500 | about 3,000 |
 | 4 drills of the latest snapshot, every pack read once | | about 2,500 for a 9 GB repository |
 | 1 check of 10% | | about 100 |
 | 4 full files | about 20 | about 10 |
@@ -168,6 +220,12 @@ instead.
 Restores run only on this host, never through the portal. Snapshots are
 plain SQL; the full file and the nightly dumps are custom format. Restore
 into a scratch container first, as the drill does, before the live database.
+Either restores into an empty database only: once the backend has started,
+its migrations and `monitor-role` have created the tables, and the first
+`CREATE` of the restore stops it. On a new volume, start the database
+alone with `docker compose up -d postgres`; over the live one, stop the
+stack and create the database again (`docker compose stop`, then
+`docker compose up -d postgres`, `dropdb` and `createdb` in `tigerduck-db`).
 
 ```bash
 deploy/backup/tigerduck-backup.sh restic offsite snapshots   # or r2
@@ -188,15 +246,18 @@ volume already holds: a deletion is never undone.
 deploy/backup/tigerduck-backup.sh restic offsite dump --tag deletions latest /deletions.jsonl \
     > deletions.jsonl
 docker compose up -d portal          # the database and the portal, not the backend
-docker exec tigerduck-portal cat /var/lib/tigerduck/deletions/deletions.jsonl \
-    >> deletions.jsonl 2>/dev/null || true
+docker exec tigerduck-portal sh -c 'f=/var/lib/tigerduck/deletions/deletions.jsonl;
+    test ! -e "$f" || cat "$f"' >> deletions.jsonl
 sort -u deletions.jsonl |
     docker exec -i tigerduck-portal sh -c 'cat > /var/lib/tigerduck/deletions/deletions.jsonl'
 rm deletions.jsonl
-./start.sh                           # the backend replays the log as it starts
+./start.sh
+docker compose restart backend      # it replays the log as it starts
 ```
 
-`./start.sh` also grants the monitor role again.
+Only a missing log file is taken as empty; a read that fails stops there,
+before the volume is overwritten. `./start.sh` leaves a running backend as
+it is, hence the restart, and grants the monitor role again.
 
 ## Retiring the nightly dump
 
