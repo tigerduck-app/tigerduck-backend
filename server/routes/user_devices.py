@@ -20,7 +20,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from server.models import DevicePlatform, DeviceRegistration
 
-from server.auth.activity import count_version_report, record_active_day
+from server.auth.activity import count_version_report, device_seen
 from server.auth.dependencies import CurrentAuthDep
 from server.auth.service import forget_credentials_once_signed_out, lock_accounts
 from server.auth.models import (
@@ -366,9 +366,8 @@ async def register_device(
     if payload.server_push_enabled is not None:
         device.server_push_enabled = payload.server_push_enabled
     device.deleted_at = None
-    device.last_seen_at = now
     await session.flush()
-    await record_active_day(session, device.id, now)
+    await device_seen(session, auth.user_id, device.id, now)
 
     push_token_id: int | None = None
     if payload.push_token is not None:

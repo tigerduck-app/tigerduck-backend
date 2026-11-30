@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import asyncpg
 import pytest
 import pytest_asyncio
-from sqlalchemy import Table, func, select, text, update
+from sqlalchemy import Table, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -33,12 +33,12 @@ from server.auth.models import (  # noqa: E402
     User,
     UserDevice,
 )
-from server.auth import retention  # noqa: E402
+from server.auth import retention, service  # noqa: E402
 from server.config import Settings  # noqa: E402
 from server.db import Base, build_session_factory  # noqa: E402
 from server.syncjobs.models import SyncJob, SyncLogEntry, SyncRun, UserMoodleCourse  # noqa: E402
 from server.syncjobs.retention import prune_sync_history  # noqa: E402
-from server.tests.test_auth_refresh import do_login  # noqa: E402
+from server.tests.test_auth_refresh import _refresh, do_login  # noqa: E402
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -274,6 +274,44 @@ async def test_a_deregister_during_a_sign_in_waits_for_it(
 
     assert (await deregistering).status_code == 200
     assert await portal_pool.fetchval("SELECT count(*) FROM auth_sessions") == 0
+
+
+async def test_a_deregister_during_the_first_refresh_of_a_day_waits_for_it(
+    client, portal_pool, prepared_engine, monkeypatch
+):
+    """By the day's first write of the device's active day, the refresh has
+    added its next session, which locked the users and device rows the
+    deregister deletes: the deregister waits there, not on that write."""
+    login = await do_login(client)
+    factory = build_session_factory(prepared_engine)
+    async with factory() as session:
+        await session.execute(delete(DeviceActiveDay))
+        student_id = await session.scalar(select(User.student_id))
+        await session.commit()
+    record = service.record_active_day
+    deregistering: list[asyncio.Task] = []
+    waited_in: list[str] = []
+
+    async def racing(session, device_id, at) -> None:
+        deregistering.append(
+            asyncio.create_task(
+                deregister_student(
+                    DeregisterRequest(student_id=student_id), _REQUEST, pool=portal_pool
+                )
+            )
+        )
+        refresh_pid = await session.scalar(text("SELECT pg_backend_pid()"))
+        waited_in.append(await _blocked_by(deregistering[0], factory, refresh_pid))
+        await record(session, device_id, at)
+
+    monkeypatch.setattr(service, "record_active_day", racing)
+
+    refreshed = await _refresh(client, login["refresh_token"])
+
+    assert refreshed.status_code == 200, refreshed.text
+    assert "FROM users" in waited_in[0]
+    assert (await deregistering[0]).status_code == 200
+    assert await portal_pool.fetchval("SELECT count(*) FROM user_devices") == 0
 
 
 async def test_a_deregister_deadlocked_with_the_sync_executor_is_tried_again(

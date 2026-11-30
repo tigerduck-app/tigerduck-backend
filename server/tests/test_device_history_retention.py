@@ -61,16 +61,18 @@ def _token(device: UserDevice, name: str, *, status: str, updated_at: datetime) 
 
 async def test_active_days_go_a_year_after_their_day(db_session, prepared_engine) -> None:
     phone = (await _devices(db_session, "phone"))["phone"]
+    today = NOW.astimezone(SCHOOL_TZ).date()
     db_session.add_all(
-        DeviceActiveDay(device_id=phone.id, day=at.date(), first_at=at, last_at=at)
-        for at in (GONE, KEPT, NOW)
+        DeviceActiveDay(device_id=phone.id, day=today - timedelta(days=age), first_at=NOW,
+                        last_at=NOW)
+        for age in (366, 365, 0)
     )
     await db_session.commit()
 
     await prune_device_history(build_session_factory(prepared_engine), Settings())
 
     days = (await db_session.execute(select(DeviceActiveDay.day))).scalars().all()
-    assert sorted(days) == [KEPT.date(), NOW.date()]
+    assert sorted(days) == [today - timedelta(days=365), today]
 
 
 async def test_version_reports_go_a_year_after_their_day(db_session, prepared_engine) -> None:

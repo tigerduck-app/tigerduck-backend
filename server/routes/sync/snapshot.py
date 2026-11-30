@@ -9,11 +9,11 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import delete, func, select, text, update
 from server.academic_calendar.models import UserHolidayOverride
 from server.academic_calendar.terms import current_term_code
-from server.auth.activity import record_active_day
+from server.auth.activity import device_seen
 from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
 from server.sync import serializers
-from server.auth.models import PushDelivery, PushDeliveryStatus, PushJob, PushJobStatus, User, UserDevice
+from server.auth.models import PushDelivery, PushDeliveryStatus, PushJob, PushJobStatus, User
 from server.sync.changelog import RevisionExpired, append_change, lock_sync_state, read_changes
 from server.sync import membership
 from server.sync.merge import ClockProtocolDep, to_clock
@@ -47,11 +47,8 @@ async def poll_revision(auth: CurrentAuthDep, session: SessionDep):
     whether a full sync is needed, and marks the device seen.
     """
     if auth.device_id:
-        device = await session.get(UserDevice, auth.device_id)
-        if device:
-            device.last_seen_at = datetime.now(UTC)
-            await record_active_day(session, device.id, device.last_seen_at)
-            await session.commit()
+        await device_seen(session, auth.user_id, auth.device_id, datetime.now(UTC))
+        await session.commit()
     state = await session.get(UserSyncState, auth.user_id)
     return {"revision": state.current_revision if state else 0}
 @router.get("")
@@ -135,10 +132,7 @@ async def full_sync(
     )
     if auth.device_id:
         await _cancel_pending_deliveries_for_device(session, auth.user_id, auth.device_id)
-        device = await session.get(UserDevice, auth.device_id)
-        if device:
-            device.last_seen_at = datetime.now(UTC)
-            await record_active_day(session, device.id, device.last_seen_at)
+        await device_seen(session, auth.user_id, auth.device_id, datetime.now(UTC))
 
     await session.commit()
 

@@ -5,13 +5,14 @@ sent the app version."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from server.academic_calendar.terms import SCHOOL_TZ
-from server.auth.models import DeviceActiveDay, UserDevice, VersionReportingDay
+from server.auth.activity import count_version_report, record_active_day
+from server.auth.models import DeviceActiveDay, User, UserDevice, VersionReportingDay
 from server.db import build_session_factory
 from server.tests.test_auth_refresh import LOGIN_BODY, _bearer, _refresh, do_login
 
@@ -142,3 +143,70 @@ async def test_the_day_keeps_the_build_and_channel_of_the_version(client) -> Non
             ("play", None, "4.1.1", None, "android_play"),
             ("unknown", None, None, None, "android"),
         ]
+
+
+async def test_the_day_is_the_one_at_school(db_session, prepared_engine) -> None:
+    user = User(student_id="b1")
+    db_session.add(user)
+    await db_session.flush()
+    phone = UserDevice(user_id=user.id, client_device_id="phone", platform="ios")
+    db_session.add(phone)
+    await db_session.commit()
+    # 09:00, 23:59:59 and 00:00:01 in Taipei.
+    morning = datetime(2026, 11, 2, 1, 0, tzinfo=UTC)
+    late = datetime(2026, 11, 2, 15, 59, 59, tzinfo=UTC)
+    after_midnight = datetime(2026, 11, 2, 16, 0, 1, tzinfo=UTC)
+
+    async with build_session_factory(prepared_engine)() as session:
+        for at in (late, morning, after_midnight):
+            await record_active_day(session, phone.id, at)
+            await count_version_report(session, "auth/login", "ios", "4.1.0", at)
+        await session.commit()
+
+    days = await db_session.execute(
+        select(DeviceActiveDay.day, DeviceActiveDay.first_at, DeviceActiveDay.last_at)
+        .order_by(DeviceActiveDay.day)
+    )
+    assert [tuple(row) for row in days] == [
+        (date(2026, 11, 2), morning, late),
+        (date(2026, 11, 3), after_midnight, after_midnight),
+    ]
+    reports = await db_session.execute(
+        select(VersionReportingDay.day, VersionReportingDay.present)
+        .order_by(VersionReportingDay.day)
+    )
+    assert [tuple(row) for row in reports] == [(date(2026, 11, 2), 2), (date(2026, 11, 3), 1)]
+
+
+async def test_a_failing_statistics_write_leaves_the_request_to_go_on(client) -> None:
+    tables = ("device_active_days", "version_reporting_days")
+    async with client.app.state.engine.begin() as conn:
+        for table in tables:
+            await conn.execute(
+                text(f"ALTER TABLE {table} ADD CONSTRAINT refuse_all CHECK (false) NOT VALID")
+            )
+    try:
+        # Not 409 login_conflict_retry, which a failed write in sign-in had read as.
+        login = await do_login(client)
+        refreshed = await _refresh(client, login["refresh_token"])
+        assert refreshed.status_code == 200, refreshed.text
+        tokens = refreshed.json()
+        for response in (
+            await client.post(
+                "/v3/devices/register",
+                json={**DEVICE, "app_version": "4.1.0"},
+                headers=_bearer(tokens),
+            ),
+            await client.get("/v3/sync/revision", headers=_bearer(tokens)),
+            await client.post(
+                "/v3/sync-jobs/run-now?job_type=moodle_assignments", headers=_bearer(tokens)
+            ),
+        ):
+            assert response.status_code == 200, response.text
+    finally:
+        async with client.app.state.engine.begin() as conn:
+            for table in tables:
+                await conn.execute(text(f"ALTER TABLE {table} DROP CONSTRAINT refuse_all"))
+
+    assert await _rows(client, DeviceActiveDay.day) == []
+    assert await _rows(client, UserDevice.app_version) == [("4.1.0",)]

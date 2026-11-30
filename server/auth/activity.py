@@ -8,13 +8,26 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, Date, DateTime, case, func, literal, select
-from sqlalchemy.dialects.postgresql import insert
+import structlog
+from sqlalchemy import (
+    ColumnElement,
+    Date,
+    DateTime,
+    case,
+    func,
+    literal,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import Insert, insert
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.academic_calendar.terms import SCHOOL_TZ
 from server.auth.models import DeviceActiveDay, UserDevice, VersionReportingDay
 from server.auth.models.enums import APP_FAMILIES
+
+logger = structlog.get_logger(__name__)
 
 #: The version suffix of the Android app's F-Droid builds ("4.1.0-fdroid").
 FDROID_SUFFIX = "-fdroid"
@@ -38,6 +51,20 @@ def app_channel() -> ColumnElement[str]:
     )
 
 
+async def device_seen(
+    session: AsyncSession, user_id: uuid.UUID, device_id: uuid.UUID, at: datetime
+) -> None:
+    """Mark the user's device seen at `at`: its `last_seen_at`, then its
+    active day. A device row gone meanwhile records nothing."""
+    seen = await session.execute(
+        update(UserDevice)
+        .where(UserDevice.id == device_id, UserDevice.user_id == user_id)
+        .values(last_seen_at=at)
+    )
+    if seen.rowcount:
+        await record_active_day(session, device_id, at)
+
+
 async def record_active_day(
     session: AsyncSession, device_id: uuid.UUID | None, at: datetime
 ) -> None:
@@ -46,8 +73,8 @@ async def record_active_day(
     version.
 
     Called where the device is seen: a sign-in, a refresh, a sync. After the
-    device row's own write in that transaction, so a writer of both takes
-    them in one order. A device row gone meanwhile records nothing.
+    transaction has locked the device row, by writing it or a row that
+    references it, so the write waits for nothing a device delete holds.
     """
     if device_id is None:
         return
@@ -64,7 +91,8 @@ async def record_active_day(
         ).where(UserDevice.id == device_id),
     )
     reported = stmt.excluded.app_version.is_not(None)
-    await session.execute(
+    await _write_stats(
+        session,
         stmt.on_conflict_do_update(
             index_elements=[DeviceActiveDay.device_id, DeviceActiveDay.day],
             set_={
@@ -78,7 +106,7 @@ async def record_active_day(
                     for column in ("app_version", "app_build", "channel")
                 },
             },
-        )
+        ),
     )
 
 
@@ -103,7 +131,8 @@ async def count_version_report(
         family=APP_FAMILIES.get(platform, "other"),
         **{column: 1},
     )
-    await session.execute(
+    await _write_stats(
+        session,
         stmt.on_conflict_do_update(
             index_elements=[
                 VersionReportingDay.day,
@@ -111,5 +140,20 @@ async def count_version_report(
                 VersionReportingDay.family,
             ],
             set_={column: getattr(VersionReportingDay, column) + 1},
-        )
+        ),
     )
+
+
+async def _write_stats(session: AsyncSession, stmt: Insert) -> None:
+    """Run `stmt` in a savepoint, so that its failure leaves the request it
+    counts to go on."""
+    await session.flush()
+    try:
+        async with session.begin_nested():
+            await session.execute(stmt)
+    except DBAPIError as exc:
+        logger.warning(
+            "auth.activity.write_failed",
+            table=stmt.table.name,
+            sqlstate=getattr(exc.orig, "sqlstate", None),
+        )
