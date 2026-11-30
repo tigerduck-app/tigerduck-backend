@@ -7,6 +7,7 @@ import { BellRing, Check, Info, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FormDialog, Pill, fieldClass } from "@/components/page";
 import { cn } from "@/lib/cn";
+import { oneLineReason } from "@/lib/operatorText";
 import { ReasonField, Segmented } from "./controls";
 import { clock, dayClock, deviceNoun, pushLabel } from "./format";
 import { kindOf } from "./DevicePanel";
@@ -51,6 +52,7 @@ export function ClearQueueDialog({
   // An end left queued is what takes its Live Activity off the lock screen.
   const [picked, setPicked] = useState(() => new Set(listed.filter((j) => !isLiveActivityEnd(j)).map((j) => j.id)));
   const [reason, setReason] = useState("");
+  const kept = oneLineReason(reason);
   const toggle = (id: number) =>
     setPicked((s) => {
       const next = new Set(s);
@@ -92,8 +94,8 @@ export function ClearQueueDialog({
           <Button
             variant="danger"
             size="form"
-            disabled={pending || n === 0 || reason.trim() === ""}
-            onClick={() => onConfirm({ job_ids: [...picked], reason: reason.trim() })}
+            disabled={pending || n === 0 || kept === null}
+            onClick={() => kept !== null && onConfirm({ job_ids: [...picked], reason: kept })}
           >
             Cancel {n} {n === 1 ? "push" : "pushes"}
           </Button>

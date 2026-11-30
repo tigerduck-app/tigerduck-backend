@@ -336,18 +336,34 @@ async def test_reject_refuses_a_reason_postgres_cannot_hold(term, pool, db_sessi
     assert (await _item_row(pool, item.id))["state"] == "pending"
 
 
-async def test_reject_refuses_a_reason_that_hides_its_text(term, pool, db_session):
+async def test_reject_refuses_a_reason_that_reads_backwards(term, pool, db_session):
     """The same rule as an action's reason (portal/app/operator_text.py): a
-    reason of zero-width or bidi characters looks blank or reads backwards."""
+    bidi override shows the reason reordered."""
     announcement = await _announcement(db_session)
     item = await _item(db_session, await _extraction(db_session, announcement))
     await db_session.commit()
 
-    for reason in ("\u200b", "typo\u202edate"):
-        response = await reject_item(item.id, _request(), pool=pool, body={"reason": reason})
-        assert response.status_code == 400
-        assert json.loads(response.body)["detail"] == "reason must be at most 500 characters of text"
+    response = await reject_item(
+        item.id, _request(), pool=pool, body={"reason": "typo\u202edate"}
+    )
+
+    assert response.status_code == 400
+    assert json.loads(response.body)["detail"] == "reason must be plain text"
     assert (await _item_row(pool, item.id))["state"] == "pending"
+
+
+async def test_reject_keeps_no_reason_for_one_that_shows_nothing(term, pool, db_session):
+    announcement = await _announcement(db_session)
+    item = await _item(db_session, await _extraction(db_session, announcement))
+    await db_session.commit()
+
+    response = await reject_item(
+        item.id, _request(), pool=pool, body={"reason": "\u200b\u2800"}
+    )
+
+    assert response.status_code == 200
+    row = await _item_row(pool, item.id)
+    assert (row["state"], row["reason"]) == ("rejected", None)
 
 
 async def test_an_add_that_clashes_is_refused_and_stays_pending(term, pool, db_session):

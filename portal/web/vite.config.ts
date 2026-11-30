@@ -15,6 +15,8 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // The reason rule the portal's Python reads too (src/lib/operatorText.ts).
+    fs: { allow: [".", "../app/operator_text.json"] },
     proxy: {
       "/api": {
         target: "http://localhost:40010",

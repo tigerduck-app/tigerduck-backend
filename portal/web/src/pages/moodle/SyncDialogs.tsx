@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { FormDialog } from "@/components/page";
 import { cn } from "@/lib/cn";
+import { oneLineReason } from "@/lib/operatorText";
 import { LoadError, ReasonField, Segmented } from "./controls";
 import { clock, errorText, jobType, StatusPill, until } from "./format";
 import { QUEUE, QueueBar, type QueueKey } from "./SyncCharts";
@@ -146,7 +147,8 @@ export function RetryDialog({
   const leftOut = preview?.invalid_credentials[scope] ?? 0;
   const users = preview?.notify_students ?? counts.waiting_to_sign_in;
   const noticeOnly = loaded && jobs.length === 0 && notify && users > 0;
-  const ready = loaded && (jobs.length > 0 || noticeOnly) && reason.trim() !== "";
+  const kept = oneLineReason(reason);
+  const ready = loaded && (jobs.length > 0 || noticeOnly) && kept !== null;
   return (
     <FormDialog
       open
@@ -174,7 +176,7 @@ export function RetryDialog({
               onConfirm({
                 scope,
                 job_ids: jobs.map((j) => j.id),
-                reason: reason.trim(),
+                reason: kept ?? "",
                 notify_job_ids: notify ? (preview?.notify_job_ids ?? []) : [],
               })
             }
