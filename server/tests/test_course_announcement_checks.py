@@ -428,6 +428,11 @@ BUILDINGS = frozenset({"AU", "E1", "E2", "EE", "HHC", "IB", "MA", "RB", "T4", "T
         ("TR 609", "TR-609"),
         ("Tr310-2", "TR-310-2"),
         ("管院大樓MA405", "MA-405"),
+        ("研揚大樓 TR313", "TR-313"),
+        ("線上 EE503", "線上 EE503"),
+        ("教室EE503", "教室EE503"),
+        ("IB 305-306", "IB 305-306"),
+        ("IB305-306", "IB305-306"),
         ("ＩＢ１０１", "IB-101"),
         ("Lab E1-137", "E1-137"),
         ("T4 405", "T4-405"),
@@ -481,6 +486,12 @@ async def test_building_codes_come_from_the_terms_timetable_rooms(db_session, co
 async def test_a_code_that_starts_a_longer_one_does_not_split_it():
     assert normalize_room("EE-503", {"E"}) == "EE-503"
     assert normalize_room("RB-101", {"R"}) == "RB-101"
+
+
+async def test_a_one_letter_code_is_split_only_at_its_hyphen():
+    assert normalize_room("R10", {"R"}) == "R10"
+    assert normalize_room("r 10", {"R"}) == "r 10"
+    assert normalize_room("r - 10", {"R"}) == "R-10"
 
 
 def _statement(n: int, posted: datetime, *, held=(), changes=(), codes=("CS1001301",)):

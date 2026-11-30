@@ -208,21 +208,28 @@ async def room_buildings(session: AsyncSession, term: str) -> frozenset[str]:
 
 def normalize_room(room: str | None, buildings: Collection[str]) -> str | None:
     """`room` written as the timetable writes rooms when it starts with one of
-    `buildings`: TR-313 for TR313, TR 313, Tr313, ＴＲ３１３, 研揚大樓TR313
-    or Lab TR-313. The number starts with a digit unless a hyphen leads it
-    (HHC-D507). Anything else is only stripped."""
+    `buildings`, after a building's name at most: TR-313 for TR313, TR 313,
+    Tr313, ＴＲ３１３, 研揚大樓TR313 or Lab TR-313. The number starts with a
+    digit unless a hyphen leads it (HHC-D507), and a one-letter code needs
+    its hyphen (R10 stays). Two rooms (IB 305-306) and anything else are only
+    stripped."""
     if not isinstance(room, str) or not buildings:
         return _strip(room)
     codes = "|".join(re.escape(code) for code in sorted(buildings, key=len, reverse=True))
     found = re.fullmatch(
-        rf"(?:[^\x00-\x7f\s]+|lab\b)?\s*({codes})(?:\s*[-–—]\s*|\s*(?=[0-9]))"
+        rf"(?:[^\x00-\x7f\s]*大樓|lab\b)?\s*({codes})(\s*[-–—]\s*|\s*(?=[0-9]))"
         r"([0-9a-z]+(?:-[0-9a-z]+)*)",
         unicodedata.normalize("NFKC", room).strip(),
         re.IGNORECASE,
     )
-    if found is None or not any(char.isdigit() for char in found[2]):
+    if (
+        found is None
+        or not any(char.isdigit() for char in found[3])
+        or (len(found[1]) == 1 and not found[2].strip())
+        or re.fullmatch(r"[0-9]{3,}-[0-9]{3,}", found[3])
+    ):
         return room.strip()
-    return f"{found[1]}-{found[2]}".upper()
+    return f"{found[1]}-{found[3]}".upper()
 
 
 def normalize_rooms(output: Mapping[str, Any], buildings: Collection[str]) -> dict[str, Any]:
