@@ -460,12 +460,9 @@ export function PiiToggle() {
       <Icon className="h-[17px] w-[17px]" />
       {shown && (
         <svg aria-hidden="true" width="44" height="44" className="pointer-events-none absolute -inset-[5px]">
-          <rect
-            x="1.5"
-            y="1.5"
-            width="41"
-            height="41"
-            rx="12.5"
+          {/* The button's outline 4 px out, starting at 12 o'clock so it drains like a clock face. */}
+          <path
+            d="M22 1.5H30A12.5 12.5 0 0 1 42.5 14V30A12.5 12.5 0 0 1 30 42.5H14A12.5 12.5 0 0 1 1.5 30V14A12.5 12.5 0 0 1 14 1.5Z"
             pathLength={100}
             fill="none"
             strokeWidth={2}

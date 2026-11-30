@@ -7,7 +7,7 @@ import type { Light, LightKey, LightState } from "./types";
 
 export const LIGHTS: Record<LightKey, { title: string; to: string }> = {
   backend: { title: "Backend and jobs", to: "/stack" },
-  moodle_queue: { title: "Moodle sync queue", to: "/moodle" },
+  moodle_queue: { title: "Sync queue", to: "/moodle" },
   push: { title: "Push, last 24 h", to: "/analytics/push" },
   school: { title: "School servers", to: "/analytics/sync" },
   reviews: { title: "Announcements to review", to: "/course-announcements" },

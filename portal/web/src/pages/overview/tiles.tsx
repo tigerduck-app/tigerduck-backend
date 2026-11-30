@@ -23,9 +23,9 @@ function Frame({ light: l, timed = true, className, children }: { light: Light; 
         className,
       )}
     >
-      <header className="flex items-center gap-2">
+      <header className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
         <StateDot state={l.state} />
-        <h2 title={LIGHTS[l.key].title} className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink-2">
+        <h2 className="flex-1 text-[13px] font-medium whitespace-nowrap text-ink-2">
           <Link to={LIGHTS[l.key].to} className={STRETCHED}>
             {LIGHTS[l.key].title}
           </Link>

@@ -112,7 +112,7 @@ and screenshots: `screens/pages/<page>-<width>-<theme>.png` for every page and
   locks again after `REVEAL_IDLE_MS` (60 s) without interaction (pointer move or press, key,
   wheel, scroll, touch), when the eye is pressed again, or on reload. Each interaction restarts
   the 60 s. Time with the tab hidden counts as idle, so a tab shown again after more than 60 s is
-  locked. While revealed, a ring along the eye's outline empties over the time left and refills
+  locked. While revealed, a ring 4 px outside the eye's outline empties from 12 o'clock over the time left and refills
   on interaction; under reduced motion it moves in 5-second steps. The button has `aria-pressed`
   and the labels "Show student ids" and "Hide student ids"; the ring is `aria-hidden`, and a
   refill announces nothing. This is client side only: the server sends the ids either way, and
@@ -178,8 +178,10 @@ left (`--chart-h`, `clamp(150px, 100svh - 610px, 340px)`).
 - Announcements to review, one cell: waiting now, with reviewed in 30 days and the approve and
   reject rates of those 30 days beside it. Amber while anything waits.
 - Push, two cells: accepted share and counts, with the 24-hour sparkline beside them.
-- Backend and jobs, Moodle sync queue, School servers, Last backup, TLS pin expiry: one cell each,
+- Backend and jobs, Sync queue (Moodle), School servers, Last backup, TLS pin expiry: one cell each,
   the value and only the detail the state needs (Backend and jobs shows none while all is well).
+  Titles never truncate: they stay short enough for a 1280 px window, and the measured time drops
+  below a title only where both do not fit.
 
 Each card links to the page that fixes it. A light's dot always comes with its state word for screen
 readers. A light with no data shows "No data", nothing more; which record it waits for (`needs`)
