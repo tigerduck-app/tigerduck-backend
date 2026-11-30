@@ -52,8 +52,7 @@ SNAPSHOT_FILE="tigerduck.sql"
 COMPOSE_PROJECT="tigerduck"
 DELETIONS_VOLUME="tigerduck_account_deletions"
 DELETIONS_FILE="deletions.jsonl"
-# A user id as the portal writes one, str() of a uuid, or its 32 hex digits;
-# the backend reads both.
+# A user id as the portal writes one, str() of a uuid, or its 32 hex digits.
 USER_ID='[0-9a-fA-F]{8}(-?[0-9a-fA-F]{4}){3}-?[0-9a-fA-F]{12}'
 R2_RETENTION="30d"
 # R2's free tier holds 10 GB; R2's oldest snapshots give way before 9.
@@ -466,20 +465,23 @@ read_deletions() {
 
 # deletion_ids FILE: the accounts the deletion log FILE names, one user id a
 # line as 32 lowercase hex digits. A line names one when it is a JSON object
-# whose user_id is a uuid as the portal writes one, which the backend reads
-# too (server/auth/deletions.py); a line a killed portal cut off names none.
+# whose user_id is a uuid in a form the backend reads (uuid.UUID in
+# server/auth/deletions.py): urn: and uuid: dropped, braces at the ends
+# stripped, hyphens dropped, 32 hex digits left. A line a killed portal cut
+# off names none.
 deletion_ids() {
     perl -MJSON::PP -e '
-        my $user_id = qr/\A(?:$ARGV[1])\z/;
         open my $log, "<", $ARGV[0] or die "$ARGV[0]: $!\n";
         while (my $line = <$log>) {
             my $doc = eval { JSON::PP->new->decode($line) };
             my $id = ref $doc eq "HASH" ? $doc->{user_id} : undef;
-            next unless defined $id && !ref $id && $id =~ $user_id;
-            (my $hex = lc $id) =~ tr/-//d;
-            print "$hex\n";
+            next unless defined $id && !ref $id;
+            (my $hex = $id) =~ s/urn:|uuid://g;
+            $hex =~ s/\A[{}]+|[{}]+\z//g;
+            $hex =~ tr/-//d;
+            print lc($hex), "\n" if $hex =~ /\A[0-9a-fA-F]{32}\z/;
         }
-        close $log or die "$ARGV[0]: $!\n";' "$1" "${USER_ID}"
+        close $log or die "$ARGV[0]: $!\n";' "$1"
 }
 
 # deletion_log_kept TARGET: whether the run's copy of the deletion log still
@@ -714,8 +716,11 @@ part() {
     status=$?
     set -e
     if [ "${status}" -eq 0 ]; then
-        record last_success_at "${kind}" ||
-            die "could not record the ${kind} in ops.backup_status (run ./start.sh so monitor-role creates it)"
+        # Not a die: the parts after this one, a deletion log among them, still run.
+        record last_success_at "${kind}" || {
+            echo "tigerduck-backup: error: could not record the ${kind} in ops.backup_status (run ./start.sh so monitor-role creates it)" >&2
+            FAILED="${FAILED} ${kind}"
+        }
     else
         record last_failure_at "${kind}" || true
         FAILED="${FAILED} ${kind}"

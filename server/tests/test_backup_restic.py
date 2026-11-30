@@ -692,3 +692,29 @@ def test_a_user_id_without_hyphens_counts(tmp_path):
     assert result.returncode == 1
     assert "the account deletion log lacks 1 accounts of the last one in r2" in result.stderr
     assert DELETIONS not in calls
+
+
+# The off-site dump landed, but recording its success failed: the run goes on.
+def test_a_status_that_cannot_be_recorded_stops_no_other_part(tmp_path):
+    result, calls, log = _snapshot(tmp_path, STUB_FAIL="status-snapshot_offsite")
+
+    assert result.returncode == 1
+    assert "could not record the snapshot_offsite in ops.backup_status" in result.stderr
+    assert calls.count(SNAPSHOT) == 2
+    assert calls.count(DELETIONS) == 2
+    outcomes = _outcomes(log)
+    assert (outcomes["deletions_offsite"], outcomes["deletions_r2"]) == (OK, OK)
+
+
+# Forms the backend reads too: braces, a urn prefix, capitals.
+@pytest.mark.parametrize("form", ["{%s}", "urn:uuid:%s", "%s"])
+def test_a_user_id_the_backend_reads_counts(tmp_path, form):
+    (tmp_path / "calls.log.deletions-r2").write_text(
+        f'\n{LOGGED_LINE}\n{{"user_id": "{form % OTHER_ID.upper()}"}}\n'
+    )
+
+    result, calls, _ = _snapshot(tmp_path, host=R2_ONLY)
+
+    assert result.returncode == 1
+    assert "the account deletion log lacks 1 accounts of the last one in r2" in result.stderr
+    assert DELETIONS not in calls

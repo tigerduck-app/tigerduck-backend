@@ -265,6 +265,7 @@ line the volume already holds: a deletion is never undone.
 ```bash
 (
 set -e   # in a subshell: the first command that fails ends it
+umask 077 # the log names accounts: readable by this user alone
 f=/var/lib/tigerduck/deletions/deletions.jsonl
 : > deletions.jsonl
 for target in offsite r2; do         # every repository this host has; see below
@@ -285,8 +286,8 @@ docker compose restart backend      # it replays the log as it starts
 
 Only a missing log file is taken as empty. A repository that cannot be
 read in full ends the block like any command that fails: wait for it, and
-leave one out of the list only when the host never had it or it is gone for
-good. Either ends the
+leave one out of the list only when the host never had it, it holds no
+deletion snapshot yet, or it is gone for good. Either ends the
 block before the volume's log is replaced and before the backend starts,
 and leaves `deletions.jsonl` to check; the new log replaces the old one in
 one rename. `./start.sh` leaves a running backend as

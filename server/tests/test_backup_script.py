@@ -138,6 +138,10 @@ case "$*" in
     *psql*)
         sql="$(tr '\\n' ' ')"
         echo "psql: $* :: $sql" >> "$STUB_LOG.sql"
+        # STUB_FAIL=status-KIND: recording that kind's success fails.
+        case "${STUB_FAIL:-}" in
+            status-*) case "$* $sql" in *"kind=${STUB_FAIL#status-} "*last_success_at*) exit 1 ;; esac ;;
+        esac
         case "$sql" in *backup_snapshots*) if [ "${STUB_FAIL:-}" = record ]; then exit 1; fi ;; esac ;;
 esac
 """,
