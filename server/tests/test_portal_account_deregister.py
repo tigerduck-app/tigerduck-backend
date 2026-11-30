@@ -449,9 +449,6 @@ async def _counts(pool, tables) -> dict[str, int]:
 
 
 async def test_the_preview_lists_every_table_the_deletion_empties(db_session, portal_pool):
-    """The preview counted 15 chosen tables, so a deletion also emptied
-    tables it never showed, such as the account's devices and sync runs, and
-    left anonymous registrations it unlinked unmentioned."""
     user = await _old_rows(db_session)
     phone = await db_session.scalar(select(UserDevice).where(UserDevice.user_id == user.id))
     db_session.add_all(
@@ -489,7 +486,6 @@ async def test_the_preview_lists_every_table_the_deletion_empties(db_session, po
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def extra_table(portal_pool):
-    """Creates tables beside the schema, `(name, columns)`, dropped after the test."""
     made = []
 
     async def create(name: str, columns: str) -> None:
@@ -515,8 +511,6 @@ async def test_a_deletion_the_database_would_refuse_fails_the_preview(
 
 
 async def test_a_count_that_fails_fails_the_preview(db_session, portal_pool, monkeypatch):
-    """A count that failed was shown as table_not_found, and the student
-    could be deleted on the rest."""
     await _old_rows(db_session)
     monkeypatch.setattr(deregister_route, "_FOREIGN_KEYS", "SELECT * FROM no_such_catalog")
 
@@ -527,8 +521,6 @@ async def test_a_count_that_fails_fails_the_preview(db_session, portal_pool, mon
 
 
 async def test_a_cascade_in_a_cycle_fails_the_preview(db_session, portal_pool, extra_table):
-    """A row reached through another row of its own table was left out of
-    the count, though the deletion cascades to it."""
     await extra_table(
         "cascades_in_a_cycle",
         "id uuid PRIMARY KEY, user_id uuid REFERENCES users ON DELETE CASCADE,"
@@ -544,8 +536,6 @@ async def test_a_cascade_in_a_cycle_fails_the_preview(db_session, portal_pool, e
 async def test_a_row_kept_with_its_cascade_column_null_counts_as_unlinked(
     db_session, portal_pool, extra_table
 ):
-    """`NOT (owner_id IN ...)` is null for a null owner, so the row the
-    deletion only unlinks was left out of the unlinked rows."""
     await extra_table(
         "half_linked",
         "owner_id uuid REFERENCES users ON DELETE CASCADE,"
@@ -562,8 +552,6 @@ async def test_a_row_kept_with_its_cascade_column_null_counts_as_unlinked(
 async def test_a_count_that_fails_during_the_deregister_deletes_nothing(
     db_session, portal_pool, extra_table
 ):
-    """A reference that refused the deletion after the preview ended as a
-    bare server error."""
     await extra_table("refuses_deletion", "user_id uuid REFERENCES users ON DELETE RESTRICT")
     user = await _old_rows(db_session)
     preview = await _preview(portal_pool)
@@ -578,8 +566,6 @@ async def test_a_count_that_fails_during_the_deregister_deletes_nothing(
 async def test_a_deregister_of_an_account_deleted_meanwhile_deletes_nothing(
     db_session, portal_pool, prepared_engine
 ):
-    """Two previews of one student confirmed at once: the second waited for
-    the first, then deleted nothing and still answered with a receipt."""
     user = await _old_rows(db_session)
     second = (await _preview(portal_pool))["preview_id"]
     factory = build_session_factory(prepared_engine)
@@ -600,8 +586,6 @@ async def test_a_deregister_of_an_account_deleted_meanwhile_deletes_nothing(
 async def test_a_deregister_runs_only_on_a_fresh_preview_of_the_typed_student(
     db_session, portal_pool
 ):
-    """The request named a student id alone, so it deleted whatever the
-    account held by then, with no preview behind it."""
     await _old_rows(db_session)
     db_session.add(User(student_id="B2"))
     await db_session.commit()
@@ -647,8 +631,6 @@ def test_a_reason_may_hold_a_wide_space() -> None:
 async def test_the_audit_keeps_a_reference_and_a_receipt_in_place_of_the_student_id(
     db_session, portal_pool
 ):
-    """The audit kept only the account's UUID, and nothing maps that back
-    to a student once the account is gone."""
     await _old_rows(db_session)
     preview = await _preview(portal_pool)
 

@@ -127,8 +127,6 @@ async def _device(
     token: dict | None = None,
     **device,
 ) -> UserDevice:
-    """A signed-in device of its own account with a standard token, active
-    unless `token` says otherwise."""
     user = User(student_id=student_id)
     session.add(user)
     await session.flush()
@@ -251,8 +249,6 @@ async def test_the_preview_counts_the_anonymous_devices_only_a_recorded_push_rea
 async def test_the_preview_counts_only_the_devices_the_pipeline_sends_to(
     admin_client, db_session, prepared_engine, test_settings
 ):
-    """The portal counted a device whose only token had expired, which the
-    pipeline gives no delivery, and a Mac, which it skips."""
     now = datetime.now(UTC)
     reached = {
         (await _device(db_session, "S1")).id,
@@ -280,8 +276,6 @@ async def test_the_preview_counts_only_the_devices_the_pipeline_sends_to(
 
 
 async def test_a_send_goes_to_the_audience_held_and_no_one_since(admin_client, db_session):
-    """Confirming bound nothing: the send resolved its audience again, and
-    the bulletin dispatcher resolved the anonymous half later still."""
     phone = await _recipients(db_session)
     record = await _hold(admin_client, target_classes=["iphone"], keeps_record=True)
     popup = await _hold(admin_client, target_classes=["iphone"])
@@ -301,8 +295,6 @@ async def test_a_send_goes_to_the_audience_held_and_no_one_since(admin_client, d
 async def test_a_send_skips_the_held_devices_that_stopped_taking_pushes(
     admin_client, db_session
 ):
-    """A student who turned pushes off after the review still got the push,
-    and one deregistered meanwhile failed the whole send on a foreign key."""
     kept = await _device(db_session, "KEPT")
     off = await _device(db_session, "OFF")
     gone = await _device(db_session, "GONE")
@@ -328,7 +320,6 @@ async def test_a_send_skips_the_held_devices_that_stopped_taking_pushes(
 
 
 async def test_sending_a_request_again_answers_the_first_send(admin_client, db_session):
-    """An uncertain retry of the send button sent the push twice."""
     await _recipients(db_session)
     held = await _hold(admin_client, target_classes=["iphone"], keeps_record=True)
 
@@ -387,8 +378,6 @@ async def test_a_reason_may_hold_a_wide_space(admin_client, db_session):
 
 
 async def test_a_class_named_twice_counts_once(admin_client, db_session):
-    """An iPhone from before device_class counted as unspecified, as if the
-    selection held two classes on its platform."""
     await _device(db_session, "LEGACY", device_class="")
     await db_session.commit()
 

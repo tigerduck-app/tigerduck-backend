@@ -197,9 +197,6 @@ async def test_dispatch_filter_json_force_ring_false_silences_apple(
 async def test_a_held_audience_takes_no_device_registered_since(
     prepared_engine: AsyncEngine, test_settings: Settings
 ) -> None:
-    """A recorded custom push names the anonymous devices the operator
-    confirmed; the dispatcher resolved its filter again and reached every
-    device registered in between too."""
     factory = async_sessionmaker(prepared_engine, expire_on_commit=False)
     async with factory() as session:
         for did in ("held-1", "held-gone", "late-1"):
