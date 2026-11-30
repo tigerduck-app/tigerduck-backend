@@ -5,7 +5,7 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Check, ChevronRight, Download, TriangleAlert, UserMinus } from "lucide-react";
+import { Check, ChevronRight, Download, RefreshCw, TriangleAlert, UserMinus } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { ago, stamp } from "@/lib/format";
@@ -53,6 +53,7 @@ export function DeregisterPage() {
   const [confirming, setConfirming] = useState(false);
   const [typed, setTyped] = useState("");
   const [reason, setReason] = useState("");
+  const [refreshed, setRefreshed] = useState(false);
   const [done, setDone] = useState<{ report: Report; person: Preview } | null>(null);
   // The term of the lookup in flight; a reset or an edit drops its answer.
   const asked = useRef<string | null>(null);
@@ -89,8 +90,14 @@ export function DeregisterPage() {
       setConfirming(false);
       toast.success(`Deregistered ${report.student_id}`);
     },
-    // An expired preview is shown again as it is now, to confirm anew.
-    onError: (e) => e instanceof ApiError && e.status === 410 && previewQ.refetch(),
+    onMutate: () => setRefreshed(false),
+    // An expired preview is shown again as it is now, and confirmed anew.
+    onError: (e) => {
+      if (!(e instanceof ApiError && e.status === 410)) return;
+      setTyped("");
+      setRefreshed(true);
+      previewQ.refetch();
+    },
   });
 
   function choose(c: Candidate) {
@@ -241,6 +248,7 @@ export function DeregisterPage() {
                     deregister.reset();
                     setTyped("");
                     setReason("");
+                    setRefreshed(false);
                     setConfirming(true);
                   }}
                 >
@@ -314,7 +322,8 @@ export function DeregisterPage() {
                 disabled={
                   typed.trim().toUpperCase() !== preview.student_id.toUpperCase() ||
                   !reason.trim() ||
-                  deregister.isPending
+                  deregister.isPending ||
+                  previewQ.isFetching
                 }
                 onClick={() => deregister.mutate(preview)}
               >
@@ -362,7 +371,14 @@ export function DeregisterPage() {
               className={cn(fieldClass, "font-mono font-normal")}
             />
           </label>
-          {deregister.isError && <ErrorAlert>{errorText(deregister.error)}</ErrorAlert>}
+          {refreshed ? (
+            <span role="status" className="flex items-center gap-1.5 text-[13px] text-ink-2">
+              <RefreshCw aria-hidden="true" className="h-[15px] w-[15px]" />
+              Preview refreshed
+            </span>
+          ) : (
+            deregister.isError && <ErrorAlert>{errorText(deregister.error)}</ErrorAlert>
+          )}
         </FormDialog>
       )}
     </>
