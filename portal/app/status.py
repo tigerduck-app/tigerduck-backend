@@ -17,6 +17,8 @@ from typing import Any
 import asyncpg
 import httpx
 
+from .db import APP_NAME
+
 
 DOCKER_SOCK = "/var/run/docker.sock"
 
@@ -76,6 +78,14 @@ async def llm_health(
         }
 
 
+async def live_revision(conn) -> str | None:
+    """The schema revision Alembic stamped, or None before the first migration."""
+    try:
+        return await conn.fetchval("SELECT version_num FROM alembic_version")
+    except asyncpg.UndefinedTableError:
+        return None
+
+
 async def postgres_health(database_url: str, timeout_s: float = 3.0) -> dict[str, Any]:
     """Connect, count rows in a few core tables. Returns shape:
     {"reachable": bool, "alembic_head": str|None, "rows": {...}}.
@@ -94,14 +104,17 @@ async def postgres_health(database_url: str, timeout_s: float = 3.0) -> dict[str
     conn: asyncpg.Connection | None = None
     try:
         try:
-            conn = await asyncpg.connect(asyncpg_url, timeout=timeout_s)
+            conn = await asyncpg.connect(
+                asyncpg_url,
+                timeout=timeout_s,
+                server_settings={"application_name": APP_NAME},
+            )
         except (asyncio.TimeoutError, OSError, asyncpg.PostgresError) as exc:
             return {"reachable": False, "detail": f"{type(exc).__name__}: {exc}"}
 
         try:
             alembic_head = await asyncio.wait_for(
-                conn.fetchval("SELECT version_num FROM alembic_version LIMIT 1"),
-                timeout=timeout_s,
+                live_revision(conn), timeout=timeout_s
             )
         except asyncio.TimeoutError:
             alembic_head = None
@@ -229,7 +242,8 @@ def fcm_config(env_project_id: str, path_str: str) -> dict[str, Any]:
       * `ok`        — env value present, JSON readable, project ids match
       * `mismatch`  — both present but the JSON's project_id differs
       * `missing`   — exactly one of (env value, JSON file) present
-      * `disabled`  — neither configured (intentional — recording stub)
+      * `disabled`  — neither configured: a recording stub in development;
+                      production refuses to start (server/push/router.py)
 
     `project_id` in the response is the env value when present, otherwise
     the JSON's project_id when only that side exists, otherwise None.

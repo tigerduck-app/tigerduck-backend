@@ -69,9 +69,17 @@ class Settings(BaseSettings):
     auth_access_token_ttl_seconds: int = 900  # 15 min
     auth_refresh_token_ttl_days: int = 90
     # Days an auth_sessions row is kept past its expiry, pruned nightly; with
-    # the 90-day token, 120 from issue, past the portal's 91-day activity
+    # the 90-day token, 97 from issue, past the portal's 91-day activity
     # chart.
-    auth_session_retention_days: int = 30
+    auth_session_retention_days: int = 7
+    # Days a device_active_days row and a version_reporting_days row are
+    # kept, by their day.
+    device_active_day_retention_days: int = 365
+    version_report_retention_days: int = 365
+    # Days a soft-deleted user_devices row is kept past its deleted_at, and a
+    # push token that is no longer active past its last update.
+    retired_device_retention_days: int = 365
+    push_token_retention_days: int = 365
     # A token sent again this soon after it was replaced is taken for a late
     # duplicate of the request that replaced it. That changes only how the
     # send is recorded, in the logs and reuse_detected_at, never whether it
@@ -147,11 +155,12 @@ class Settings(BaseSettings):
     apns_send_timeout_seconds: float = 15.0
 
     # --- FCM (Android) ---
-    # Firebase project id — only required when delivering real pushes.
-    # Empty string means "use the recording stub", same convention as APNs.
+    # Firebase project id. Empty string means "use the recording stub" in
+    # development, same convention as APNs; production refuses to start
+    # without it or the file below.
     fcm_project_id: str = ""
     # Path to the service-account JSON downloaded from the Firebase console.
-    # When the file is missing the router falls back to RecordingFcmSender.
+    # When the file is missing, development falls back to RecordingFcmSender.
     fcm_credentials_path: Path = SERVER_DIR / "secrets" / "fcm_service_account.json"
     # Timeout of each HTTP request firebase-admin makes (its `httpTimeout`
     # app option; 120s when unset). Google asks for at least 10s.
@@ -171,7 +180,7 @@ class Settings(BaseSettings):
     sync_changelog_retention_days: int = 30
     # sync_log_entries and finished sync_runs older than this are deleted
     # nightly. Only operators read them; Loki keeps the logs as long.
-    sync_history_retention_days: int = 30
+    sync_history_retention_days: int = 365
     # /sync/full asks for the current term's roster when none arrived for
     # this long: only the apps can read course selection.
     sync_roster_request_days: int = Field(default=7, ge=1)
@@ -219,9 +228,14 @@ class Settings(BaseSettings):
     push_job_stale_lock_minutes: int = 5
     # Delay before a job with still-pending deliveries gets another round.
     push_retry_round_delay_seconds: int = 60
-    push_job_retention_days: int = 7
+    # Finished push_jobs, with their push_deliveries, are deleted this long
+    # after they were created.
+    push_job_retention_days: int = 365
     # Portal audit rows (admin_audit.py) older than this are deleted daily.
-    admin_audit_retention_days: int = 365
+    admin_audit_retention_days: int = 1095
+    # The accounts the portal deleted, which the backend deletes again as it
+    # starts (server/auth/deletions.py); a volume both mount (docker-compose.yml).
+    account_deletions_log: Path = Path("/var/lib/tigerduck/deletions/deletions.jsonl")
     # Pre-send check (push/presend.py). An assignment reminder or countdown
     # start whose submission state nobody could confirm is retried this often
     # until this long after its fire time, and then cancelled.
@@ -336,6 +350,9 @@ class Settings(BaseSettings):
     # still visible on the bulletin board keep refreshing last_seen_at and
     # stay forever; only the ones that fell off the list and aged out go.
     bulletin_retention_days: int = 365
+    # bulletin_user_matches older than this are deleted; the bulletin's
+    # bulletin_user_match_runs row stays, so it is never matched again.
+    bulletin_match_retention_days: int = 365
     # More CA certificates for bulletin fetches, PEM, on top of certifi's roots
     # and server/bulletins/ntust_intermediates.pem: for a CA NTUST moves to
     # before a release bundles it. A root in it becomes a trust anchor.
@@ -366,6 +383,10 @@ class Settings(BaseSettings):
     # check is written to course_changes; off, every one waits for review in
     # the portal. Read at start.
     course_announcements_auto_apply: bool = False
+    # Days after its term's last day (semester_terms.end_date) a course
+    # announcement keeps its text, and its extractions' output and items'
+    # evidence, which quote it. A term with no semester_terms row keeps them.
+    announcement_text_retention_days: int = 365
 
     # --- LLM (OpenAI-compatible endpoint: llama.cpp, Gemini, vLLM, ...) ---
     llm_base_url: str = "http://localhost:8080/v1"
@@ -421,8 +442,9 @@ def get_settings() -> Settings:
 
 def require_readable_files(settings: Settings) -> None:
     """Fails startup on a configured file this process cannot read. A missing
-    key file turns its feature off, but one hidden by its permissions, as
-    after a change of the container's user, must not do that silently."""
+    key file turns its feature off (in development only for APNs and FCM,
+    `server/push/router.py`), but one hidden by its permissions, as after a
+    change of the container's user, must not do that silently."""
     files = {
         "TIGERDUCK_APNS_KEY_PATH": settings.apns_key_path,
         "TIGERDUCK_FCM_CREDENTIALS_PATH": settings.fcm_credentials_path,

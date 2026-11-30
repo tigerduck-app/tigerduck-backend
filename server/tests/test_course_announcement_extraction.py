@@ -68,6 +68,56 @@ async def test_the_rules_hold_no_mask_and_ask_for_the_days_held_as_usual():
     assert "held_as_usual" in SCHEMA["required"]
 
 
+async def test_the_rules_leave_out_a_change_for_only_some_students_as_uncertain():
+    (rule,) = [line for line in RULES.splitlines() if "只適用部分學生" in line]
+    assert all(word in rule for word in ("組別", "課號", "TA", "隔週", "不放這裡"))
+    assert "`certain` 設 false" in rule
+
+
+async def test_the_rules_say_what_is_no_exam_and_where_a_moved_exam_goes():
+    exams = RULES.split("## makeup_classes 與 exams", 1)[1].split("##", 1)[0]
+    assert all(word in exams for word in ("發回考卷", "檢討考卷", "演講", "課程主題"))
+    assert "口頭報告、簡報是 `presentation`，不是 `quiz`" in exams
+    assert "presentation" in SCHEMA["properties"]["exams"]["items"]["properties"]["kind"]["enum"]
+    assert "延期" in exams and "不在 course_changes 寫 `start`" in exams
+    assert "改成考試的那次課不是 `cancelled`" in exams
+
+
+async def test_the_rules_mark_only_an_exam_that_moves_as_moved():
+    (rule,) = [line for line in RULES.splitlines() if line.startswith("- `moved`")]
+    assert all(word in rule for word in ("延期", "提前", "第二次考試", "補考", "另一場次"))
+    exam = SCHEMA["properties"]["exams"]["items"]
+    assert exam["properties"]["moved"] == {"type": "boolean"} and "moved" in exam["required"]
+
+
+async def test_the_rules_hold_a_class_as_usual_when_it_goes_ahead_or_resumes():
+    held = RULES.split("## held_as_usual", 1)[1].split("##", 1)[0]
+    assert "照常進行" in held and "恢復上課" in held and "恢復實體上課" in held
+    assert "不寫成 course_changes 的 `note`" in held
+
+
+async def test_the_rules_choose_an_exams_kind_even_when_it_is_not_named():
+    (rule,) = [line for line in RULES.splitlines() if line.startswith("- `exams`")]
+    assert "沒寫考試名稱也一樣" in rule and "都不是才用 `other`" in rule
+
+
+async def test_the_rules_take_a_recorded_lecture_for_a_cancelled_class():
+    (rule,) = [line for line in RULES.splitlines() if line.startswith("- `cancelled`")]
+    assert "錄影授課" in rule and "也是 `cancelled`，不是 `online`" in rule
+    assert "`note_zh` 填「錄影授課」" in rule
+    assert "非同步都算" not in rule
+
+
+async def test_the_rules_ask_for_times_on_the_24_hour_clock():
+    (rule,) = [line for line in RULES.splitlines() if "`start` / `end`" in line]
+    assert "24 小時制" in rule and "19:00" in rule
+
+
+async def test_the_rules_take_the_period_out_of_a_weekday_code():
+    (rule,) = [line for line in RULES.splitlines() if line.startswith("- `periods`")]
+    assert "W2" in rule and "星期代碼" in rule
+
+
 async def test_a_room_change_keeps_its_room_and_periods():
     room = _change(
         kind="room", room="IB-302", periods=["3", "4"], evidence="11/19 第 3、4 節改到 IB-302"
@@ -96,6 +146,7 @@ async def test_an_exam_without_a_date_is_kept():
         "kind": "midterm",
         "name": "期中考",
         "date": None,
+        "moved": False,
         "start_time": None,
         "end_time": None,
         "room": None,

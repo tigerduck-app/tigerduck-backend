@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.auth.models import (
-    PUSH_JOB_DEDUPE_ACTIVE_WHERE,
+    SYNC_TRIGGER_ACTIVE_WHERE,
     PushDelivery,
     PushJob,
     PushJobStatus,
@@ -78,9 +78,7 @@ async def enqueue_sync_trigger(
 def _active(user_id: uuid.UUID) -> Select:
     """The user's triggers that are waiting, going out or sent."""
     return select(PushJob.id, PushJob.status, PushJob.fire_at).where(
-        PushJob.user_id == user_id,
-        PushJob.scenario == "sync_trigger",
-        PUSH_JOB_DEDUPE_ACTIVE_WHERE,
+        PushJob.user_id == user_id, SYNC_TRIGGER_ACTIVE_WHERE
     )
 
 

@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  TigerDuck restic snapshots, three times a day: a plain pg_dump into each
+  restic repository, and on Sunday mornings the week's full file and the
+  restore drills. See deploy/backup/tigerduck-backup.sh and
+  deploy/backup/README.md.
+
+  Install:
+    ln -sf "$(pwd)/deploy/launchd/ai.tigerduck.snapshot.plist" ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$UID ~/Library/LaunchAgents/ai.tigerduck.snapshot.plist
+
+  Tear down:
+    launchctl bootout gui/$UID ~/Library/LaunchAgents/ai.tigerduck.snapshot.plist
+    rm ~/Library/LaunchAgents/ai.tigerduck.snapshot.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>ai.tigerduck.snapshot</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/xinshoutw/selfhost/Docker/tigerduck-backend/deploy/backup/tigerduck-backup.sh</string>
+        <string>snapshot</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+
+    <!-- 06:30, 14:30 and 22:30 host time, which is Taipei's. A run missed
+         while the Mac slept starts when it wakes. -->
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict>
+            <key>Hour</key>
+            <integer>6</integer>
+            <key>Minute</key>
+            <integer>30</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>14</integer>
+            <key>Minute</key>
+            <integer>30</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>22</integer>
+            <key>Minute</key>
+            <integer>30</integer>
+        </dict>
+    </array>
+
+    <key>StandardOutPath</key>
+    <string>/Users/xinshoutw/Library/Logs/tigerduck-backup.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/xinshoutw/Library/Logs/tigerduck-backup.log</string>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

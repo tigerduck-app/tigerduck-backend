@@ -7,17 +7,27 @@ these tests do not have. A new route has to land in one of the sets below.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 ROUTES = Path(__file__).resolve().parents[1] / "app" / "routes"
 WRITE_METHODS = {"post", "put", "patch", "delete"}
-# POSTs that only read.
-READ_ONLY_WRITES = {("custom_push.py", "preview")}
+# POSTs that change nothing in the database, or hold an audience for a send
+# without sending. Staging a restore keeps a file in the portal's volume; the
+# restore itself writes the audit row.
+READ_ONLY_WRITES = {
+    ("backup.py", "stage_rollback"),
+    ("backup.py", "stage_upload"),
+    ("custom_push.py", "preview"),
+    ("custom_push.py", "hold_audience"),
+}
 # Writes the backend's admin listener records in admin_audit_log itself, in
 # the change's transaction, with the operator `forward_to_backend` names in
 # X-Admin-Actor.
 BACKEND_AUDITED_WRITES = {
     ("course_announcements.py", "reextract"),
+    ("custom_push.py", "send"),
+    ("moodle/push.py", "force_push_tick"),
     ("links.py", "create_link"),
     ("links.py", "test_link"),
     ("links.py", "update_link"),
@@ -36,8 +46,6 @@ PERSONAL_READS = {
     ("course_announcements.py", "get_announcement"),
     ("course_announcements.py", "list_announcements"),
     ("course_announcements.py", "list_reviews"),
-    ("deregister.py", "lookup_students"),
-    ("deregister.py", "preview_student"),
     ("device_lists.py", "list_members"),
     ("devices.py", "list_devices"),
     ("moodle/inspection.py", "list_moodle_students"),
@@ -46,6 +54,7 @@ PERSONAL_READS = {
     ("moodle/inspection.py", "sync_courses"),
     ("moodle/inspection.py", "sync_events"),
     ("moodle/jobs.py", "list_moodle_jobs"),
+    ("moodle/jobs.py", "retry_preview"),
     ("moodle/logs.py", "sync_logs"),
     ("moodle/status.py", "moodle_stats"),
     ("users.py", "get_user"),
@@ -57,10 +66,12 @@ OTHER_READS = {
     ("announcement.py", "get_bulletin"),
     ("announcement.py", "list_bulletins"),
     ("announcement.py", "taxonomy"),
+    ("backup.py", "list_restores"),
     ("course_announcements.py", "pending_count"),
     ("course_changes.py", "list_changes"),
     ("course_changes.py", "list_courses"),
     ("custom_push.py", "recent"),
+    ("custom_push.py", "send_state"),
     ("device_lists.py", "get_list"),
     ("device_lists.py", "list_lists"),
     ("links.py", "list_links"),
@@ -99,7 +110,7 @@ def test_every_write_route_calls_audit() -> None:
         (module, name)
         for module, name, _, body in writes
         if (module, name) not in READ_ONLY_WRITES | BACKEND_AUDITED_WRITES
-        and "await audit(" not in body
+        and not re.search(r"await audit(_each)?\(", body)
     ]
     unforwarded = [
         (module, name)

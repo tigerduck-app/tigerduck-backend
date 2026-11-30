@@ -35,7 +35,9 @@ server/
 ├── models.py                  # DeviceRegistration, DeviceList, CustomPushDispatch
 ├── security.py                # shared-secret dependency (X-Push-Token) for the admin endpoints
 ├── system_settings.py         # operator-tunable settings read at runtime
-├── admin_audit.py             # admin_audit_log (the portal writes it) + retention
+├── admin_audit.py             # admin_audit_log (the portal writes it), the
+│                              #   previews a deregister or custom push runs on,
+│                              #   and their retention
 ├── tls_pins/                  # the apps' signed TLS pin document: models, document
 │                              #   (the only code that signs), watcher, routes
 ├── tls_chain.py               # completes a chain sent without its intermediates
@@ -46,8 +48,10 @@ server/
 ├── metrics.py                 # Prometheus metrics, served on their own :9000 (not :40000)
 ├── auth/                      # v3 identity: models, JWT, Moodle creds, cipher;
 │                              #   retirement.py deregisters gone devices daily;
-│                              #   retention.py prunes expired sessions, keeping
-│                              #   each device's active days
+│                              #   activity.py keeps the days a device is seen and
+│                              #   how often the apps send their version;
+│                              #   retention.py prunes expired sessions and the
+│                              #   device history
 ├── sync/                      # v3 sync models + changelog retention
 ├── syncjobs/                  # server-side academic sync executor; retention.py
 │                              #   prunes the sync log and finished runs
@@ -58,7 +62,8 @@ server/
 │                              #   classify, route to the LLM), the poll job,
 │                              #   the history import, the LLM's question
 │                              #   (extraction.py) and its job (extractor.py),
-│                              #   checks, review items and automatic apply
+│                              #   checks, review items and automatic apply;
+│                              #   retention.py clears old terms' announcement text
 ├── course_catalog/            # NTUST's course list per term and language: models
 │                              #   and the 2-hourly refresh from its course query
 ├── academic_calendar/         # semester terms, school holidays and course changes
@@ -78,6 +83,7 @@ server/
 │   ├── academic_calendar.py   # /v3/calendar/*: semesters, course-changes (ETag)
 │   ├── course_catalog.py      # /v3/course-catalog/{semester}
 │   ├── links.py               # /links/{name} (public, unversioned) + admin router
+│   ├── custom_push.py         # /admin/custom-push: the portal's custom push
 │   ├── bulletins_feed.py      # /v3/bulletins/*
 │   ├── bulletins_v3.py        # subscriptions + read-state
 │   ├── schedule_v3.py         # /v3/schedule/*
@@ -105,7 +111,9 @@ server/
 │   ├── session_reauth.py      # asks a device left without a session to sign in again
 │   ├── course_reminders.py    # course reminder scan, and its check before sending
 │   ├── class_starts.py        # course changes applied to a class Live Activity start
-│   ├── custom_push_targeting.py   # device filters; used by the anonymous bulletin dispatcher
+│   ├── custom_push_targeting.py   # who a custom push reaches: signed-in devices by the
+│   │                              #   pipeline's `deliverable`, anonymous ones for the
+│   │                              #   bulletin dispatcher
 │   ├── custom_push_dispatcher.py  # drains the legacy custom_push_dispatches table on a
 │   │                              #   tick; nothing writes that table any more
 │   └── retention.py           # prune terminal push_jobs
@@ -217,19 +225,37 @@ into the backend container via `docker-compose.yml`.
   idle-in-transaction timeouts would otherwise cut it off. No request
   handler may hold a transaction open across a call to Moodle, APNs or
   FCM; commit first.
+- A retention purge goes in `RETENTION_PURGES` (`scheduler/runtime.py`):
+  the backend runs each nightly and once in the background as it starts,
+  so rows a restore brings back are purged.
+- An account is deleted only through the portal's Deregister, whose
+  `user.deregister` audit row `reconcile_deletions` (`portal/app/restore.py`)
+  copies to the deletion log once it commits; the backend deletes the
+  logged accounts again as it starts (`auth/deletions.py`), before its
+  scheduler, and does not start while one fails to delete. A new way to delete an account writes that audit row too.
+  The log is a volume on the host: it replays after any restore there, and
+  on a rebuilt host only once it is restored from the host backup
+  (`deploy/backup/README.md`), so do not describe it as surviving a
+  restore from a database backup alone.
 - asyncpg refuses a statement with more than 32,767 bind parameters. A
   filter on ids gathered across users goes through `in_array` (`db.py`),
   one array parameter, rather than `in_()`, which binds one per value, and
   rows inserted for every user or device go `INSERT_CHUNK_ROWS` (`db.py`)
   at a time.
+- Postgres indexes no foreign key by itself, and each deleted row looks up
+  the rows that refer to it. A new foreign key to `user_devices` or
+  `device_push_tokens`, which the history purge deletes by the thousand,
+  or to `users` from a table that grows, needs an index led by its column
+  (`foreign_key_index` in `db.py`);
+  `test_deleting_a_user_device_or_token_finds_what_refers_to_it_by_index`
+  fails without one.
 - Deleting an account (the portal's deregister) locks its
   `external_accounts` rows in id order, as `lock_accounts` does for sign-in
   and sign-out, then its `users` row `FOR UPDATE`, and only then deletes; a
   sign-in writes the `users` row only after `lock_accounts`. A retention
-  batch (`delete_in_batches`) locks its rows' `users` rows and then, for
-  `auth_sessions`, their `user_devices` rows, each `FOR KEY SHARE` in id
-  order, before deleting them, so a sign-in deleting the device of
-  another account waits for the batch. The sync executor takes no
+  batch (`delete_in_batches`) of a table with a `user_id` locks those
+  `users` rows `FOR KEY SHARE` in id order before deleting its rows. The
+  sync executor takes no
   account lock: it locks a job, then needs the `users` row for its run, so
   a deregister can still deadlock with it. The deregister tries its
   transaction again on a deadlock (40P01), up to 3 times, and a purge
@@ -240,7 +266,12 @@ into the backend container via `docker-compose.yml`.
   SQL text (`PUSH_JOB_DEDUPE_ACTIVE_WHERE`, and `PUSH_TOKEN_ACTIVE_WHERE` for
   `ux_push_token_active`), not as `status.in_(...)`: a bound value there
   fails with 42P10 once Postgres plans the statement generically, which the
-  tests do from the start.
+  tests do from the start. A sent job holds its key 7 days after it settled
+  (`push/retention.py` `DEDUPE_KEY_HOLD`), then moves to
+  `<key>:finished:<id>`, so a key that can repeat goes out again a week on.
+  A partial index on push_jobs is read only by a query that has its
+  predicate as SQL text too (`PUSH_JOB_PENDING_WHERE` and the rest in
+  `auth/models/push.py`).
 - Two kinds of Live Activity job share the `schedule` channel, told apart
   by `payload["kind"]`. A start (`schedule`, from `/schedule/sync`) goes to
   the device's `push_to_start` token as an `event: start` push carrying
@@ -273,12 +304,33 @@ into the backend container via `docker-compose.yml`.
   that outranks the next one, and if one is waiting hands the rest of the
   batch back and claims again. `POST /push-tick` (X-Push-Token)
   forces one: it waits up to 20s, then answers `done: false` and lets the
-  tick finish on its own; a call while that tick runs joins it.
-- The operator endpoints, `POST /push-tick`, `/v3/admin/sync-policies` and
-  `/admin/links`, live on a separate FastAPI app that the admin listener
-  (`TIGERDUCK_ADMIN_PORT`, 9001) serves inside the API process, bound to
-  the backend's alias on the internal `tigerduck-admin` network. The API
-  port never serves them. Add an operator endpoint there, not to the API.
+  tick finish on its own; a call while that tick runs joins it. With the
+  operator in `X-Admin-Actor` (the portal's Run push tick) it commits a
+  `push.tick` audit row before the tick starts and a `push.tick_result` row
+  under the same `operation_id` when the tick ends, marked `interrupted`
+  if shutdown stops waiting for it first.
+- The operator endpoints, `POST /push-tick`, `/v3/admin/sync-policies`,
+  `/admin/links` and `/admin/custom-push`, live on a separate FastAPI app
+  that the admin listener (`TIGERDUCK_ADMIN_PORT`, 9001) serves inside the
+  API process, bound to the backend's alias on the internal
+  `tigerduck-admin` network. The API port never serves them. Add an
+  operator endpoint there, not to the API.
+- The portal's deregister and custom push run only on a preview stored in
+  `admin_previews` (`admin_audit.py`), within 10 minutes and once; a
+  custom push resent unchanged, or a deregister repeated for the same
+  student id, answers with the first result. A custom push counts and
+  holds only the signed-in devices `deliverable` (`push/pipeline.py`)
+  lets the pipeline send to, and sends to those of them that still match
+  (`TargetFilter.among`). The bulletin dispatcher sends a recorded push to
+  the anonymous devices its audience holds, read from the preview its
+  bulletin names (`dispatch_filter_json["audience"]`), so the bulletin row
+  the public feed reads holds no device id; the nightly prune keeps an
+  audience until that bulletin has gone out.
+  A deregister's preview counts every table `ON DELETE CASCADE` reaches
+  from `users` and fails when a count does, or when a cascade runs in a
+  cycle; its audit row keeps an HMAC of the student id under
+  `TIGERDUCK_PORTAL_DEREGISTER_KEY`, never the id. Neither action takes a
+  reason that names the student id it targets.
 - The `course` and `assignment` channels deliver to iPhone and iPad only
   (`APPLE_HANDHELD_PLATFORMS`); Android posts its own class reminders.
   The reminder scans file nothing for a user with no such device and
@@ -353,8 +405,9 @@ into the backend container via `docker-compose.yml`.
   Android paths read none of it; the app applies the feed itself.
 - The course change kinds are `cancelled`, `room`, `start`, `end`,
   `assessment`, `online` and `note`. `note_zh` / `note_en` hold a note's
-  text, an assessment's two names (both required) or an online class's
-  optional description. The feed sends `assessment` and `online`
+  text, an assessment's two names (both required) or an online or cancelled
+  class's optional description; released apps ignore a cancelled class's,
+  so it goes out as it is. The feed sends `assessment` and `online`
   (`LISTED_KINDS`) only to a request that lists them in `kinds`, and any
   other request each as a note (`as_note`), since released apps drop a kind
   they do not know; a later kind joins `LISTED_KINDS` with a note fallback.
@@ -371,6 +424,14 @@ into the backend container via `docker-compose.yml`.
   soft-deleted, its active push tokens invalidated, one `device.deregister`
   audit row with actor `system` and the token ids. Signing in on it brings
   it back.
+- A sign-in revokes, as `logout`, the live sessions of its own device row
+  (one account, one `client_device_id`) before it adds its own
+  (`_end_device_sessions` in `auth/service.py`); another account's sessions
+  on the phone and the account's other devices keep theirs. It takes them
+  after `lock_accounts` and the device row, in id order as a refresh does
+  (`lock_contest`), and reads them without a lock until a read finds none:
+  a locking read that waited on a refresh would miss the session it made.
+  It takes only unexpired sessions, which no retention batch deletes.
 - A user's sync jobs are claimed only while a device with TigerSync on was
   seen within `sync_job_device_active_days` (90, the refresh token's
   lifetime, so a device that can still sign in counts) or took a standard
@@ -444,10 +505,44 @@ into the backend container via `docker-compose.yml`.
   `course_changes` writer takes (`checks.lock_courses`), checked with the
   database's `course_change_violations`. An exam dated on a class day of a
   course also becomes an `assessment` add item named by its kind
-  (`checks.EXAM_NAMES`), and stays an informational item with its room,
+  (`checks.EXAM_NAMES`), a presentation by the half of the term its name
+  states, and stays an informational item with its room,
   times and scope; one of another kind has no English name and waits for an
   operator, and so does one whose room or time no extracted room, start or
-  end change of its day states (`checks.exam_details`). An assessment takes
+  end change of its day states (`checks.exam_details`). An exam the
+  extraction marks as moved (`moved`), a quiz aside, fails `other_date`
+  with the id of every assessment of its name the course has on another day
+  and holds the extraction's adds for review: the operator removes the one
+  the post moves, or approves the item when none is. An exam moved to a day
+  without class from such a date becomes an item too, which can only be
+  rejected; the portal offers no Approve the Course changes checks would
+  refuse (`approvable`). A second exam, a make-up exam or another session of
+  the same name is no move. A recorded lecture is a cancellation with the
+  note 錄影授課 / Recorded lecture (`checks.RECORDED_LECTURE`), the only note
+  an extracted cancellation keeps, also worded 改為錄影授課 or punctuated; a
+  cancellation stated without it restates one that has it and keeps it when
+  it replaces that one, and one stated with it still states one without it.
+  A change the course already has, whoever
+  recorded it, makes no item; one other than a cancellation for one day of
+  a weekday the course never meets on, from a certain extraction whose
+  evidence names no weekday or the date's, is a make-up class's
+  informational item with its description and course code and holds the
+  extraction's adds for review, make-up classes of one course, date and
+  periods whose details agree merging into one (an extracted one takes the
+  post's code when it lists one); a range ending up to a month past the
+  term ends on its last day. A room is written as a room two students'
+  timetables list in the term (`checks.listed_rooms`,
+  `checks.normalize_room`: after a building's name, a one-letter code only
+  at its hyphen; a room that reads as no listed room or as two stays as
+  written), periods lose the letter of the one weekday a change or make-up
+  class is for and ranges are spelt out, a time over 30 minutes before the
+  configured first period breaks the rules, and a room change to the
+  course's own room fails the `timetable` check. A day held as usual
+  removes or contradicts a cancellation, and an online class when the
+  evidence says in person (`checks.held_revokes`). A change its own post
+  drops stays while another post of the course still states it, and gets
+  one remove item when the last post that stated it drops it. An
+  assessment takes
   `exam_info` or `exam_change` from both models in place of `class_change`,
   and an announcement's dated exams count as its assessments in the
   contradiction check. With automatic apply on, an
@@ -458,7 +553,15 @@ into the backend container via `docker-compose.yml`.
 - Course announcement text may name students: it stays in the
   `course_announcements` tables and the portal, never in a log line, an
   exception, an error column or an app-facing response. Errors carry fixed
-  codes, and tests use invented announcements only.
+  codes, and tests use invented announcements only. A year after its term
+  ends (`announcement_text_retention_days`), `retention.py` clears it
+  together with everything that can quote it: subject, text, raw subject
+  and message, extractions' `raw_output`, and items' `evidence` and the
+  operator's rejection `reason`. Items' `checks` hold only flags, codes and
+  ids, and stay. A version not yet classified takes the route `cleared`,
+  which is never classified, extracted or listed in the portal; one
+  classified keeps its route, and with its text gone is never extracted
+  again. A new column that can hold announcement text joins that purge.
 - An FCM token is `standard` only; Live Activity token kinds are APNs.
 - Registering a push token retires the device's other active tokens of
   the same kind (`_retire_superseded_tokens`; scope-narrowed only for
@@ -615,12 +718,13 @@ into the backend container via `docker-compose.yml`.
   `request.state.actor`, taken from the verified token.
 - Do not add a portal route that changes state, shows one account's or
   device's data, or lists many students or devices without an `audit()`
-  call (`portal/app/audit.py`) inside its transaction;
+  or `audit_each()` call (`portal/app/audit.py`) inside its transaction;
   `portal/tests/test_audit_coverage.py` fails for one without it. A route
   that hands the change to the admin listener (the Links page) passes the
-  operator in `X-Admin-Actor` instead, and the backend writes the row. `detail` takes counts and filters, never a student id,
-  a typed search, a push body or a token.
+  operator in `X-Admin-Actor` instead, and the backend writes the row. `detail` takes counts, filters and the operator's
+  reason, never a student id, a typed search, a push body or a token.
 - Do not let the portal drive backend lifecycle (start/stop/restart).
   Its docker socket mount is read-only on purpose; container lifecycle
-  belongs to the host operator running `./start.sh`. The import flow
-  shows the user a "restart manually" banner instead.
+  belongs to the host operator running `./start.sh`. A restore checks that
+  the operator stopped the backend and shows a "restart manually" banner
+  after.

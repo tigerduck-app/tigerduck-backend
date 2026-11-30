@@ -28,7 +28,7 @@ POSTED = datetime(2026, 11, 13, 9, 0, tzinfo=UTC)
 async def _seed(client: AsyncClient) -> None:
     """Course announcements turned on, and terms 1151, current, and 1142,
     with a sent, a not-sent, an unclassified and an earlier term's sent
-    announcement."""
+    announcement, and two of the earlier term whose text was cleared."""
     client.app.state.settings = client.app.state.settings.model_copy(
         update={"announcement_classifier_url": "http://classifier.test:40002"}
     )
@@ -57,6 +57,21 @@ async def _seed(client: AsyncClient) -> None:
                     classifier_release="model-test" if classified else None,
                     scores={"class_cancel": 0.97} if classified else None,
                     labels=["class_cancel"] if classified else None,
+                    route=route,
+                )
+            )
+        # Of 1142, cleared a year after it ended: a version never classified
+        # and a classified one.
+        for key, route in (("105-905", "cleared"), ("106-906", "sent")):
+            cleared = route == "cleared"
+            session.add(
+                CourseAnnouncement(
+                    id=key, term_code="1142", moodle_course_id=7001, course_codes=["CS2001301"],
+                    subject="", text=None if cleared else "",
+                    posted_at=POSTED, modified_at=POSTED, group_id=-1, has_attachment=False,
+                    classifier_release=None if cleared else "model-test",
+                    scores=None if cleared else {"class_cancel": 0.97},
+                    labels=None if cleared else ["class_cancel"],
                     route=route,
                 )
             )
@@ -103,10 +118,12 @@ async def test_queues_a_classified_announcement_of_any_route_or_term_once(
     ("key", "code", "detail"),
     [
         ("103-903", 409, "the announcement is not classified yet"),
+        ("105-905", 409, "the announcement's text was cleared"),
+        ("106-906", 409, "the announcement's text was cleared"),
         ("1-1", 404, "announcement not found"),
     ],
 )
-async def test_refuses_an_unclassified_or_missing_announcement(
+async def test_refuses_an_unclassified_cleared_or_missing_announcement(
     admin_client, key, code, detail
 ) -> None:
     await _seed(admin_client)

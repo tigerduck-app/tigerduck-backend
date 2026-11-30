@@ -32,6 +32,321 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.8.0
+
+- **Not before the privacy policy changes.** The published policy promises
+  server logs for 30 days and push records for 7; this release keeps both a
+  year. Deploy it only once the updated policy is live.
+- **History is kept a year.** Each window is a setting:
+
+  | What | Before | Now | Setting (`TIGERDUCK_` prefix) |
+  |---|---|---|---|
+  | Finished push jobs and their deliveries, from creation | 7 days after the last update | 365 days | `PUSH_JOB_RETENTION_DAYS` |
+  | Sync runs and the sync log | 30 days | 365 days | `SYNC_HISTORY_RETENTION_DAYS` |
+  | Bulletin user matches, from matching | forever | 365 days | `BULLETIN_MATCH_RETENTION_DAYS` |
+  | Device active days, by day | forever | 365 days | `DEVICE_ACTIVE_DAY_RETENTION_DAYS` |
+  | App version reports (new), by day | | 365 days | `VERSION_REPORT_RETENTION_DAYS` |
+  | Retired devices, from retirement | forever | 365 days | `RETIRED_DEVICE_RETENTION_DAYS` |
+  | Push tokens no longer active, from their last update | forever | 365 days | `PUSH_TOKEN_RETENTION_DAYS` |
+  | A course announcement's text, from its term's last day | forever | 365 days | `ANNOUNCEMENT_TEXT_RETENTION_DAYS` |
+  | Portal audit log | 365 days | 1095 days | `ADMIN_AUDIT_RETENTION_DAYS` |
+  | Sessions, past expiry | 30 days | 7 days | `AUTH_SESSION_RETENTION_DAYS` |
+
+  An announcement's text is its subject and text, the raw subject and
+  message of a version not yet classified, its extractions' `raw_output`,
+  and its items' `evidence` and rejection `reason`, all of which can quote
+  it. Course changes, extractions and their items' facts (kind, dates,
+  periods, room) and checks stay, as before; a term with no
+  `semester_terms` row keeps its announcement text. A version not yet
+  classified takes the new route `cleared` and is never classified; no
+  announcement whose text is gone is extracted again, and an extraction
+  queued or running when it goes is stopped, and the portal's
+  announcement list leaves the cleared versions out. A device's newest
+  session stays while the session reauth scan reads it, 28 days past its
+  end. A refresh token presented more than 7 days after it expired, and
+  not its device's newest, gets `401 invalid_refresh_token` rather than
+  `401 refresh_token_expired`. Retired
+  devices and push tokens go by `delete_in_batches`; a deleted push token
+  leaves its deliveries' `token_hash`. Two jobs join the nightly ones:
+  `device_history_retention` at 03:30 and `announcement_text_retention` at
+  03:35 Taipei.
+- **A sent push job lets its dedupe key go after 7 days.** Kept a year, a
+  sent or partly failed job held its key in `ux_push_jobs_dedupe_active`
+  for as long, so a key that repeats, such as a reauth prompt's, could not
+  be filed again. The nightly push job purge moves a job sent more than 7
+  days ago to `<key>:finished:<id>` first, as a Live Activity end job
+  already was; the job's `updated_at` stays.
+- **Prometheus and Loki keep a year** (`docker-compose.yml`,
+  `monitoring/loki/loki.yml`), up from 30 days, and one Loki query may
+  span the year. Check the disk: both grow for a year before they level
+  off.
+- **Sign-in and device registration take `app_build`** beside
+  `app_version` in `device_info`: the build number (Android's versionCode,
+  Apple's CFBundleVersion) as a string or a JSON number, kept as text:
+  printable ASCII up to 32 characters, or 422.
+  It is stored in `user_devices.app_build` whenever `app_version` is, so a
+  version sent without a build leaves the build unknown.
+- **Days and app versions are kept as the backend sees the devices.** A
+  sign-in, a refresh, a device registration or a sync writes the device's
+  Taipei day to `device_active_days`, with the app version, build and
+  channel (`apple`, `android_play`, `android_fdroid` by the `-fdroid`
+  version suffix, `android` while the version is unknown, `other`) its
+  `user_devices` row holds, instead of the session prune keeping the day.
+  A sign-in and a registration also count, per Taipei day, endpoint and app
+  family (Apple, Android, other), whether the request left the app version
+  out, sent it blank or sent one (`version_reporting_days`). The Userbase
+  dashboard reads its history from `device_active_days` only, a year back.
+  `tigerduck_push_jobs` counts only unfinished jobs, pending or processing.
+  The Push dashboard's Jobs by channel and Jobs by scenario tables count
+  the jobs that finished in the time range instead of every job kept.
+- **Migration `985325bf4826`**, after `03d951d0be92`, adds `user_devices.app_build` and
+  `device_active_days.app_version`, `app_build` and `channel`, regroups
+  the table's rows by Taipei day with the days of the sessions still kept,
+  creates `version_reporting_days`, lets `course_announcements.route` be
+  `cleared`, and indexes `push_jobs`, `push_deliveries`,
+  `sync_log_entries`, `user_change_log` and `bulletin_user_matches` for the purges, the metrics, a
+  user's jobs, pending jobs and latest sync trigger, a deregister and the
+  due-time wake, and every sync table's device column for a retired
+  device's delete, without blocking writes. Do not deploy during a backup (the nightly one
+  at 04:30 and the snapshots at 06:30, 14:30 and 22:30 Taipei) or another
+  long transaction: the concurrent builds wait for it, and past the
+  10-second lock timeout the upgrade fails and restarts with the container.
+- **Backups (deploy/backup/README.md).** Not before the privacy policy
+  changes, like the rest of this release. Once the snapshot job is
+  installed, `pg_dump` runs at 06:30, 14:30 and 22:30 Taipei besides the
+  04:30 nightly dump, each streaming into restic for as long as the upload
+  takes. Deploy a release whose migration builds an index or takes a lock
+  outside all four, as for the 04:30 one: the concurrent builds wait for the
+  dump, and past the 10-second lock timeout the upgrade fails and restarts
+  with the container.
+- **The nightly backup checks the disk.** As soon as this checkout is on the
+  host, `nightly` first checks for 20 GiB free on the host and in the
+  database volume, for a restore. Under that it still backs up, but exits 1
+  and records `disk` as failed, so `td-backup-failed` fires.
+- **Deregister and custom push run on a stored preview.** `admin_previews`
+  (migration `c4e1a7b9d2f6`) keeps what the operator was shown, and the
+  action runs only on it, within 10 minutes and once; the nightly audit
+  purge drops a preview a day after it expires, or once a recorded push
+  sent to it has gone out. The backend runs the
+  migration as it starts, and the portal does not wait for the backend:
+  until the migration has run, the new portal's deregister answers 500.
+- **Deregister.** `POST /api/deregister/preview` counts every table the
+  account's deletion cascades to and the rows it only unlinks, and fails
+  when a count fails. `POST /api/deregister` takes `preview_id`,
+  `student_id` and a `reason` that does not name the student id, checked by
+  the portal's reason rule (`portal/app/operator_text.json`).
+  A repeat on a used preview answers with the first report when it names
+  the same student id, and 409 otherwise. The report counts the devices
+  and lists none of them, and the preview keeps only the counts once used.
+  The lookup lists a student id's earlier receipts also when an account
+  holds that id again.
+- **Custom push.** The backend's admin listener (`/admin/custom-push`) now
+  counts, holds and sends, by the push pipeline's own rule: a device with
+  only an expired token or a Mac no longer counts.
+  `POST /api/custom-push/audiences` holds the audience, and the send names
+  it by the `request_id` it returns, with a `reason` the portal checks by
+  the same rule; a push to one student or device takes no reason naming
+  that student's id.
+  Sending the same id again answers the first send, or 409 when the
+  title, body, sound or reason differ, and
+  `GET /api/custom-push/{request_id}` says whether it was sent. The send
+  goes to the devices held that still take pushes, and a recorded push to
+  the anonymous devices held, not to those registered since; the bulletin
+  row names its audience, not the devices.
+- **New `.env` key `TIGERDUCK_PORTAL_DEREGISTER_KEY`.** A deregister's
+  audit row keeps an HMAC of the student id under it and lists what was
+  deleted; the Deregister page's lookup finds that receipt by the id.
+  The lookup is now `POST /api/deregister/lookup` with `q` in its body,
+  so no student id or name reaches a URL or an access log.
+  `./start.sh` generates the key into `.env` when it is missing. Keep it:
+  a new key no longer finds earlier receipts. A production portal without
+  it refuses to deregister.
+- **A cancelled class may carry a note (#288).** A `cancelled` course change
+  takes an optional `note_zh` / `note_en`, as an online class does; a
+  recorded lecture is a cancellation with 錄影授課 / Recorded lecture,
+  which the extraction now writes. `GET /calendar/course-changes` sends the
+  note to every client, and released apps ignore it. The portal's change
+  dialog shows the note fields for a cancellation, with the preset 錄影授課,
+  and the change list shows the note. Migration `03d951d0be92`, after
+  `c4e1a7b9d2f6`, replaces the `chk_course_change_note` check so a
+  cancelled change may hold a note; every other kind keeps its rule and no
+  row changes.
+- **A sign-in ends the device's older sessions (#48).** Signing in revokes
+  the live sessions the same account holds on that device
+  (`client_device_id`), as `logout`, so a copied older refresh token stops
+  working at the next sign-in. A refresh of one gets `401 session_revoked`,
+  as after a sign-out, and marks no reuse. The apps keep only the pair a
+  sign-in returns. Another account's sessions on the device and the
+  account's other devices are left alone. `auth.login.success` lists the
+  ended sessions in `ended_session_ids`; a refresh of one logs
+  `auth.refresh.revoked_token` with `reason=logout`. Two installs that
+  share a device id and an account now end each other's session at every
+  sign-in.
+- **Course announcement extraction.** The prompt and schema gain the
+  `presentation` exam kind, an exam's `moved` mark and rules for changes
+  that reach only some students, what is no exam, a postponed exam, a class
+  held as usual or back in person, recorded lectures (cancelled), periods
+  written as W2 and 24-hour times. New items leave out a change the course
+  already has, show a class on a weekday the course never meets as a
+  make-up class with its course code (holding the post's other changes for
+  review, a room and a time stated apart as one class) when the post is
+  certain and names no weekday or the date's, end a range up to a month
+  past the term on its last day, write a room as one two students'
+  timetables list in the term (EE503 becomes EE-503; one upload changes no
+  room), read W2 and 9-10 as periods, and fail a room change to the
+  course's own room (`timetable`), a time over 30 minutes before the
+  configured first period and an exam the post moves while the course has
+  its name on other days, also when it moves to a day without class
+  (`other_date`, listing every such date and holding the post for review;
+  the operator removes the one the post moves). A class held as usual
+  revokes a cancellation, and an online class only when held in person. A
+  change its own post drops stays while another post still states it,
+  until the last one drops it. The
+  portal lists an extraction that was not certain as "Not certain" and
+  offers no Approve the Course changes checks would refuse.
+  Extractions stored before keep their items and values;
+  `scripts/import_course_announcements.py --reextract` asks the current
+  term's posts again, and gives a replace item for each applied change
+  whose room was stored without its hyphen (EE503) where two students'
+  timetables list the room, which an operator approves or rejects.
+- **Production refuses to start without APNs or FCM.** With
+  `TIGERDUCK_ENV=production`, a missing APNs key id, team id or key file, or
+  a missing FCM project id or service account, stops the backend at startup
+  instead of recording pushes it never sends as sent. Development still
+  records them. The backend's start log names the senders it uses
+  (`apns.using_real_sender`, `fcm.using_real_sender`).
+- **The portal's Retry jobs lists the jobs it takes** in the chosen scope,
+  the first 20,000 with the failed ones newest failure first, and retries
+  only those still in that scope and not held by the sync worker, with a
+  one-line reason; the result counts a job another transaction holds as
+  busy and one that left the scope since the preview as changed. It leaves
+  out a job whose credential is not active or has no stored row; it cannot
+  see a credential without a Moodle token or one that will not decrypt,
+  which the worker refuses at the job's next run, disabling it and asking
+  the student to sign in. It keeps each job's last error until a run
+  succeeds, starts the jobs in the order listed, spaced by the sync
+  worker's Moodle budget (12 seconds apart at the default
+  `TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE` of 10, which the portal now reads
+  too), a pending one no later than it was due, and writes one `sync.retry`
+  audit row per job under one `operation_id`, plus one without a student
+  holding the reason and the busy and changed ids when there are any or it
+  changes nothing. The expire notice goes only to students whose disabled
+  jobs the dialog listed, whose credential the worker refuses and who have
+  not had it for their current credential, with one `sync.expire_notice`
+  row each, and can be sent with no job to retry. A reason refuses bidi
+  controls and stray tag characters and one that shows nothing; the
+  dialogs check it by the same rule (`portal/app/operator_text.json`).
+  `POST /api/moodle/retry-all` and `/retry-all-jobs` are replaced by
+  `/api/moodle/retry`.
+- **Data inspection's Clear queue cancels only the pushes ticked** in the
+  list the dialog opened with, Live Activity ends unticked by default, and
+  takes a one-line reason. A push a tick is sending, or claiming to send, is
+  left alone and counted apart; an id that is not one of the student's
+  pushes counts as not found. Its `push.clear` audit row, written even when
+  nothing is cancelled, lists each cancelled push. **Run push tick** is now
+  audited by the backend: a `push.tick` row before the tick starts and a
+  `push.tick_result` row with its outcome when it ends, under one
+  `operation_id`; a tick shutdown stops waiting for is recorded as
+  `interrupted`.
+- **The portal's Restore takes only an export of this environment, with
+  the backend stopped.** An export's manifest now names the schema revision
+  its dump holds (bundle version 2). Restore refuses a bare dump, an export
+  from another environment, one without a revision (every export taken
+  before this release), one whose dump is at another revision than its
+  manifest, and one at a revision `server/migrations/versions` does not hold
+  (the portal mounts that folder read-only, so `./start.sh` once). It also
+  refuses while `tigerduck-internal` runs or another database session is
+  open or a portal request is mid-transaction, and every other portal
+  request, Export included, answers 503 while a restore runs: `docker stop
+  tigerduck-internal`, restore, then `./stop.sh && ./start.sh`. The
+  writer check sees one moment: a portal request already waiting on a
+  push or Moodle when the restore starts can still write after it, and
+  so can a backend started during it, so restore with no other portal
+  work running and the backend left stopped until the restore answers.
+  Until the restart the portal runs this release's code on the restored
+  schema, so a page that needs a table the dump lacks fails. An older
+  export or an R2 backup goes back by hand, as "Restore from R2 by hand"
+  under 3.4.0 shows, without these checks, and so does a pre-restore dump
+  kept by an earlier release: it has no manifest, so the portal neither
+  offers nor prunes it; delete it by hand once it is not needed.
+- **An export from before a migration restores.** The live tables and views
+  the dump lacks are dropped first, as the preview lists under "Dropped
+  tables", and the backend's `alembic upgrade` makes them again from the
+  dump's revision; the pre-restore dump keeps their rows.
+- **Restores are journaled and can be rolled back.** Each pre-restore dump
+  keeps its manifest beside it, and `journal.jsonl` in the
+  `tigerduck_portal_pre_restore` volume records every restore: operator,
+  reason, file, schema revisions, dropped tables, pre-restore dump and
+  outcome. The Backup page lists them, each with a Roll back that restores
+  its kept dump the same way. After `pg_restore` the portal puts back the
+  audit rows the dump lacks, in the transaction that writes the restore's
+  own audit row, with a 300 s limit per statement, and tries that
+  transaction twice. When both tries fail, or the portal stops
+  mid-restore, only a rollback is accepted next, and until one succeeds
+  every other portal request but the Backup page's list answers 503,
+  after a portal restart too. The page offers the dump taken before the
+  first restore that did not finish; a rollback that fails keeps the hold
+  and that offer. If that rollback is refused because its revision is
+  gone from `server/migrations/versions` (the code moved back past it),
+  check out the release that has it, or restore that dump by hand with
+  `pg_restore --clean --if-exists --single-transaction` and then add
+  `{"id": "<restore id>", "event": "restored"}` as a line of
+  `journal.jsonl`. A restore that finished but could not write that line
+  says so and gives the line to add before the portal restarts. While
+  `journal.jsonl` cannot be read, every portal request answers 503 with
+  the reason.
+- **Deleted accounts stay deleted after a restore on this host.** Once a
+  Deregister commits, the portal appends the account's id and the time to
+  `deletions.jsonl` in the new `tigerduck_account_deletions` volume, and
+  the Deregister refuses to start without the volume or when it cannot
+  write there. As it starts, and
+  after each Deregister and before each restore, the portal also appends
+  every account a `user.deregister` audit row names and the log lacks, so
+  a line lost to a crash comes back; the first start reaches back as far as
+  the audit log keeps rows, 365 days. A portal restore or rollback deletes
+  every account the log names before it reopens the portal, the way
+  Deregister does, and journals their ids. The backend mounts the volume
+  read-only and, as it starts, deletes them again, one at a time, so no
+  restore on this host, the portal's or one by hand, can bring a
+  deregistered account back; outside development it does not start
+  without the volume, and it does not start while a logged account fails
+  to delete, after deleting the others, so the container restarts and
+  tries again. To bring back an account deregistered by mistake:
+  stop the portal and the backend, delete its line from `deletions.jsonl`,
+  restore by hand a dump taken before the Deregister, then `./start.sh`.
+  The log lives in a volume on this host. A rebuilt host replays it only
+  once the log itself is restored from the host backup that keeps it
+  beside each database dump, as the restore section of
+  `deploy/backup/README.md` says; from a database backup alone, an
+  account deregistered after that dump comes back, since the restored
+  audit log does not name it.
+- **The backend starts the retention purges as it starts,** in the
+  background beside its scheduler, so the expired rows a restored dump
+  brings back go without holding the port closed. A purge that fails logs
+  `retention.startup_failed` and waits for its nightly run. The health
+  check's start period is now 300 s, for deleting many logged accounts.
+- **`./start.sh` creates the `tigerduck_account_deletions` volume.**
+  `logout` is an existing revoked reason. Before deploying, check that
+  `.env` sets `TIGERDUCK_APNS_KEY_ID`, `TIGERDUCK_APNS_TEAM_ID`,
+  `TIGERDUCK_APNS_KEY_PATH`, `TIGERDUCK_FCM_PROJECT_ID` and
+  `TIGERDUCK_FCM_CREDENTIALS_PATH`, and that the APNs key and the FCM
+  service account they name are in `./server/secrets`.
+- Rollback: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`,
+  which drops the notes of cancelled changes, `admin_previews`, the new
+  indexes and columns and `version_reporting_days`, then check out 4.7.0,
+  put back this release's `monitoring/loki/loki.yml` and the
+  `--storage.tsdb.retention.time=365d` line in `docker-compose.yml`, and
+  run `./start.sh`: with 4.7.0's 30 days, Prometheus and Loki delete
+  everything older at their next compaction. The days stay on Taipei days,
+  which 4.7.0 reads only for their times. The `cleared` announcement
+  versions stay, under route checks put back `NOT VALID`: 4.7.0 lists them
+  as not sent and never classifies or extracts them. Rows the purges
+  deleted stay deleted, sessions already ended stay ended, the deletion log
+  volume stays unused and the deregister key stays in `.env`, unread.
+  Exports taken on this release carry bundle version 2, which the 4.7.0
+  portal refuses.
+
 ## Upgrading to 4.7.0
 
 - **Course change kinds `assessment` and `online`.** An assessment marks a
@@ -1006,8 +1321,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   deploy/backup/tigerduck-backup.sh fetch tigerduck-20261101T203000Z.dump.gpg
   ```
 
-  That writes `tigerduck-<UTC>.dump`, a plain `pg_dump` file. Restore it
-  with the portal's Restore button, or with the backend stopped:
+  That writes `tigerduck-<UTC>.dump`, a plain `pg_dump` file. The portal's
+  Restore takes only its own exports, so restore it with the backend stopped:
 
   ```bash
   docker compose stop backend

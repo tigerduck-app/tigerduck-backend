@@ -3,7 +3,7 @@
 Read from the v3 tables, as `devices.py` does. Days and weeks are Taipei
 ones, the school's. Daily activity is a user's session renewals: the apps
 renew their 15-minute access token while open, and every renewal adds an
-`auth_sessions` row, kept about 120 days (server/auth/retention.py).
+`auth_sessions` row, kept about 97 days (server/auth/retention.py).
 """
 from __future__ import annotations
 
@@ -147,17 +147,19 @@ WHERE ea.provider = 'ntust_sso'
 GROUP BY 1
 """
 
-# Push jobs are pruned after 7 days (server/push/retention.py). A job that found
-# no device fails without a delivery; anonymous devices take bulletins without a job.
+# Push jobs and their deliveries are kept a year (server/push/retention.py), so
+# each part reads only the last 8 days by the time its index holds; a delivery
+# is updated when it is sent. A job that found no device fails without a
+# delivery; anonymous devices take bulletins without a job.
 _OUTCOMES = """
 WITH outcomes AS (
     SELECT j.channel, pd.status, COALESCE(pd.sent_at, pd.updated_at) AS at
     FROM push_deliveries pd JOIN push_jobs j ON j.id = pd.push_job_id
-    WHERE pd.status IN ('sent', 'failed')
+    WHERE pd.status IN ('sent', 'failed') AND pd.updated_at > now() - interval '8 days'
     UNION ALL
     SELECT j.channel, j.status, j.updated_at
     FROM push_jobs j
-    WHERE j.status = 'failed' AND NOT EXISTS (
+    WHERE j.status = 'failed' AND j.updated_at > now() - interval '8 days' AND NOT EXISTS (
         SELECT 1 FROM push_deliveries pd
         WHERE pd.push_job_id = j.id AND pd.status IN ('sent', 'failed')
     )

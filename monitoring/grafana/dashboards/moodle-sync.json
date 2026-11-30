@@ -70,8 +70,8 @@
           "type": "grafana-postgresql-datasource",
           "uid": "tigerduck-db"
         },
-        "query": "SELECT DISTINCT source FROM sync_log_entries ORDER BY 1",
-        "definition": "SELECT DISTINCT source FROM sync_log_entries ORDER BY 1",
+        "query": "SELECT DISTINCT source FROM sync_log_entries WHERE $__timeFilter(ts) ORDER BY 1",
+        "definition": "SELECT DISTINCT source FROM sync_log_entries WHERE $__timeFilter(ts) ORDER BY 1",
         "multi": true,
         "includeAll": true,
         "refresh": 2,
@@ -96,8 +96,8 @@
           "type": "grafana-postgresql-datasource",
           "uid": "tigerduck-db"
         },
-        "query": "SELECT DISTINCT level FROM sync_log_entries ORDER BY 1",
-        "definition": "SELECT DISTINCT level FROM sync_log_entries ORDER BY 1",
+        "query": "SELECT DISTINCT level FROM sync_log_entries WHERE $__timeFilter(ts) ORDER BY 1",
+        "definition": "SELECT DISTINCT level FROM sync_log_entries WHERE $__timeFilter(ts) ORDER BY 1",
         "multi": true,
         "includeAll": true,
         "refresh": 2,

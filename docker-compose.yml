@@ -90,18 +90,22 @@ services:
       # The TLS pin document's signing key. Its own folder, so the portal,
       # which mounts server/secrets, never sees it.
       - ./server/signing:/app/server/signing:ro
+      # The accounts the portal deleted, outside the database, so the
+      # backend deletes them again as it starts after a restore.
+      - tigerduck_account_deletions:/var/lib/tigerduck/deletions:ro
     # host-gateway resolves `host.docker.internal` to the Docker host. Needed
     # on Linux for parity with Mac (on macOS Docker Desktop sets this for free,
     # explicit entry is harmless).
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # The start period covers the LLM probe and migrations.
+    # The start period covers the LLM probe, migrations and deleting again the
+    # accounts in the deletion log after a restore, one at a time.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:40000/ready', timeout=3).status == 200 else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 120s
+      start_period: 300s
 
   portal:
     build: ./portal
@@ -128,14 +132,21 @@ services:
     volumes:
       # Read-only docker socket lets the status page talk to the engine
       # API (HTTP-over-UDS) for `containers/{name}/json` + `logs`. NO
-      # write ops (start/stop/restart) per the design: the import flow
-      # asks the user to restart manually.
+      # write ops (start/stop/restart) per the design: a restore checks
+      # that the operator stopped the backend, and asks them to restart.
       - /var/run/docker.sock:/var/run/docker.sock:ro
       # Mirror the backend's secrets mount RO so the status page can
       # report "is the .p8 / fcm.json on disk?" without exposing contents.
       - ./server/secrets:/backend-secrets:ro
-      # The dump the Restore button takes of the live database first.
+      # The dump the Restore button takes of the live database first, and
+      # the journal of every restore, which the restore cannot replace.
       - tigerduck_portal_pre_restore:/var/lib/tigerduck-portal/pre-restore
+      # Each account the portal deletes, one line, beside the journal; the
+      # backend reads it at the same path.
+      - tigerduck_account_deletions:/var/lib/tigerduck/deletions
+      # The schema revisions the backend can migrate from: Restore refuses
+      # an export at any other.
+      - ./server/migrations/versions:/backend-migrations:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:40010/ready', timeout=3).status == 200 else 1)"]
       interval: 30s
@@ -179,22 +190,25 @@ services:
     entrypoint: ["sh", "/monitor-role.sh"]
 
   postgres-exporter:
-    image: prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e
+    image: prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
     container_name: tigerduck-postgres-exporter
     restart: unless-stopped
     networks: [tigerduck-db, tigerduck-monitoring]
     depends_on:
       monitor-role:
         condition: service_completed_successfully
+    # The address goes in a flag: 0.21 deprecates DATA_SOURCE_URI and 0.22
+    # drops it. The user and password stay in the environment, which the
+    # exporter keeps for secrets, so they never show in the process list.
+    command: ["--datasource.uri=tigerduck-db:5432/tigerduck?sslmode=disable"]
     environment:
-      DATA_SOURCE_URI: tigerduck-db:5432/tigerduck?sslmode=disable
       DATA_SOURCE_USER: tigerduck_monitor
       DATA_SOURCE_PASS: ${TIGERDUCK_MONITOR_DB_PASSWORD:-}
 
   # App-level counts from SQL (devices online, push queue, sync jobs, …)
   # as Prometheus gauges, so they get a history.
   sql-exporter:
-    image: burningalchemist/sql_exporter:0.24.13@sha256:befda03e0eae3f0c9b9dd0e5e5b968152f50e44dbdc04c1b68370c6fcbda2b7d
+    image: burningalchemist/sql_exporter:0.24.14@sha256:9ca0661972dbe8a31b7ebe38f9e3fe11699a1e0104a3bd887701cf9fc7d89e82
     container_name: tigerduck-sql-exporter
     restart: unless-stopped
     networks: [tigerduck-db, tigerduck-monitoring]
@@ -210,7 +224,7 @@ services:
       - ./monitoring/sql-exporter:/etc/sql_exporter:ro
 
   loki:
-    image: grafana/loki:3.7.9@sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28
+    image: grafana/loki:3.7.10@sha256:b43c257ccfc925d4a50b8717cac61a3b51df8c48d01847936057e5c4075a24a7
     container_name: tigerduck-loki
     restart: unless-stopped
     networks: [tigerduck-monitoring]
@@ -223,7 +237,7 @@ services:
   # the docker socket, which (even read-only) is root-equivalent on the
   # host, the same trade the portal already makes for its log tabs.
   alloy:
-    image: grafana/alloy:v1.21.3@sha256:8ab871206bd2d8f89277f53abffee5f452a293980788d52f85fa183a87a505a4
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
     container_name: tigerduck-alloy
     restart: unless-stopped
     networks: [tigerduck-monitoring]
@@ -246,7 +260,7 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.time=365d
       # Re-reads prometheus.yml every 30s when it changes: a bind-mounted
       # file edit doesn't restart the container, so without this a pulled
       # config change would sit unused until someone restarts Prometheus.
@@ -256,7 +270,7 @@ services:
       - tigerduck_prometheus:/prometheus
 
   grafana:
-    image: grafana/grafana:13.3.1@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
     container_name: tigerduck-grafana
     restart: unless-stopped
     # proxy-net so NPM can route <portal host>/grafana here, and for the
@@ -358,3 +372,4 @@ volumes:
   tigerduck_loki:
   tigerduck_alloy:
   tigerduck_portal_pre_restore:
+  tigerduck_account_deletions:

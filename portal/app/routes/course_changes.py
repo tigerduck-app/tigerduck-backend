@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse
 
 from ..audit import audit
 from ..db import get_pool
+from ..operator_text import UNHELD
 
 router = APIRouter(prefix="/api/course-changes")
 
@@ -38,8 +39,6 @@ _FIELDS = (
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _HHMM = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 _ROOM_MAX = 128
-# What Postgres text cannot hold: a NUL, or a lone surrogate, which UTF-8 cannot encode.
-_UNHELD = re.compile(r"[\x00\ud800-\udfff]")
 # The largest id a bigint holds; asyncpg refuses a larger int.
 BIGINT_MAX = 2**63 - 1
 
@@ -199,9 +198,9 @@ def _dates(body: dict, term) -> tuple[str, date, date, list[int]] | JSONResponse
 
 
 def _values(body: dict, kind: str) -> dict | JSONResponse:
-    """The new room or time, the note, the assessment's names or the online
-    class's description; the dialog sends every field, so only the kind's own
-    are read."""
+    """The new room or time, the note, the assessment's names or the online or
+    cancelled class's description; the dialog sends every field, so only the
+    kind's own are read."""
     values = dict.fromkeys(("room", "start_time", "end_time", "note_zh", "note_en"))
     if kind == "room":
         values["room"] = _text(body.get("room"))
@@ -212,7 +211,7 @@ def _values(body: dict, kind: str) -> dict | JSONResponse:
         if not isinstance(time, str) or not _HHMM.fullmatch(time):
             return _bad(f"{kind} must be HH:mm")
         values[f"{kind}_time"] = time
-    elif kind in ("assessment", "online", "note"):
+    elif kind in ("cancelled", "assessment", "online", "note"):
         values["note_zh"] = _text(body.get("note_zh"))
         values["note_en"] = _text(body.get("note_en"))
         if kind == "assessment" and None in (values["note_zh"], values["note_en"]):
@@ -276,7 +275,7 @@ async def _check(
     periods = columns["periods"] if parsed else None
     # The course has no class in a period Postgres cannot hold, so the function
     # takes NULL, which no list of periods contains, in its place.
-    unheld = {p for p in periods or () if _UNHELD.search(p)}
+    unheld = {p for p in periods or () if UNHELD.search(p)}
     # The first day each rule is broken on. A body that does not parse still
     # asks: a course without class times is refused before the body's format.
     broken = {}

@@ -11,13 +11,14 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import structlog
-from sqlalchemy import BigInteger, DateTime, Index, Text, delete, func, text
+from sqlalchemy import BigInteger, DateTime, Index, Text, cast, delete, exists, func, text
 from sqlalchemy.dialects.postgresql import INET, JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
 
+from server.bulletins.models import Bulletin
 from server.config import Settings
-from server.db import Base, lift_timeouts
+from server.db import Base, delete_in_batches, lift_timeouts
 
 logger = structlog.get_logger(__name__)
 
@@ -49,23 +50,66 @@ class AdminAuditLog(Base):
     )
 
 
+class AdminPreview(Base):
+    """What an operator was shown before an action that cannot be taken back:
+    the action runs only on it, before `expires_at`, and once. The portal's
+    deregister writes it with raw SQL (`portal/app/routes/deregister.py`);
+    keep the model in sync with `c4e1a7b9d2f6_admin_previews.py`."""
+
+    __tablename__ = "admin_previews"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    # The admin_audit_log action it previews, such as `user.deregister`.
+    action: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # What the action runs on, as the preview resolved it.
+    subject: Mapped[dict] = mapped_column(JSONB)
+    # The action's outcome, set in its transaction. A repeat of the same
+    # request answers with it: a custom push resent unchanged, or a
+    # deregister naming the same student id.
+    result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
+
+# A preview outlives its expiry this long, for a repeat of its action.
+PREVIEW_KEPT = timedelta(days=1)
+# A custom push bulletin not yet sent, which reads the anonymous devices its
+# audience holds when the dispatcher gets to it (bulletins/dispatcher.py).
+_AWAITED = exists().where(
+    Bulletin.notified_at.is_(None),
+    Bulletin.dispatch_filter_json["audience"].astext
+    == func.replace(cast(AdminPreview.id, Text), "-", ""),
+)
+
+
 async def prune_admin_audit_log(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
 ) -> int:
-    cutoff = datetime.now(timezone.utc) - timedelta(
-        days=settings.admin_audit_retention_days
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=settings.admin_audit_retention_days)
+    deleted, stopped_early = await delete_in_batches(
+        session_factory, AdminAuditLog, AdminAuditLog.ts < cutoff
     )
     async with session_factory() as session:
         await lift_timeouts(session)
-        result = await session.execute(
-            delete(AdminAuditLog).where(AdminAuditLog.ts < cutoff)
+        await session.execute(
+            delete(AdminPreview).where(
+                AdminPreview.expires_at < now - PREVIEW_KEPT, ~_AWAITED
+            )
         )
         await session.commit()
-    deleted = result.rowcount or 0
     logger.info(
         "admin_audit.retention.done",
         deleted=deleted,
+        stopped_early=stopped_early,
         cutoff=cutoff.isoformat(),
         retention_days=settings.admin_audit_retention_days,
     )

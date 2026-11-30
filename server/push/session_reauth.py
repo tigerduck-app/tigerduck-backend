@@ -55,7 +55,7 @@ _UNTOUCHED = timedelta(hours=24)
 _REPEAT_AFTER = timedelta(days=7)
 # After about four pushes a device whose session ended this long ago is left
 # alone; one with a live session it does not use is asked on.
-_GIVE_UP_AFTER = timedelta(days=28)
+GIVE_UP_AFTER = timedelta(days=28)
 # Hours at school, in `course_reminder_timezone`, the push is filed and sent
 # in.
 _SEND_HOURS = range(9, 21)
@@ -70,7 +70,7 @@ def sessionless_devices(now: datetime) -> Select:
     in a sign-out. Then either it has a live session and its newest session
     was issued more than `_UNTOUCHED` before the last announce, or it has no
     live session and was announced more than `_SIGN_IN_GRACE` after its newest
-    session was revoked or expired, at most `_GIVE_UP_AFTER` before `now`.
+    session was revoked or expired, at most `GIVE_UP_AFTER` before `now`.
     `server_push_enabled`, which only operator pushes read, is not read here,
     as for the credential reauth push.
 
@@ -132,7 +132,7 @@ def sessionless_devices(now: datetime) -> Select:
                 and_(
                     ~live,
                     announced > ended + _SIGN_IN_GRACE,
-                    ended >= now - _GIVE_UP_AFTER,
+                    ended >= now - GIVE_UP_AFTER,
                 ),
             ),
         )

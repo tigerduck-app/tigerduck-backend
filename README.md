@@ -30,7 +30,7 @@ TigerDuck Backend 是 [TigerDuck](https://github.com/tigerduck-app/tigerduck-app
 
 ### 🔐 帳號與認證（`server/auth/`）
 - **登入** — App 自行完成 NTUST SSO，再把 Moodle token 交給後端驗證身分，避免觸發學校的 IP rate limit。後端不會拿密碼登入：沒帶 Moodle token 的登入回 `400 moodle_token_required`，一併送來的密碼一律忽略。連不上 Moodle，或 Moodle 回的錯誤與 token 無關（例如維護模式）時回 `503 moodle_unreachable`，只有 Moodle 拒絕的 token 才回 `401 moodle_verification_failed`。不論有沒有帶 token，每次嘗試都計入依 IP 與學號的登入限流
-- **Token** — 短效 JWT access token + 90 天 refresh token rotation。被 rotation 換掉的 token 再送來時，只要它換出的 session 都還沒用過，就每次再 rotation 一次（最多保留最新的 16 組），直到 token 本身過期；這些 session 最先被使用的那組會讓其餘失效，所以晚到的重複 refresh 不會讓 client 手上的那組 token 失效。已有一組用過之後，舊 token 回 `401 session_revoked`，不撤銷任何 session
+- **Token** — 短效 JWT access token + 90 天 refresh token rotation。被 rotation 換掉的 token 再送來時，只要它換出的 session 都還沒用過，就每次再 rotation 一次（最多保留最新的 16 組），直到 token 本身過期；這些 session 最先被使用的那組會讓其餘失效，所以晚到的重複 refresh 不會讓 client 手上的那組 token 失效。已有一組用過之後，舊 token 回 `401 session_revoked`，不撤銷任何 session。登入會結束同一帳號在該裝置（`client_device_id`）上的其他有效 session，它們的 token 同樣回 `401 session_revoked`
 - **憑證保管** — 只存 Moodle token，以 AES-256-GCM + per-row AAD 加密（支援金鑰輪替），供伺服器端代抓使用；不保存 NTUST 密碼
 - **裝置管理** — `/v3/devices` 註冊使用者裝置與 push token（standard / live_activity_update）；刪除裝置同步撤銷 session 並失效 token；裝置回報語系與硬體型號，並各自帶有同步與推播開關（作業提醒、即時動態、公告推播等）
 
@@ -42,7 +42,7 @@ TigerDuck Backend 是 [TigerDuck](https://github.com/tigerduck-app/tigerduck-app
 ### 🎓 Server-Side Academic Sync（`server/syncjobs/`）
 - **排程代抓** — `sync_policies`（admin 可調）× `sync_jobs`（登入時 provision）× `sync_runs`（審計）；executor 用 advisory lock + `FOR UPDATE SKIP LOCKED` 認領，多 worker 安全
 - **憑證失效** — 代抓只用已存的 Moodle token，不會拿密碼重新登入。token 遺失或被拒屬於認證類失敗，絕不重試：直接停用該使用者所有同步工作，並排一筆 reauth 系統通知；App 用 `PATCH /v3/auth/credentials` 送新 token 後同步自動恢復
-- **學校端故障** — Moodle 或 SSO 故障、Moodle 限流時退避重試；重試用完後隔一個 policy 間隔（預設 8 小時）再試，不會停在 `failed`。只有我們這邊的錯誤（未預期的例外、資料庫錯誤、worker 執行到一半中止）才會讓同步工作停在 `failed`，直到 portal 的 Retry all failed 重新排入
+- **學校端故障** — Moodle 或 SSO 故障、Moodle 限流時退避重試；重試用完後隔一個 policy 間隔（預設 8 小時）再試，不會停在 `failed`。只有我們這邊的錯誤（未預期的例外、資料庫錯誤、worker 執行到一半中止）才會讓同步工作停在 `failed`，直到 portal 的 Retry jobs 重新排入
 - **作業鏡像** — 抓 Moodle 作業權威 upsert / 軟刪除，寫入 changelog 讓所有裝置同步
 - **助教課程** — 只抓使用者能繳交作業的課程（`mod/assign:submit`）：擔任助教的課程不抓，下次代抓會軟刪除已存的作業並撤回其提醒
 - **繳交狀態** — 每次作業同步後，向 Moodle 查詢時間窗內（預設 48 小時）到期作業的繳交狀態；新繳交的作業撤回待送提醒、結束倒數中的即時動態
@@ -174,7 +174,7 @@ docker compose exec backend python -c "import urllib.request; print(urllib.reque
 
 - 看 stack 狀態（containers 走 docker engine UDS、postgres rows、LLM 連線、APNs/FCM secrets 在不在）
 - 看每個 container 的 log（6 個 tab：Backend / Announcement / DB / Portal / Android / Apple），每個 tab 自帶搜尋；Announcement / Android / Apple 是針對 backend log 做關鍵字過濾
-- 匯出 `tigerduck-export-<timestamp>.tar.gz`（含 `pg_dump --format=custom` + manifest）/ 匯入相同格式或單純的 `pg_dump` 檔
+- 匯出 `tigerduck-export-<timestamp>.tar.gz`（含 `pg_dump --format=custom` + 記下環境與 schema revision 的 manifest）；停掉 backend 後還原同一環境的匯出檔，還原前先備份現有資料庫，可從頁面回復
 - 組合並發送自訂推播，支援單一裝置或命名裝置清單作為目標，含 payload 預覽與最近發送紀錄
 - 逐裝置檢視同步開關與同步項目、公告訂閱、硬體型號與排隊中的推播；Tests 區可送出測試用的 reauth 通知與即時動態
 - 撰寫與修改公告
@@ -203,7 +203,7 @@ Dashboard 都在 **TigerDuck** 資料夾，每張右上角的 TigerDuck 選單�
 | Moodle sync | 同步政策、每位學生的同步工作、執行次數與耗時、失敗原因、需要重新登入的 NTUST 帳號、每位使用者的活動紀錄 |
 | Push | push_jobs 佇列、各 provider 的投遞、APNs / FCM 發送耗時、失敗、自訂推播 |
 | Bulletins | 爬取新鮮度、LLM 待處理與失敗、各單位新公告、配對與推播 |
-| Logs | 所有 container 的 log（Loki，保留 30 天），可依 service 與 level 篩選、全文搜尋 |
+| Logs | 所有 container 的 log（Loki，保留一年），可依 service 與 level 篩選、全文搜尋 |
 | Backend API | 各 route 與狀態碼的 request、延遲、排程 job 的執行次數與耗時、SQLAlchemy pool、CPU 與記憶體 |
 | Postgres | 依狀態與來源的連線數、即時 session、lock、transaction、資料表大小 |
 
@@ -230,7 +230,7 @@ Dashboard 都在 **TigerDuck** 資料夾，每張右上角的 TigerDuck 選單�
 - `monitoring/grafana/dashboards/` 裡的 dashboard 由 `monitoring/grafana/build_dashboards.py` 產生，多個 panel 共用的篩選與查詢只定義一次；無法在 UI 直接存檔。改那支腳本後執行 `python3 monitoring/grafana/build_dashboards.py`（只需要 Python 3），Grafana 30 秒內會讀到新的 JSON。在 UI 試出來的 panel 要搬回腳本裡。在 UI 從頭新建的 dashboard 會存在 Grafana 的 volume 裡。
 - 想替 app 數字加歷史：在 `monitoring/sql-exporter/collectors/*.collector.yml` 加一條查詢。
 - Prometheus 會在 `prometheus.yml` 改動後 30 秒內自動重讀，Grafana 的 dashboard 也是。`monitoring/` 底下其他設定只在啟動時讀：改了之後重啟對應的 service，例如 `docker compose restart grafana`（或 `sql-exporter`、`loki`、`alloy`）。
-- Prometheus 與 Loki 都保留 30 天。
+- Prometheus 與 Loki 都保留一年。
 - 版本都已鎖定：每個監控 image 都以 tag + digest 固定，Grafana 的 plugin 版本寫在 `GF_PLUGINS_PREINSTALL`，重啟不會拉新版。升級方式寫在 `docker-compose.yml` 的註解裡。
 
 ### LLM

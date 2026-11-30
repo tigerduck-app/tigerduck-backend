@@ -69,6 +69,9 @@ class UserDevice(Base):
     # work in the portal only; nothing targets or gates on it.
     device_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
     app_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Written with each app_version, so a version reported without a build
+    # leaves it unknown rather than another version's.
+    app_build: Mapped[str | None] = mapped_column(String(32), nullable=True)
     os_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # BCP-47 tag reported by the device at registration. Nullable: rows
     # predating this column, and clients that have not shipped the field
@@ -83,7 +86,7 @@ class UserDevice(Base):
     # Gates ONLY the bulletin channel, in push/pipeline.py::_materialize.
     # Separate from `server_push_enabled` above, which today reaches
     # nothing but operator custom-push targeting
-    # (custom_push_targeting.py, portal/routes/custom_push.py) -- bulletins
+    # (custom_push_targeting.py) -- bulletins
     # are part of the always-on essential-info sync (spec §6), and this is
     # the per-device control the bulletins page itself owns.
     bulletin_push_enabled: Mapped[bool] = mapped_column(
@@ -229,9 +232,9 @@ class AuthSession(Base):
 
 
 class DeviceActiveDay(Base):
-    """A UTC day a device started a session on, with the first and last it
-    started, kept once those auth_sessions rows are pruned
-    (server/auth/retention.py) for the Userbase dashboard's history."""
+    """A Taipei day the backend saw a device on (server/auth/activity.py),
+    with the first and last time, and the app version, build and channel it
+    had last that day. The Userbase dashboard reads it."""
 
     __tablename__ = "device_active_days"
 
@@ -243,6 +246,28 @@ class DeviceActiveDay(Base):
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     first_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # As in user_devices; None for a day before versions were kept, or a
+    # device that never reported one.
+    app_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    app_build: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Where the app came from (`app_channel`, server/auth/activity.py); None
+    # for a day before channels were kept.
+    channel: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+class VersionReportingDay(Base):
+    """How many requests to an endpoint that takes the app version left it
+    out, sent it blank or sent one, per Taipei day and app family
+    (server/auth/activity.py)."""
+
+    __tablename__ = "version_reporting_days"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    endpoint: Mapped[str] = mapped_column(String(32), primary_key=True)
+    family: Mapped[str] = mapped_column(String(16), primary_key=True)
+    missing: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    blank: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    present: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class DevicePushToken(Base):

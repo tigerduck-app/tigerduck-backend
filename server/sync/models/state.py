@@ -19,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -94,4 +95,10 @@ class UserChangeLog(Base):
         Index("idx_change_log_user_revision", "user_id", "revision"),
         # Retention deletes by age — without this the daily purge seqscans.
         Index("idx_change_log_created_at", "created_at"),
+        # Deleting a device sets null on its changes.
+        Index(
+            "idx_change_log_device",
+            "device_id",
+            postgresql_where=text("device_id IS NOT NULL"),
+        ),
     )

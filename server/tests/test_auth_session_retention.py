@@ -1,5 +1,5 @@
-"""Pruning auth_sessions past their expiry, and the days kept for the
-Userbase dashboard."""
+"""Pruning auth_sessions past their expiry, and the newest session of a
+device, which the session reauth scan reads for longer."""
 
 from __future__ import annotations
 
@@ -12,13 +12,16 @@ from server.auth.models import AuthSession, DeviceActiveDay, User, UserDevice
 from server.auth.retention import prune_expired_sessions
 from server.config import Settings
 from server.db import build_session_factory
+from server.push.session_reauth import GIVE_UP_AFTER, sessionless_devices
 from server.tests.test_auth_refresh import _refresh, do_login
+from server.tests.test_session_reauth_push import _device
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-SETTINGS = Settings(auth_session_retention_days=30)
 NOW = datetime.now(UTC)
-GONE, KEPT = NOW - timedelta(days=31), NOW - timedelta(days=29)
+GONE, KEPT = NOW - timedelta(days=8), NOW - timedelta(days=6)
+# Past the reauth scan's window too.
+FORGOTTEN = NOW - GIVE_UP_AFTER - timedelta(days=1)
 DAY = datetime(2026, 6, 1, tzinfo=UTC)
 
 
@@ -34,7 +37,7 @@ def _session(device: UserDevice, name: str, *, issued: datetime, expires: dateti
     )
 
 
-async def test_sessions_long_expired_go_and_their_days_stay(
+async def test_sessions_a_week_past_expiry_go_and_leave_the_active_days(
     db_session, prepared_engine
 ) -> None:
     user = User(student_id="b1")
@@ -62,7 +65,7 @@ async def test_sessions_long_expired_go_and_their_days_stay(
     )
     await db_session.commit()
 
-    deleted = await prune_expired_sessions(build_session_factory(prepared_engine), SETTINGS)
+    deleted = await prune_expired_sessions(build_session_factory(prepared_engine), Settings())
 
     assert deleted == 3
     left = (await db_session.execute(select(AuthSession.refresh_token_hash))).scalars()
@@ -70,14 +73,47 @@ async def test_sessions_long_expired_go_and_their_days_stay(
     days = (
         await db_session.execute(
             select(DeviceActiveDay.day, DeviceActiveDay.first_at, DeviceActiveDay.last_at)
-            .order_by(DeviceActiveDay.day)
             .execution_options(populate_existing=True)
         )
     ).all()
     assert [tuple(day) for day in days] == [
-        (DAY.date(), DAY + timedelta(hours=9), DAY + timedelta(hours=20)),
-        ((DAY + timedelta(days=1)).date(), DAY + timedelta(days=1), DAY + timedelta(days=1)),
+        (DAY.date(), DAY + timedelta(hours=10), DAY + timedelta(hours=11))
     ]
+
+
+async def test_a_device_keeps_its_newest_session_while_the_reauth_scan_reads_it(
+    db_session, prepared_engine
+) -> None:
+    asked = await _device(
+        db_session, "asked", sessions=[{"issued_at": GONE - timedelta(days=90), "expires_at": GONE}]
+    )
+    forgotten = await _device(
+        db_session,
+        "forgotten",
+        sessions=[{"issued_at": FORGOTTEN - timedelta(days=90), "expires_at": FORGOTTEN}],
+    )
+    superseded = await _device(
+        db_session,
+        "superseded",
+        sessions=[
+            {"issued_at": GONE - timedelta(days=90), "expires_at": GONE},
+            {"issued_at": GONE - timedelta(days=90), "expires_at": GONE,
+             "revoked_at": GONE - timedelta(days=80), "revoked_reason": "superseded"},
+        ],
+    )
+
+    await prune_expired_sessions(build_session_factory(prepared_engine), Settings())
+
+    left = (
+        await db_session.execute(
+            select(AuthSession.device_id, AuthSession.revoked_reason)
+            .order_by(AuthSession.id)
+        )
+    ).all()
+    assert [tuple(row) for row in left] == [(asked.id, None), (superseded.id, None)]
+    found = (await db_session.execute(sessionless_devices(NOW))).scalars().all()
+    assert sorted(found) == sorted([asked.id, superseded.id])
+    assert forgotten.id not in found
 
 
 async def test_a_pruned_refresh_token_is_refused(client) -> None:
@@ -86,12 +122,12 @@ async def test_a_pruned_refresh_token_is_refused(client) -> None:
     async with factory() as session:
         await session.execute(
             update(AuthSession).values(
-                issued_at=GONE - timedelta(days=90), expires_at=GONE
+                issued_at=FORGOTTEN - timedelta(days=90), expires_at=FORGOTTEN
             )
         )
         await session.commit()
 
-    assert await prune_expired_sessions(factory, SETTINGS) == 1
+    assert await prune_expired_sessions(factory, Settings()) == 1
 
     response = await _refresh(client, login["refresh_token"])
     assert response.status_code == 401

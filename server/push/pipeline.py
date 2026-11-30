@@ -55,6 +55,7 @@ from server.auth.crypto import CredentialCipher
 from server.auth.models import (
     APPLE_HANDHELD_PLATFORMS,
     PUSH_JOB_DEDUPE_ACTIVE_WHERE,
+    PUSH_JOB_PENDING_WHERE,
     DevicePushToken,
     PushDelivery,
     PushDeliveryStatus,
@@ -451,6 +452,23 @@ async def _process_job(
                 )
 
 
+def deliverable(token_kind: str, now: datetime) -> tuple[ColumnElement[bool], ...]:
+    """The tokens of `token_kind` a delivery can go to, on `device_push_tokens`
+    joined to `user_devices`: active and unexpired, on a registered device
+    other than a Mac, which takes no background push.
+
+    The portal's custom push counts its audience by it
+    (`push/custom_push_targeting.py`).
+    """
+    return (
+        UserDevice.deleted_at.is_(None),
+        UserDevice.platform != UserDevicePlatform.macos.value,
+        DevicePushToken.token_kind == token_kind,
+        DevicePushToken.status == PushTokenStatus.active.value,
+        (DevicePushToken.expires_at.is_(None)) | (DevicePushToken.expires_at > now),
+    )
+
+
 async def _materialize(
     session: AsyncSession,
     job: PushJob,
@@ -503,14 +521,7 @@ async def _materialize(
     token_query = (
         select(DevicePushToken, UserDevice)
         .join(UserDevice, UserDevice.id == DevicePushToken.device_id)
-        .where(
-            UserDevice.user_id == job.user_id,
-            UserDevice.deleted_at.is_(None),
-            DevicePushToken.token_kind == target_token_kind,
-            DevicePushToken.status == PushTokenStatus.active.value,
-            (DevicePushToken.expires_at.is_(None))
-            | (DevicePushToken.expires_at > now),
-        )
+        .where(UserDevice.user_id == job.user_id, *deliverable(target_token_kind, now))
     )
     if job.device_id is not None:
         token_query = token_query.where(UserDevice.id == job.device_id)
@@ -756,8 +767,6 @@ async def _materialize(
     left_out: dict[uuid.UUID, datetime] = {}
     values = []
     for token, device in rows:
-        if device.platform == UserDevicePlatform.macos.value:
-            continue
         if is_assignment_reminder and schedules_reminders_locally(
             device.platform, device.app_version
         ):
@@ -1100,7 +1109,7 @@ async def _registered(
             PushJob.user_id == user_id,
             PushJob.dedupe_key.in_(list(keys)),
             # SQL text, so a generic plan still reads ux_push_jobs_dedupe_active.
-            text("status = 'pending'"),
+            PUSH_JOB_PENDING_WHERE,
             PushJob.fire_at > now,
         )
     )

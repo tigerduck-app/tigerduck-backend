@@ -21,11 +21,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from portal.app import audit as portal_audit  # noqa: E402
 from portal.app.db import _asyncpg_dsn  # noqa: E402
-from portal.app.routes.deregister import (  # noqa: E402
-    DeregisterRequest,
-    deregister_student,
-)
 from portal.app.routes.devices import list_devices  # noqa: E402
+from server.tests.test_portal_account_deregister import (  # noqa: E402
+    _deregister_previewed,
+    _preview,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -40,7 +40,7 @@ async def _audit(pool, *args, **kwargs) -> None:
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def pool(db_session, test_settings):
+async def pool(db_session, test_settings, portal_deletions_log):
     # db_session resets the schema; the portal speaks plain asyncpg.
     p = await asyncpg.create_pool(
         _asyncpg_dsn(test_settings.database_url), min_size=1, max_size=5
@@ -97,13 +97,13 @@ async def test_a_deregistered_student_leaves_a_record_without_the_student_id(
         "INSERT INTO users (student_id) VALUES ('B10000001') RETURNING id"
     )
 
-    r = await deregister_student(
-        DeregisterRequest(student_id="B10000001"), _request("ops@example.com"), pool=pool
-    )
+    preview = await _preview(pool, "B10000001")
+    r = await _deregister_previewed(pool, preview["preview_id"], "B10000001")
 
     assert r.status_code == 200
     row = await pool.fetchrow(
         "SELECT action, target_user_id, detail::text AS detail FROM admin_audit_log"
+        " WHERE action = 'user.deregister'"
     )
     assert (row["action"], row["target_user_id"]) == ("user.deregister", user_id)
     assert "B10000001" not in row["detail"]

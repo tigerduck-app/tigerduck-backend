@@ -23,7 +23,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
-from server.db import Base
+from server.db import Base, foreign_key_index
 from .enums import CourseSource, EnrollmentStatus
 
 
@@ -109,6 +109,7 @@ class UserCourse(Base):
             "user_id",
             "semester",
         ),
+        foreign_key_index("user_courses", "updated_by_device_id"),
     )
 class UserCourseTombstone(Base):
     __tablename__ = "user_course_tombstones"
@@ -145,6 +146,7 @@ class UserCourseTombstone(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "course_key"),
         Index("ix_course_tombstones_user_deleted", "user_id", "deleted_at"),
+        foreign_key_index("user_course_tombstones", "deleted_by_device_id"),
     )
 class UserCourseOverride(Base):
     __tablename__ = "user_course_overrides"
@@ -222,7 +224,12 @@ class UserCourseOverride(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
-    __table_args__ = (UniqueConstraint("user_id", "user_course_id"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "user_course_id"),
+        foreign_key_index("user_course_overrides", "custom_name_device_id"),
+        foreign_key_index("user_course_overrides", "color_hex_device_id"),
+        foreign_key_index("user_course_overrides", "ignore_assignments_device_id"),
+    )
 class UserSemesterReset(Base):
     """The latest reset of one term's courses, by its stamp. The course
     choices of the term stamped at or before it are cleared and refused
@@ -287,4 +294,6 @@ class UserCourseSkippedDate(Base):
             "skipped_on",
             postgresql_where=sa.text("deleted_at IS NULL"),
         ),
+        foreign_key_index("user_course_skipped_dates", "created_by_device_id"),
+        foreign_key_index("user_course_skipped_dates", "deleted_by_device_id"),
     )

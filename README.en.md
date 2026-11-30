@@ -30,7 +30,7 @@ The service is deliberately **containerised, restart-safe, and stateless**: ever
 
 ### 🔐 Accounts & Auth (`server/auth/`)
 - **Login** — The app completes NTUST SSO itself and sends the Moodle token, which the backend verifies; this keeps sign-ins off the school's per-IP rate limit. The backend never signs in with the password: a login without a Moodle token gets `400 moodle_token_required`, and a password sent along is ignored. A login gets `503 moodle_unreachable` when Moodle cannot be reached or answers with an error that is not about the token, as in maintenance mode; only a token Moodle refused gets `401 moodle_verification_failed`. Attempts with or without a token count against the login limit, per IP and per student ID
-- **Tokens** — Short-lived JWT access tokens + 90-day refresh token rotation. A rotated token sent again is rotated again each time while none of the sessions it was rotated into has been used, keeping the 16 newest live, until the token itself expires; the first of those sessions used supersedes the rest, so a late duplicate of a refresh leaves the pair its client kept working. Once one has been used, the old token gets `401 session_revoked`, and nothing is revoked
+- **Tokens** — Short-lived JWT access tokens + 90-day refresh token rotation. A rotated token sent again is rotated again each time while none of the sessions it was rotated into has been used, keeping the 16 newest live, until the token itself expires; the first of those sessions used supersedes the rest, so a late duplicate of a refresh leaves the pair its client kept working. Once one has been used, the old token gets `401 session_revoked`, and nothing is revoked. A sign-in ends the live sessions the same account holds on that device (`client_device_id`); their tokens get `401 session_revoked` too
 - **Credential custody** — Only the Moodle token is stored, AES-256-GCM encrypted with per-row AAD (key rotation supported), for server-side fetching; the NTUST password is not kept
 - **Device management** — `/v3/devices` registers user devices and push tokens (standard / live_activity_update); deleting a device also revokes its sessions and invalidates its tokens; devices report their locale and hardware model and carry their own sync and push switches (assignment reminders, Live Activity, bulletin push, …)
 
@@ -42,7 +42,7 @@ The service is deliberately **containerised, restart-safe, and stateless**: ever
 ### 🎓 Server-Side Academic Sync (`server/syncjobs/`)
 - **Scheduled fetching** — `sync_policies` (admin-tunable) × `sync_jobs` (provisioned at login) × `sync_runs` (audit); the executor claims work under an advisory lock + `FOR UPDATE SKIP LOCKED`, safe across multiple workers
 - **Invalid credentials** — Fetching uses the stored Moodle token only and never signs in again with a password. A missing or rejected token is an auth-class failure and is never retried: every sync job of the user is disabled and a reauth system notification is queued; once the app sends a fresh token through `PATCH /v3/auth/credentials`, sync resumes on its own
-- **School outages** — A Moodle or SSO outage, or a Moodle rate limit, backs the job off; once its retries run out it tries again after the policy interval (8 hours by default) instead of ending `failed`. Only our own errors (an unexpected exception, a database error, a worker that died mid-run) leave a job `failed`, until the portal's Retry all failed starts it again
+- **School outages** — A Moodle or SSO outage, or a Moodle rate limit, backs the job off; once its retries run out it tries again after the policy interval (8 hours by default) instead of ending `failed`. Only our own errors (an unexpected exception, a database error, a worker that died mid-run) leave a job `failed`, until the portal's Retry jobs starts it again
 - **Assignment mirror** — Fetches Moodle assignments, authoritatively upserts / soft-deletes, and writes the changelog so every device converges
 - **TA courses** — Fetches only the courses where the user can submit (`mod/assign:submit`): a course the user is a TA in is left out, and the next fetch soft-deletes its stored assignments and withdraws their reminders
 - **Submission status** — After each assignment sync, asks Moodle whether the assignments due within the window (48 hours by default) are submitted; a newly submitted one has its pending reminder withdrawn and its Live Activity countdown ended
@@ -174,7 +174,7 @@ All four scripts read `TIGERDUCK_ENV` from `.env`; when it's `development` they 
 
 - Show stack status (every field `./start.sh` prints, plus containers via the docker engine UDS, backend version via `/version`, postgres row counts, LLM reachability, APNs/FCM secret presence, host LAN IPs as clickable links)
 - Stream the last N lines of each container's logs in 6 tabs (Backend / Announcement / DB / Portal / Android / Apple) with per-tab search; the Announcement / Android / Apple tabs are substring-filtered slices of the backend log
-- Export `tigerduck-export-<timestamp>.tar.gz` (custom-format `pg_dump` + manifest); import the same format OR a bare `pg_dump` from a pre-portal install
+- Export `tigerduck-export-<timestamp>.tar.gz` (custom-format `pg_dump` + a manifest naming the environment and schema revision); restore an export of the same environment with the backend stopped, after a dump of the live database the page can roll back to
 - Compose and dispatch a custom push to a single device or a named device-list cohort, with payload preview and recent-history view
 - Per device: its sync switches and synced sections, bulletin subscriptions, hardware model and queued push jobs; the Tests sections send a test reauth notice or Live Activity
 - Write and edit announcements
@@ -203,7 +203,7 @@ The dashboards live in the **TigerDuck** folder; the TigerDuck menu at the top r
 | Moodle sync | Sync policies, per-student jobs, runs and their durations, failure reasons, NTUST accounts that need to sign in again, the per-user activity log |
 | Push | The push_jobs queue, deliveries by provider, APNs / FCM send time, failures, custom pushes |
 | Bulletins | Scrape freshness, the LLM backlog and its failures, new bulletins per unit, matches and pushes |
-| Logs | Every container's logs from Loki (30 days), by service and level, with text search |
+| Logs | Every container's logs from Loki (one year), by service and level, with text search |
 | Backend API | Requests by route and status, latency, scheduler job runs and durations, the SQLAlchemy pool, CPU and memory |
 | Postgres | Connections by state and client, live sessions, locks, transactions, table sizes |
 
@@ -230,7 +230,7 @@ Charts drawn from Prometheus start on the day monitoring is first deployed; SQL 
 - The dashboards in `monitoring/grafana/dashboards/` are generated by `monitoring/grafana/build_dashboards.py`, where filters and queries shared by many panels are defined once; they can't be saved from the UI. Edit the script and run `python3 monitoring/grafana/build_dashboards.py` (Python 3, nothing else); Grafana picks the JSON up within 30 seconds. A panel tried out in the UI has to be ported back into the script. Dashboards made from scratch in the UI are kept in the Grafana volume.
 - A new app metric with history: add a query to one of `monitoring/sql-exporter/collectors/*.collector.yml`.
 - Prometheus re-reads `prometheus.yml` within 30 seconds of a change, and Grafana its dashboards. Everything else in `monitoring/` is read at startup: after editing it, restart the service it belongs to, e.g. `docker compose restart grafana` (or `sql-exporter`, `loki`, `alloy`).
-- Prometheus and Loki both keep 30 days.
+- Prometheus and Loki both keep a year.
 - Versions are pinned: every monitoring image by tag and digest, and Grafana's plugins in `GF_PLUGINS_PREINSTALL`, so restarts never pull anything new. The comments in `docker-compose.yml` say how to upgrade.
 
 ### LLM

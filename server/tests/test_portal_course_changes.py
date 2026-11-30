@@ -297,6 +297,7 @@ async def test_a_range_must_cover_a_class_day_inside_the_term(term, pool, dates)
         {"kind": "assessment", "note_zh": "期中考", "note_en": " "},
         {"kind": "assessment", "note_en": "Midterm exam"},
         {"kind": "online", "note_en": "Video call"},
+        {"note_en": "Recorded lecture"},
         {"kind": "moved"},
         {"mode": "week"},
         {"course_no": ""},
@@ -341,15 +342,28 @@ async def test_an_assessment_takes_both_names_and_an_online_class_any_descriptio
     assert (described["note_zh"], described["note_en"]) == ("同步視訊", None)
 
 
+async def test_a_cancelled_class_takes_any_description(term, pool) -> None:
+    _, recorded = await _create(
+        pool, day="2026-11-05", note_zh=" 錄影授課 ", note_en="Recorded lecture",
+        room="IB-302", start="09:10", end="11:10",
+    )
+    _, plain = await _create(pool, day="2026-11-10", note_zh=" ", note_en=" ")
+
+    assert [recorded[k] for k in ("kind", "note_zh", "note_en", "room", "start", "end")] == [
+        "cancelled", "錄影授課", "Recorded lecture", None, None, None,
+    ]
+    assert (plain["note_zh"], plain["note_en"]) == (None, None)
+
+
 async def test_values_of_another_kind_are_dropped(term, pool) -> None:
     """The dialog sends every field whatever the kind."""
     status, change = await _create(
-        pool, day="2026-11-05", room="IB-302", start="09:10", end="11:10",
-        note_zh="停課", note_en="No class",
+        pool, kind="end", day="2026-11-05", room="IB-302", start="09:10", end="11:10",
+        note_zh="提早下課", note_en="Ends early",
     )
 
     assert status == 200
-    assert [change[k] for k in ("room", "start", "end", "note_zh", "note_en")] == [None] * 5
+    assert [change[k] for k in ("room", "start", "note_zh", "note_en")] == [None] * 4
 
 
 @pytest.mark.parametrize(

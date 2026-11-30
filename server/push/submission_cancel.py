@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from server.auth.models import (
     PUSH_JOB_DEDUPE_ACTIVE_STATUSES,
     PUSH_JOB_DEDUPE_ACTIVE_WHERE,
+    PUSH_JOB_PENDING_WHERE,
     DevicePushToken,
     PushJob,
     PushJobStatus,
@@ -157,7 +158,7 @@ async def _cancel_pending_reminders(
                 .where(
                     PushJob.user_id == user_id,
                     PushJob.channel == REMINDER_CHANNEL,
-                    PushJob.status == PushJobStatus.pending.value,
+                    PUSH_JOB_PENDING_WHERE,
                     or_(
                         *(
                             PushJob.dedupe_key.startswith(prefix, autoescape=True)

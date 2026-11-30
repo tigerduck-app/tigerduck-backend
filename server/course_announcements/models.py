@@ -35,6 +35,9 @@ class AnnouncementRoute(StrEnum):
     unclassified = "unclassified"
     not_sent = "not_sent"
     sent = "sent"
+    # Its text was cleared (server/course_announcements/retention.py) before
+    # it was classified.
+    cleared = "cleared"
 
 
 class ExtractionStatus(StrEnum):
@@ -161,11 +164,13 @@ class CourseAnnouncement(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "route IN ('unclassified', 'not_sent', 'sent')", name="chk_course_announcement_route"
+            "route IN ('unclassified', 'not_sent', 'sent', 'cleared')",
+            name="chk_course_announcement_route",
         ),
         CheckConstraint(
             "CASE WHEN route = 'unclassified'"
             " THEN raw_subject IS NOT NULL AND raw_message IS NOT NULL"
+            " WHEN route = 'cleared' THEN raw_subject IS NULL AND raw_message IS NULL"
             " ELSE raw_subject IS NULL AND raw_message IS NULL"
             " AND text IS NOT NULL AND scores IS NOT NULL AND labels IS NOT NULL END",
             name="chk_course_announcement_classified",

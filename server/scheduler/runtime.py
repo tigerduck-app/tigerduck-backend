@@ -9,13 +9,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.admin_audit import prune_admin_audit_log
-from server.auth.retention import prune_expired_sessions
+from server.auth.retention import prune_device_history, prune_expired_sessions
 from server.auth.retirement import retire_dead_devices
 from server.bulletins import jobs as bulletin_jobs
 from server.bulletins.llm.base import LLMProvider
@@ -25,6 +26,7 @@ from server.config import Settings
 from server.course_announcements.extractor import TICK, build_extractor, run_extraction_tick
 from server.course_announcements.items import mark_past_items
 from server.course_announcements.poller import build_poller, run_poll_tick
+from server.course_announcements.retention import clear_announcement_text
 from server.course_catalog.refresh import refresh_course_catalog
 from server.links.checker import run_link_checks
 from server.metrics import instrument_scheduler
@@ -41,6 +43,34 @@ from server.syncjobs.retention import prune_sync_history
 from server.db import session_scope
 from server.tls_pins.document import PinSigner, ensure_current_document
 from server.tls_pins.watcher import run_pin_watch
+
+
+logger = structlog.get_logger(__name__)
+
+# The nightly purges by job id, in the order they run.
+RETENTION_PURGES = (
+    ("bulletin_retention", bulletin_jobs.retention_job),
+    ("sync_changelog_retention", purge_expired_changelog),
+    ("push_job_retention", prune_terminal_push_jobs),
+    ("admin_audit_retention", prune_admin_audit_log),
+    ("sync_history_retention", prune_sync_history),
+    ("auth_session_retention", prune_expired_sessions),
+    ("device_history_retention", prune_device_history),
+    ("announcement_text_retention", clear_announcement_text),
+)
+
+
+async def run_retention_purges(
+    session_factory: async_sessionmaker[AsyncSession], settings: Settings
+) -> None:
+    """Every purge once. A restored dump brings back the rows they removed, so
+    the backend starts them as it starts, in the background. One that fails
+    is logged and left to its nightly run, as the scheduler does."""
+    for job_id, purge in RETENTION_PURGES:
+        try:
+            await purge(session_factory, settings)
+        except Exception:
+            logger.exception("retention.startup_failed", job_id=job_id)
 
 
 def build_llm_provider(settings: Settings) -> LLMProvider:
@@ -63,12 +93,16 @@ def build_scheduler(
     * `bulletin_process` — drain pending bulletins through the LLM every 60s.
     * `bulletin_dispatch` — fan out alert pushes every 60s.
     * The retention jobs, daily from 03:00 Taipei, five minutes apart:
-      `bulletin_retention` prunes aged-out soft-deleted bulletins,
-      `sync_changelog_retention` aged changelog entries, `push_job_retention`
-      terminal push_jobs (+ cascade deliveries) after 7 days,
-      `admin_audit_retention` portal audit rows after 365 days,
-      `sync_history_retention` the sync log and finished sync runs after 30
-      days, and `auth_session_retention` sessions 30 days past their expiry.
+      `bulletin_retention` prunes aged-out soft-deleted bulletins and user
+      matches, `sync_changelog_retention` aged changelog entries,
+      `push_job_retention` terminal push_jobs (+ cascade deliveries),
+      `admin_audit_retention` portal audit rows, `sync_history_retention`
+      the sync log and finished sync runs, `auth_session_retention` sessions
+      past their expiry, `device_history_retention` device active days, the
+      app version reports, retired devices and push tokens no longer active,
+      and `announcement_text_retention` clears the text of course
+      announcements of terms long over; each after its window in
+      server/config.py.
     * `device_retirement` — deregister the devices that are gone, daily at
       04:00 Taipei.
     * `sync_jobs_tick` — server-side academic sync executor every 30s
@@ -119,26 +153,8 @@ def build_scheduler(
     async def custom_push_dispatch() -> None:
         await dispatch_pending_custom_pushes(session_factory, router, settings)
 
-    async def bulletin_retention() -> None:
-        await bulletin_jobs.retention_job(session_factory, settings)
-
-    async def sync_changelog_retention() -> None:
-        await purge_expired_changelog(session_factory, settings)
-
-    async def push_job_retention() -> None:
-        await prune_terminal_push_jobs(session_factory, settings)
-
-    async def admin_audit_retention() -> None:
-        await prune_admin_audit_log(session_factory, settings)
-
     async def device_retirement() -> None:
         await retire_dead_devices(session_factory)
-
-    async def sync_history_retention() -> None:
-        await prune_sync_history(session_factory, settings)
-
-    async def auth_session_retention() -> None:
-        await prune_expired_sessions(session_factory, settings)
 
     scheduler.add_job(
         bulletin_scrape,
@@ -184,19 +200,12 @@ def build_scheduler(
     )
     # Wall-clock, as device_retirement: an interval restarts at every deploy.
     # Apart, so the purges do not all take a connection of the pool at once.
-    retention_jobs = (
-        bulletin_retention,
-        sync_changelog_retention,
-        push_job_retention,
-        admin_audit_retention,
-        sync_history_retention,
-        auth_session_retention,
-    )
-    for order, retention in enumerate(retention_jobs):
+    for order, (job_id, purge) in enumerate(RETENTION_PURGES):
         scheduler.add_job(
-            retention,
+            purge,
+            args=(session_factory, settings),
             trigger=CronTrigger(hour=3, minute=5 * order, timezone="Asia/Taipei"),
-            id=retention.__name__,
+            id=job_id,
             max_instances=1,
             coalesce=True,
             misfire_grace_time=3600,

@@ -5,27 +5,33 @@ An exam dated on a class day of a course is also an assessment of that day
 for the course (`exam_payload`); every exam stays information, which keeps
 its room, times and scope in view. A course change becomes an add item, or
 a replace item when the announcement already has an applied change of that
-kind on its day. An applied change of the announcement that the extraction
-no longer states, or whose day this or a later announcement of the course
-holds as usual, becomes a remove item. A code no student has class times
-for is listed as skipped. An item whose days have all passed in Taipei is
-past, at extraction or by the daily pass.
+kind on its day, and no item when the course already has the same change,
+whoever recorded it. A change other than a cancellation for one day of a
+weekday the course never meets on is a make-up class. An applied change of
+the announcement, or one an earlier extraction of it stated, that the
+extraction no longer states and no other announcement of the course does,
+or whose day this or a later announcement of the course holds as usual in
+words that end it (`checks.held_revokes`), becomes a remove item, one per
+change while it waits. A code no student has class times for is listed as
+skipped. An item whose days have all passed in Taipei is past, at
+extraction or by the daily pass.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, datetime
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from datetime import date, datetime, time
 from typing import Any
 
 from sqlalchemy import Date, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.academic_calendar.models import CourseChange
-from server.academic_calendar.terms import SCHOOL_TZ
+from server.academic_calendar.terms import SCHOOL_TZ, TermDates
 from server.course_announcements.apply import apply_items
 from server.course_announcements.checks import (
+    EXAM_NAMES,
     Announcement,
     Statement,
     change_payload,
@@ -33,19 +39,29 @@ from server.course_announcements.checks import (
     contradiction,
     course_statements,
     covers_day,
+    days_of,
     exam_details,
     exam_payload,
-    has_schedule,
+    held_revokes,
     is_class_day,
+    listed_rooms,
     lock_courses,
+    meeting_weekdays,
+    normalize_periods,
+    normalize_room,
+    normalize_rooms,
     passes,
     same_class_time,
+    stated_changes,
+    stated_weekdays,
     stored_payload,
+    within_term,
 )
 from server.course_announcements.models import (
     CourseAnnouncement,
     CourseAnnouncementExtraction,
     CourseAnnouncementItem,
+    ExtractionStatus,
     ItemAction,
     ItemKind,
     ItemState,
@@ -65,6 +81,7 @@ async def record_items(
     now: datetime,
     *,
     auto_apply: bool,
+    first_period_start: time,
 ) -> list[CourseAnnouncementItem]:
     """Store the items of `output`, the stored result of `extraction`, with
     their checks, and with `auto_apply` write its add items that may apply.
@@ -73,8 +90,14 @@ async def record_items(
     term = announcement.term_code
     codes = sorted(set(announcement.course_codes))
     term_days = await lock_courses(session, term, codes)
-    statements = await course_statements(session, term, codes)
-    facts = _unique((change_payload(fact), fact["evidence"]) for fact in output["course_changes"])
+    listed = await listed_rooms(session, term)
+    statements = await course_statements(session, term, codes, listed)
+    earlier = await _earlier_changes(session, extraction, listed, term_days)
+    output = normalize_rooms(output, listed)
+    facts = _unique(
+        (within_term(change_payload(fact), term_days), fact["evidence"])
+        for fact in output["course_changes"]
+    )
     dated = [exam for exam in output["exams"] if exam["date"]]
     held = [(date.fromisoformat(h["date"]), h["evidence"]) for h in output["held_as_usual"]]
     context = Announcement(
@@ -97,27 +120,49 @@ async def record_items(
         )
     )
     items: list[CourseAnnouncementItem] = []
-    # Whether the extraction asks to replace or remove an applied change,
-    # counting a removal another announcement's pending item already asks for.
-    edits_applied = False
+    makeups = [_extracted_makeup(fact, codes) for fact in output["makeup_classes"]]
+    # Whether the adds wait for an operator: the extraction asks to replace or
+    # remove an applied change, counting a removal another announcement's
+    # pending item already asks for, files a make-up class as a change, or
+    # moves an exam the course has on another day.
+    needs_review = False
     for code in codes:
-        if not await has_schedule(session, term, code):
+        weekdays = await meeting_weekdays(session, term, code)
+        if not weekdays:
             if facts:
                 items.append(_item(extraction, code, state=ItemState.skipped))
             continue
+        stored = await _course_changes(session, term, code)
+        others = [(c, p) for c, p in stored if c.source_announcement_id != announcement.id]
+        # An exam on a day without class stays information, unless it moves
+        # from a day the course has it on from another source.
         exams = [
             exam
             for exam in dated
             if await is_class_day(session, term, code, date.fromisoformat(exam["date"]))
+            or (exam["moved"] and _other_dates(exam_payload(exam), others))
         ]
         stated = facts + _unique((exam_payload(exam), exam["evidence"]) for exam in exams)
-        sourced = await _sourced_changes(session, term, code)
+        sourced = [(change, posted_at) for change, posted_at in stored if posted_at is not None]
         own = [change for change, _ in sourced if change.source_announcement_id == announcement.id]
         replaced = _pair(own, [payload for payload, _ in stated])
         for (payload, evidence), current in zip(stated, replaced, strict=True):
+            if current is None and payload["kind"] == "cancelled" and payload["note_zh"]:
+                # A recorded lecture another post or an operator has as a cancellation.
+                current = next((c for c, _ in others if _states(stored_payload(c), payload)), None)
+            if current is not None and payload["kind"] == "cancelled" and payload["note_zh"] is None:
+                # A cancellation stated without a note keeps the one stored.
+                payload = {**payload, "note_zh": current.note_zh, "note_en": current.note_en}
             if current is not None and _same(stored_payload(current), payload):
                 continue
-            edits_applied = edits_applied or current is not None
+            # A post restating a change another post or an operator recorded.
+            if current is None and any(_same(stored_payload(c), payload) for c, _ in stored):
+                continue
+            if current is None and output["certain"] and _off_day(payload, evidence, weekdays):
+                makeups.append((code, _makeup(payload), evidence))
+                needs_review = True
+                continue
+            needs_review = needs_review or current is not None
             checks = await check_change(
                 session,
                 term=term,
@@ -126,6 +171,7 @@ async def record_items(
                 payload=payload,
                 evidence=evidence,
                 announcement=context,
+                first_period_start=first_period_start,
                 editing=current and current.id,
             )
             checks["contradiction"] = contradiction(
@@ -136,10 +182,12 @@ async def record_items(
                 statements=statements,
             )
             if payload["kind"] == "assessment":
-                checks["exam_details"] = exam_details(
-                    (exam for exam in exams if exam_payload(exam) == payload),
-                    (change for change, _ in facts),
-                )
+                sources = [exam for exam in exams if exam_payload(exam) == payload]
+                checks["exam_details"] = exam_details(sources, (change for change, _ in facts))
+                moved = any(exam["moved"] for exam in sources)
+                other_dates = _other_dates(payload, stored) if moved else []
+                checks["other_date"] = {"ok": not other_dates, "change_ids": other_dates}
+                needs_review = needs_review or bool(other_dates)
             items.append(
                 _item(
                     extraction,
@@ -152,18 +200,20 @@ async def record_items(
                 )
             )
         for change, source_posted_at in sourced:
+            payload = stored_payload(change)
             reason = _removal(
                 change,
                 source_posted_at,
                 announcement=announcement,
                 code=code,
-                stated=change in replaced,
+                stated=change in replaced or any(_states(payload, p) for p, _ in stated),
+                stated_before=any(_states(payload, p) for p in earlier),
                 held=held,
                 statements=statements,
             )
             if reason is None:
                 continue
-            edits_applied = True
+            needs_review = True
             if change.id in removing:
                 continue
             removing.add(change.id)
@@ -177,12 +227,15 @@ async def record_items(
                     evidence=reason or None,
                 )
             )
-    for kind, key in ((ItemKind.makeup, "makeup_classes"), (ItemKind.exam, "exams")):
-        for fact in output[key]:
-            payload = {field: value for field, value in fact.items() if field != "evidence"}
+    shown = (
+        (ItemKind.makeup, _merged(makeups)),
+        (ItemKind.exam, [(None, *info) for info in _info(output["exams"])]),
+    )
+    for kind, info in shown:
+        for course_no, payload, evidence in info:
             items.append(
-                _item(extraction, None, kind=kind, state=ItemState.info, payload=payload,
-                      evidence=fact["evidence"])
+                _item(extraction, course_no, kind=kind, state=ItemState.info, payload=payload,
+                      evidence=evidence)
             )
     today = now.astimezone(SCHOOL_TZ).date()
     for item in items:
@@ -197,8 +250,9 @@ async def record_items(
             announcement,
             context,
             items,
-            edits_applied=edits_applied,
+            needs_review=needs_review,
             term_days=term_days,
+            first_period_start=first_period_start,
             now=now,
         )
     return items
@@ -238,9 +292,19 @@ async def refresh_contradictions(
     ).all()
     if not rows:
         return
-    statements = await course_statements(session, term, codes)
+    listed = await listed_rooms(session, term)
+    statements = await course_statements(session, term, codes, listed)
     for item, announcement_id, posted_at in rows:
-        mark = _mark(item, announcement_id, posted_at, statements)
+        # The room as statements read it; an item of an earlier extraction
+        # holds it as extracted.
+        payload = {**item.payload, "room": normalize_room(item.payload["room"], listed)}
+        mark = contradiction(
+            course_no=item.course_no,
+            payload=payload,
+            announcement_id=announcement_id,
+            posted_at=posted_at,
+            statements=statements,
+        )
         checks = dict(item.checks or {})
         if checks.get("contradiction") != mark:
             checks["contradiction"] = mark
@@ -272,21 +336,6 @@ async def mark_past_items(
             .values(state=ItemState.past.value)
         )
     return result.rowcount or 0
-
-
-def _mark(
-    item: CourseAnnouncementItem,
-    announcement_id: str,
-    posted_at: datetime,
-    statements: Sequence[Statement],
-) -> dict[str, Any]:
-    return contradiction(
-        course_no=item.course_no,
-        payload=item.payload,
-        announcement_id=announcement_id,
-        posted_at=posted_at,
-        statements=statements,
-    )
 
 
 def _item(
@@ -325,14 +374,125 @@ def _unique(
     return list(seen.values())
 
 
-async def _sourced_changes(
+def _info(facts: Iterable[Mapping[str, Any]]) -> list[tuple[dict[str, Any], str]]:
+    """Extracted make-up classes or exams as information payloads, each with
+    its evidence."""
+    return [
+        ({field: value for field, value in fact.items() if field != "evidence"}, fact["evidence"])
+        for fact in facts
+    ]
+
+
+def _off_day(payload: Mapping[str, Any], evidence: str, weekdays: frozenset[int]) -> bool:
+    """Whether a change other than a cancellation or an exam is for one day of
+    a weekday the course never meets on, which makes it a make-up class.
+    Evidence that names weekdays, none of them the date's, means the date may
+    be wrong instead."""
+    weekday = days_of(payload)[0].isoweekday()
+    stated = stated_weekdays(evidence)
+    return (
+        payload["mode"] == "day"
+        and payload["kind"] not in ("cancelled", "assessment")
+        and weekday not in weekdays
+        and (not stated or weekday in stated)
+    )
+
+
+def _other_dates(
+    payload: Mapping[str, Any], stored: Iterable[tuple[CourseChange, datetime | None]]
+) -> list[int]:
+    """The course's assessments of the same name on other days, one of which
+    an exam the post moves leaves for an operator to remove; a quiz's name is
+    no sign, since a course holds many."""
+    if payload["note_zh"] == EXAM_NAMES["quiz"][0]:
+        return []
+    day = days_of(payload)[0]
+    return [
+        change.id
+        for change, _ in stored
+        if change.kind == "assessment"
+        and change.note_zh == payload["note_zh"]
+        and not covers_day(stored_payload(change), day)
+    ]
+
+
+def _extracted_makeup(
+    fact: Mapping[str, Any], codes: Sequence[str]
+) -> tuple[str | None, dict[str, Any], str]:
+    """An extracted make-up class as information for the post's course code,
+    when it lists one, its periods named as a change's are."""
+    ((payload, evidence),) = _info([fact])
+    weekday = date.fromisoformat(payload["date"]).isoweekday()
+    periods = normalize_periods(payload["periods"], {weekday})
+    return (codes[0] if len(codes) == 1 else None, {**payload, "periods": periods}, evidence)
+
+
+def _makeup(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """A change as a make-up class's information payload, with its
+    description when it has one."""
+    return {
+        "date": payload["start_date"],
+        **{field: payload[field] for field in ("start_time", "end_time", "periods", "room")},
+        **{field: payload[field] for field in ("note_zh", "note_en") if payload[field]},
+    }
+
+
+def _merged(
+    makeups: Iterable[tuple[str | None, dict[str, Any], str]],
+) -> list[tuple[str | None, dict[str, Any], str]]:
+    """The make-up classes, each with its course code or None, those of one
+    course, date and periods whose details agree merged into one with the
+    first one's evidence: a room and a start time stated apart are one class,
+    two rooms two classes. A class of no named course merges into one of a
+    course."""
+    merged: list[tuple[str | None, dict[str, Any], str]] = []
+    for course_no, payload, evidence in makeups:
+        for n, (kept_course_no, kept, kept_evidence) in enumerate(merged):
+            if (None in (course_no, kept_course_no) or course_no == kept_course_no) and _agree(
+                kept, payload
+            ):
+                details = {key: value for key, value in kept.items() if value is not None}
+                merged[n] = (kept_course_no or course_no, {**payload, **details}, kept_evidence)
+                break
+        else:
+            merged.append((course_no, payload, evidence))
+    return merged
+
+
+def _agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    return (one["date"], one["periods"]) == (other["date"], other["periods"]) and all(
+        one[key] is None or other[key] is None or one[key] == other[key]
+        for key in one.keys() & other.keys()
+    )
+
+
+async def _earlier_changes(
+    session: AsyncSession,
+    extraction: CourseAnnouncementExtraction,
+    listed: Collection[str],
+    term_days: TermDates | None,
+) -> list[dict[str, Any]]:
+    """The changes the announcement's earlier finished extractions stated."""
+    outputs = await session.scalars(
+        select(CourseAnnouncementExtraction.raw_output).where(
+            CourseAnnouncementExtraction.announcement_id == extraction.announcement_id,
+            CourseAnnouncementExtraction.id < extraction.id,
+            CourseAnnouncementExtraction.status == ExtractionStatus.done.value,
+        )
+    )
+    return [change for output in outputs for change in stated_changes(output, listed, term_days)]
+
+
+async def _course_changes(
     session: AsyncSession, term: str, course_no: str
-) -> list[tuple[CourseChange, datetime]]:
-    """The course's changes taken from an announcement, each with that
-    announcement's post time."""
+) -> list[tuple[CourseChange, datetime | None]]:
+    """The course's changes, each with the post time of the announcement it
+    was taken from, None for one an operator entered."""
     rows = await session.execute(
         select(CourseChange, CourseAnnouncement.posted_at)
-        .join(CourseAnnouncement, CourseAnnouncement.id == CourseChange.source_announcement_id)
+        .outerjoin(
+            CourseAnnouncement, CourseAnnouncement.id == CourseChange.source_announcement_id
+        )
         .where(CourseChange.term_code == term, CourseChange.course_no == course_no)
         .order_by(CourseChange.id)
         # The portal deletes a change without the course lock; this keeps the
@@ -370,7 +530,20 @@ def _pair(
 
 
 def _same(stored: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
-    return all(stored[field] == payload[field] for field in payload if field not in _UNSTATED)
+    """Whether `payload` restates `stored`. A cancellation stated without a
+    note restates one with a note."""
+    unstated = _UNSTATED
+    if payload["kind"] == "cancelled" and payload["note_zh"] is None:
+        unstated = (*_UNSTATED, "note_zh")
+    return all(stored[field] == payload[field] for field in payload if field not in unstated)
+
+
+def _states(stored: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
+    """Whether `payload` still states `stored`: a cancellation with or
+    without a note states one with or without it."""
+    if payload["kind"] == "cancelled":
+        payload = {**payload, "note_zh": None}
+    return _same(stored, payload)
 
 
 def _removal(
@@ -380,31 +553,40 @@ def _removal(
     announcement: CourseAnnouncement,
     code: str,
     stated: bool,
+    stated_before: bool,
     held: Sequence[tuple[date, str]],
     statements: Sequence[Statement],
 ) -> str | None:
-    """Why `change` should be removed: the evidence of a day held as usual,
-    "" when the announcement no longer states it (`stated` is whether a fact
-    of the extraction is paired with it), None to keep it."""
+    """Why `change` should be removed: the evidence of a day held as usual
+    that ends it (`held_revokes`); "" when the announcement it came from, or
+    one whose earlier extraction stated it (`stated_before`), no longer
+    states it (`stated`) and no other announcement of the course does; None
+    to keep it."""
     own = change.source_announcement_id == announcement.id
     payload = stored_payload(change)
 
-    def held_on(day: date) -> bool:
-        return covers_day(payload, day)
+    def held_on(day: date, evidence: str) -> bool:
+        return held_revokes(change.kind, evidence) and covers_day(payload, day)
 
     if own or source_posted_at < announcement.posted_at:
         for day, evidence in held:
-            if held_on(day):
+            if held_on(day, evidence):
                 return evidence
+    if not stated and (own or stated_before):
+        restated = any(
+            statement.announcement_id != announcement.id
+            and code in statement.course_codes
+            and any(_states(payload, other) for other in statement.changes)
+            for statement in statements
+        )
+        return None if restated else ""
     if not own:
         return None
-    if not stated:
-        return ""
     later = any(
         statement.announcement_id != announcement.id
         and code in statement.course_codes
         and statement.posted_at > announcement.posted_at
-        and any(held_on(day) for day in statement.held)
+        and any(held_on(day, evidence) for day, evidence in statement.held)
         for statement in statements
     )
     return "" if later else None

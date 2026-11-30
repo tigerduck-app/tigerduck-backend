@@ -22,7 +22,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
-from server.db import Base
+from server.db import Base, foreign_key_index
 from .enums import AssignmentLocalStatus
 
 
@@ -167,4 +167,6 @@ class UserAssignmentOverride(Base):
             "local_status IN ('none', 'locally_completed', 'ignored', 'archived')",
             name="chk_local_status",
         ),
+        foreign_key_index("user_assignment_overrides", "local_status_device_id"),
+        foreign_key_index("user_assignment_overrides", "note_device_id"),
     )

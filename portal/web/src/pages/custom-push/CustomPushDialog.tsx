@@ -1,16 +1,20 @@
-import { useEffect, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Bell, BellOff, BookOpen, ChevronDown, ChevronUp, Users } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import { Bell, BellOff, BookOpen, ChevronDown, ChevronUp, RefreshCw, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dot, ErrorAlert, FormDialog, Pill, Switch, fieldClass } from "@/components/page";
 import { AndroidPreview, IphonePreview, PushCard } from "@/components/push-preview";
 import { useEnv } from "@/hooks/use-env";
-import { api, errorText } from "@/lib/api";
+import { ApiError, api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { oneLineReason } from "@/lib/operatorText";
+import { ReasonField } from "@/pages/moodle/controls";
 import type {
+  CustomPushAudience,
   CustomPushPreviewResponse,
   CustomPushRequest,
   CustomPushTargetClass,
+  CustomPushTargetFilter,
   DeviceList,
 } from "@/types/api";
 import { ALL_CLASSES, CLASSES, ClassIcon, KINDS, count } from "./kinds";
@@ -101,18 +105,22 @@ const legendClass = "text-xs font-semibold uppercase tracking-[0.06em] text-ink-
 const inputClass = (invalid: boolean, mono = false) =>
   cn(fieldClass, "font-normal", mono && "font-mono text-[13px]", invalid && "border-dot-bad");
 
-/** Composes a custom push and, on review, asks to confirm before `onSend`. */
+/** Composes a custom push and, on review, holds its audience and asks to confirm
+ * before `onSend`, which sends to that audience alone. */
 export function CustomPushDialog({
   listId: initialListId = "",
   pending,
+  unsettled,
   onClose,
   onSend,
 }: {
   /** The device list the composer starts targeting. */
   listId?: string;
   pending: boolean;
+  /** A send of the held audience failed without saying whether it went out. */
+  unsettled: boolean;
   onClose: () => void;
-  onSend: (request: CustomPushRequest) => void;
+  onSend: (request: CustomPushRequest) => Promise<unknown>;
 }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -125,7 +133,10 @@ export function CustomPushDialog({
   const [deviceId, setDeviceId] = useState("");
   const [advanced, setAdvanced] = useState(false);
   const [touched, setTouched] = useState(false);
-  const [step, setStep] = useState<"compose" | "confirm">("compose");
+  const [reason, setReason] = useState("");
+  const [refreshed, setRefreshed] = useState(false);
+  // Set while confirming: the audience the send goes to, and the filters it was held for.
+  const [held, setHeld] = useState<{ audience: CustomPushAudience; request: CustomPushTargetFilter } | null>(null);
   const env = useEnv().data?.env;
 
   const listsQ = useQuery<DeviceList[]>({
@@ -145,6 +156,9 @@ export function CustomPushDialog({
     device_id: deviceId.trim() || undefined,
   };
   const filterKey = JSON.stringify(filter);
+  const request: CustomPushTargetFilter = { ...filter, target_classes: classes };
+  const requestKey = useRef("");
+  requestKey.current = JSON.stringify(request);
   const settledKey = useDebounced(filterKey, 300);
   const selQ = usePreview(classes, settledKey);
   const allQ = usePreview(ALL_CLASSES, settledKey);
@@ -159,7 +173,6 @@ export function CustomPushDialog({
   const courseMiss = !!filter.course_code && !!all && !course;
   const total = sel?.matched.total ?? 0;
   const rows = sel ? rowsOf(sel, classes) : [];
-  const listName = listsQ.data?.find((l) => String(l.id) === listId)?.name;
 
   const titleErr = touched && !title.trim();
   const bodyErr = touched && !body.trim();
@@ -168,17 +181,46 @@ export function CustomPushDialog({
   const kindLabel = KINDS[kind].label;
   const preview = { title: title.trim() || "Title", body: body.trim() || "Body" };
 
+  const hold = useMutation({
+    mutationFn: (sent: CustomPushTargetFilter) =>
+      api<CustomPushAudience>("/api/custom-push/audiences", { method: "POST", json: sent }),
+    onSuccess: (audience, sent) => {
+      // An audience held for filters changed since is not the one on screen.
+      if (JSON.stringify(sent) !== requestKey.current) return;
+      setHeld({ audience, request: sent });
+    },
+  });
+  const review = () => {
+    setReason("");
+    setRefreshed(false);
+    hold.mutate(request);
+  };
+
   const tileCount = (c: CustomPushTargetClass) => {
     const n = (classes.includes(c) ? sel : all)?.matched[c];
     return n === undefined ? "—" : fmt(n);
   };
 
-  if (step === "confirm") {
+  if (held) {
+    const { audience, request: sent } = held;
+    const heldTotal = audience.matched.total;
+    const heldKind: Kind = sent.keeps_record ? "record" : "popup";
+    const kept = oneLineReason(reason);
+    const send = () => {
+      if (kept === null) return;
+      setRefreshed(false);
+      onSend({ request_id: audience.request_id, title, body, force_ring: sound, reason: kept }).catch((e) => {
+        // An expired audience is held again for the same filters, and confirmed anew.
+        if (e instanceof ApiError && e.status === 410) {
+          hold.mutate(sent, { onSuccess: () => setRefreshed(true) });
+        }
+      });
+    };
     const target = [
-      listName,
-      course && `${course.code} ${course.name}`,
-      filter.user_id,
-      filter.device_id?.slice(0, 8),
+      listsQ.data?.find((l) => l.id === sent.list_id)?.name,
+      audience.course && `${audience.course.code} ${audience.course.name}`,
+      sent.user_id,
+      sent.device_id?.slice(0, 8),
     ]
       .filter(Boolean)
       .join(" · ");
@@ -186,7 +228,7 @@ export function CustomPushDialog({
       <FormDialog
         open
         onOpenChange={(open) => !open && onClose()}
-        title={`Send to ${count(total, "device")}?`}
+        title={`Send to ${count(heldTotal, "device")}?`}
         meta={
           env && (
             <span className="inline-flex items-center gap-1.5 text-ink-2">
@@ -198,34 +240,27 @@ export function CustomPushDialog({
         width={560}
         footer={
           <>
-            <Button variant="line" size="form" onClick={() => setStep("compose")}>
+            <Button
+              variant="line"
+              size="form"
+              disabled={pending || unsettled || hold.isPending}
+              onClick={() => setHeld(null)}
+            >
               Back
             </Button>
             <Button
               variant="danger"
               size="form"
-              disabled={pending}
-              onClick={() =>
-                onSend({
-                  title,
-                  body,
-                  keeps_record: filter.keeps_record,
-                  force_ring: sound,
-                  target_classes: classes,
-                  list_id: filter.list_id,
-                  course_code: filter.course_code,
-                  user_id: filter.user_id,
-                  device_id: filter.device_id,
-                })
-              }
+              disabled={pending || hold.isPending || kept === null}
+              onClick={send}
             >
-              Send to {fmt(total)}
+              Send to {fmt(heldTotal)}
             </Button>
           </>
         }
       >
         <PushCard title={title} body={body}>
-          <Pill tone={KINDS[kind].tone}>{kindLabel}</Pill>
+          <Pill tone={KINDS[heldKind].tone}>{KINDS[heldKind].label}</Pill>
           <Pill>{sound ? "Sound" : "Silent"}</Pill>
           {target && <Pill className="whitespace-normal break-all font-mono">{target}</Pill>}
         </PushCard>
@@ -234,8 +269,17 @@ export function CustomPushDialog({
             <span className={legendClass}>Audience</span>
             <Legend />
           </div>
-          <Bars rows={rows} />
+          <Bars rows={rowsOf(audience, sent.target_classes)} />
         </div>
+        <ReasonField value={reason} onChange={setReason} autoFocus readOnly={pending || unsettled} />
+        {refreshed ? (
+          <span role="status" className="flex items-center gap-1.5 text-[13px] text-ink-2">
+            <RefreshCw aria-hidden="true" className="h-[15px] w-[15px]" />
+            Audience refreshed
+          </span>
+        ) : (
+          hold.isError && <ErrorAlert>{errorText(hold.error)}</ErrorAlert>
+        )}
       </FormDialog>
     );
   }
@@ -258,9 +302,9 @@ export function CustomPushDialog({
           <Button
             variant="ink"
             size="form"
-            aria-disabled={!valid}
-            onClick={() => (valid ? setStep("confirm") : setTouched(true))}
-            className={cn("max-[720px]:flex-1", !valid && "bg-soft text-ink-3 hover:bg-soft")}
+            aria-disabled={!valid || hold.isPending}
+            onClick={() => (!valid ? setTouched(true) : !hold.isPending && review())}
+            className={cn("max-[720px]:flex-1", (!valid || hold.isPending) && "bg-soft text-ink-3 hover:bg-soft")}
           >
             Review and send
           </Button>
@@ -316,7 +360,7 @@ export function CustomPushDialog({
                     type="button"
                     role="radio"
                     aria-checked={on}
-                    disabled={locked}
+                    disabled={locked || hold.isPending}
                     onClick={() => setKind(k)}
                     className={cn(
                       "flex min-h-[60px] flex-[1_1_220px] items-center gap-3 rounded-xl border-2 px-3.5 py-2.5 text-left disabled:cursor-not-allowed disabled:opacity-50",
@@ -346,7 +390,7 @@ export function CustomPushDialog({
             </div>
           </fieldset>
 
-          <fieldset className="flex flex-col gap-3">
+          <fieldset disabled={hold.isPending} className="flex flex-col gap-3">
             <legend className={cn(legendClass, "pb-2.5")}>Audience</legend>
             <div role="group" aria-label="Device classes" className="flex flex-wrap gap-2">
               {CLASSES.map((c) => {
@@ -476,6 +520,7 @@ export function CustomPushDialog({
                 )}
               </div>
             )}
+            {hold.isError && <ErrorAlert>{errorText(hold.error)}</ErrorAlert>}
           </fieldset>
         </div>
 
