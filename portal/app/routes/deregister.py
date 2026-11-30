@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from ..audit import audit
 from ..db import get_pool
+from ..restore import record_deletion
 from ..student_ids import student_id_key
 
 router = APIRouter(prefix="/api/deregister")
@@ -186,6 +187,7 @@ async def _delete_account(conn, user_id) -> tuple[list[dict], dict]:
     )
     await conn.execute("DELETE FROM external_accounts WHERE user_id = $1", user_id)
     await conn.execute("DELETE FROM users WHERE id = $1", user_id)
+    record_deletion(user_id)
     return snapshot
 
 

@@ -222,6 +222,9 @@ class Settings(BaseSettings):
     push_job_retention_days: int = 7
     # Portal audit rows (admin_audit.py) older than this are deleted daily.
     admin_audit_retention_days: int = 365
+    # The accounts the portal deleted, which the backend deletes again as it
+    # starts (server/auth/deletions.py); a volume both mount (docker-compose.yml).
+    account_deletions_log: Path = Path("/var/lib/tigerduck/deletions/deletions.jsonl")
     # Pre-send check (push/presend.py). An assignment reminder or countdown
     # start whose submission state nobody could confirm is retried this often
     # until this long after its fire time, and then cancelled.

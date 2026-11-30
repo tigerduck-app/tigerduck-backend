@@ -90,6 +90,9 @@ services:
       # The TLS pin document's signing key. Its own folder, so the portal,
       # which mounts server/secrets, never sees it.
       - ./server/signing:/app/server/signing:ro
+      # The accounts the portal deleted, outside the database, so the
+      # backend deletes them again as it starts after a restore.
+      - tigerduck_account_deletions:/var/lib/tigerduck/deletions:ro
     # host-gateway resolves `host.docker.internal` to the Docker host. Needed
     # on Linux for parity with Mac (on macOS Docker Desktop sets this for free,
     # explicit entry is harmless).
@@ -137,6 +140,9 @@ services:
       # The dump the Restore button takes of the live database first, and
       # the journal of every restore, which the restore cannot replace.
       - tigerduck_portal_pre_restore:/var/lib/tigerduck-portal/pre-restore
+      # Each account the portal deletes, one line, beside the journal; the
+      # backend reads it at the same path.
+      - tigerduck_account_deletions:/var/lib/tigerduck/deletions
       # The schema revisions the backend can migrate from: Restore refuses
       # an export at any other.
       - ./server/migrations/versions:/backend-migrations:ro
@@ -365,3 +371,4 @@ volumes:
   tigerduck_loki:
   tigerduck_alloy:
   tigerduck_portal_pre_restore:
+  tigerduck_account_deletions:

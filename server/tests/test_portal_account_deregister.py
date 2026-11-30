@@ -50,7 +50,7 @@ _KEPT = {"admin_audit_log"}
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def portal_pool(test_settings, db_session):
+async def portal_pool(test_settings, db_session, portal_deletions_log):
     pool = await asyncpg.create_pool(
         _asyncpg_dsn(test_settings.database_url), min_size=1, max_size=2
     )

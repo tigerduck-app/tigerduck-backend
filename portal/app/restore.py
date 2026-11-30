@@ -1,25 +1,30 @@
 """The database side of a restore (routes/backup.py): what may restore, who
-still writes, and the audit rows and deletions a restored dump predates.
+still writes, and what a restored dump predates: the audit rows it lacks, and
+the accounts deleted since, which the backend deletes again as it starts
+(server/auth/deletions.py).
 
 Apart from the routes, whose upload needs python-multipart, so the backend's
 suite can run this SQL on the real schema (server/tests/test_restore_safety.py).
 """
 from __future__ import annotations
 
+import json
+import os
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import asyncpg
 from fastapi import HTTPException
 
 from .db import APP_NAME
-from .routes.deregister import _delete_account
 from .status import docker_containers
 
 # server/migrations/versions, mounted read-only (docker-compose.yml).
 MIGRATIONS_DIR = Path("/backend-migrations")
 BACKEND_CONTAINER = "tigerduck-internal"
+# A volume the backend mounts read-only at the same path (docker-compose.yml).
+DELETIONS_LOG = Path("/var/lib/tigerduck/deletions/deletions.jsonl")
 # Docker's states for a container that runs no process.
 _STOPPED = {"absent", "created", "exited", "dead"}
 
@@ -86,21 +91,29 @@ async def audit_since(conn, since: datetime) -> list:
         return []
 
 
-async def reapply(conn, carried: list) -> tuple[list, int]:
-    """Puts back the carried audit rows the restored dump predates and deletes
-    again the accounts they deregistered. Returns (accounts deleted, rows put back)."""
+async def reapply(conn, carried: list) -> int:
+    """Puts back the carried audit rows the restored dump predates; returns how many."""
     newest = await conn.fetchval("SELECT max(ts) FROM admin_audit_log")
     missing = [tuple(r) for r in carried if newest is None or r["ts"] > newest]
     if missing:
         await conn.executemany(_INSERT_AUDIT, missing)
-    deregistered = {
-        r["target_user_id"]
-        for r in carried
-        if r["action"] == "user.deregister" and r["target_user_id"] is not None
-    }
-    deleted = []
-    for user_id in sorted(deregistered):
-        if await conn.fetchval("SELECT 1 FROM users WHERE id = $1", user_id):
-            await _delete_account(conn, user_id)
-            deleted.append(user_id)
-    return deleted, len(missing)
+    return len(missing)
+
+
+def append_line(path: Path, entry: dict, mode: int) -> None:
+    """Appends `entry` with the time as one JSON line, on disk before it returns."""
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, mode)
+    with os.fdopen(fd, "a") as fh:
+        # The newline first ends a line a killed portal left unfinished.
+        line = json.dumps({**entry, "at": datetime.now(UTC).isoformat()}, default=str)
+        fh.write(f"\n{line}\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def record_deletion(user_id) -> None:
+    """Records a deleted account before its transaction commits, so none goes
+    unrecorded: one whose deletion then fails is deleted on the backend's next
+    start. Raises when the volume is missing, which fails the deletion. Mode
+    644: the backend runs as another user."""
+    append_line(DELETIONS_LOG, {"user_id": str(user_id)}, 0o644)

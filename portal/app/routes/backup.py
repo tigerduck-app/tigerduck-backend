@@ -5,7 +5,7 @@ environment and schema revision it came from. Restore takes two steps.
 Staging unpacks a portal export, or links a kept pre-restore dump, and checks
 its manifest: the same environment and an Alembic revision the backend's
 migrations hold, so `alembic upgrade head` can start from it, and a dump with
-every table the live database has. The restore then runs only while nothing
+the live database's tables. The restore then runs only while nothing
 else writes: the backend container (with its scheduler and workers) stopped,
 no other database session open, and the portal's other writes held. The
 portal never stops or starts the backend itself; the operator does, from the
@@ -15,9 +15,9 @@ A restore first dumps the live database into PRE_RESTORE_DIR (a named
 volume), with the dump's manifest beside it, so it can be restored the same
 way. Each restore is journaled in that volume: the database it replaces holds
 the audit log. Afterwards it puts back the audit rows the restored dump
-predates and deletes again the accounts they deregistered, in the transaction
-that writes its own audit row; the backend runs the retention purges as it
-starts (`server/scheduler/runtime.py`).
+predates, in the transaction that writes its own audit row. The backend, as it
+starts, deletes again the accounts in the portal's deletion log and runs the
+retention purges (`server/auth/deletions.py`, `server/scheduler/runtime.py`).
 """
 from __future__ import annotations
 
@@ -42,7 +42,14 @@ from starlette.background import BackgroundTask
 
 from ..audit import audit
 from ..db import APP_NAME, get_pool
-from ..restore import audit_since, known_revisions, live_tables, reapply, writers
+from ..restore import (
+    append_line,
+    audit_since,
+    known_revisions,
+    live_tables,
+    reapply,
+    writers,
+)
 from ..status import live_revision
 
 logger = logging.getLogger(__name__)
@@ -292,14 +299,8 @@ def _journal_path() -> Path:
 
 def _journal(entry: dict) -> None:
     PRE_RESTORE_DIR.mkdir(parents=True, exist_ok=True)
-    # Mode 600: it names operators and accounts.
-    fd = os.open(_journal_path(), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "a") as fh:
-        # The newline first ends a line a killed portal left unfinished.
-        line = json.dumps({**entry, "at": datetime.now(UTC).isoformat()}, default=str)
-        fh.write(f"\n{line}\n")
-        fh.flush()
-        os.fsync(fh.fileno())
+    # Mode 600: it names operators.
+    append_line(_journal_path(), entry, 0o600)
 
 
 def _restores(limit: int = 10) -> list[dict]:
@@ -550,7 +551,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
             await pool.expire_connections()
             try:
                 async with pool.acquire() as conn, conn.transaction():
-                    deleted, rows = await reapply(conn, carried)
+                    rows = await reapply(conn, carried)
                     await audit(
                         conn, request, "backup.import",
                         reason=body.reason,
@@ -558,14 +559,13 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                         revision_before=before,
                         revision_after=manifest["alembic_revision"],
                         pre_restore_dump=pre_restore.name,
-                        reapplied_accounts=len(deleted),
                         carried_audit_rows=rows,
                     )
             except Exception as exc:
-                logger.exception("restore finished but its deletions were not reapplied")
+                logger.exception("restore finished but its audit rows were not put back")
                 raise HTTPException(
                     500,
-                    f"Restored, but deleted accounts were not deleted again: {exc}. "
+                    f"Restored, but the audit log since the export was not put back: {exc}. "
                     f"Keep the backend stopped and roll back to {pre_restore.name}.",
                 ) from None
         except BaseException as exc:
@@ -581,7 +581,6 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
         _journal({
             "id": restore_id,
             "event": "restored",
-            "reapplied_accounts": deleted,
             "carried_audit_rows": rows,
         })
         shutil.rmtree(slot, ignore_errors=True)
@@ -590,7 +589,6 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
             "ok": True,
             "imported_at": datetime.now(UTC).isoformat(),
             "pre_restore_dump": pre_restore.name,
-            "reapplied_accounts": len(deleted),
         }
     )
 

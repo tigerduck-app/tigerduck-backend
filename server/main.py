@@ -28,6 +28,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response  # noqa:
 
 from server import __version__, api_v4, metrics
 from server.auth.crypto import CredentialCipher, CredentialCipherError
+from server.auth.deletions import replay_account_deletions
 from server.auth.moodle import HttpMoodleVerifier
 from server.auth.rate_limit import SlidingWindowLimiter
 from server.config import Settings, get_settings, require_readable_files
@@ -286,6 +287,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # connection while it sends, and API requests must not queue behind it.
     jobs_engine = build_engine(settings)
     jobs_session_factory = build_session_factory(jobs_engine)
+    await replay_account_deletions(jobs_session_factory, settings)
     await run_retention_purges(jobs_session_factory, settings)
     async with session_scope(session_factory) as seed_session:
         await ensure_default_policies(seed_session)

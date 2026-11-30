@@ -35,7 +35,7 @@ def _request(path: str = "/api/x") -> SimpleNamespace:
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def pool(test_settings, db_session):
+async def pool(test_settings, db_session, portal_deletions_log):
     p = await asyncpg.create_pool(
         _asyncpg_dsn(test_settings.database_url), min_size=1, max_size=2
     )

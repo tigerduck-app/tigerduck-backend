@@ -3,7 +3,7 @@ every writer stopped, after dumping the live database, and journals itself
 outside that database.
 
 `calls` lists the tools run, `read audit` for the audit rows read just before
-the restore, `reapply` for the deletions and audit rows put back after it,
+the restore, `reapply` for the audit rows put back after it,
 and `audit:<action>` for the audit rows written. The database helpers are
 faked here; server/tests/test_restore_safety.py runs their SQL.
 """
@@ -127,8 +127,8 @@ class Harness:
             assert carried == CARRIED
             self.calls.append("reapply")
             if self.reapply_fails:
-                raise RuntimeError("users is locked")
-            return ["u-1"], 1
+                raise RuntimeError("admin_audit_log is locked")
+            return 1
 
         async def audit(conn, request, action, **detail):
             self.calls.append(f"audit:{action}")
@@ -267,7 +267,7 @@ async def test_restore_dumps_first_then_restores_reapplies_and_audits_once(
         "pg_dump", "read audit", "pg_restore", "expire", "reapply", "audit:backup.import",
     ]
     assert h.audit_detail["reason"] == "Roll back the bad deploy"
-    assert h.audit_detail["reapplied_accounts"] == 1
+    assert h.audit_detail["carried_audit_rows"] == 1
     saved = h.dir / r.json()["pre_restore_dump"]
     assert saved.read_bytes() == b"PGDMP live"
     assert saved.stat().st_mode & 0o777 == 0o600
@@ -283,7 +283,7 @@ async def test_restore_dumps_first_then_restores_reapplies_and_audits_once(
     assert started["revision_before"] == LIVE
     assert restored["event"] == "restored"
     assert restored["id"] == started["id"]
-    assert restored["reapplied_accounts"] == ["u-1"]
+    assert restored["carried_audit_rows"] == 1
 
 
 async def test_a_restore_is_refused_while_a_writer_runs(h: Harness) -> None:
@@ -339,7 +339,7 @@ async def test_a_restore_whose_reapply_fails_writes_no_audit_and_names_the_dump(
     assert h.calls == ["pg_dump", "read audit", "pg_restore", "expire", "reapply"]
     (saved,) = h.dumps()
     assert saved in r.json()["detail"]
-    assert "users is locked" in h.journal()[-1]["error"]
+    assert "admin_audit_log is locked" in h.journal()[-1]["error"]
 
 
 async def test_restore_is_refused_when_the_pre_restore_dump_fails(h: Harness) -> None:
