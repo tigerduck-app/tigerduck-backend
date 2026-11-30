@@ -77,7 +77,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   off.
 - **Sign-in and device registration take `app_build`** beside
   `app_version` in `device_info`: the build number (Android's versionCode,
-  Apple's CFBundleVersion), printable ASCII up to 32 characters, or 422.
+  Apple's CFBundleVersion) as a string or a JSON number, kept as text:
+  printable ASCII up to 32 characters, or 422.
   It is stored in `user_devices.app_build` whenever `app_version` is, so a
   version sent without a build leaves the build unknown.
 - **Days and app versions are kept as the backend sees the devices.** A

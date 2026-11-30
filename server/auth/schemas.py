@@ -30,9 +30,12 @@ DeviceClass = Literal["iphone", "ipad", "mac", "android", "android_tablet"]
 DeviceSecret = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
 
 # The build number the app reports beside its version: Android's versionCode,
-# Apple's CFBundleVersion. Printable ASCII; blank is the same as absent.
+# Apple's CFBundleVersion. A string or a JSON number, kept as printable ASCII
+# text; blank is the same as absent.
 AppBuild = Annotated[
-    str, StringConstraints(strip_whitespace=True, max_length=32, pattern=r"^[!-~]*$")
+    str,
+    Field(coerce_numbers_to_str=True),
+    StringConstraints(strip_whitespace=True, max_length=32, pattern=r"^[!-~]*$"),
 ]
 
 

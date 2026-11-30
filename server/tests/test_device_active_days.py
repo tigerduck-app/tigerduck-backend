@@ -116,6 +116,8 @@ async def test_the_day_keeps_the_build_and_channel_of_the_version(client) -> Non
     assert await register("play", app_version="4.1.0", app_build="31") == 200
     assert await register("fdroid", app_version="4.1.0-fdroid", app_build=" 31 ") == 200
     assert await register("unknown") == 200
+    # A build sent as a number is the same build.
+    assert await register("number", app_version="4.1.0", app_build=31) == 200
     # A newer version without a build leaves the build unknown.
     assert await register("play", app_version="4.1.1") == 200
     # A blank version is unknown and leaves the day's alone.
@@ -124,6 +126,8 @@ async def test_the_day_keeps_the_build_and_channel_of_the_version(client) -> Non
         assert await register("play", app_version="4.1.2", app_build=build) == 422, build
     bad_login = {**LOGIN_BODY, "device_info": {**DEVICE, "app_build": "3 1"}}
     assert (await client.post("/v3/auth/login", json=bad_login)).status_code == 422
+    login_with_number = {**LOGIN_BODY, "device_info": {**DEVICE, "app_build": 134}}
+    assert (await client.post("/v3/auth/login", json=login_with_number)).status_code == 200
 
     async with build_session_factory(client.app.state.engine)() as session:
         rows = await session.execute(
@@ -140,6 +144,7 @@ async def test_the_day_keeps_the_build_and_channel_of_the_version(client) -> Non
         )
         assert [tuple(row) for row in rows] == [
             ("fdroid", "31", "4.1.0-fdroid", "31", "android_fdroid"),
+            ("number", "31", "4.1.0", "31", "android_play"),
             ("play", None, "4.1.1", None, "android_play"),
             ("unknown", None, None, None, "android"),
         ]
