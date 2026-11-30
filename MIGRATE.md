@@ -49,10 +49,12 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   the backend stopped.** An export's manifest now names its schema revision
   (bundle version 2). Restore refuses a bare dump, an export from another
   environment, one without a revision (every export taken before this
-  release) and one at a revision `server/migrations/versions` does not hold;
-  the portal mounts that folder read-only, so `./start.sh` once. It also
-  refuses while `tigerduck-internal` runs or another database session is
-  open: `docker stop tigerduck-internal`, restore, then
+  release), one at a revision `server/migrations/versions` does not hold
+  (the portal mounts that folder read-only, so `./start.sh` once), and one
+  whose dump lacks a table the database has, which `pg_restore --clean`
+  would leave behind. It also refuses while `tigerduck-internal` runs or
+  another database session is open, and other portal writes answer 503
+  while a restore runs: `docker stop tigerduck-internal`, restore, then
   `./stop.sh && ./start.sh`. An older export or an R2 backup goes back by
   hand, as "Restore from R2 by hand" under 3.4.0 shows, without these
   checks.
@@ -63,10 +65,13 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   page lists them, each with a Roll back that restores its kept dump the
   same way. After `pg_restore` the portal puts back the audit rows written
   since the export and deletes again the accounts they deregistered, in the
-  transaction that writes the restore's own audit row.
+  transaction that writes the restore's own audit row. When that step
+  fails, or the portal stops mid-restore, only a rollback to that restore's
+  dump is accepted next.
 - **The backend runs the retention purges as it starts,** before its
   scheduler and workers, so the expired rows a restored dump brings back
-  are gone before any job runs.
+  are gone before any job runs. A purge that fails logs
+  `retention.startup_failed` and waits for its nightly run.
 - **No migration and no `.env` change.** `logout` is an existing revoked
   reason. Rollback: check out 4.7.0 and run `./start.sh`; sessions
   already ended stay ended. Exports taken on this release carry bundle

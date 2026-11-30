@@ -50,7 +50,8 @@ type JournalEntry = {
   reason: string;
   source: string;
   pre_restore_dump: string;
-  pre_restore_kept: boolean;
+  /** The kept pre-restore dump passes the same checks as an export. */
+  rollback: boolean;
   error?: string;
 };
 
@@ -483,7 +484,7 @@ function Journal({
                 </span>
                 {e.error && <span className="break-words font-mono text-xs text-badge-danger-fg">{e.error}</span>}
               </div>
-              {e.pre_restore_kept && (
+              {e.rollback && (
                 <Button
                   variant="line"
                   size="form"
