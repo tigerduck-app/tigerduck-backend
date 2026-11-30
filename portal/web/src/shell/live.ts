@@ -2,7 +2,7 @@
 // that adds the backend it needs (docs/portal/MOCK-SPEC.md); until then production keeps
 // the page it replaces, or hides it. Mock mode shows every page.
 
-const MOCK = import.meta.env.MODE === "mock";
+export const MOCK = import.meta.env.MODE === "mock";
 
 const READY = {
   overview: false,
