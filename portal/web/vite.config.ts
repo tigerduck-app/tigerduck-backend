@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 // Mock mode (`--mode mock`) answers /api from src/mock, so it runs with no backend,
@@ -28,7 +29,9 @@ function inlineBuild(): Plugin {
           delete bundle[name];
         }
       }
-      html.source = source;
+      // The portal backend serves /static/favicon.png; from a folder it has to be inline.
+      const favicon = readFileSync(path.resolve(import.meta.dirname, "../app/static/favicon.png")).toString("base64");
+      html.source = source.replace('href="/static/favicon.png"',`href="data:image/png;base64,${favicon}"`);
     },
   };
 }
