@@ -76,8 +76,11 @@ export function OverviewPage() {
         </p>
       )}
       {overview.isError && <ErrorAlert onRetry={() => overview.refetch()}>{errorText(overview.error)}</ErrorAlert>}
-      <ul aria-label="Status" className="grid grid-flow-row-dense grid-cols-4 gap-4 tablet:grid-cols-2 phone:grid-cols-1">
-        <li className="col-span-4 flex tablet:col-span-2 phone:col-span-1">
+      <ul
+        aria-label="Status"
+        className="grid grid-flow-row-dense grid-cols-2 gap-3 [--chart-h:clamp(150px,calc(100svh-610px),340px)] phone:grid-cols-1 phone:[--chart-h:200px] @4xl/app:grid-cols-4"
+      >
+        <li className="col-span-full flex">
           <ActivityCard />
         </li>
         {CELLS.map(([key, span]) => {

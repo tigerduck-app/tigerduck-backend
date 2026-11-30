@@ -41,7 +41,7 @@ const TODAY = [
 ];
 
 const LATER = [
-  light("backend", { value: "14 / 14", detail: "Jobs on time · 6 containers running" }),
+  light("backend", { value: "14 / 14" }),
   light("moodle_queue", { state: "warn", value: "18 min", detail: "Oldest pending · 312 queued · 0.4% failing" }),
   TODAY[2],
   light("school", { state: "bad", value: "86%", detail: "Moodle succeeded in the last hour · p95 4.2 s", stale_after_s: 1800 }),

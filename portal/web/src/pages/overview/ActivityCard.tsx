@@ -31,20 +31,32 @@ export function ActivityCard() {
   const a = q.data;
   const last = a?.points.at(-1);
   const id = React.useId();
+  const activeLabel = `Active · ${interval === 60 ? "1 h" : `${interval} min`}`;
 
   return (
-    <section aria-labelledby={id} className="flex min-w-0 flex-1 flex-col gap-4 rounded-[14px] border border-line bg-surface px-6 pt-4 pb-4 phone:px-4">
+    <section aria-labelledby={id} className="flex min-w-0 flex-1 flex-col gap-3 rounded-[14px] border border-line bg-surface px-6 pt-3.5 pb-3 phone:px-4">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1">
           <h2 id={id} className="text-[13px] font-medium text-ink-2">
             Students
           </h2>
-          <dl className="flex flex-wrap gap-x-8 gap-y-2">
+          <dl className="flex flex-wrap gap-x-7 gap-y-1">
             <Figure label="Total" value={last ? num(last.total) : "…"} />
-            <Figure label={`Active · ${interval === 60 ? "1 h" : `${interval} min`}`} value={last ? num(last.active) : "…"} accent />
+            <Figure label={activeLabel} value={last ? num(last.active) : "…"} accent />
           </dl>
         </div>
-        <ToggleGroup
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <ul aria-label="Legend" className="flex items-center gap-4 text-xs text-ink-2">
+            <li className="flex items-center gap-1.5">
+              <Marker />
+              Total
+            </li>
+            <li className="flex items-center gap-1.5">
+              <Marker accent />
+              {activeLabel}
+            </li>
+          </ul>
+          <ToggleGroup
           type="single"
           variant="outline"
           size="sm"
@@ -57,13 +69,14 @@ export function ActivityCard() {
               {i === 60 ? "1 h" : `${i} m`}
             </ToggleGroupItem>
           ))}
-        </ToggleGroup>
+          </ToggleGroup>
+        </div>
       </div>
       {q.isError && <ErrorAlert onRetry={() => q.refetch()}>{errorText(q.error)}</ErrorAlert>}
       {a ? (
         <ChartContainer
           config={config}
-          className="aspect-auto h-[260px] w-full phone:h-[220px]"
+          className="aspect-auto h-(--chart-h) w-full"
           role="img"
           aria-label={`Active students per ${interval} minutes from ${stamp(a.from)} to ${stamp(a.to)}, ${last?.active ?? 0} in the last; ${last?.total ?? 0} in total`}
         >
@@ -78,20 +91,25 @@ export function ActivityCard() {
           </ComposedChart>
         </ChartContainer>
       ) : (
-        <Skeleton className="h-[260px] w-full rounded-xl phone:h-[220px]" />
+        <Skeleton className="h-(--chart-h) w-full rounded-xl" />
       )}
     </section>
   );
 }
 
+const Marker = ({ accent }: { accent?: boolean }) => (
+  <span aria-hidden="true" className={accent ? "size-2.5 shrink-0 rounded-[3px] bg-chart-1" : "h-0.5 w-3 shrink-0 rounded-full bg-ink-2"} />
+);
+
+/** A headline number with the legend's marker; the legend names it. */
 function Figure({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
   return (
-    <div className="flex flex-col-reverse gap-0.5">
-      <dt className="flex items-center gap-1.5 text-xs text-ink-3">
-        <span aria-hidden="true" className={accent ? "size-2.5 rounded-[3px] bg-chart-1" : "h-0.5 w-3 rounded-full bg-ink-2"} />
-        {label}
-      </dt>
-      <dd className="text-[32px] leading-none font-semibold tracking-[-0.01em] tabular-nums">{value}</dd>
+    <div>
+      <dt className="sr-only">{label}</dt>
+      <dd className="flex items-center gap-2 text-[30px] leading-[1.2] font-semibold tracking-[-0.01em] tabular-nums">
+        <Marker accent={accent} />
+        {value}
+      </dd>
     </div>
   );
 }
