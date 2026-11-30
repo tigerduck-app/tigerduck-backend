@@ -291,7 +291,7 @@ read in full ends the block like any command that fails: wait for it, and
 leave one out of the list only when the host never had it, it holds no
 deletion snapshot yet, or it is gone for good. Either ends the
 block before the volume's log is replaced and before the backend starts,
-and leaves the files in `$d` to check; the new log replaces the old one in
+and leaves the files in `$d` to check, then delete; the new log replaces the old one in
 one rename. `./start.sh` leaves a running backend as
 it is, hence the restart, and grants the monitor role again.
 

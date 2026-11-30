@@ -207,11 +207,11 @@ case "$1" in
     # STUB_SNAPSHOTS database snapshots and as many deletion logs, with
     # those taken and forgotten since.
     snapshots)
-        # STUB_PREVIOUS_DELETIONS=none: no deletion log stored yet.
+        # STUB_PREVIOUS_DELETIONS=none or null: no deletion log stored yet, listed as [] or null.
         case "$*" in
             *"--tag deletions --latest 1"*)
                 if [ "${STUB_FAIL:-}" = deletions-list ]; then exit 1; fi
-                if [ "${STUB_PREVIOUS_DELETIONS:-}" = none ] && [ ! -e "$STUB_LOG.deletions-$target" ]; then echo '[]'; exit 0; fi ;;
+                case "${STUB_PREVIOUS_DELETIONS:-}" in none | null) if [ ! -e "$STUB_LOG.deletions-$target" ]; then if [ "$STUB_PREVIOUS_DELETIONS" = none ]; then echo '[]'; else echo null; fi; exit 0; fi ;; esac ;;
         esac
         case "$*" in *"--tag deletions"*) tag=deletions ;; *) tag=database ;; esac
         each=${STUB_SNAPSHOTS:-3}

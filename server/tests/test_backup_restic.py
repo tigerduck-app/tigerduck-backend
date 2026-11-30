@@ -175,13 +175,16 @@ def test_a_failed_snapshot_leaves_the_other_repository_running(tmp_path):
     }
 
 
-def test_a_volume_without_the_log_yet_is_an_empty_log(tmp_path):
+# The repository's first deletion log, with no earlier one listed.
+@pytest.mark.parametrize("listed", ["none", "null"])
+def test_a_volume_without_the_log_yet_is_an_empty_log(tmp_path, listed):
     result, _, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="missing",
-                               STUB_PREVIOUS_DELETIONS="none")
+                               STUB_PREVIOUS_DELETIONS=listed)
 
     assert result.returncode == 0, result.stderr
     assert LOG_LINE not in Path(f"{log}.env").read_text()
     assert _outcomes(log)["snapshot_r2"] == OK
+    assert _outcomes(log)["deletions_r2"] == OK
 
 
 def test_without_the_deletion_volume_the_snapshot_fails(tmp_path):

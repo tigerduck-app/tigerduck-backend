@@ -505,7 +505,8 @@ deletion_ids() {
 deletion_log_kept() {
     local listed
     listed="$(restic_on "$1" snapshots --json --tag deletions --latest 1)" || return 1
-    [ -n "$(printf '%s' "${listed}" | tr -d '[:space:][]')" ] || return 0
+    # No deletion snapshot yet: an empty list, [] or null.
+    case "$(printf '%s' "${listed}" | tr -d '[:space:][]')" in '' | null) return 0 ;; esac
     restic_on "$1" dump --tag deletions latest "/${DELETIONS_FILE}" >"${WORK}/deletions.previous" ||
         return 1
     deletion_ids "${WORK}/deletions.previous" "${WORK}/deletions.previous.unread" \
