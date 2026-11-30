@@ -90,8 +90,8 @@ export function AppSidebar() {
             </SidebarMenuItem>
           </SidebarMenu>
         </SidebarFooter>
+        <SidebarRail />
       </nav>
-      <SidebarRail />
     </Sidebar>
   );
 }
