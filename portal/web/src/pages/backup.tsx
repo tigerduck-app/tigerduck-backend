@@ -37,6 +37,8 @@ type Preview = {
   source: string;
   before: { env: string; revision: string | null };
   after: { env: string; revision: string; exported_at: string };
+  /** Live tables and views the file lacks; the restore drops them and the backend makes them again. */
+  dropped: string[];
   /** Writers still running; the restore refuses while any is. */
   blockers: string[];
 };
@@ -424,6 +426,9 @@ function BeforeAfter({ preview }: { preview: Preview }) {
   const rows: [string, string, string][] = [
     ["Environment", preview.before.env, preview.after.env],
     ["Schema revision", preview.before.revision ?? "none", preview.after.revision],
+    ...(preview.dropped.length > 0
+      ? [["Dropped tables", preview.dropped.join(", "), "none"] as [string, string, string]]
+      : []),
   ];
   return (
     <table className="w-full table-fixed text-[13px]">
