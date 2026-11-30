@@ -83,7 +83,7 @@ export function DevicesPage() {
               }}
             />
           </div>
-          <div role="group" aria-label="Filters and view" className="flex max-w-full gap-2 overflow-x-auto p-px">
+          <div role="group" aria-label="Filters and view" className="relative flex max-w-full gap-2 overflow-x-auto p-px">
             <FacetFilter table={table} id="platform" label="Platform" format={platformName} />
             <FacetFilter table={table} id="app_version" label="App version" />
             <FacetFilter table={table} id="push" label="Push" />
