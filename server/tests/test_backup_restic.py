@@ -25,10 +25,17 @@ HOST = {
 R2_ONLY = {"TIGERDUCK_BACKUP_RESTIC_PASSWORD": RESTIC_PASSWORD}
 SUNDAY_MORNING = {"STUB_WEEKDAY": "7", "STUB_HOUR": "06"}
 SNAPSHOT = (
-    "backup --json --host tigerduck --stdin-filename tigerduck.sql --stdin-from-command --"
+    "backup --json --host tigerduck --tag database --stdin-filename tigerduck.sql"
+    " --stdin-from-command --"
     " docker exec tigerduck-db pg_dump -U tigerduck -d tigerduck"
     " --format=plain --no-owner --no-privileges"
 )
+DELETIONS = (
+    "backup --quiet --host tigerduck --tag deletions --stdin-filename deletions.jsonl"
+    " --stdin-from-command -- docker exec tigerduck-internal cat"
+    " /var/lib/tigerduck/deletions/deletions.jsonl"
+)
+FORGET_OLDEST = "forget --group-by  --keep-last"
 OK, FAILED = "last_success_at", "last_failure_at"
 
 
@@ -49,8 +56,12 @@ def test_each_repository_takes_a_plain_dump_with_its_secrets_off_argv(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert calls.count(SNAPSHOT) == 2
+    # The deletion log, after the dump of the same repository.
+    assert calls.count(DELETIONS) == 2
+    assert calls.index(SNAPSHOT) < calls.index(DELETIONS)
     env = Path(f"{log}.env").read_text()
     assert env.count("restic stdin: PLAIN") == 2
+    assert env.count('restic stdin: {"user_id":"u1"}') == 2
     assert f"restic env: {OFFSITE} password={RESTIC_PASSWORD} rest=tigerduck:{REST_PASSWORD}" in env
     assert (
         "restic env: s3:https://r2.invalid/tigerduck-backups/restic"
@@ -65,7 +76,9 @@ def test_each_repository_takes_a_plain_dump_with_its_secrets_off_argv(tmp_path):
     assert "-v target=r2 -v id=snapr2 -v added=1234 -v stored=567 -v objects=7 -v bytes=1000" in sql
     assert "-v target=offsite -v id=snapoffsite -v added=1234 -v stored=567 -v objects= -v bytes=" in sql
     assert "INSERT INTO ops.backup_snapshots" in sql
-    assert _outcomes(log) == {"disk": OK, "snapshot_offsite": OK, "snapshot_r2": OK}
+    assert _outcomes(log) == {
+        "disk": OK, "snapshot_offsite": OK, "snapshot_r2": OK, "snapshot": OK,
+    }
     # An evening run: no pruning, full file, drill or check.
     for step in ("forget", "--format=custom", "dump latest", "check --read"):
         assert step not in calls
@@ -77,9 +90,13 @@ def test_without_an_off_site_repository_r2_alone_takes_one(tmp_path):
     assert result.returncode == 0, result.stderr
     assert calls.count(SNAPSHOT) == 1
     assert "rest:" not in Path(f"{log}.env").read_text()
-    assert _outcomes(log) == {"disk": OK, "snapshot_r2": OK}
+    assert _outcomes(log) == {"disk": OK, "snapshot_r2": OK, "snapshot": OK}
 
 
+@pytest.mark.skipif(
+    any(Path(d, "restic").exists() for d in ("/opt/homebrew/bin", "/usr/local/bin")),
+    reason="the script also looks for restic in Homebrew's folders, where it is installed",
+)
 def test_without_restic_the_run_fails_clearly_and_is_recorded(tmp_path):
     result, calls, log = _snapshot(tmp_path, missing=("restic",))
 
@@ -114,7 +131,17 @@ def test_a_failed_snapshot_leaves_the_other_repository_running(tmp_path):
 
     assert result.returncode == 1
     assert "failed: snapshot_offsite" in result.stderr
-    assert _outcomes(log) == {"disk": OK, "snapshot_offsite": FAILED, "snapshot_r2": OK}
+    assert _outcomes(log) == {
+        "disk": OK, "snapshot_offsite": FAILED, "snapshot_r2": OK, "snapshot": FAILED,
+    }
+
+
+def test_a_deletion_log_that_cannot_be_read_fails_the_snapshot(tmp_path):
+    result, _, log = _snapshot(tmp_path, host=R2_ONLY, STUB_FAIL="deletions")
+
+    assert result.returncode == 1
+    assert "/var/lib/tigerduck/deletions/deletions.jsonl into r2 failed" in result.stderr
+    assert _outcomes(log)["snapshot_r2"] == FAILED
 
 
 def test_a_dump_that_fails_leaves_no_snapshot(tmp_path):
@@ -123,7 +150,9 @@ def test_a_dump_that_fails_leaves_no_snapshot(tmp_path):
     assert result.returncode == 1
     assert "restic stdin" not in Path(f"{log}.env").read_text()
     assert "ops.backup_snapshots" not in Path(f"{log}.sql").read_text()
-    assert _outcomes(log) == {"disk": OK, "snapshot_offsite": FAILED, "snapshot_r2": FAILED}
+    assert _outcomes(log) == {
+        "disk": OK, "snapshot_offsite": FAILED, "snapshot_r2": FAILED, "snapshot": FAILED,
+    }
 
 
 def test_sunday_morning_stores_the_full_file_and_restores_each_copy(tmp_path):
@@ -148,14 +177,16 @@ def test_sunday_morning_stores_the_full_file_and_restores_each_copy(tmp_path):
     for target in ("offsite", "r2"):
         assert f"psql restore stdin: PLAIN-from-{target}" in env
         assert f"drill restored latest snapshot in {target}: alembic=516f9bad27f0" in result.stdout
-    assert calls.count("dump latest /tigerduck.sql") == 2
+    assert calls.count("dump --tag database latest /tigerduck.sql") == 2
+    assert calls.count("dump --tag deletions latest /deletions.jsonl") == 2
+    assert "the latest deletion log in r2 names 1 accounts" in result.stdout
     drills = re.findall(r"run -d --rm --name (tigerduck-backup-drill-\d+) --network none", calls)
     assert len(drills) == 3
     assert calls.count(f"rm -f {drills[0]}") >= 3
     assert "check --read" not in calls
     assert _outcomes(log) == {
         "disk": OK, "snapshot_offsite": OK, "snapshot_r2": OK, "full": OK,
-        "drill_full": OK, "drill_snapshot_offsite": OK, "drill_snapshot_r2": OK,
+        "drill_full": OK, "drill_snapshot_offsite": OK, "drill_snapshot_r2": OK, "snapshot": OK,
     }
 
 
@@ -185,6 +216,7 @@ def test_a_failed_drill_is_recorded_and_its_container_removed(tmp_path):
     assert calls.count(f"rm -f {drill.group(1)}") >= 3
     assert _outcomes(log) == {
         "drill_full": OK, "drill_snapshot_offsite": FAILED, "drill_snapshot_r2": FAILED,
+        "drill-restic": FAILED,
     }
 
 
@@ -201,8 +233,9 @@ def test_r2_forgets_its_oldest_snapshots_to_stay_under_9_gb(tmp_path):
     result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_R2_BYTES="10500000000")
 
     assert result.returncode == 0, result.stderr
-    assert calls.count("forget --keep-last 2 --prune") == 2
-    assert calls.index("forget --keep-last 2 --prune") < calls.index(SNAPSHOT)
+    assert f"{FORGET_OLDEST} 2 --prune\n" in calls
+    assert f"{FORGET_OLDEST} 1 --prune\n" in calls
+    assert calls.rindex(FORGET_OLDEST) < calls.index(SNAPSHOT)
     assert _outcomes(log)["snapshot_r2"] == OK
 
 
@@ -213,7 +246,19 @@ def test_r2_over_budget_with_one_snapshot_left_fails(tmp_path):
     assert "with 1 snapshot left" in result.stderr
     assert "forget" not in calls
     assert calls.count(SNAPSHOT) == 1
-    assert _outcomes(log) == {"disk": OK, "snapshot_offsite": OK, "snapshot_r2": FAILED}
+    assert _outcomes(log) == {
+        "disk": OK, "snapshot_offsite": OK, "snapshot_r2": FAILED, "snapshot": FAILED,
+    }
+
+
+def test_r2_forgets_nothing_when_the_rest_of_the_bucket_is_over_budget(tmp_path):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_R2_BYTES="10500000000",
+                                   STUB_R2_OUTSIDE="9500000000")
+
+    assert result.returncode == 1
+    assert "9500000000 bytes outside the restic repository" in result.stderr
+    assert "forget" not in calls
+    assert _outcomes(log)["snapshot_r2"] == FAILED
 
 
 @pytest.mark.parametrize("where", ["STUB_HOST_FREE_KB", "STUB_DB_FREE_KB"])
@@ -223,7 +268,9 @@ def test_under_20_gib_free_is_reported_and_the_snapshots_still_run(tmp_path, whe
     assert result.returncode == 1
     assert "under 20 GiB free for a restore" in result.stderr
     assert calls.count(SNAPSHOT) == 2
-    assert _outcomes(log) == {"disk": FAILED, "snapshot_offsite": OK, "snapshot_r2": OK}
+    assert _outcomes(log) == {
+        "disk": FAILED, "snapshot_offsite": OK, "snapshot_r2": OK, "snapshot": FAILED,
+    }
 
 
 def test_the_nightly_backup_checks_the_disk_too(tmp_path):
@@ -254,3 +301,32 @@ def test_restic_by_hand_needs_a_known_target_and_a_command(tmp_path, args, code,
     assert result.returncode == code
     assert message in result.stderr
     assert "argv: snapshots" not in calls
+
+
+def test_the_full_files_drill_fails_when_this_weeks_file_was_not_stored(tmp_path):
+    result, calls, log = _snapshot(tmp_path, STUB_FAIL="upload", **SUNDAY_MORNING)
+
+    assert result.returncode == 1
+    assert "this week's full file was not stored" in result.stderr
+    assert "pg_restore" not in calls
+    outcomes = _outcomes(log)
+    assert (outcomes["full"], outcomes["drill_full"]) == (FAILED, FAILED)
+    assert outcomes["drill_snapshot_r2"] == OK
+
+
+def test_a_snapshot_restic_cannot_read_fails_its_drill(tmp_path):
+    result, _, log = _snapshot(tmp_path, "drill-restic", STUB_FAIL="dump-r2")
+
+    assert result.returncode == 1
+    assert "restoring the latest snapshot in r2 failed" in result.stderr
+    outcomes = _outcomes(log)
+    assert (outcomes["drill_snapshot_offsite"], outcomes["drill_snapshot_r2"]) == (OK, FAILED)
+
+
+@pytest.mark.parametrize(("hour", "weekly"), [("13", True), ("14", False), ("22", False)])
+def test_only_a_sunday_run_before_14_stores_the_full_file(tmp_path, hour, weekly):
+    result, calls, _ = _snapshot(tmp_path, STUB_WEEKDAY="7", STUB_HOUR=hour)
+
+    assert result.returncode == 0, result.stderr
+    assert ("--format=custom" in calls) is weekly
+    assert ("forget --keep-within 30d --prune" in calls) is weekly

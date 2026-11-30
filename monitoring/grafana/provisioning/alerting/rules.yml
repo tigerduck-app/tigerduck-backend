@@ -562,6 +562,48 @@ groups:
         annotations:
           summary: No backup restore drill has succeeded for over 8 days. See ~/Library/Logs/tigerduck-backup.log on the host.
 
+      # The restic kinds exist once the snapshot job first recorded them
+      # (deploy/backup/README.md); until then there is no data, and no alert.
+      - uid: td-snapshot-stale
+        title: Restic snapshot stale
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: 'time() - max(tigerduck_backup_last_success_timestamp_seconds{kind="snapshot_r2"})'
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [43200]}}]}
+        for: 30m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: No restic snapshot has reached R2 for over 12 hours. See ~/Library/Logs/tigerduck-backup.log on the host.
+
+      - uid: td-snapshot-drill-stale
+        title: Restic restore drill stale
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: 'time() - max(tigerduck_backup_last_success_timestamp_seconds{kind="drill_snapshot_r2"})'
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [691200]}}]}
+        for: 30m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: No restore drill of a restic snapshot has succeeded for over 8 days. See ~/Library/Logs/tigerduck-backup.log on the host.
+
       - uid: td-backup-failed
         title: Off-site backup, drill, check or disk check failed
         condition: C

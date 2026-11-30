@@ -2,12 +2,14 @@
 
 `tigerduck-backup.sh` runs on the host from two launchd jobs. Every outcome is
 written to `ops.backup_status` (one row per kind), which sql-exporter exports;
-the `td-backup-failed` alert fires on any kind whose last run failed.
+the `td-backup-failed` alert fires on any kind whose last run failed, and
+`td-snapshot-stale` and `td-snapshot-drill-stale` when R2 has had no snapshot
+for 12 hours or no restored one for 8 days.
 
 | Job | When (host time, Taipei) | What | Kept |
 |---|---|---|---|
 | `ai.tigerduck.backup` (`nightly`) | 04:30 | custom-format dump, GPG, to R2 `postgres/`; Sunday: drill of the newest | 30 days |
-| `ai.tigerduck.snapshot` (`snapshot`) | 06:30, 14:30, 22:30 | plain dump into each restic repository | off-site: every snapshot 3 years; R2: 30 days |
+| `ai.tigerduck.snapshot` (`snapshot`) | 06:30, 14:30, 22:30 | plain dump into each restic repository, then the account deletion log | off-site: every snapshot 3 years; R2: 30 days |
 | same, Sunday 06:30 run | | the week's full file: custom-format dump, GPG, to the off-site full-file target and R2 `full/` | off-site: 3 years (156 files); R2: the newest |
 | same, Sunday 06:30 run | | drills: the newest full file, and each repository's latest snapshot, into throwaway Postgres containers | |
 | same, first Sunday of a month | | `restic check --read-data-subset=10%` of each repository | |
@@ -15,11 +17,19 @@ the `td-backup-failed` alert fires on any kind whose last run failed.
 
 Kinds in `ops.backup_status`: `backup`, `drill`, `disk`, `snapshot_offsite`,
 `snapshot_r2`, `full`, `drill_full`, `drill_snapshot_offsite`,
-`drill_snapshot_r2`, `check_offsite`, `check_r2`, and `snapshot`, `full`,
-`drill-restic` or `check` for a run that could not start. Each snapshot's
+`drill_snapshot_r2`, `check_offsite`, `check_r2`, and `snapshot`,
+`drill-restic` and `check` for a whole run, which fails when it cannot start
+or any part fails. Each snapshot's
 added size (restic's "Added to the repository", before and after
 compression) is in `ops.backup_snapshots`, with R2's object count and bytes
 after each R2 snapshot.
+
+Each restic run takes two snapshots per repository: the dump (tag
+`database`, `/tigerduck.sql`), then `deletions.jsonl` from the
+`tigerduck_account_deletions` volume (tag `deletions`, `/deletions.jsonl`),
+read through the backend container. restic cannot put a stream and a file in
+one snapshot; taken after the dump, the log names every account deleted
+before it. A run that cannot read the log fails its snapshot part.
 
 A run that the Mac slept through starts when it wakes. The Sunday parts run
 only when that start is before 14:00.
@@ -28,6 +38,10 @@ only when that start is before 14:00.
 
 The published privacy policy promises backups kept 30 days. Install nothing
 below until the updated policy is live.
+
+The snapshot job also reads the account deletion log, so it needs a backend
+that keeps one: the `tigerduck_account_deletions` volume, mounted in the
+backend container at `/var/lib/tigerduck/deletions`.
 
 ## Keys
 
@@ -62,8 +76,11 @@ without the passphrase no full file or nightly dump can.
    (`TIGERDUCK_BACKUP_S3_*`), under `restic/` and `full/`. The host file is
    read before `.env`, so those and `TIGERDUCK_BACKUP_PASSPHRASE` can move
    there too, out of the containers' reach.
-3. Create the R2 repository:
-   `deploy/backup/tigerduck-backup.sh restic r2 init`.
+3. Create the repositories:
+   `deploy/backup/tigerduck-backup.sh restic r2 init`, and, once the
+   off-site rest-server runs (below), `deploy/backup/tigerduck-backup.sh
+   restic offsite init`. Leave `TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY`
+   unset until then.
 4. `./start.sh` creates `ops.backup_snapshots` (the `monitor-role` service);
    then `docker compose restart sql-exporter`, which reads its collectors only
    at start.
@@ -100,7 +117,7 @@ The log is `~/Library/Logs/tigerduck-backup.log`, shared with the nightly job.
       --listen :8000 --tls --tls-cert <cert> --tls-key <key>
   ```
 
-  Then from the host: `deploy/backup/tigerduck-backup.sh restic offsite init`.
+  Then initialize it from the host, as step 3 says.
 - Pruning runs there, monthly, against the repository directory with the
   restic password in a file only root reads:
 
@@ -149,25 +166,46 @@ instead.
 ## Restore
 
 Restores run only on this host, never through the portal. Snapshots are
-plain SQL; the full file and the nightly dumps are custom format.
+plain SQL; the full file and the nightly dumps are custom format. Restore
+into a scratch container first, as the drill does, before the live database.
 
 ```bash
 deploy/backup/tigerduck-backup.sh restic offsite snapshots   # or r2
-# Into a scratch container first, as the drill does, before the live database.
 deploy/backup/tigerduck-backup.sh restic offsite dump <snapshot id> /tigerduck.sql |
     docker exec -i <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1
-# A full file: from the off-site target or R2 full/, then
+# A full file, from the off-site target or R2 full/:
 gpg --decrypt tigerduck-<time>.dump.gpg |
-    docker exec -i <container> pg_restore -U tigerduck -d tigerduck --no-owner --exit-on-error
+    docker exec -i <container> pg_restore -U tigerduck -d tigerduck \
+        --no-owner --no-privileges --exit-on-error
 ```
 
-Accounts deleted after the backup come back with it; delete them again
-before the backend starts. `./start.sh` grants the monitor role again.
+Before the backend starts, put the account deletion log back, so that it
+deletes again every account deleted after the backup. Take the newest
+`deletions` snapshot, whichever dump you restored, and keep every line the
+volume already holds: a deletion is never undone.
+
+```bash
+deploy/backup/tigerduck-backup.sh restic offsite dump --tag deletions latest /deletions.jsonl \
+    > deletions.jsonl
+docker compose up -d portal          # the database and the portal, not the backend
+docker exec tigerduck-portal cat /var/lib/tigerduck/deletions/deletions.jsonl \
+    >> deletions.jsonl 2>/dev/null || true
+sort -u deletions.jsonl |
+    docker exec -i tigerduck-portal sh -c 'cat > /var/lib/tigerduck/deletions/deletions.jsonl'
+rm deletions.jsonl
+./start.sh                           # the backend replays the log as it starts
+```
+
+`./start.sh` also grants the monitor role again.
 
 ## Retiring the nightly dump
 
 The nightly R2 dump keeps running until a real restore from the new path,
-by hand on this host into a scratch container, has passed. Then
-`launchctl bootout gui/$UID ~/Library/LaunchAgents/ai.tigerduck.backup.plist`;
-its dumps under `postgres/` are left to age out, and the snapshot job keeps
-the disk check.
+by hand on this host into a scratch container, has passed. Then:
+
+- `launchctl bootout gui/$UID ~/Library/LaunchAgents/ai.tigerduck.backup.plist`;
+  its dumps under `postgres/` are left to age out, and the snapshot job
+  keeps the disk check.
+- Remove `td-backup-stale` and `td-backup-drill-stale` from
+  `monitoring/grafana/provisioning/alerting/rules.yml`, which would fire 26
+  hours and 8 days later; the restic alerts take their place.

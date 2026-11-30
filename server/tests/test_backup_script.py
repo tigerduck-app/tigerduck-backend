@@ -43,10 +43,13 @@ case "$4" in
         case "$5" in tigerduck_r2:*) echo encrypted > "$6" ;; esac
         case "$6" in tigerduck_r2:*) if [ "${STUB_FAIL:-}" = upload ]; then exit 1; fi ;; esac ;;
     delete) if [ "${STUB_FAIL:-}" = prune ]; then exit 1; fi ;;
-    # The bucket shrinks by 1 GB for each snapshot restic forgot.
+    # The bucket shrinks by 1 GB for each snapshot restic forgot;
+    # STUB_R2_OUTSIDE of it is outside the restic repository.
     size)
-        forgot=$(grep -c "forget --keep-last" "$STUB_LOG" || true)
-        printf '{"count":7,"bytes":%s,"sizeless":0}\\n' $(( ${STUB_R2_BYTES:-1000} - forgot * 1000000000 )) ;;
+        forgot=$(grep -c -- "--keep-last" "$STUB_LOG" || true)
+        bytes=$(( ${STUB_R2_BYTES:-1000} - forgot * 1000000000 ))
+        case "$6" in */restic) bytes=$(( bytes - ${STUB_R2_OUTSIDE:-0} )) ;; esac
+        printf '{"count":7,"bytes":%s,"sizeless":0}\\n' "$bytes" ;;
 esac
 """,
     # Logs argv, the passphrase from fd 3 and what --symmetric read on
@@ -80,6 +83,9 @@ case "$*" in
         if [ "${STUB_FAIL:-}" = pg_dump ]; then exit 1; fi
         echo PLAIN ;;
     *pg_dump*) echo PGDMP ;;
+    *"cat /var/lib/tigerduck/deletions/deletions.jsonl"*)
+        if [ "${STUB_FAIL:-}" = deletions ]; then exit 1; fi
+        echo '{"user_id":"u1"}' ;;
     *pg_restore*)
         echo "restore stdin: $(cat)" >> "$STUB_LOG.env"
         if [ "${STUB_FAIL:-}" = pg_restore ]; then exit 1; fi ;;
@@ -122,8 +128,11 @@ case "$1" in
         echo '{"message_type":"status","percent_done":1}'
         echo "{\\"message_type\\":\\"summary\\",\\"data_added\\":1234,\\"data_added_packed\\":567,\\"snapshot_id\\":\\"snap$target\\"}" ;;
     snapshots)
-        for _ in $(seq 1 "${STUB_SNAPSHOTS:-3}"); do printf '{"short_id":"x"}'; done ;;
-    dump) echo "PLAIN-from-$target" ;;
+        forgot=$(grep -c -- "--keep-last" "$STUB_LOG" || true)
+        for _ in $(seq 1 $(( ${STUB_SNAPSHOTS:-3} - forgot ))); do printf '{"short_id":"x"}'; done ;;
+    dump)
+        if [ "${STUB_FAIL:-}" = "dump-$target" ]; then exit 1; fi
+        echo "PLAIN-from-$target" ;;
     check) if [ "${STUB_FAIL:-}" = "check-$target" ]; then exit 1; fi ;;
 esac
 """,
