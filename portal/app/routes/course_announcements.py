@@ -4,7 +4,7 @@ course's news forum, as the backend stores, classifies and extracts them
 operator approves or rejects.
 
 Announcement text may name students, so every read is audited as a list of
-students and the page keeps the text hidden until the operator shows it.
+students.
 Approving an item writes through the course-changes write path
 (course_changes.py), which checks it as an operator's own change.
 """

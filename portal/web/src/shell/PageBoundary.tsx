@@ -5,10 +5,17 @@ import { Component, type ReactNode } from "react";
 import { ErrorAlert } from "@/components/page";
 import { PageFrame } from "@/shell/Page";
 
-export class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
+type Props = { pathname: string; children: ReactNode };
+type State = { failed: boolean; pathname: string };
 
-  static getDerivedStateFromError() {
+export class PageBoundary extends Component<Props, State> {
+  state: State = { failed: false, pathname: this.props.pathname };
+
+  static getDerivedStateFromProps(props: Props, state: State): Partial<State> | null {
+    return props.pathname === state.pathname ? null : { failed: false, pathname: props.pathname };
+  }
+
+  static getDerivedStateFromError(): Partial<State> {
     return { failed: true };
   }
 

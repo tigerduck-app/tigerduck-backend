@@ -1,5 +1,5 @@
 // A page of the term's announcements: search, the extraction filters and
-// the server's paging; the excerpt shows only while the text is revealed.
+// the server's paging.
 
 import { useQuery } from "@tanstack/react-query";
 import { Newspaper, Search } from "lucide-react";

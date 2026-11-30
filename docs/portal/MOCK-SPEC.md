@@ -152,8 +152,6 @@ horizontal page scroll at 375 px; every control reachable by keyboard. Keep thes
 bar; there is no browser test runner in the portal today (see 5.3). axe's best-practice
 rules pass too; a column of hidden student ids keeps its header name for screen readers.
 
-Every visible string is listed for copy review in `copy-review/portal-mock.md` in the zip.
-
 ## 2. Pages
 
 Every path is under the portal's `/api`. "New" marks an endpoint that does not exist today. Types

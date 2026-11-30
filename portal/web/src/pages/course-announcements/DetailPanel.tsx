@@ -1,4 +1,4 @@
-// One announcement: its text with the evidence marked, behind the reveal;
+// One announcement: its text with the evidence marked;
 // the classifier's exam and class scores; the newest extraction's checks,
 // changes, exams and make-up classes; the codes it skipped; Re-extract.
 

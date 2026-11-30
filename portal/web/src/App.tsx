@@ -76,7 +76,7 @@ export function App() {
         <SidebarInset className="min-w-0">
           <SiteHeader />
           <main id="main" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
-            <PageBoundary key={pathname}>
+            <PageBoundary pathname={pathname}>
               <Suspense fallback={null}>
                 <Routes>
                   <Route index element={live("overview") ? <OverviewPage /> : framed(<StatusPage />)} />
