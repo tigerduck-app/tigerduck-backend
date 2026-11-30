@@ -33,8 +33,8 @@ async function send(req: CustomPushRequest): Promise<CustomPushSendResponse> {
   try {
     return await api<CustomPushSendResponse>("/api/custom-push", { method: "POST", json: req });
   } catch (e) {
-    // The backend refused it; a 409 means an earlier send of the request went out.
-    if (e instanceof ApiError && e.status < 500 && e.status !== 409) throw e;
+    // A 409 names fields that differ from the send that went out, so it is shown, not taken as success.
+    if (e instanceof ApiError && e.status < 500) throw e;
     const state = await api<CustomPushSendState>(`/api/custom-push/${req.request_id}`).catch(() => null);
     if (state === null) throw new SendUnsettled(errorText(e));
     if (state.sent) return state;

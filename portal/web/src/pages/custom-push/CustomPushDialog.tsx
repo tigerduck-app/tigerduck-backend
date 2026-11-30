@@ -271,7 +271,7 @@ export function CustomPushDialog({
           </div>
           <Bars rows={rowsOf(audience, sent.target_classes)} />
         </div>
-        <ReasonField value={reason} onChange={setReason} autoFocus />
+        <ReasonField value={reason} onChange={setReason} autoFocus readOnly={unsettled} />
         {refreshed ? (
           <span role="status" className="flex items-center gap-1.5 text-[13px] text-ink-2">
             <RefreshCw aria-hidden="true" className="h-[15px] w-[15px]" />

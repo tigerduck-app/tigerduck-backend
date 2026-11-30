@@ -169,10 +169,12 @@ export function ReasonField({
   value,
   onChange,
   autoFocus,
+  readOnly,
 }: {
   value: string;
   onChange: (value: string) => void;
   autoFocus?: boolean;
+  readOnly?: boolean;
 }) {
   const length = reasonLength(value);
   return (
@@ -190,6 +192,7 @@ export function ReasonField({
         maxLength={REASON_MAX * 2}
         required
         autoFocus={autoFocus}
+        readOnly={readOnly}
         className={cn(fieldClass, "font-normal")}
       />
     </label>
