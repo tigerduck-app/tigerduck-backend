@@ -647,6 +647,31 @@ async def test_an_edit_of_a_recorded_lecture_stated_without_its_note_keeps_the_n
     )
 
 
+@pytest.mark.parametrize("source", ["operator", "another-post"])
+async def test_a_recorded_lecture_of_a_cancellation_already_recorded_replaces_it(
+    announcement_course, source
+):
+    first = await announcement_course.post()
+    applied = await announcement_course.applied(
+        first if source == "another-post" else None, date(2026, 11, 19)
+    )
+    text = "11/19（四）改為錄影授課"
+    later = await announcement_course.post(2, text=text, posted=timedelta(days=1))
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_cancel"],
+            course_changes=[extracted_change(note_zh="錄影授課", evidence=text)],
+        ),
+        auto_apply=True,
+    )
+
+    (item,) = await announcement_course.items(later)
+    assert (item.action, item.state, item.course_change_id) == ("replace", "pending", applied)
+    assert (item.payload["note_zh"], item.payload["note_en"]) == ("錄影授課", "Recorded lecture")
+    assert item.passes_checks
+
+
 async def test_a_cancellation_another_post_states_as_a_recorded_lecture_stays(
     announcement_course,
 ):

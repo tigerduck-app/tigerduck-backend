@@ -147,6 +147,9 @@ async def record_items(
         own = [change for change, _ in sourced if change.source_announcement_id == announcement.id]
         replaced = _pair(own, [payload for payload, _ in stated])
         for (payload, evidence), current in zip(stated, replaced, strict=True):
+            if current is None and payload["kind"] == "cancelled" and payload["note_zh"]:
+                # A recorded lecture another post or an operator has as a cancellation.
+                current = next((c for c, _ in others if _states(stored_payload(c), payload)), None)
             if current is not None and payload["kind"] == "cancelled" and payload["note_zh"] is None:
                 # A cancellation stated without a note keeps the one stored.
                 payload = {**payload, "note_zh": current.note_zh, "note_en": current.note_en}
