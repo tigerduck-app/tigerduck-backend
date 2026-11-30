@@ -77,25 +77,40 @@ WAITING_TO_SIGN_IN = """
 """
 
 
+def _notice_key(user: str) -> str:
+    """The expire notice's dedupe key for the user in column `user`, with
+    `ea` their NTUST account. Keyed by when the failing credential was
+    stored, as the server keys its own prompt: a sent one keeps its key for
+    days, and the next credential's must go."""
+    return (
+        f"'system:moodle_expired:' || {user}::text || coalesce("
+        "':' || (extract(epoch FROM ea.last_auth_success_at) * 1000000)::bigint, '')"
+    )
+
+
+# Not yet sent the notice for their current credential: a student it reached
+# would get nothing again, and would keep the next preview from the rest.
+_NOT_NOTIFIED = f"""NOT EXISTS (
+    SELECT 1 FROM push_jobs p
+    LEFT JOIN external_accounts ea ON ea.user_id = sj.user_id AND ea.provider = 'ntust_sso'
+    WHERE p.user_id = sj.user_id AND p.dedupe_key = {_notice_key("sj.user_id")}
+      AND p.status IN ('pending', 'processing', 'sent', 'partial_failed')
+)"""
+
+
 async def _notify_expired(conn, user_ids: list) -> list:
     """The users a notification was queued for."""
     if not user_ids:
         return []
-    # Keyed by when the failing credential was stored, as the server keys its
-    # own prompt: a sent one keeps its key for days, and the next must go.
-    rows = await conn.fetch("""
+    # In one order, so two notices for the same students cannot each hold a
+    # key the other waits for.
+    rows = await conn.fetch(f"""
         INSERT INTO push_jobs (user_id, dedupe_key, channel, scenario, fire_at, payload)
-        SELECT u,
-               'system:moodle_expired:' || u::text || coalesce(
-                   ':' || (extract(epoch FROM ea.last_auth_success_at) * 1000000)::bigint,
-                   ''
-               ),
-               'system',
-               'reauth_required',
-               now(),
-               '{"reason": "operator_retry", "provider": "ntust_sso"}'::jsonb
+        SELECT u, {_notice_key("u")}, 'system', 'reauth_required', now(),
+               '{{"reason": "operator_retry", "provider": "ntust_sso"}}'::jsonb
         FROM unnest($1::uuid[]) AS u
         LEFT JOIN external_accounts ea ON ea.user_id = u AND ea.provider = 'ntust_sso'
+        ORDER BY u
         ON CONFLICT DO NOTHING
         RETURNING user_id
     """, user_ids)
@@ -119,7 +134,8 @@ async def retry_preview(
     """The first `_RETRY_MAX_JOBS` jobs a retry of `scope` may take, most
     needed first; per scope and status how many it may take, and how many
     it leaves out for their credential; and the jobs whose students the
-    expire notice goes to."""
+    expire notice goes to, those it has not reached for their current
+    credential."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(f"""
             SELECT sj.id, u.student_id, sj.job_type, sj.status, sj.attempts, sj.last_error
@@ -145,7 +161,8 @@ async def retry_preview(
             ) AS jobs
         """)
         waiting = await conn.fetch(
-            f"SELECT sj.id, sj.user_id {WAITING_TO_SIGN_IN} ORDER BY sj.id LIMIT $1",
+            f"SELECT sj.id, sj.user_id {WAITING_TO_SIGN_IN} AND {_NOT_NOTIFIED}"
+            " ORDER BY sj.id LIMIT $1",
             _RETRY_MAX_JOBS,
         )
         await audit(conn, request, "user.list", count=len(rows))

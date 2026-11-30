@@ -522,3 +522,25 @@ async def test_a_job_the_sync_worker_holds_is_skipped_not_waited_for(
 
     assert (result["retried"], result["skipped"], result["notified"]) == (1, 1, 0)
     assert (await _reload(db_session, held)).status == "failed"
+
+
+async def test_the_next_preview_reaches_students_the_notice_has_not(
+    db_session, make_job, portal_pool, monkeypatch
+):
+    """tigerduck-backend#289: the notice leaves a student's job disabled, so a
+    preview taking the lowest job ids named the same students again."""
+    monkeypatch.setattr(jobs_module, "_RETRY_MAX_JOBS", 1)
+    first, second = [
+        await make_job(f"w{i}", status="disabled", credential="invalid") for i in range(2)
+    ]
+    for job in (first, second):
+        db_session.add(
+            UserDevice(user_id=job.user_id, client_device_id=f"iphone-{job.id}", platform="ios")
+        )
+    await db_session.commit()
+
+    before = await retry_preview(_REQUEST, pool=portal_pool)
+    await retry_jobs(_REQUEST, _ask("failed", notify=before["notify_job_ids"]), pool=portal_pool)
+    after = await retry_preview(_REQUEST, pool=portal_pool)
+
+    assert (before["notify_job_ids"], after["notify_job_ids"]) == ([first.id], [second.id])
