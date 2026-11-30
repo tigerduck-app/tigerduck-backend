@@ -69,8 +69,14 @@ export function MoodlePage() {
     mutationFn: (body: RetryBody) =>
       post<{ retried: number; skipped: number; notified: number }>("/api/moodle/retry", body),
     onSuccess: ({ retried, skipped, notified }) => {
-      toast.success(
-        `Re-queued ${retried} jobs${skipped ? `, ${skipped} skipped` : ""}${notified ? `, notified ${notified} users` : ""}`,
+      (skipped > 0 ? toast.warning : toast.success)(
+        [
+          (retried > 0 || notified === 0) && `Re-queued ${retried} jobs`,
+          skipped > 0 && `${skipped} skipped`,
+          notified > 0 && `Notified ${notified} users`,
+        ]
+          .filter(Boolean)
+          .join(" · "),
       );
       setDialog(null);
       refresh();

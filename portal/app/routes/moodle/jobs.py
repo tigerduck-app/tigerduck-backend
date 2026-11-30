@@ -6,7 +6,7 @@ import math
 import uuid
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from ...audit import audit, audit_each
 from ...db import get_pool
 from ...operator_text import Reason
@@ -47,13 +47,19 @@ def retry_spacing_seconds(settings) -> int:
 class RetryRequest(BaseModel):
     scope: Literal["failed", "all"]
     job_ids: list[Annotated[int, Field(ge=1, le=BIGINT_MAX)]] = Field(
-        min_length=1, max_length=_RETRY_MAX_JOBS
+        default_factory=list, max_length=_RETRY_MAX_JOBS
     )
     reason: Reason
     # The preview's `notify_job_ids`: their students get the expire notice.
     notify_job_ids: list[Annotated[int, Field(ge=1, le=BIGINT_MAX)]] = Field(
         default_factory=list, max_length=_RETRY_MAX_JOBS
     )
+
+    @model_validator(mode="after")
+    def _asks_for_something(self) -> RetryRequest:
+        if not self.job_ids and not self.notify_job_ids:
+            raise ValueError("job_ids or notify_job_ids is required")
+        return self
 
 
 # The jobs of users waiting for a sign-in (a disabled job): only they get the

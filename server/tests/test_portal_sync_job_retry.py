@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import asyncpg
 import pytest
 import pytest_asyncio
+from pydantic import ValidationError
 from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -469,3 +470,24 @@ async def test_the_preview_leaves_out_what_the_executor_refuses(
         runs = False
 
     assert usable is runs
+
+
+async def test_a_notice_goes_out_with_no_job_to_retry(db_session, make_job, portal_pool):
+    """tigerduck-backend#289: when every failed job waits for a sign-in, the
+    preview lists none to retry and the notice is all there is to send."""
+    waiting = await make_job("n1", status="disabled", credential="invalid")
+    db_session.add(UserDevice(user_id=waiting.user_id, client_device_id="iphone-1", platform="ios"))
+    await db_session.commit()
+    preview = await retry_preview(_REQUEST, pool=portal_pool)
+    assert (preview["jobs"], preview["notify_job_ids"]) == ([], [waiting.id])
+
+    result = await retry_jobs(
+        _REQUEST, _ask("failed", notify=preview["notify_job_ids"]), pool=portal_pool
+    )
+
+    assert (result["retried"], result["skipped"], result["notified"]) == (0, 0, 1)
+    assert await portal_pool.fetchval(
+        "SELECT target_user_id FROM admin_audit_log WHERE action = 'sync.expire_notice'"
+    ) == waiting.user_id
+    with pytest.raises(ValidationError):
+        _ask("failed")

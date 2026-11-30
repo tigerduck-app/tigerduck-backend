@@ -145,7 +145,8 @@ export function RetryDialog({
   const jobs = loaded ? preview.jobs : [];
   const leftOut = preview?.invalid_credentials[scope] ?? 0;
   const users = preview?.notify_students ?? counts.waiting_to_sign_in;
-  const ready = loaded && jobs.length > 0 && reason.trim() !== "";
+  const noticeOnly = loaded && jobs.length === 0 && notify && users > 0;
+  const ready = loaded && (jobs.length > 0 || noticeOnly) && reason.trim() !== "";
   return (
     <FormDialog
       open
@@ -178,7 +179,7 @@ export function RetryDialog({
               })
             }
           >
-            Retry {jobs.length.toLocaleString("en-US")} jobs
+            {noticeOnly ? "Send notice" : `Retry ${jobs.length.toLocaleString("en-US")} jobs`}
           </Button>
         </>
       }
