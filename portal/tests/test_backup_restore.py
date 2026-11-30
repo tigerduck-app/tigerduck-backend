@@ -32,12 +32,13 @@ CARRIED = [{"action": "user.deregister", "target_user_id": "u-1"}]
 
 
 class _Proc:
-    def __init__(self, returncode: int, stderr: bytes = b"") -> None:
+    def __init__(self, returncode: int, stderr: bytes = b"", stdout: bytes = b"") -> None:
         self.returncode = returncode
         self._stderr = stderr
+        self._stdout = stdout
 
     async def communicate(self) -> tuple[bytes, bytes]:
-        return b"", self._stderr
+        return self._stdout, self._stderr
 
 
 class _Conn:
@@ -93,6 +94,9 @@ class Harness:
         self.blockers: list[list[str]] = [[]]
         self.restored: list[bytes] = []
         self.since: list[datetime] = []
+        self.live_tables = {"admin_audit_log", "users"}
+        self.dump_tables = ["admin_audit_log", "users"]
+        self.dump_readable = True
         self.dir = tmp_path / "pre-restore"
         migrations = tmp_path / "migrations"
         migrations.mkdir()
@@ -109,6 +113,9 @@ class Harness:
 
         async def live_revision(conn):
             return LIVE
+
+        async def live_tables(conn):
+            return self.live_tables
 
         async def audit_since(conn, since):
             self.since.append(since)
@@ -128,6 +135,7 @@ class Harness:
 
         monkeypatch.setattr(backup, "writers", writers)
         monkeypatch.setattr(backup, "live_revision", live_revision)
+        monkeypatch.setattr(backup, "live_tables", live_tables)
         monkeypatch.setattr(backup, "audit_since", audit_since)
         monkeypatch.setattr(backup, "reapply", reapply)
         monkeypatch.setattr(backup, "audit", audit)
@@ -146,6 +154,13 @@ class Harness:
             return await call_next(request)
 
     async def _tool(self, program, *args, **kwargs):
+        if args[0] == "--list":
+            if not self.dump_readable:
+                return _Proc(1, b"input file does not appear to be a valid archive")
+            toc = "".join(
+                f"{i}; 1259 {i} TABLE public {t} tigerduck\n" for i, t in enumerate(self.dump_tables)
+            )
+            return _Proc(0, stdout=f";\n; Archive created\n{toc}".encode())
         self.calls.append(program)
         if program == "pg_dump":
             if not self.pg_dump_ok:
@@ -174,7 +189,7 @@ class Harness:
 
     def journal(self) -> list[dict]:
         lines = (self.dir / "journal.jsonl").read_text().splitlines()
-        return [json.loads(line) for line in lines]
+        return [json.loads(line) for line in lines if line]
 
     def dumps(self) -> list[str]:
         return sorted(p.name for p in self.dir.glob("pre-restore-*.dump"))
@@ -419,7 +434,7 @@ async def test_a_kept_pre_restore_dump_rolls_back_through_the_same_checks(
     restores = (await h.get("/api/backup/restores")).json()["restores"]
     assert [r["source"] for r in restores] == [kept, "x.tar.gz"]
     assert [r["event"] for r in restores] == ["restored", "restored"]
-    assert restores[1]["pre_restore_kept"] is True
+    assert restores[1]["rollback"] is True
 
 
 @pytest.mark.parametrize("name", ["../journal.jsonl", "pre-restore-nope.dump", ""])
@@ -478,3 +493,119 @@ async def test_writers_are_the_backend_container_and_other_sessions(
     monkeypatch.setattr(restore_db, "docker_containers", docker_containers)
 
     assert await restore_db.writers(_WriterConn(sessions)) == blockers
+
+
+async def test_an_export_that_lacks_a_live_table_is_refused(h: Harness) -> None:
+    """pg_restore --clean would leave the table behind for alembic to trip on."""
+    h.live_tables = {"admin_audit_log", "users", "course_changes"}
+
+    r = await h.stage()
+
+    assert r.status_code == 400
+    assert "course_changes" in r.json()["detail"]
+    assert not any((h.dir / "staged").iterdir())
+
+
+async def test_a_dump_pg_restore_cannot_read_is_refused(h: Harness) -> None:
+    h.dump_readable = False
+
+    r = await h.stage()
+
+    assert r.status_code == 400
+    assert "not readable" in r.json()["detail"]
+
+
+async def test_staging_again_drops_the_first_staged_file(h: Harness) -> None:
+    first = await _staged(h)
+    await _staged(h)
+
+    r = await h.restore(first)
+
+    assert r.status_code == 404
+    assert h.calls == []
+
+
+async def test_after_a_restore_whose_follow_up_failed_only_its_rollback_runs(
+    h: Harness,
+) -> None:
+    """A second restore would read the audit rows from the restored database,
+    which no longer has the ones to carry."""
+    h.reapply_fails = True
+    failed = await h.restore(await _staged(h))
+    assert failed.status_code == 500
+    (kept,) = h.dumps()
+    h.reapply_fails = False
+
+    refused = await h.stage()
+    assert refused.status_code == 409
+    assert kept in refused.json()["detail"]
+
+    staged = await h.post("/api/backup/stage-rollback", json={"dump": kept})
+    rolled_back = await h.restore(staged.json()["id"], reason="Undo the half restore")
+    assert rolled_back.status_code == 200, rolled_back.text
+    assert (await h.stage()).status_code == 200
+
+
+async def test_a_restore_cut_off_after_it_started_requires_its_rollback(
+    h: Harness,
+) -> None:
+    dump = await backup._pre_restore_dump("postgresql://u:p@db/tigerduck", "production", LIVE)
+    backup._journal({"id": "cut", "event": "started", "pre_restore_dump": dump.name})
+
+    refused = await h.stage()
+    staged = await h.post("/api/backup/stage-rollback", json={"dump": dump.name})
+
+    assert refused.status_code == 409
+    assert staged.status_code == 200, staged.text
+
+
+async def test_a_failure_before_pg_restore_leaves_restores_open(h: Harness) -> None:
+    stage_id = await _staged(h)
+    h.blockers = [[], ["Other database sessions: 1"]]
+    assert (await h.restore(stage_id)).status_code == 409
+
+    h.blockers = [[]]
+    assert (await h.restore(stage_id)).status_code == 200
+
+
+async def test_a_line_a_killed_portal_left_unfinished_costs_only_itself(
+    h: Harness,
+) -> None:
+    h.dir.mkdir()
+    (h.dir / "journal.jsonl").write_text('{"id": "cut", "event": "sta')
+
+    r = await h.restore(await _staged(h))
+
+    assert r.status_code == 200
+    restores = (await h.get("/api/backup/restores")).json()["restores"]
+    assert [e["event"] for e in restores] == ["restored"]
+
+
+async def test_other_portal_writes_wait_while_a_restore_runs() -> None:
+    app = FastAPI()
+    app.middleware("http")(backup.hold_writes_during_restore)
+
+    @app.post("/api/deregister")
+    async def write():
+        return {"ok": True}
+
+    @app.get("/api/status")
+    async def read():
+        return {"ok": True}
+
+    @app.post("/api/backup/restore")
+    async def restore():
+        return {"ok": True}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://portal") as client:
+        async with backup._RESTORE_LOCK:
+            held = [
+                (await client.post("/api/deregister")).status_code,
+                (await client.get("/api/status")).status_code,
+                (await client.post("/api/backup/restore")).status_code,
+            ]
+        after = (await client.post("/api/deregister")).status_code
+
+    assert held == [503, 200, 200]
+    assert after == 200

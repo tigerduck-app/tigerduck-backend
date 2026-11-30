@@ -77,6 +77,7 @@ app = FastAPI(
     openapi_url=None,
 )
 app.middleware("http")(require_access)
+app.middleware("http")(backup.hold_writes_during_restore)
 
 # Legacy static assets (favicon, logo) — kept at /static so deep links
 # from earlier portal versions (e.g. bookmarked icons) still resolve.

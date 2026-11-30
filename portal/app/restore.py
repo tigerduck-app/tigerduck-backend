@@ -52,6 +52,14 @@ def known_revisions() -> set[str]:
     return found
 
 
+async def live_tables(conn) -> set[str]:
+    """Alembic's tables. `pg_restore --clean` drops only what the dump holds, so
+    a table the dump lacks would stay behind for `alembic upgrade` to trip on."""
+    return {r["tablename"] for r in await conn.fetch(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+    )}
+
+
 async def writers(conn) -> list[str]:
     """What still writes to the database; a restore runs only when nothing does."""
     containers = {c["name"]: c["state"] for c in await docker_containers()}

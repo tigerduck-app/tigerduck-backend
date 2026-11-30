@@ -4,10 +4,12 @@ Export streams a freshly built .tar.gz: the dump and a manifest naming the
 environment and schema revision it came from. Restore takes two steps.
 Staging unpacks a portal export, or links a kept pre-restore dump, and checks
 its manifest: the same environment and an Alembic revision the backend's
-migrations hold, so `alembic upgrade head` can start from it. The restore then
-runs only while nothing else writes: the backend container (with its scheduler
-and workers) stopped and no other database session open. The portal never
-stops or starts the backend itself; the operator does, from the host.
+migrations hold, so `alembic upgrade head` can start from it, and a dump with
+every table the live database has. The restore then runs only while nothing
+else writes: the backend container (with its scheduler and workers) stopped,
+no other database session open, and the portal's other writes held. The
+portal never stops or starts the backend itself; the operator does, from the
+host.
 
 A restore first dumps the live database into PRE_RESTORE_DIR (a named
 volume), with the dump's manifest beside it, so it can be restored the same
@@ -40,7 +42,7 @@ from starlette.background import BackgroundTask
 
 from ..audit import audit
 from ..db import APP_NAME, get_pool
-from ..restore import audit_since, known_revisions, reapply, writers
+from ..restore import audit_since, known_revisions, live_tables, reapply, writers
 from ..status import live_revision
 
 logger = logging.getLogger(__name__)
@@ -55,6 +57,8 @@ PRE_RESTORE_DIR = Path("/var/lib/tigerduck-portal/pre-restore")
 PRE_RESTORE_KEEP = 5
 # One restore at a time: two would race on the live database and the pruning.
 _RESTORE_LOCK = asyncio.Lock()
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+_TOC_TABLE = re.compile(r"^\d+; \d+ \d+ TABLE public (\S+) ", re.M)
 
 
 class RestoreRequest(BaseModel):
@@ -153,6 +157,68 @@ async def _require_no_writers(conn) -> None:
         raise HTTPException(409, f"Writers still running. {'; '.join(blockers)}")
 
 
+async def _dump_tables(database_url: str, dump: Path) -> list[str]:
+    """The public tables in the dump's table of contents; refuses a dump
+    pg_restore cannot read."""
+    _, pg_env = _pg_env(database_url)
+    proc = await asyncio.create_subprocess_exec(
+        "pg_restore", "--list", str(dump),
+        env=pg_env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        raise HTTPException(
+            400, f"The dump is not readable: {stderr.decode(errors='replace')[:300]}"
+        )
+    return sorted(_TOC_TABLE.findall(stdout.decode(errors="replace")))
+
+
+async def _require_tables(conn, stage: dict) -> None:
+    missing = sorted(await live_tables(conn) - set(stage["tables"]))
+    if missing:
+        raise HTTPException(
+            400, f"The export lacks tables this database has: {', '.join(missing)}"
+        )
+
+
+def _unfinished() -> dict | None:
+    """The newest restore when it may have replaced the database without
+    finishing its follow-up: only a rollback to its pre-restore dump is safe,
+    since the audit rows it would carry are gone from the live database."""
+    newest = next(iter(_restores(limit=1)), None)
+    if newest is None or newest["event"] == "restored":
+        return None
+    if newest["event"] == "failed" and not newest.get("database_changed"):
+        return None
+    return newest
+
+
+def _require_finished(source: str) -> None:
+    pending = _unfinished()
+    if pending is not None and source != pending.get("pre_restore_dump"):
+        raise HTTPException(
+            409,
+            f"The last restore did not finish. Roll back to "
+            f"{pending.get('pre_restore_dump')} first.",
+        )
+
+
+async def hold_writes_during_restore(request: Request, call_next):
+    """HTTP middleware: another portal write during a restore would land in the
+    database being replaced, or in its audit log, and be lost."""
+    path = request.url.path
+    if (
+        _RESTORE_LOCK.locked()
+        and request.method not in _SAFE_METHODS
+        and path.startswith("/api/")
+        and not path.startswith(f"{router.prefix}/")
+    ):
+        return JSONResponse({"detail": "A restore is running"}, status_code=503)
+    return await call_next(request)
+
+
 async def _pre_restore_dump(database_url: str, env: str, revision: str | None) -> Path:
     """Dump the live database, with its manifest, before a restore replaces it."""
     stamp = datetime.now(UTC).strftime(STAMP)
@@ -221,7 +287,9 @@ def _journal(entry: dict) -> None:
     # Mode 600: it names operators and accounts.
     fd = os.open(_journal_path(), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     with os.fdopen(fd, "a") as fh:
-        fh.write(json.dumps({**entry, "at": datetime.now(UTC).isoformat()}, default=str) + "\n")
+        # The newline first ends a line a killed portal left unfinished.
+        line = json.dumps({**entry, "at": datetime.now(UTC).isoformat()}, default=str)
+        fh.write(f"\n{line}\n")
         fh.flush()
         os.fsync(fh.fileno())
 
@@ -236,14 +304,24 @@ def _restores(limit: int = 10) -> list[dict]:
         try:
             entry = json.loads(line)
         except ValueError:
-            # The last line of a portal killed mid-write.
+            # A blank line, or one a killed portal left unfinished.
             continue
-        merged.setdefault(entry["id"], {}).update(entry)
-    newest = list(merged.values())[::-1][:limit]
-    for entry in newest:
-        dump = PRE_RESTORE_DIR / entry.get("pre_restore_dump", "")
-        entry["pre_restore_kept"] = dump.is_file() and dump.with_suffix(".json").is_file()
-    return newest
+        if isinstance(entry, dict) and "id" in entry:
+            merged.setdefault(entry["id"], {}).update(entry)
+    return list(merged.values())[::-1][:limit]
+
+
+def _kept(name: str, env: str) -> tuple[Path, dict] | None:
+    """A kept pre-restore dump and its manifest, when it can be restored."""
+    dump = next((p for p in PRE_RESTORE_DIR.glob("pre-restore-*.dump") if p.name == name), None)
+    if dump is None:
+        return None
+    try:
+        manifest = json.loads(dump.with_suffix(".json").read_text())
+        _check_manifest(manifest, env)
+    except (OSError, ValueError, HTTPException):
+        return None
+    return dump, manifest
 
 
 def _staged_root() -> Path:
@@ -258,8 +336,12 @@ def _new_slot() -> Path:
     return slot
 
 
-def _write_stage(slot: Path, source: str, manifest: dict) -> dict:
-    stage = {"source": source, "manifest": manifest}
+async def _finish_stage(request: Request, slot: Path, source: str, manifest: dict) -> dict:
+    """Records what `slot` holds, once its dump reads and has every live table."""
+    tables = await _dump_tables(request.app.state.settings.database_url, slot / "postgres.dump")
+    stage = {"source": source, "manifest": manifest, "tables": tables}
+    async with get_pool(request).acquire() as conn:
+        await _require_tables(conn, stage)
     (slot / "stage.json").write_text(json.dumps(stage))
     return stage
 
@@ -357,6 +439,7 @@ async def stage_upload(request: Request, file: UploadFile) -> JSONResponse:
     if _RESTORE_LOCK.locked():
         raise HTTPException(409, "another restore is running")
     async with _RESTORE_LOCK:
+        _require_finished(source)
         slot = _new_slot()
         archive = slot / "upload.tar.gz"
         try:
@@ -376,7 +459,7 @@ async def stage_upload(request: Request, file: UploadFile) -> JSONResponse:
             if not (content / "postgres.dump").is_file():
                 raise HTTPException(400, "no postgres.dump in upload")
             (content / "postgres.dump").rename(slot / "postgres.dump")
-            stage = _write_stage(slot, source, manifest)
+            stage = await _finish_stage(request, slot, source, manifest)
         except BaseException:
             shutil.rmtree(slot, ignore_errors=True)
             raise
@@ -388,20 +471,23 @@ async def stage_upload(request: Request, file: UploadFile) -> JSONResponse:
 @router.post("/stage-rollback")
 async def stage_rollback(body: RollbackRequest, request: Request) -> JSONResponse:
     """Stage a kept pre-restore dump, to restore what a restore replaced."""
-    settings = request.app.state.settings
-    kept = {p.name: p for p in PRE_RESTORE_DIR.glob("pre-restore-*.dump")}
-    dump = kept.get(body.dump)
-    if dump is None or not dump.with_suffix(".json").is_file():
-        raise HTTPException(404, "This pre-restore dump is no longer kept")
-    manifest = json.loads(dump.with_suffix(".json").read_text())
-    _check_manifest(manifest, settings.env)
     if _RESTORE_LOCK.locked():
         raise HTTPException(409, "another restore is running")
     async with _RESTORE_LOCK:
+        _require_finished(body.dump)
+        # Under the lock: a restore prunes the kept dumps.
+        kept = _kept(body.dump, request.app.state.settings.env)
+        if kept is None:
+            raise HTTPException(404, "This pre-restore dump is no longer kept")
+        dump, manifest = kept
         slot = _new_slot()
-        # A hard link: pruning the kept dump cannot take the staged copy with it.
-        os.link(dump, slot / "postgres.dump")
-        stage = _write_stage(slot, dump.name, manifest)
+        try:
+            # A hard link: pruning the kept dump cannot take the staged copy with it.
+            os.link(dump, slot / "postgres.dump")
+            stage = await _finish_stage(request, slot, dump.name, manifest)
+        except BaseException:
+            shutil.rmtree(slot, ignore_errors=True)
+            raise
     return JSONResponse(await _preview(request, slot, stage))
 
 
@@ -419,8 +505,10 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
         slot, stage = _read_stage(body.id)
         manifest = stage["manifest"]
         _check_manifest(manifest, settings.env)
+        _require_finished(stage["source"])
         async with pool.acquire() as conn:
             await _require_no_writers(conn)
+            await _require_tables(conn, stage)
             before = await live_revision(conn)
         pre_restore = await _pre_restore_dump(settings.database_url, settings.env, before)
         restore_id = secrets.token_hex(8)
@@ -436,6 +524,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
             "exported_at": manifest["exported_at"],
             "pre_restore_dump": pre_restore.name,
         })
+        changed = False
         try:
             # Again: a writer may have started during the dump. Read last, so
             # nothing the portal audits meanwhile is lost.
@@ -443,6 +532,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                 await _require_no_writers(conn)
                 carried = await audit_since(conn, _exported_at(manifest))
             await _pg_restore(settings.database_url, slot / "postgres.dump", pre_restore)
+            changed = True
             # Their prepared statements name the tables the restore replaced.
             await pool.expire_connections()
             try:
@@ -465,9 +555,11 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                     f"Restored, but deleted accounts were not deleted again: {exc}. "
                     f"Keep the backend stopped and roll back to {pre_restore.name}.",
                 ) from None
-        except Exception as exc:
+        except BaseException as exc:
             error = exc.detail if isinstance(exc, HTTPException) else repr(exc)
-            _journal({"id": restore_id, "event": "failed", "error": error})
+            _journal({
+                "id": restore_id, "event": "failed", "error": error, "database_changed": changed,
+            })
             raise
         _journal({
             "id": restore_id,
@@ -487,6 +579,11 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
 
 
 @router.get("/restores")
-async def list_restores() -> JSONResponse:
+async def list_restores(request: Request) -> JSONResponse:
     """The journal's latest restores, newest first."""
-    return JSONResponse({"restores": _restores()})
+    env = request.app.state.settings.env
+    restores = [
+        {**r, "rollback": _kept(r.get("pre_restore_dump", ""), env) is not None}
+        for r in _restores()
+    ]
+    return JSONResponse({"restores": restores})
