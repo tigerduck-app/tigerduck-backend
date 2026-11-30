@@ -356,3 +356,14 @@ this one wins.
   - Q23's edit history: 1 year after its term ends;
   - R24's 15-minute buckets: 1 year, with daily aggregates kept forever;
   - 20 GB of disk always stays free for a restore.
+
+### After the mock (2026-11-30)
+
+- **Course announcement text.** The inbox detail always shows the announcement's text, with the
+  extraction evidence marked; there is no Show text / Hide text toggle.
+- **Q72.** Q52's host-only restores cover the restic, off-site and R2 backups. The portal keeps
+  restoring its own exports, with G1's safety checks.
+- **Q73.** An extracted item's evidence snippet and the extraction's raw output can quote the
+  announcement, so they are cleared together with its text, 1 year after the term ends. The items'
+  structured fields (date, periods, room, kind) stay forever.
+- **Q74.** The privacy policy states that sync activity records are kept 1 year.
