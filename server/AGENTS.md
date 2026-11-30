@@ -298,7 +298,8 @@ into the backend container via `docker-compose.yml`.
   (`TargetFilter.among`). The bulletin dispatcher sends a recorded push to
   the anonymous devices its audience holds, read from the preview its
   bulletin names (`dispatch_filter_json["audience"]`), so the bulletin row
-  the public feed reads holds no device id.
+  the public feed reads holds no device id; the nightly prune keeps an
+  audience until that bulletin has gone out.
   A deregister's preview counts every table `ON DELETE CASCADE` reaches
   from `users` and fails when a count does, or when a cascade runs in a
   cycle; its audit row keeps an HMAC of the student id under

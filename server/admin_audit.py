@@ -11,11 +11,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import structlog
-from sqlalchemy import BigInteger, DateTime, Index, Text, delete, func, text
+from sqlalchemy import BigInteger, DateTime, Index, Text, cast, delete, exists, func, text
 from sqlalchemy.dialects.postgresql import INET, JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
 
+from server.bulletins.models import Bulletin
 from server.config import Settings
 from server.db import Base, lift_timeouts
 
@@ -79,6 +80,13 @@ class AdminPreview(Base):
 
 # A preview outlives its expiry this long, for a repeat of its action.
 PREVIEW_KEPT = timedelta(days=1)
+# A custom push bulletin not yet sent, which reads the anonymous devices its
+# audience holds when the dispatcher gets to it (bulletins/dispatcher.py).
+_AWAITED = exists().where(
+    Bulletin.notified_at.is_(None),
+    Bulletin.dispatch_filter_json["audience"].astext
+    == func.replace(cast(AdminPreview.id, Text), "-", ""),
+)
 
 
 async def prune_admin_audit_log(
@@ -93,7 +101,9 @@ async def prune_admin_audit_log(
             delete(AdminAuditLog).where(AdminAuditLog.ts < cutoff)
         )
         await session.execute(
-            delete(AdminPreview).where(AdminPreview.expires_at < now - PREVIEW_KEPT)
+            delete(AdminPreview).where(
+                AdminPreview.expires_at < now - PREVIEW_KEPT, ~_AWAITED
+            )
         )
         await session.commit()
     deleted = result.rowcount or 0

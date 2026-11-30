@@ -37,7 +37,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **Deregister and custom push run on a stored preview.** `admin_previews`
   (migration `c4e1a7b9d2f6`) keeps what the operator was shown, and the
   action runs only on it, within 10 minutes and once; the nightly audit
-  purge drops a preview a day after it expires. The backend runs the
+  purge drops a preview a day after it expires, or once a recorded push
+  sent to it has gone out. The backend runs the
   migration as it starts, and the portal does not wait for the backend:
   until the migration has run, the new portal's deregister answers 500.
 - **Deregister.** `POST /api/deregister/preview` counts every table the
