@@ -35,7 +35,10 @@ def logged_deletions(path: Path) -> set[uuid.UUID]:
         except ValueError:
             # A blank line, or one the portal died writing before its commit.
             continue
-        deleted.add(uuid.UUID(entry["user_id"]))
+        try:
+            deleted.add(uuid.UUID(entry["user_id"]))
+        except (TypeError, KeyError, ValueError):
+            raise RuntimeError(f"{path}: a line names no user id: {line[:80]}") from None
     return deleted
 
 

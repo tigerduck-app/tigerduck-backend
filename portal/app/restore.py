@@ -117,3 +117,27 @@ def record_deletion(user_id) -> None:
     start. Raises when the volume is missing, which fails the deletion. Mode
     644: the backend runs as another user."""
     append_line(DELETIONS_LOG, {"user_id": str(user_id)}, 0o644)
+
+
+async def seed_deletions(conn) -> int:
+    """Starts the log, once, with the deletions the audit log recorded before it
+    existed; returns how many. Runs before the portal serves, so no deletion
+    appends meanwhile."""
+    if DELETIONS_LOG.exists() or not DELETIONS_LOG.parent.is_dir():
+        return 0
+    try:
+        rows = await conn.fetch(
+            "SELECT target_user_id, ts FROM admin_audit_log"
+            " WHERE action = 'user.deregister' AND target_user_id IS NOT NULL ORDER BY ts"
+        )
+    except asyncpg.UndefinedTableError:
+        # A new install the backend has not migrated yet has deleted no one.
+        return 0
+    seed = DELETIONS_LOG.with_suffix(".seed")
+    seed.write_text("".join(
+        json.dumps({"user_id": str(r["target_user_id"]), "at": r["ts"].isoformat()}) + "\n"
+        for r in rows
+    ))
+    seed.chmod(0o644)
+    os.replace(seed, DELETIONS_LOG)
+    return len(rows)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -276,3 +277,29 @@ def test_a_line_the_portal_died_writing_names_no_account(tmp_path) -> None:
     )
 
     assert {str(u) for u in logged_deletions(log)} == {"6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1"}
+
+
+async def test_the_log_starts_with_the_deregistrations_the_audit_log_holds(
+    test_settings, db_session, portal_deletions_log
+) -> None:
+    """Deletions from before the log existed; a restore must not bring them back."""
+    earlier = uuid.uuid4()
+    conn = await asyncpg.connect(portal_db._asyncpg_dsn(test_settings.database_url))
+    try:
+        await conn.execute(
+            "INSERT INTO admin_audit_log (ts, actor, action, target_user_id) VALUES"
+            " (now() - interval '40 days', 'ops', 'user.deregister', $1),"
+            " (now() - interval '30 days', 'ops', 'user.view', $2)",
+            earlier,
+            uuid.uuid4(),
+        )
+        first = await restore_db.seed_deletions(conn)
+        again = await restore_db.seed_deletions(conn)
+    finally:
+        await conn.close()
+
+    from server.auth.deletions import logged_deletions
+
+    assert (first, again) == (1, 0)
+    assert logged_deletions(portal_deletions_log) == {earlier}
+    assert portal_deletions_log.stat().st_mode & 0o777 == 0o644

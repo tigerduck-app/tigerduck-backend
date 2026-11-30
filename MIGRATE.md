@@ -73,8 +73,11 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   the new `tigerduck_account_deletions` volume before it commits, and fails
   without it. The backend mounts it read-only and, as it starts, deletes
   every account it names, so a restored dump or R2 backup cannot bring one
-  back; outside development it does not start without the volume.
-  Deregistrations from before this release are not in it.
+  back; outside development it does not start without the volume. The
+  portal starts the log with the deregistrations in the audit log, and a
+  Deregister that fails after recording is completed at the next start.
+  The log stays on this host: a rebuilt host restored from R2 starts it
+  again from the restored audit log.
 - **The backend runs the retention purges as it starts,** before its
   scheduler and workers, so the expired rows a restored dump brings back
   are gone before any job runs. A purge that fails logs
