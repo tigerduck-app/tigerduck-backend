@@ -59,9 +59,10 @@ export function DeregisterPage() {
 
   const lookup = useMutation({
     mutationFn: (q: string) =>
-      api<{ students: Candidate[]; deregistered: Receipt[] }>(
-        `/api/deregister/lookup?q=${encodeURIComponent(q)}`,
-      ),
+      api<{ students: Candidate[]; deregistered: Receipt[] }>("/api/deregister/lookup", {
+        method: "POST",
+        json: { q },
+      }),
     onSuccess: ({ students, deregistered }, q) => {
       if (asked.current !== q) return;
       asked.current = null;

@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 
 import asyncpg
 from asyncpg.exceptions import DeadlockDetectedError
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -62,6 +62,11 @@ class DeregisterRequest(BaseModel):
 
 class PreviewRequest(BaseModel):
     student_id: str = Field(min_length=1, max_length=64)
+
+
+class LookupRequest(BaseModel):
+    # A student id or part of a name.
+    q: str = Field(min_length=1, max_length=64)
 
 
 class CountFailed(Exception):
@@ -112,12 +117,13 @@ ORDER BY ts DESC
 """
 
 
-@router.get("/lookup")
+@router.post("/lookup")
 async def lookup_students(
+    body: LookupRequest,
     request: Request,
     pool=Depends(get_pool),
-    q: str = Query(min_length=1, max_length=64),
 ) -> JSONResponse:
+    q = body.q
     # A blank term is part of every name.
     if not q.strip():
         return JSONResponse(content={"students": [], "deregistered": []})

@@ -65,6 +65,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **New `.env` key `TIGERDUCK_PORTAL_DEREGISTER_KEY`.** A deregister's
   audit row keeps an HMAC of the student id under it and lists what was
   deleted; the Deregister page's lookup finds that receipt by the id.
+  The lookup is now `POST /api/deregister/lookup` with `q` in its body,
+  so no student id or name reaches a URL or an access log.
   `./start.sh` generates the key into `.env` when it is missing. Keep it:
   a new key no longer finds earlier receipts. A production portal without
   it refuses to deregister.

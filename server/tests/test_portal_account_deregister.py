@@ -26,6 +26,7 @@ from portal.app.db import _asyncpg_dsn  # noqa: E402
 from portal.app.routes import deregister as deregister_route  # noqa: E402
 from portal.app.routes.deregister import (  # noqa: E402
     DeregisterRequest,
+    LookupRequest,
     PreviewRequest,
     deregister_student,
     lookup_students,
@@ -656,7 +657,9 @@ async def test_the_audit_keeps_a_reference_and_a_receipt_in_place_of_the_student
     row = await portal_pool.fetchrow(
         "SELECT detail FROM admin_audit_log WHERE action = 'user.deregister'"
     )
-    found = json.loads((await lookup_students(_REQUEST, pool=portal_pool, q=" b1 ")).body)
+    found = json.loads(
+        (await lookup_students(LookupRequest(q=" b1 "), _REQUEST, pool=portal_pool)).body
+    )
     detail = json.loads(row["detail"])
     assert detail["reference"] == deregister_reference("development", "B1")
     assert detail["receipt"] == preview["preview_id"]
