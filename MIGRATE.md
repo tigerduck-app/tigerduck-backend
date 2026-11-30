@@ -45,6 +45,12 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `auth.refresh.revoked_token` with `reason=logout`. Two installs that
   share a device id and an account now end each other's session at every
   sign-in.
+- **Production refuses to start without APNs or FCM.** With
+  `TIGERDUCK_ENV=production`, a missing APNs key id, team id or key file, or
+  a missing FCM project id or service account, stops the backend at startup
+  instead of recording pushes it never sends as sent. Development still
+  records them. The backend's start log names the senders it uses
+  (`apns.using_real_sender`, `fcm.using_real_sender`).
 - **No migration and no `.env` change.** `logout` is an existing revoked
   reason. Rollback: check out 4.7.0 and run `./start.sh`; sessions
   already ended stay ended.

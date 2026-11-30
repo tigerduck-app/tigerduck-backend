@@ -147,11 +147,12 @@ class Settings(BaseSettings):
     apns_send_timeout_seconds: float = 15.0
 
     # --- FCM (Android) ---
-    # Firebase project id — only required when delivering real pushes.
-    # Empty string means "use the recording stub", same convention as APNs.
+    # Firebase project id. Empty string means "use the recording stub" in
+    # development, same convention as APNs; production refuses to start
+    # without it or the file below.
     fcm_project_id: str = ""
     # Path to the service-account JSON downloaded from the Firebase console.
-    # When the file is missing the router falls back to RecordingFcmSender.
+    # When the file is missing, development falls back to RecordingFcmSender.
     fcm_credentials_path: Path = SERVER_DIR / "secrets" / "fcm_service_account.json"
     # Timeout of each HTTP request firebase-admin makes (its `httpTimeout`
     # app option; 120s when unset). Google asks for at least 10s.

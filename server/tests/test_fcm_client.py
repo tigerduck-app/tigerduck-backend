@@ -13,9 +13,12 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from firebase_admin import messaging
 
 from server.config import Settings
-from server.push.fcm_client import FcmSender
+from server.push import router as router_module
+from server.push.apns_client import RecordingSender
+from server.push.fcm_client import FcmSender, RecordingFcmSender
 from server.push.job_payloads import build_fcm_for_job
 from server.push.router import build_router
+from server.tests.conftest import PRODUCTION_SECRETS
 
 SYNC_TRIGGER = {"kind": "sync_trigger", "source_device_id": None}
 BULLETIN = {
@@ -178,3 +181,28 @@ async def test_the_http_timeout_setting_reaches_firebase_admin(tmp_path):
         assert app.options.get("httpTimeout") == 7.0
     finally:
         await router.close()
+
+
+@pytest.mark.parametrize("project_id", ["", "tigerduck-test"])
+async def test_production_refuses_to_start_without_fcm(tmp_path, monkeypatch, project_id):
+    monkeypatch.setattr(router_module, "build_sender", lambda _settings: RecordingSender())
+    settings = Settings(
+        env="production",
+        fcm_project_id=project_id,
+        fcm_credentials_path=tmp_path / "missing.json",
+        **PRODUCTION_SECRETS,
+    )
+
+    with pytest.raises(RuntimeError, match="FCM"):
+        build_router(settings)
+
+
+async def test_development_without_fcm_records_android_pushes(tmp_path, monkeypatch):
+    monkeypatch.setattr(router_module, "build_sender", lambda _settings: RecordingSender())
+    settings = Settings(
+        env="development", fcm_project_id="", fcm_credentials_path=tmp_path / "missing.json"
+    )
+
+    router = build_router(settings)
+
+    assert isinstance(router._android, RecordingFcmSender)
