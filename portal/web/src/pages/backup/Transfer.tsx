@@ -15,24 +15,41 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ErrorAlert, FormDialog, PageHeading } from "@/components/page";
+import { ErrorAlert, FormDialog } from "@/components/page";
 import { useEnv } from "@/hooks/use-env";
-import { ApiError } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/copy";
 import { fileSize, monthDayTime } from "@/lib/format";
 
 const RESTART = "./stop.sh && ./start.sh";
 const STEPS = ["Dump the live database", "Restore the file", "Restart the stack"];
+// Mock mode has no server to stream a file from or upload to; its fixtures answer instead.
+const MOCK = import.meta.env.MODE === "mock";
 const ACCEPTED = /\.(tar\.gz|tgz|dump)$/i;
 type StepState = "todo" | "doing" | "done";
+
+// The browser-side click trick is the standard way to push a Blob out as a
+// download — keeps the actual streaming on fetch() and avoids any
+// anchor-rewrite middlebox surprises.
+function download(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 function fileMeta(f: File): string {
   const kind = /\.dump$/i.test(f.name) ? "pg_dump" : "Portal export";
   return `${kind} · ${fileSize(f.size)} · ${monthDayTime(new Date(f.lastModified).toISOString())}`;
 }
 
-export function BackupPage() {
+/** Today's export and restore, unchanged apart from the mock branch. */
+export function Transfer() {
   const env = useEnv();
   const [file, setFile] = useState<File | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -42,6 +59,11 @@ export function BackupPage() {
 
   const exportMut = useMutation({
     mutationFn: async () => {
+      if (MOCK) {
+        const { filename } = await api<{ filename: string }>("/api/backup/export", { method: "POST" });
+        download(new Blob(["TigerDuck mock export\n"]), filename);
+        return filename;
+      }
       const res = await fetch("/api/backup/export", { method: "POST" });
       if (!res.ok) {
         const body = await res.text();
@@ -50,18 +72,7 @@ export function BackupPage() {
       const disposition = res.headers.get("content-disposition") ?? "";
       const match = disposition.match(/filename="?([^";]+)"?/);
       const filename = match?.[1] ?? "tigerduck-export.tar.gz";
-      const blob = await res.blob();
-      // The browser-side click trick is the standard way to push a Blob
-      // out as a download — keeps the actual streaming on fetch() and
-      // avoids any anchor-rewrite middlebox surprises.
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      download(await res.blob(), filename);
       return filename;
     },
     onSuccess: (name) => toast.success(`Downloaded ${name}`),
@@ -70,6 +81,7 @@ export function BackupPage() {
 
   const importMut = useMutation({
     mutationFn: async (f: File) => {
+      if (MOCK) return api<{ imported_at: string }>("/api/backup/import", { method: "POST", json: { name: f.name } });
       const fd = new FormData();
       fd.append("file", f);
       const res = await fetch("/api/backup/import", {
@@ -119,12 +131,6 @@ export function BackupPage() {
 
   return (
     <>
-      <PageHeading
-        group="System"
-        title="Backup"
-        meta="tigerduck database · pg_dump --format=custom"
-      />
-
       {restoredAt && (
         <div
           role="status"
