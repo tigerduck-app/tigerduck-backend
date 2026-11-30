@@ -8,7 +8,6 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "dev:mock": "vite --mode mock --host 127.0.0.1 --port 5180 --strictPort",
-    "dev:spike": "vite --mode mock --host 127.0.0.1 --port 5181 --strictPort",
     "build:mock": "tsc -b && vite build --mode mock"
   },
   "dependencies": {

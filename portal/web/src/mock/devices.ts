@@ -3,7 +3,7 @@
 // removes rows until a reload.
 
 import type { DeviceRow, DevicesPayload } from "@/types/api";
-import type { Route } from "./index";
+import type { Route } from "./util";
 import { minutesAgo, seeded } from "./util";
 
 const COUNT = 10_000;

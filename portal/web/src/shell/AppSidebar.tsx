@@ -102,9 +102,16 @@ function NavEntry({ item }: { item: NavItem }) {
           <item.icon />
           <span>{item.title}</span>
           {count ? <span className="sr-only">, {count} pending</span> : null}
+          {item.phase === 2 ? <span className="sr-only">, phase 2</span> : null}
         </NavLink>
       </SidebarMenuButton>
-      {count ? <SidebarMenuBadge aria-hidden="true">{count}</SidebarMenuBadge> : null}
+      {count ? (
+        <SidebarMenuBadge aria-hidden="true">{count}</SidebarMenuBadge>
+      ) : item.phase === 2 ? (
+        <SidebarMenuBadge aria-hidden="true" className="font-mono text-[10px] font-semibold text-muted-foreground">
+          P2
+        </SidebarMenuBadge>
+      ) : null}
     </SidebarMenuItem>
   );
 }

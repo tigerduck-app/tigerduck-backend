@@ -15,7 +15,7 @@ import type {
   Review,
   ReviewItem,
 } from "@/pages/course-announcements/model";
-import type { Route } from "./index";
+import type { Route } from "./util";
 import { fail, OPERATOR } from "./util";
 
 const TERM = "1151";

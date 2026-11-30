@@ -4,6 +4,9 @@
 import { ApiError } from "@/lib/api";
 import { addDays, todayIso } from "@/lib/academic";
 
+/** One fixture route: a method, a path pattern whose groups become `params`, and its handler. */
+export type Route = [method: string, pattern: RegExp, handle: (params: string[], body: unknown, url: URL) => unknown];
+
 export function seeded(seed: number): () => number {
   let a = seed >>> 0;
   return () => {

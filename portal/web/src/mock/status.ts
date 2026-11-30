@@ -4,7 +4,7 @@
 import { addDays, mondayOf, todayIso } from "@/lib/academic";
 import { APPLE_PLATFORMS } from "@/lib/platform";
 import type { FeatureKey, UserRow, UserStats, VersionDetail } from "@/types/api";
-import type { Route } from "./index";
+import type { Route } from "./util";
 import { daysAgo, fail, hash, minutesAgo, seeded, split } from "./util";
 
 // platform, app version ("-" for none), build ("-" for none), devices

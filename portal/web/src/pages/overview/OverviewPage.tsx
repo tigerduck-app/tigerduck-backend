@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Dot, ErrorAlert, type DotTone } from "@/components/page";
 import { api, errorText } from "@/lib/api";
 import type { StatusPayload, UserStats } from "@/types/api";
-import { usePendingCount } from "../shell/AppSidebar";
+import { usePendingCount } from "@/shell/AppSidebar";
 import { ActiveUsersChart } from "./ActiveUsersChart";
 
 type Light = { title: string; tone: DotTone; value: string; line: string; to: string };

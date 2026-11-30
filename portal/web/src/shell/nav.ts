@@ -1,0 +1,90 @@
+// The portal's navigation, in the groups of PORTAL-REQUIREMENTS.md Q55.
+
+import {
+  Activity,
+  Bell,
+  Bug,
+  Calendar,
+  CalendarClock,
+  ChartColumn,
+  ChartLine,
+  FileText,
+  HardDrive,
+  Home,
+  Layers,
+  Link,
+  List,
+  Lock,
+  Megaphone,
+  Newspaper,
+  RefreshCw,
+  ScrollText,
+  Send,
+  Server,
+  Smartphone,
+  UserMinus,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
+
+export type Phase = 1 | 2;
+export type NavItem = { title: string; to: string; icon: LucideIcon; pendingBadge?: boolean; phase?: Phase };
+export type NavGroup = { label: string | null; items: NavItem[] };
+
+export const NAV: NavGroup[] = [
+  { label: null, items: [{ title: "Overview", to: "/", icon: Activity, phase: 1 }] },
+  {
+    label: "Analytics",
+    items: [
+      { title: "App versions", to: "/analytics/versions", icon: ChartColumn, phase: 1 },
+      { title: "Activity", to: "/analytics/activity", icon: ChartLine },
+      { title: "Push", to: "/analytics/push", icon: Bell },
+      { title: "Sync", to: "/analytics/sync", icon: RefreshCw },
+    ],
+  },
+  {
+    label: "Diagnostics",
+    items: [
+      { title: "Students", to: "/students", icon: Users, phase: 1 },
+      { title: "Devices", to: "/devices", icon: Smartphone, phase: 1 },
+      { title: "Recent crashes", to: "/crashes", icon: Bug, phase: 2 },
+      { title: "Logs", to: "/logs", icon: FileText, phase: 2 },
+      { title: "Audit log", to: "/audit", icon: ScrollText, phase: 2 },
+    ],
+  },
+  {
+    label: "Content",
+    items: [
+      { title: "Course announcements", to: "/course-announcements", icon: Newspaper, pendingBadge: true, phase: 1 },
+      { title: "Course changes", to: "/course-changes", icon: CalendarClock },
+      { title: "Semester dates", to: "/semester-dates", icon: Calendar },
+      { title: "Bulletins", to: "/bulletins", icon: Megaphone },
+      { title: "Custom push", to: "/custom-push", icon: Send },
+      { title: "Device lists", to: "/lists", icon: List },
+      { title: "Home", to: "/home", icon: Home, phase: 2 },
+    ],
+  },
+  {
+    label: "Operations",
+    items: [
+      { title: "Moodle sync", to: "/moodle", icon: Layers },
+      { title: "Stack", to: "/stack", icon: Server },
+      { title: "Backup", to: "/backup", icon: HardDrive },
+      { title: "TLS pins", to: "/tls-pins", icon: Lock },
+      { title: "Links", to: "/links", icon: Link },
+      { title: "Deregister", to: "/deregister", icon: UserMinus },
+    ],
+  },
+];
+
+// shortcut: a placeholder host, since the portal has no Grafana URL setting yet; read it from /api/env once one exists.
+export const GRAFANA_URL = "https://grafana.example.invalid/";
+
+const ITEMS = NAV.flatMap((g) => g.items.map((item) => ({ ...item, group: g.label })));
+
+/** The nav entry a path belongs to, longest prefix first, so /lists/3 is Device lists. */
+export function navItemOf(pathname: string): (NavItem & { group: string | null }) | undefined {
+  return ITEMS.filter((i) => (i.to === "/" ? pathname === "/" : pathname === i.to || pathname.startsWith(`${i.to}/`))).sort(
+    (a, b) => b.to.length - a.to.length,
+  )[0];
+}

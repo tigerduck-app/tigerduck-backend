@@ -4,13 +4,9 @@
 
 import { ApiError, type RequestInitJson } from "@/lib/api";
 import type { BackendVersion, EnvInfo, StatusPayload } from "@/types/api";
-import { academicRoutes } from "./academic";
-import { deviceRoutes } from "./devices";
-import { homeRoutes } from "./home";
-import { statusRoutes } from "./status";
 import { OPERATOR } from "./util";
 
-export type Route = [method: string, pattern: RegExp, handle: (params: string[], body: unknown, url: URL) => unknown];
+import type { Route } from "./util";
 
 const LATENCY_MS = 150;
 
@@ -42,7 +38,14 @@ const shellRoutes: Route[] = [
   ],
 ];
 
-const ROUTES: Route[] = [...shellRoutes, ...statusRoutes, ...deviceRoutes, ...academicRoutes, ...homeRoutes];
+// Every fixture module here is loaded; each export named `...Routes` joins the table. The first match wins.
+const modules = import.meta.glob<Record<string, unknown>>(["./*.ts", "!./index.ts", "!./util.ts"], { eager: true });
+const ROUTES: Route[] = [
+  ...shellRoutes,
+  ...Object.values(modules).flatMap((m) =>
+    Object.entries(m).flatMap(([name, value]) => (name.endsWith("Routes") ? (value as Route[]) : [])),
+  ),
+];
 
 export async function mockApi<T>(path: string, init: RequestInitJson = {}): Promise<T> {
   const url = new URL(path, "http://mock.invalid");

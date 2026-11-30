@@ -3,7 +3,7 @@
 // Apple 4.3.0 in TestFlight carrying a new icon; Status shows today's versions.
 
 import type { AppHome, Greeting } from "@/types/api";
-import type { Route } from "./index";
+import type { Route } from "./util";
 import { fail, OPERATOR } from "./util";
 
 const at = "2026-11-28T14:20:00+08:00";
