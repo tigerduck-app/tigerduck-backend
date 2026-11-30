@@ -99,7 +99,7 @@ export function DeviceGrid({ table }: { table: DeviceTable }) {
                     key={header.id}
                     role="columnheader"
                     aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
-                    className="flex h-10 items-center px-3 font-medium whitespace-nowrap text-muted-foreground"
+                    className="flex h-10 items-center px-3 font-medium whitespace-nowrap text-ink-3"
                   >
                     {header.column.getCanSort() ? (
                       <button
@@ -140,7 +140,7 @@ export function DeviceGrid({ table }: { table: DeviceTable }) {
                 onFocus={() => setActive(item.index)}
                 onClick={() => setActive(item.index)}
                 className={cn(
-                  "absolute inset-x-0 grid items-center border-b outline-none hover:bg-accent/50 focus-visible:bg-accent focus-visible:shadow-[inset_2px_0_0_var(--color-link)]",
+                  "absolute inset-x-0 grid items-center border-b outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                   selected && "bg-selected",
                 )}
                 style={{ height: ROW_HEIGHT, transform: `translateY(${item.start}px)`, gridTemplateColumns: template }}

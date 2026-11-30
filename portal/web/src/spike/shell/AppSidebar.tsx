@@ -32,54 +32,57 @@ export function usePendingCount() {
 
 export function AppSidebar() {
   return (
-    <Sidebar collapsible="icon" aria-label="Portal">
-      <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton size="lg" asChild>
-              <NavLink to="/">
-                <span
-                  aria-hidden="true"
-                  className="flex aspect-square size-8 items-center justify-center rounded-lg bg-brand text-sm font-bold text-side"
-                >
-                  T
-                </span>
-                <span className="flex flex-col leading-tight">
-                  <span className="font-semibold">TigerDuck</span>
-                  <span className="text-xs text-muted-foreground">Backend portal</span>
-                </span>
-              </NavLink>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarHeader>
-      <SidebarContent>
-        {NAV.map((group) => (
-          <SidebarGroup key={group.label ?? "top"}>
-            {group.label && <SidebarGroupLabel>{group.label}</SidebarGroupLabel>}
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {group.items.map((item) => (
-                  <NavEntry key={item.to} item={item} />
-                ))}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        ))}
-      </SidebarContent>
-      <SidebarFooter>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton asChild tooltip="Grafana">
-              <a href={GRAFANA_URL} target="_blank" rel="noreferrer">
-                <ChartNoAxesCombined />
-                <span>Grafana</span>
-                <ExternalLink className="ml-auto opacity-60" aria-label="opens in a new tab" />
-              </a>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarFooter>
+    <Sidebar collapsible="icon">
+      {/* The shadcn sidebar renders plain divs, so the landmark is added here. */}
+      <nav aria-label="Portal" className="flex min-h-0 flex-1 flex-col">
+        <SidebarHeader>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton size="lg" asChild>
+                <NavLink to="/">
+                  <span
+                    aria-hidden="true"
+                    className="flex aspect-square size-8 items-center justify-center rounded-lg bg-brand text-sm font-bold text-side"
+                  >
+                    T
+                  </span>
+                  <span className="flex flex-col leading-tight">
+                    <span className="font-semibold">TigerDuck</span>
+                    <span className="text-xs text-muted-foreground">Backend portal</span>
+                  </span>
+                </NavLink>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarHeader>
+        <SidebarContent>
+          {NAV.map((group) => (
+            <SidebarGroup key={group.label ?? "top"}>
+              {group.label && <SidebarGroupLabel className="text-sidebar-foreground">{group.label}</SidebarGroupLabel>}
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {group.items.map((item) => (
+                    <NavEntry key={item.to} item={item} />
+                  ))}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          ))}
+        </SidebarContent>
+        <SidebarFooter>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton asChild tooltip="Grafana">
+                <a href={GRAFANA_URL} target="_blank" rel="noreferrer">
+                  <ChartNoAxesCombined />
+                  <span>Grafana</span>
+                  <ExternalLink className="ml-auto opacity-60" aria-label="opens in a new tab" />
+                </a>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarFooter>
+      </nav>
       <SidebarRail />
     </Sidebar>
   );

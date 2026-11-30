@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { CHART } from "@/lib/chart";
@@ -17,7 +17,7 @@ export function ActiveUsersChart({ daily }: { daily: { day: string; users: numbe
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-start gap-3">
         <div className="flex flex-1 flex-col gap-1.5">
-          <CardTitle>Daily active users</CardTitle>
+          <h2 className="text-base leading-none font-semibold">Daily active users</h2>
           <CardDescription>
             {last ? `${last.users.toLocaleString("en-US")} on ${monthDay(last.day, true)}` : "No data"}
           </CardDescription>
