@@ -184,7 +184,7 @@ export function DevicesPage() {
           rowHref={(d) => (d.user_id ? `/students/${d.user_id}` : `/devices/${d.device_id}`)}
           empty="No device matches."
         />
-        <Pager page={devices.data?.page ?? list.query.page} perPage={list.query.per_page} total={total} onPage={list.setPage} />
+        <Pager page={devices.data?.page ?? list.query.page} perPage={list.query.per_page} total={total} onPage={list.setPage} onPerPage={list.setPerPage} />
       </div>
     </PageFrame>
   );

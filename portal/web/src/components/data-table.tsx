@@ -6,8 +6,6 @@ import * as React from "react";
 import {
   ArrowDown,
   ArrowUp,
-  ChevronLeft,
-  ChevronRight,
   ChevronsUpDown,
   Eye,
   EyeOff,
@@ -24,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/cn";
+import { Pager } from "./list-table";
 
 export type Column<R> = {
   key: string;
@@ -68,6 +67,7 @@ export type TableModel<R> = {
   setFilter: (key: string, values: readonly string[]) => void;
   clearFilters: () => void;
   setPage: (page: number) => void;
+  setPerPage: (perPage: number) => void;
   options: (column: Column<R>) => FilterOption[];
 };
 
@@ -84,7 +84,7 @@ function compare(a: string | number, b: string | number): number {
 export function useTable<R>({
   rows,
   columns,
-  perPage = 10,
+  perPage: initialPerPage = 10,
   initialSort = null,
   search = "",
   match,
@@ -99,6 +99,7 @@ export function useTable<R>({
   const [sort, setSort] = React.useState<SortState | null>(initialSort);
   const [filters, setFilters] = React.useState<Filters>({});
   const [page, setPage] = React.useState(1);
+  const [perPage, setPerPage] = React.useState(initialPerPage);
   const [searched, setSearched] = React.useState(search);
   if (searched !== search) {
     setSearched(search);
@@ -151,6 +152,10 @@ export function useTable<R>({
       setPage(1);
     },
     setPage,
+    setPerPage: (n) => {
+      setPerPage(n);
+      setPage(1);
+    },
     options: (column) => {
       const value = column.filterValue;
       if (!value) return [];
@@ -289,7 +294,11 @@ export function DataTable<R>({
         ) : (
           empty
         ))}
-      {Number.isFinite(table.perPage) && <Pager table={table} />}
+      {Number.isFinite(table.perPage) && (
+        <div className="border-t border-line px-6 py-2.5 phone:px-4">
+          <Pager page={table.page} perPage={table.perPage} total={table.total} onPage={table.setPage} onPerPage={table.setPerPage} />
+        </div>
+      )}
     </>
   );
 }
@@ -401,76 +410,6 @@ function FilterMenu<R>({ table, column }: { table: TableModel<R>; column: Column
         </div>
       </DropdownMenuContent>
     </DropdownMenu>
-  );
-}
-
-function pageNumbers(page: number, pages: number): (number | "gap")[] {
-  const out: (number | "gap")[] = [];
-  for (let p = 1; p <= pages; p++) {
-    if (p === 1 || p === pages || Math.abs(p - page) <= 1) out.push(p);
-    else if (out[out.length - 1] !== "gap") out.push("gap");
-  }
-  return out;
-}
-
-/** The page buttons under a table; a server-paged list passes its own page state. */
-export function Pager({
-  table,
-}: {
-  table: Pick<TableModel<unknown>, "page" | "pages" | "perPage" | "total" | "setPage"> & {
-    rows: readonly unknown[];
-  };
-}) {
-  const start = (table.page - 1) * table.perPage;
-  const nav = "flex size-8 items-center justify-center rounded-lg text-ink-2 hover:bg-soft disabled:opacity-40 disabled:hover:bg-transparent";
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-6 py-2.5 text-[13px] text-ink-3 phone:px-4">
-      <span className="tabular-nums">
-        {table.total
-          ? `${start + 1}–${start + table.rows.length} of ${table.total}`
-          : "No results"}
-      </span>
-      <div className="flex items-center gap-0.5">
-        <button
-          type="button"
-          aria-label="Previous page"
-          disabled={table.page <= 1}
-          onClick={() => table.setPage(table.page - 1)}
-          className={nav}
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
-        {pageNumbers(table.page, table.pages).map((n, i) =>
-          n === "gap" ? (
-            <span key={`gap-${i}`} aria-hidden="true" className="min-w-8 text-center">
-              …
-            </span>
-          ) : (
-            <button
-              key={n}
-              type="button"
-              aria-current={n === table.page ? "page" : undefined}
-              onClick={() => table.setPage(n)}
-              className={cn(
-                "h-8 min-w-8 rounded-lg px-1.5 text-[13px] tabular-nums",
-                n === table.page ? "bg-ink font-medium text-on-ink" : "text-ink-2 hover:bg-soft",
-              )}
-            >
-              {n}
-            </button>
-          ),
-        )}
-        <button
-          type="button"
-          aria-label="Next page"
-          disabled={table.page >= table.pages}
-          onClick={() => table.setPage(table.page + 1)}
-          className={nav}
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
-      </div>
-    </div>
   );
 }
 

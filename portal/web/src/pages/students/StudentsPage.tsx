@@ -149,7 +149,7 @@ export function StudentsPage() {
           rowLabel={(s) => (shown ? `${s.display_name} ${s.student_id}` : "Open student")}
           empty="No student matches."
         />
-        <Pager page={students.data?.page ?? list.query.page} perPage={list.query.per_page} total={total} onPage={list.setPage} />
+        <Pager page={students.data?.page ?? list.query.page} perPage={list.query.per_page} total={total} onPage={list.setPage} onPerPage={list.setPerPage} />
       </div>
     </PageFrame>
   );

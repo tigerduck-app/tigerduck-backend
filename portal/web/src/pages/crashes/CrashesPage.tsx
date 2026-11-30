@@ -108,7 +108,7 @@ export function CrashesPage() {
       {crashes.isError && <ErrorAlert onRetry={() => crashes.refetch()}>{errorText(crashes.error)}</ErrorAlert>}
       <div className="flex flex-col gap-3">
         <ListTable table={table} label="Crashes" loading={crashes.isFetching} rowHref={hrefOf} linkColumn="exception_type" empty="No crash matches." />
-        <Pager page={crashes.data?.page ?? list.query.page} perPage={list.query.per_page} total={crashes.data?.total ?? 0} onPage={list.setPage} />
+        <Pager page={crashes.data?.page ?? list.query.page} perPage={list.query.per_page} total={crashes.data?.total ?? 0} onPage={list.setPage} onPerPage={list.setPerPage} />
       </div>
       {open && <CrashDialog id={open} shown={shown} onClose={close} />}
     </PageFrame>

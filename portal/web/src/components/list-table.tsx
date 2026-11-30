@@ -30,6 +30,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/cn";
 
@@ -57,6 +58,7 @@ export type ListPage<R> = {
 };
 
 export const PER_PAGE = 50;
+export const PER_PAGE_OPTIONS = [10, 25, 50, 100, 200];
 
 /** The list's page, sort and filters, read from and written to the URL. Any change but the page returns to page 1. */
 export function useListQuery(filterKeys: readonly string[], defaultSort: string) {
@@ -76,10 +78,13 @@ export function useListQuery(filterKeys: readonly string[], defaultSort: string)
       },
       { replace: true },
     );
-  const query: ListQuery = { page, per_page: PER_PAGE, sort, filters };
+  const asked = Number(params.get("per_page"));
+  const perPage = PER_PAGE_OPTIONS.includes(asked) ? asked : PER_PAGE;
+  const query: ListQuery = { page, per_page: perPage, sort, filters };
   return {
     query,
     setPage: (n: number) => update((p) => (n > 1 ? p.set("page", String(n)) : p.delete("page")), true),
+    setPerPage: (n: number) => update((p) => (n === PER_PAGE ? p.delete("per_page") : p.set("per_page", String(n)))),
     setSort: (s: string) => update((p) => (s === defaultSort ? p.delete("sort") : p.set("sort", s))),
     setFilter: (key: string, values: string[]) => update((p) => (values.length ? p.set(key, values.join(",")) : p.delete(key))),
     clearFilters: () => update((p) => filterKeys.forEach((k) => p.delete(k))),
@@ -277,15 +282,42 @@ export function pageItems(page: number, pages: number): (number | "gap")[] {
   return shown.flatMap((n, i) => (i > 0 && n - shown[i - 1] > 1 ? (["gap", n] as const) : [n]));
 }
 
-export function Pager({ page, perPage, total, onPage }: { page: number; perPage: number; total: number; onPage: (page: number) => void }) {
+/** The range shown, rows per page, the numbered pages and a page box. */
+export function Pager({
+  page,
+  perPage,
+  total,
+  onPage,
+  onPerPage,
+}: {
+  page: number;
+  perPage: number;
+  total: number;
+  onPage: (page: number) => void;
+  onPerPage: (perPage: number) => void;
+}) {
   const pages = Math.max(1, Math.ceil(total / perPage));
   const first = total ? (page - 1) * perPage + 1 : 0;
   const last = Math.min(total, page * perPage);
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-ink-3">
-      <span className="tabular-nums">
-        {fmt(first)}–{fmt(last)} of {fmt(total)}
-      </span>
+      <div className="flex items-center gap-3">
+        <span className="tabular-nums">
+          {fmt(first)}–{fmt(last)} of {fmt(total)}
+        </span>
+        <Select value={String(perPage)} onValueChange={(v) => onPerPage(Number(v))}>
+          <SelectTrigger aria-label="Rows per page" className="h-8 w-auto gap-1 px-2 text-[13px] tabular-nums">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {[...new Set([...PER_PAGE_OPTIONS, perPage])].sort((a, b) => a - b).map((n) => (
+              <SelectItem key={n} value={String(n)} className="tabular-nums">
+                {n} / page
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
       {pages > 1 && (
         <nav aria-label="Pages" className="flex items-center gap-1">
           <Button variant="ghost" size="icon" aria-label="Previous page" disabled={page <= 1} onClick={() => onPage(page - 1)}>
@@ -293,7 +325,7 @@ export function Pager({ page, perPage, total, onPage }: { page: number; perPage:
           </Button>
           {pageItems(page, pages).map((n, i) =>
             n === "gap" ? (
-              <span key={`gap-${i}`} aria-hidden="true" className="px-1">
+              <span key={`gap-${i}`} aria-hidden="true" className="px-1 max-sm:hidden">
                 …
               </span>
             ) : (
@@ -303,7 +335,7 @@ export function Pager({ page, perPage, total, onPage }: { page: number; perPage:
                 size="sm"
                 aria-current={n === page ? "page" : undefined}
                 aria-label={`Page ${n}`}
-                className={cn("min-w-8 px-2 tabular-nums", n !== page && "max-sm:hidden")}
+                className="min-w-8 px-2 tabular-nums max-sm:hidden"
                 onClick={() => onPage(n)}
               >
                 {n}
@@ -313,9 +345,34 @@ export function Pager({ page, perPage, total, onPage }: { page: number; perPage:
           <Button variant="ghost" size="icon" aria-label="Next page" disabled={page >= pages} onClick={() => onPage(page + 1)}>
             <ChevronRight />
           </Button>
+          <PageBox key={page} page={page} pages={pages} onPage={onPage} />
         </nav>
       )}
     </div>
+  );
+}
+
+/** Goes to the typed page on Enter or when it loses focus. */
+function PageBox({ page, pages, onPage }: { page: number; pages: number; onPage: (page: number) => void }) {
+  const [text, setText] = React.useState(String(page));
+  const go = () => {
+    const n = Math.min(pages, Math.max(1, Math.round(Number(text)) || page));
+    setText(String(n));
+    if (n !== page) onPage(n);
+  };
+  return (
+    <label className="ml-1 flex items-center gap-1.5 tabular-nums">
+      <input
+        aria-label="Go to page"
+        inputMode="numeric"
+        value={text}
+        onChange={(e) => setText(e.target.value.replace(/\D/g, ""))}
+        onKeyDown={(e) => e.key === "Enter" && go()}
+        onBlur={go}
+        className="h-8 w-12 rounded-md border border-field bg-surface px-1.5 text-center text-[13px] text-ink outline-link focus-visible:outline-2"
+      />
+      <span aria-hidden="true">/ {fmt(pages)}</span>
+    </label>
   );
 }
 

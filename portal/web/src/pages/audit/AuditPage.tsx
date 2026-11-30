@@ -90,7 +90,7 @@ export function AuditPage() {
       {audit.isError && <ErrorAlert onRetry={() => audit.refetch()}>{errorText(audit.error)}</ErrorAlert>}
       <div className="flex flex-col gap-3">
         <ListTable table={table} label="Audit log" loading={audit.isFetching} empty="No entry matches." />
-        <Pager page={audit.data?.page ?? list.query.page} perPage={list.query.per_page} total={audit.data?.total ?? 0} onPage={list.setPage} />
+        <Pager page={audit.data?.page ?? list.query.page} perPage={list.query.per_page} total={audit.data?.total ?? 0} onPage={list.setPage} onPerPage={list.setPerPage} />
       </div>
     </PageFrame>
   );
