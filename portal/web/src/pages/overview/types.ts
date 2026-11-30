@@ -20,10 +20,32 @@ export type Light = {
   error: string | null;
   /**
    * The series behind the light, oldest first, for a sparkline; null where there is none.
-   * push: accepted per hour, 24 h. school: success % per hour, 24 h. moodle_queue: oldest
-   * pending minutes per hour, 24 h. reviews: waiting at the end of each day, 14 days.
+   * push: accepted per hour over 24 h.
    */
   history: { at: string; value: number }[] | null;
 };
 
-export type Overview = { generated_at: string; lights: Light[] };
+/** The review card: announcements waiting now, and the last 30 days' decisions on their items. */
+export type ReviewStats = {
+  pending: number;
+  oldest_pending_at: string | null;
+  reviewed_30d: number;
+  approved_30d: number;
+  rejected_30d: number;
+};
+
+export type Overview = { generated_at: string; lights: Light[]; reviews: ReviewStats };
+
+export const INTERVALS = [10, 15, 30, 60] as const;
+export type Interval = (typeof INTERVALS)[number];
+
+/**
+ * GET /api/overview/activity?interval=10|15|30|60. New. Distinct signed-in accounts per interval
+ * over the span the interval sets, and the account total at the end of each interval.
+ */
+export type Activity = {
+  interval_min: Interval;
+  from: string;
+  to: string;
+  points: { at: string; active: number; total: number }[];
+};

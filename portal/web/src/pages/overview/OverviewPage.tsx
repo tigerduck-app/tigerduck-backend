@@ -1,23 +1,34 @@
-// Overview: "is everything OK" (Q2) as seven status lights (Q39), each with
-// the states a light can be in when its data is missing, old or failed to
-// load (Q54). Infrastructure stays in Grafana (Q13). The mock offers four
-// layouts of the same lights; the owner keeps one.
+// Overview: "is everything OK" (Q2) as a bento of seven status lights (Q39),
+// each with the states a light can be in when its data is missing, old or
+// failed to load (Q54), under the students activity chart. Infrastructure
+// stays in Grafana (Q13), linked from the sidebar.
 
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { ExternalLink } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { ErrorAlert, PageHeading, Panel } from "@/components/page";
+import { ErrorAlert, PageHeading } from "@/components/page";
 import { api, errorText } from "@/lib/api";
+import { cn } from "@/lib/cn";
 import { usePendingCount } from "@/shell/AppSidebar";
-import { GRAFANA_URL } from "@/shell/nav";
 import { PageFrame } from "@/shell/Page";
+import { ActivityCard } from "./ActivityCard";
 import { isAlert } from "./lights";
-import { LAYOUTS, OverviewLayout, type Layout } from "./layouts";
-import type { Overview } from "./types";
+import { LightTile, ReviewTile } from "./tiles";
+import type { LightKey, Overview } from "./types";
 
 const MOCK = import.meta.env.MODE === "mock";
+
+// After the activity chart: the review card, push across two columns, five single cells (two full rows).
+const CELLS: [LightKey, string][] = [
+  ["reviews", ""],
+  ["push", "col-span-2 phone:col-span-1"],
+  ["backend", ""],
+  ["moodle_queue", ""],
+  ["school", ""],
+  ["backup", ""],
+  ["tls", ""],
+];
 
 const VARIANTS = [
   ["today", "Today"],
@@ -27,14 +38,7 @@ const VARIANTS = [
 
 export function OverviewPage() {
   const [params, setParams] = useSearchParams();
-  const pick = (key: string, value: string, fallback: string) =>
-    setParams((old) => {
-      const p = new URLSearchParams(old);
-      if (value === fallback) p.delete(key);
-      else p.set(key, value);
-      return p;
-    }, { replace: true });
-  const layout: Layout = LAYOUTS.find((l) => l === params.get("layout")) ?? "a";
+  const setVariant = (v: string) => setParams(v === "today" ? {} : { variant: v }, { replace: true });
   const variant = VARIANTS.find(([v]) => v === params.get("variant"))?.[0] ?? "today";
   const overview = useQuery({
     queryKey: ["overview", variant],
@@ -42,7 +46,9 @@ export function OverviewPage() {
     refetchInterval: 60_000,
   });
   const pending = usePendingCount();
-  const lights = overview.data?.lights.map((l) => (l.key === "reviews" && pending !== undefined && variant === "today" ? { ...l, value: String(pending) } : l));
+  const live = pending !== undefined && variant === "today";
+  const lights = overview.data?.lights.map((l) => (l.key === "reviews" && live ? { ...l, value: String(pending) } : l));
+  const reviews = overview.data && (live ? { ...overview.data.reviews, pending } : overview.data.reviews);
   const attention = lights?.filter(isAlert).length ?? 0;
   const missing = lights?.filter((l) => l.state === "no_data" || l.state === "stale" || l.state === "unknown").length ?? 0;
 
@@ -52,22 +58,13 @@ export function OverviewPage() {
         title="Overview"
         actions={
           MOCK && (
-            <div className="flex flex-wrap gap-2">
-              <ToggleGroup type="single" variant="outline" size="sm" value={layout} onValueChange={(v) => v && pick("layout", v, "a")} aria-label="Layout">
-                {LAYOUTS.map((l) => (
-                  <ToggleGroupItem key={l} value={l} className="w-9">
-                    {l.toUpperCase()}
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
-              <ToggleGroup type="single" variant="outline" size="sm" value={variant} onValueChange={(v) => v && pick("variant", v, "today")} aria-label="Mock data">
+            <ToggleGroup type="single" variant="outline" size="sm" value={variant} onValueChange={(v) => v && setVariant(v)} aria-label="Mock data">
                 {VARIANTS.map(([v, label]) => (
                   <ToggleGroupItem key={v} value={v}>
                     {label}
                   </ToggleGroupItem>
                 ))}
-              </ToggleGroup>
-            </div>
+            </ToggleGroup>
           )
         }
       />
@@ -79,28 +76,25 @@ export function OverviewPage() {
         </p>
       )}
       {overview.isError && <ErrorAlert onRetry={() => overview.refetch()}>{errorText(overview.error)}</ErrorAlert>}
-      {lights ? <OverviewLayout layout={layout} lights={lights} /> : <Skeleton className="h-[320px] rounded-[14px]" />}
-      <Panel title="Grafana">
-        <div className="flex flex-wrap gap-2 px-6 py-4 phone:px-4">
-          {[
-            ["Servers", "d/node"],
-            ["Database", "d/postgres"],
-            ["Containers", "d/cadvisor"],
-            ["Logs", "explore"],
-          ].map(([name, path]) => (
-            <a
-              key={name}
-              href={`${GRAFANA_URL}${path}`}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-[9px] border border-field bg-surface px-3 py-1.5 text-[13px] hover:bg-row-hover"
-            >
-              {name}
-              <ExternalLink aria-label="Grafana, opens in a new tab" className="size-3.5 text-ink-3" />
-            </a>
-          ))}
-        </div>
-      </Panel>
+      <ul aria-label="Status" className="grid grid-flow-row-dense grid-cols-4 gap-4 tablet:grid-cols-2 phone:grid-cols-1">
+        <li className="col-span-4 flex tablet:col-span-2 phone:col-span-1">
+          <ActivityCard />
+        </li>
+        {CELLS.map(([key, span]) => {
+          const l = lights?.find((x) => x.key === key);
+          return (
+            <li key={key} className={cn("flex min-w-0", span)}>
+              {!l || !reviews ? (
+                <Skeleton className="h-[148px] flex-1 rounded-[14px]" />
+              ) : key === "reviews" ? (
+                <ReviewTile light={l} stats={reviews} />
+              ) : (
+                <LightTile light={l} wide={key === "push"} />
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </PageFrame>
   );
 }

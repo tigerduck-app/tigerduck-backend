@@ -2,21 +2,17 @@
 // lights whose data exists now (Q54); "later" pictures every record landed;
 // "degraded" shows the stale, unknown and red states.
 
-import type { Light, LightKey, Overview } from "@/pages/overview/types";
-import { hash, minutesAgo, seeded, type Route } from "./util";
+import { INTERVALS, type Activity, type Interval, type Light, type LightKey, type Overview, type ReviewStats } from "@/pages/overview/types";
+import { STUDENT_COUNT } from "./people";
+import { fail, hash, minutesAgo, seeded, type Route } from "./util";
 
 /** Hourly (24) or daily (14) points ending now, around `base` give or take `spread`. */
-function series(name: string, base: number, spread: number, daily = false, round = 1) {
+/** Hourly points over 24 h ending now, around `base` give or take `spread`. */
+function series(name: string, base: number, spread: number) {
   const rand = seeded(hash(name));
-  const n = daily ? 14 : 24;
-  const step = daily ? 1440 : 60;
-  return Array.from({ length: n }, (_, i) => ({
-    at: minutesAgo((n - 1 - i) * step),
-    value: Math.max(0, Math.round((base + (rand() - 0.5) * 2 * spread) * round) / round),
-  }));
+  return Array.from({ length: 24 }, (_, i) => ({ at: minutesAgo((23 - i) * 60), value: Math.round(base + (rand() - 0.5) * 2 * spread) }));
 }
 const PUSH = series("push", 356, 140);
-const REVIEWS = series("reviews", 5, 3, true).map((p, i, all) => (i === all.length - 1 ? { ...p, value: 7 } : p));
 
 const light = (key: LightKey, l: Partial<Light>): Light => ({
   key,
@@ -39,16 +35,16 @@ const TODAY = [
   noData("moodle_queue", "G7, queue health"),
   light("push", { value: "99.6%", detail: "8,521 of 8,555 accepted", stale_after_s: 1800, history: PUSH }),
   noData("school", "R24, server probes"),
-  light("reviews", { state: "warn", value: "7", detail: "Oldest waiting 2 d", history: REVIEWS }),
+  light("reviews", { state: "warn", value: "7", detail: "Oldest waiting 2 d" }),
   light("backup", { value: "6 h ago", detail: "Daily R2 backup, 412 MB", as_of: minutesAgo(362), stale_after_s: 26 * 3600 }),
   light("tls", { state: "warn", value: "41 d", detail: "First pin set expires Jan 10", stale_after_s: 86400 }),
 ];
 
 const LATER = [
   light("backend", { value: "14 / 14", detail: "Jobs on time · 6 containers running" }),
-  light("moodle_queue", { state: "warn", value: "18 min", detail: "Oldest pending · 312 queued · 0.4% failing", history: series("queue", 9, 8) }),
+  light("moodle_queue", { state: "warn", value: "18 min", detail: "Oldest pending · 312 queued · 0.4% failing" }),
   TODAY[2],
-  light("school", { state: "bad", value: "86%", detail: "Moodle succeeded in the last hour · p95 4.2 s", stale_after_s: 1800, history: series("school", 96, 4, false, 10).map((p, i) => (i === 23 ? { ...p, value: 86 } : p)) }),
+  light("school", { state: "bad", value: "86%", detail: "Moodle succeeded in the last hour · p95 4.2 s", stale_after_s: 1800 }),
   TODAY[4],
   light("backup", { value: "1 h ago", detail: "14:30 run · restic and R2 · verified Sunday", as_of: minutesAgo(64), stale_after_s: 9 * 3600 }),
   TODAY[6],
@@ -56,21 +52,62 @@ const LATER = [
 
 const DEGRADED = [
   light("backend", { state: "bad", value: "13 / 14", detail: "announcement-classify failed 3 runs in a row" }),
-  light("moodle_queue", { state: "stale", value: "4 min", detail: "Oldest pending", as_of: minutesAgo(52), last_state: "ok", history: series("queue", 5, 3) }),
+  light("moodle_queue", { state: "stale", value: "4 min", detail: "Oldest pending", as_of: minutesAgo(52), last_state: "ok" }),
   light("push", { state: "stale", value: "99.4%", detail: "8,102 of 8,151 accepted", as_of: minutesAgo(190), stale_after_s: 1800, last_state: "ok", history: PUSH.slice(0, 21) }),
   light("school", { state: "unknown", as_of: null, error: "Probe timed out after 10 s" }),
-  light("reviews", { state: "bad", value: "26", detail: "Oldest waiting 4 d", history: series("reviews-bad", 18, 6, true).map((p, i) => (i === 13 ? { ...p, value: 26 } : p)) }),
+  light("reviews", { state: "bad", value: "26", detail: "Oldest waiting 4 d" }),
   light("backup", { state: "bad", value: "Failed", detail: "06:30 and 14:30 runs stopped at upload to R2", as_of: minutesAgo(64), stale_after_s: 9 * 3600 }),
   light("tls", { state: "bad", value: "12 d", detail: "First pin set expires Dec 12", stale_after_s: 86400 }),
 ];
 
+const REVIEWS: Record<string, ReviewStats> = {
+  today: { pending: 7, oldest_pending_at: minutesAgo(2 * 1440), reviewed_30d: 182, approved_30d: 412, rejected_30d: 38 },
+  degraded: { pending: 26, oldest_pending_at: minutesAgo(4 * 1440), reviewed_30d: 140, approved_30d: 301, rejected_30d: 77 },
+};
+
+// Signed-in accounts active per 10 min across a Taipei day: night low, peaks at classes and evening.
+const HOURLY = [0.35, 0.22, 0.1, 0.06, 0.05, 0.06, 0.1, 0.3, 0.9, 0.95, 0.75, 0.72, 0.7, 0.85, 0.8, 0.65, 0.62, 0.6, 0.5, 0.52, 0.6, 0.8, 0.78, 0.55];
+const SPAN_H: Record<Interval, number> = { 10: 6, 15: 12, 30: 24, 60: 48 };
+// Longer intervals count each account once however many 10-minute slots it was active in.
+const WIDEN: Record<Interval, number> = { 10: 1, 15: 1.3, 30: 1.9, 60: 2.9 };
+
+function activity(interval: Interval): Activity {
+  const step = interval * 60_000;
+  const to = Math.floor(Date.now() / step) * step;
+  const n = (SPAN_H[interval] * 60) / interval;
+  const rand = seeded(hash(`activity ${interval}`));
+  const points = Array.from({ length: n }, (_, i) => {
+    const at = to - (n - i) * step;
+    const hour = new Date(at + 8 * 3600_000).getUTCHours();
+    const hoursAgo = (Date.now() - at) / 3600_000;
+    return {
+      at: new Date(at).toISOString(),
+      active: Math.round(260 * HOURLY[hour] * WIDEN[interval] * (0.88 + rand() * 0.24)),
+      total: STUDENT_COUNT - Math.floor(hoursAgo * 0.35),
+    };
+  });
+  return { interval_min: interval, from: new Date(to - n * step).toISOString(), to: new Date(to).toISOString(), points };
+}
+
 export const overviewRoutes: Route[] = [
+  [
+    "GET",
+    /^\/api\/overview\/activity$/,
+    (_, __, url) => {
+      const interval = Number(url.searchParams.get("interval") ?? 15);
+      return INTERVALS.includes(interval as Interval) ? activity(interval as Interval) : fail(422, "interval must be 10, 15, 30 or 60");
+    },
+  ],
   [
     "GET",
     /^\/api\/overview$/,
     (_, __, url): Overview => {
       const variant = url.searchParams.get("variant");
-      return { generated_at: new Date().toISOString(), lights: variant === "later" ? LATER : variant === "degraded" ? DEGRADED : TODAY };
+      return {
+        generated_at: new Date().toISOString(),
+        lights: variant === "later" ? LATER : variant === "degraded" ? DEGRADED : TODAY,
+        reviews: REVIEWS[variant === "degraded" ? "degraded" : "today"],
+      };
     },
   ],
 ];
