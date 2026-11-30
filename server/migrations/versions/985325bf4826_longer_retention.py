@@ -1,8 +1,8 @@
 """user_devices takes the app build; device_active_days moves to Taipei days
 with the app version, build and channel and takes the days of the sessions
 still kept; version_reporting_days counts requests by whether they sent the
-app version; the history tables kept a year get the indexes their purges and
-readers need
+app version; the history tables kept a year and the device keys a retired
+device's delete reaches get the indexes their purges and readers need
 
 Revision ID: 985325bf4826
 Revises: fefd80be557b
@@ -39,6 +39,27 @@ _INDEXES = {
     " AND jsonb_typeof(payload -> 'due_epoch') = 'number'",
     "idx_push_jobs_key_held": "push_jobs (updated_at) WHERE status IN ('sent', 'partial_failed')"
     " AND dedupe_key NOT LIKE '%:finished:%'",
+    "idx_push_jobs_user": "push_jobs (user_id, created_at)",
+    "idx_push_deliveries_user": "push_deliveries (user_id, created_at)",
+}
+# The device columns a retired device's delete sets null or cascades to
+# (server.db.foreign_key_index).
+_DEVICE_KEYS = {
+    "user_courses": ["updated_by_device_id"],
+    "user_course_tombstones": ["deleted_by_device_id"],
+    "user_course_overrides": [
+        "custom_name_device_id", "color_hex_device_id", "ignore_assignments_device_id",
+    ],
+    "user_course_skipped_dates": ["created_by_device_id", "deleted_by_device_id"],
+    "user_assignment_overrides": ["local_status_device_id", "note_device_id"],
+    "user_settings_documents": ["created_by_device_id", "updated_by_device_id"],
+    "user_bulletin_subscriptions": ["device_id", "created_by_device_id", "updated_by_device_id"],
+    "user_bulletin_states": ["read_device_id", "starred_device_id", "hidden_device_id"],
+}
+_INDEXES |= {
+    f"idx_{table}_{column}": f"{table} ({column}) WHERE {column} IS NOT NULL"
+    for table, columns in _DEVICE_KEYS.items()
+    for column in columns
 }
 
 

@@ -99,8 +99,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   the table's rows by Taipei day with the days of the sessions still kept,
   creates `version_reporting_days`, and indexes `push_jobs`,
   `push_deliveries`, `sync_log_entries` and `user_change_log` for the
-  purges, the metrics, a user's pending jobs and latest sync trigger, and
-  the due-time wake, without blocking writes. Do not deploy during a backup (the nightly one
+  purges, the metrics, a user's jobs, pending jobs and latest sync trigger,
+  a deregister and the due-time wake, and every sync table's device column
+  for a retired device's delete, without blocking writes. Do not deploy during a backup (the nightly one
   at 04:30 and the snapshots at 06:30, 14:30 and 22:30 Taipei) or another
   long transaction: the concurrent builds wait for it, and past the
   10-second lock timeout the upgrade fails and restarts with the container.

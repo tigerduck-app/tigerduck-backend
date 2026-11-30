@@ -195,6 +195,9 @@ class PushJob(Base):
             "device_id",
             postgresql_where=sa.text("device_id IS NOT NULL"),
         ),
+        # A user's jobs, which the portal's user and inspection pages read
+        # newest first, and a deregister's cascade deletes.
+        Index("idx_push_jobs_user", "user_id", "created_at"),
         # A user's jobs yet to go out on a channel, which the schedule,
         # reminder and cancel scans read by key prefix, out of a year of the
         # user's jobs.
@@ -323,4 +326,6 @@ class PushDelivery(Base):
             "device_id",
             postgresql_where=sa.text("device_id IS NOT NULL"),
         ),
+        # A user's deliveries, as `idx_push_jobs_user`.
+        Index("idx_push_deliveries_user", "user_id", "created_at"),
     )

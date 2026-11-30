@@ -11,7 +11,17 @@ from typing import Annotated, Any
 
 import structlog
 from fastapi import Depends, Request
-from sqlalchemy import ColumnElement, Row, any_, delete, literal, select, text, tuple_
+from sqlalchemy import (
+    ColumnElement,
+    Index,
+    Row,
+    any_,
+    delete,
+    literal,
+    select,
+    text,
+    tuple_,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
@@ -29,6 +39,13 @@ logger = structlog.get_logger(__name__)
 
 class Base(DeclarativeBase):
     """Declarative base for all ORM models."""
+
+
+def foreign_key_index(table: str, column: str) -> Index:
+    """The index the foreign key on `table.column` finds its rows by when the
+    row they refer to is deleted, which Postgres does not build by itself.
+    Partial, since most rows refer to none."""
+    return Index(f"idx_{table}_{column}", column, postgresql_where=text(f"{column} IS NOT NULL"))
 
 
 #: Rows per INSERT for a statement that files a row per user or device.

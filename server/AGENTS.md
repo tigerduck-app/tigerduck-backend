@@ -225,6 +225,13 @@ into the backend container via `docker-compose.yml`.
   one array parameter, rather than `in_()`, which binds one per value, and
   rows inserted for every user or device go `INSERT_CHUNK_ROWS` (`db.py`)
   at a time.
+- Postgres indexes no foreign key by itself, and each deleted row looks up
+  the rows that refer to it. A new foreign key to `user_devices` or
+  `device_push_tokens`, which the history purge deletes by the thousand,
+  or to `users` from a table that grows, needs an index led by its column
+  (`foreign_key_index` in `db.py`);
+  `test_deleting_a_user_device_or_token_finds_what_refers_to_it_by_index`
+  fails without one.
 - Deleting an account (the portal's deregister) locks its
   `external_accounts` rows in id order, as `lock_accounts` does for sign-in
   and sign-out, then its `users` row `FOR UPDATE`, and only then deletes; a

@@ -23,7 +23,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
-from server.db import Base
+from server.db import Base, foreign_key_index
 from .enums import SubscriptionMode
 
 
@@ -100,6 +100,9 @@ class UserBulletinSubscription(Base):
             unique=True,
             postgresql_where=sa.text("deleted_at IS NULL"),
         ),
+        foreign_key_index("user_bulletin_subscriptions", "device_id"),
+        foreign_key_index("user_bulletin_subscriptions", "created_by_device_id"),
+        foreign_key_index("user_bulletin_subscriptions", "updated_by_device_id"),
     )
 class UserBulletinState(Base):
     """Per-field merged read/starred/hidden flags for one (user, bulletin)."""
@@ -174,6 +177,9 @@ class UserBulletinState(Base):
             "hidden_updated_at",
             postgresql_where=sa.text("is_hidden = true"),
         ),
+        foreign_key_index("user_bulletin_states", "read_device_id"),
+        foreign_key_index("user_bulletin_states", "starred_device_id"),
+        foreign_key_index("user_bulletin_states", "hidden_device_id"),
     )
 class BulletinUserMatch(Base):
     """A bulletin matched one of a user's subscription rules. Created in

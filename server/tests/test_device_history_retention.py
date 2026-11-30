@@ -174,25 +174,46 @@ async def test_a_purge_over_a_key_of_two_columns_goes_a_batch_at_a_time(
     assert left == [KEPT.date()] * 3
 
 
-@pytest.mark.parametrize(
-    ("statement", "index"),
-    [
-        ("UPDATE ONLY push_deliveries SET push_token_id = NULL WHERE $1 = push_token_id",
-         "idx_push_deliveries_token"),
-        ("UPDATE ONLY push_deliveries SET device_id = NULL WHERE $1 = device_id",
-         "idx_push_deliveries_device"),
-        ("UPDATE ONLY push_jobs SET device_id = NULL WHERE $1 = device_id",
-         "idx_push_jobs_device"),
-    ],
+# Each foreign key to these tables whose column leads no index the key's
+# lookup can use: one that is not partial, or partial on the column being set.
+_UNINDEXED_KEYS = text(
+    """
+    SELECT c.conrelid::regclass::text || '.' || a.attname
+    FROM pg_constraint AS c
+    JOIN pg_attribute AS a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+    WHERE c.contype = 'f' AND c.confrelid::regclass::text = ANY(:tables)
+      AND NOT EXISTS (
+          SELECT 1 FROM pg_index AS i
+          WHERE i.indrelid = c.conrelid AND i.indkey[0] = c.conkey[1]
+            AND (i.indpred IS NULL
+                 OR pg_get_expr(i.indpred, i.indrelid) = format('(%I IS NOT NULL)', a.attname))
+      )
+    ORDER BY 1
+    """
 )
-async def test_deleting_a_token_or_a_device_finds_its_push_rows_by_index(
-    db_session, statement: str, index: str
+
+
+# Read once when a deregister deletes its user, from tables of a few rows per
+# user or course.
+_READ_ONCE_PER_USER = {
+    "auth_sessions.user_id",
+    "course_announcement_courses.holder_user_id",
+    "device_registrations.linked_user_id",
+    "user_bulletin_subscriptions.user_id",
+    "user_settings_documents.user_id",
+}
+
+
+async def test_deleting_a_user_device_or_token_finds_what_refers_to_it_by_index(
+    db_session,
 ) -> None:
-    """The statements the foreign keys' ON DELETE SET NULL run for each deleted
-    row; without the index, each reads a year of push history."""
-    await db_session.execute(text("SET LOCAL enable_seqscan = off"))
-    value = "1" if "token" in index else "'00000000-0000-0000-0000-000000000000'"
-    plan = (
-        await db_session.execute(text("EXPLAIN " + statement.replace("$1", value)))
-    ).scalars()
-    assert index in "\n".join(plan)
+    """A deleted row's foreign keys look up the rows that refer to it, once
+    per row, and the history purge deletes devices and tokens by the
+    thousand; without an index each lookup reads the whole table, a year of
+    history for many."""
+    unindexed = set(
+        await db_session.scalars(
+            _UNINDEXED_KEYS, {"tables": ["users", "user_devices", "device_push_tokens"]}
+        )
+    )
+    assert unindexed == _READ_ONCE_PER_USER

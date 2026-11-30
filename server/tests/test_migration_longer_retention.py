@@ -1,8 +1,8 @@
 """Migration 985325bf4826: user_devices takes the app build,
 device_active_days moves to Taipei days with the app version, build and
 channel and takes the days of the sessions still kept,
-version_reporting_days is created, and the history tables kept a year get
-their indexes."""
+version_reporting_days is created, and the history tables kept a year and
+the device keys get their indexes."""
 
 from __future__ import annotations
 
@@ -31,6 +31,25 @@ INDEXES = [
     "idx_push_jobs_device",
     "idx_push_jobs_finished",
     "idx_sync_log_entries_ts",
+    "idx_push_jobs_user",
+    "idx_push_deliveries_user",
+    "idx_user_courses_updated_by_device_id",
+    "idx_user_course_tombstones_deleted_by_device_id",
+    "idx_user_course_overrides_custom_name_device_id",
+    "idx_user_course_overrides_color_hex_device_id",
+    "idx_user_course_overrides_ignore_assignments_device_id",
+    "idx_user_course_skipped_dates_created_by_device_id",
+    "idx_user_course_skipped_dates_deleted_by_device_id",
+    "idx_user_assignment_overrides_local_status_device_id",
+    "idx_user_assignment_overrides_note_device_id",
+    "idx_user_settings_documents_created_by_device_id",
+    "idx_user_settings_documents_updated_by_device_id",
+    "idx_user_bulletin_subscriptions_device_id",
+    "idx_user_bulletin_subscriptions_created_by_device_id",
+    "idx_user_bulletin_subscriptions_updated_by_device_id",
+    "idx_user_bulletin_states_read_device_id",
+    "idx_user_bulletin_states_starred_device_id",
+    "idx_user_bulletin_states_hidden_device_id",
 ]
 _VALID = "SELECT relname FROM pg_index JOIN pg_class ON oid = indexrelid WHERE indisvalid"
 _TIMES = "SELECT day, first_at, last_at FROM device_active_days ORDER BY day"
