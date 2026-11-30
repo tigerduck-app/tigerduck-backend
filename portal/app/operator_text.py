@@ -13,9 +13,9 @@ UNHELD = re.compile(f"[{_UNHELD_CHARS}]")
 # Characters that show nothing or reorder what follows: zero-width, bidi
 # marks and controls, word joiners, the byte order mark and tags. Text made
 # of them looks blank, or reads differently from what it holds.
-_HIDDEN_CHARS = r"؜​-‏‪-‮⁠-⁩﻿\U000e0000-\U000e007f"
+_HIDDEN_CHARS = r"\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f"
 # C0 and C1 controls and the line and paragraph separators.
-_LINE_BREAKING_CHARS = r"\x00-\x1f\x7f-\x9f  "
+_LINE_BREAKING_CHARS = r"\x00-\x1f\x7f-\x9f\u2028\u2029"
 _REFUSED = {
     False: re.compile(f"[{_UNHELD_CHARS}{_HIDDEN_CHARS}]"),
     True: re.compile(f"[{_UNHELD_CHARS}{_HIDDEN_CHARS}{_LINE_BREAKING_CHARS}]"),

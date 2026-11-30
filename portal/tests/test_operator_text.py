@@ -10,8 +10,8 @@ _reason = TypeAdapter(Reason)
 
 # Each looks blank or reads differently from what it holds.
 HIDDEN = [
-    "​", "a‌b", "a‍b", "a‎b", "a‏b", "flip‮flop",
-    "a⁠b", "a⁦b⁩", "﻿abc", "a؜b", "tag\U000e0041",
+    "\u200b", "a\u200cb", "a\u200db", "a\u200eb", "a\u200fb", "flip\u202eflop",
+    "a\u2060b", "a\u2066b\u2069", "\ufeffabc", "a\u061cb", "tag\U000e0041",
 ]
 
 
@@ -23,7 +23,7 @@ def test_a_reason_is_kept_trimmed() -> None:
     "value",
     [
         "", "   ", "first\nsecond", "tab\there", "nul\x00", "lone \ud800",
-        "next line", "c1\x85c2", "x" * (REASON_MAX + 1), *HIDDEN,
+        "next\u2028line", "c1\x85c2", "x" * (REASON_MAX + 1), *HIDDEN,
     ],
 )
 def test_a_reason_is_one_line_of_visible_text(value: str) -> None:
