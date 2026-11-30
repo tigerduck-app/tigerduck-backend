@@ -298,6 +298,12 @@ The gate (Q15, Q27, Q59, and Sam's agreement of 2026-11-30):
   first release of that channel that registers again after an update (4.2.0 for Play and F-Droid,
   null for Apple). Ready: of the devices active in the last 7 days, the share whose stored version
   a register wrote in those 7 days (`refreshed_7d / active_7d`) is at least `threshold` (95%).
+- Right after an update, signed-in requests can reach the gate before the new version's register
+  lands, and the stored version is still the old one. A client therefore takes
+  `app_version_retired` as final only for a request sent after this build's version landed. A busy
+  server (429 or 5xx) is not an answer, and `api_retired` latches as before. Android does this from
+  tigerduck-app-android#822. iOS's `APIVersionGate` latches on the first 410, so it needs the same
+  rule before the first minimum is set for Apple.
   `src/pages/analytics/minimum.ts` holds the rule the page and the mock share; the backend applies
   the same one.
 - A missing version (R9) is rejected only at sign-in and device register, and only after R9's
