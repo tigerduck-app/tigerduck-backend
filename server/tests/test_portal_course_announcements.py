@@ -336,6 +336,36 @@ async def test_reject_refuses_a_reason_postgres_cannot_hold(term, pool, db_sessi
     assert (await _item_row(pool, item.id))["state"] == "pending"
 
 
+async def test_reject_refuses_a_reason_that_reads_backwards(term, pool, db_session):
+    """The same rule as an action's reason (portal/app/operator_text.py): a
+    bidi override shows the reason reordered."""
+    announcement = await _announcement(db_session)
+    item = await _item(db_session, await _extraction(db_session, announcement))
+    await db_session.commit()
+
+    response = await reject_item(
+        item.id, _request(), pool=pool, body={"reason": "typo\u202edate"}
+    )
+
+    assert response.status_code == 400
+    assert json.loads(response.body)["detail"] == "reason must be plain text"
+    assert (await _item_row(pool, item.id))["state"] == "pending"
+
+
+async def test_reject_keeps_no_reason_for_one_that_shows_nothing(term, pool, db_session):
+    announcement = await _announcement(db_session)
+    item = await _item(db_session, await _extraction(db_session, announcement))
+    await db_session.commit()
+
+    response = await reject_item(
+        item.id, _request(), pool=pool, body={"reason": "\u200b\u2800"}
+    )
+
+    assert response.status_code == 200
+    row = await _item_row(pool, item.id)
+    assert (row["state"], row["reason"]) == ("rejected", None)
+
+
 async def test_an_add_that_clashes_is_refused_and_stays_pending(term, pool, db_session):
     existing = await _applied_change(db_session)
     announcement = await _announcement(db_session)
@@ -666,6 +696,41 @@ async def test_the_review_list_shows_pending_items_with_the_change_each_meets(
     assert await _audit(pool) == [("user.list", {"route": "/api/r", "count": 3})]
 
 
+async def test_an_item_whose_approval_would_be_refused_is_not_approvable(term, pool, db_session):
+    announcement = await _announcement(db_session)
+    extraction = await _extraction(db_session, announcement)
+
+    def rules(*codes: str) -> dict:
+        return {"rules": {"ok": not codes, "codes": list(codes), "change_ids": []}}
+
+    saturday = _change("assessment", day="2026-11-21", note_zh="期中考", note_en="Midterm exam")
+    checked = {
+        "passes": {"term": {"ok": True}, "class_day": {"ok": True}, **rules()},
+        "off-day": {"class_day": {"ok": False}, **rules()},
+        "outside-term": {"term": {"ok": False}, **rules()},
+        "missing-periods": rules("missing_periods"),
+        "clash": rules("clash"),
+        "format": rules("format", "several_meetings"),
+        "unchecked": None,
+    }
+    items = {
+        name: await _item(
+            db_session, extraction, saturday if name == "off-day" else None, checks=checks
+        )
+        for name, checks in checked.items()
+    }
+    await db_session.commit()
+
+    body = _body(await list_reviews("1151", _request(), pool=pool))
+
+    approvable = {i["id"]: i["approvable"] for i in body["items"]}
+    assert approvable == {
+        items[name].id: name in ("passes", "clash", "format", "unchecked") for name in items
+    }
+    refused = await approve_item(items["off-day"].id, _request(), pool=pool)
+    assert refused.status_code == 400
+
+
 async def test_the_announcement_list_searches_filters_and_pages(term, pool, db_session):
     for n in range(12):
         await _announcement(
@@ -702,6 +767,18 @@ async def test_the_announcement_list_searches_filters_and_pages(term, pool, db_s
     ]
     assert [r.status_code for r in bad] == [400] * 5
     assert (await page(q="停" * 200))["counts"]["all"] == 0
+
+
+async def test_an_extraction_that_was_not_certain_is_listed_as_such(term, pool, db_session):
+    announcement = await _announcement(db_session)
+    extraction = await _extraction(db_session, announcement)
+    extraction.certain = False
+    await db_session.commit()
+
+    listed = _body(await list_announcements("1151", _request(), pool=pool))["announcements"]
+
+    assert [(a["id"], a["certain"]) for a in listed] == [(announcement.id, False)]
+    assert _body(await get_announcement(announcement.id, _request(), pool=pool))["certain"] is False
 
 
 async def test_the_detail_shows_the_newest_extraction_and_skipped_codes(term, pool, db_session):

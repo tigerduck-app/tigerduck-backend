@@ -90,18 +90,22 @@ services:
       # The TLS pin document's signing key. Its own folder, so the portal,
       # which mounts server/secrets, never sees it.
       - ./server/signing:/app/server/signing:ro
+      # The accounts the portal deleted, outside the database, so the
+      # backend deletes them again as it starts after a restore.
+      - tigerduck_account_deletions:/var/lib/tigerduck/deletions:ro
     # host-gateway resolves `host.docker.internal` to the Docker host. Needed
     # on Linux for parity with Mac (on macOS Docker Desktop sets this for free,
     # explicit entry is harmless).
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # The start period covers the LLM probe and migrations.
+    # The start period covers the LLM probe, migrations and deleting again the
+    # accounts in the deletion log after a restore, one at a time.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:40000/ready', timeout=3).status == 200 else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 120s
+      start_period: 300s
 
   portal:
     build: ./portal
@@ -128,14 +132,21 @@ services:
     volumes:
       # Read-only docker socket lets the status page talk to the engine
       # API (HTTP-over-UDS) for `containers/{name}/json` + `logs`. NO
-      # write ops (start/stop/restart) per the design: the import flow
-      # asks the user to restart manually.
+      # write ops (start/stop/restart) per the design: a restore checks
+      # that the operator stopped the backend, and asks them to restart.
       - /var/run/docker.sock:/var/run/docker.sock:ro
       # Mirror the backend's secrets mount RO so the status page can
       # report "is the .p8 / fcm.json on disk?" without exposing contents.
       - ./server/secrets:/backend-secrets:ro
-      # The dump the Restore button takes of the live database first.
+      # The dump the Restore button takes of the live database first, and
+      # the journal of every restore, which the restore cannot replace.
       - tigerduck_portal_pre_restore:/var/lib/tigerduck-portal/pre-restore
+      # Each account the portal deletes, one line, beside the journal; the
+      # backend reads it at the same path.
+      - tigerduck_account_deletions:/var/lib/tigerduck/deletions
+      # The schema revisions the backend can migrate from: Restore refuses
+      # an export at any other.
+      - ./server/migrations/versions:/backend-migrations:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:40010/ready', timeout=3).status == 200 else 1)"]
       interval: 30s
@@ -361,3 +372,4 @@ volumes:
   tigerduck_loki:
   tigerduck_alloy:
   tigerduck_portal_pre_restore:
+  tigerduck_account_deletions:

@@ -42,7 +42,7 @@ The service is deliberately **containerised, restart-safe, and stateless**: ever
 ### 🎓 Server-Side Academic Sync (`server/syncjobs/`)
 - **Scheduled fetching** — `sync_policies` (admin-tunable) × `sync_jobs` (provisioned at login) × `sync_runs` (audit); the executor claims work under an advisory lock + `FOR UPDATE SKIP LOCKED`, safe across multiple workers
 - **Invalid credentials** — Fetching uses the stored Moodle token only and never signs in again with a password. A missing or rejected token is an auth-class failure and is never retried: every sync job of the user is disabled and a reauth system notification is queued; once the app sends a fresh token through `PATCH /v3/auth/credentials`, sync resumes on its own
-- **School outages** — A Moodle or SSO outage, or a Moodle rate limit, backs the job off; once its retries run out it tries again after the policy interval (8 hours by default) instead of ending `failed`. Only our own errors (an unexpected exception, a database error, a worker that died mid-run) leave a job `failed`, until the portal's Retry all failed starts it again
+- **School outages** — A Moodle or SSO outage, or a Moodle rate limit, backs the job off; once its retries run out it tries again after the policy interval (8 hours by default) instead of ending `failed`. Only our own errors (an unexpected exception, a database error, a worker that died mid-run) leave a job `failed`, until the portal's Retry jobs starts it again
 - **Assignment mirror** — Fetches Moodle assignments, authoritatively upserts / soft-deletes, and writes the changelog so every device converges
 - **TA courses** — Fetches only the courses where the user can submit (`mod/assign:submit`): a course the user is a TA in is left out, and the next fetch soft-deletes its stored assignments and withdraws their reminders
 - **Submission status** — After each assignment sync, asks Moodle whether the assignments due within the window (48 hours by default) are submitted; a newly submitted one has its pending reminder withdrawn and its Live Activity countdown ended
@@ -174,7 +174,7 @@ All four scripts read `TIGERDUCK_ENV` from `.env`; when it's `development` they 
 
 - Show stack status (every field `./start.sh` prints, plus containers via the docker engine UDS, backend version via `/version`, postgres row counts, LLM reachability, APNs/FCM secret presence, host LAN IPs as clickable links)
 - Stream the last N lines of each container's logs in 6 tabs (Backend / Announcement / DB / Portal / Android / Apple) with per-tab search; the Announcement / Android / Apple tabs are substring-filtered slices of the backend log
-- Export `tigerduck-export-<timestamp>.tar.gz` (custom-format `pg_dump` + manifest); import the same format OR a bare `pg_dump` from a pre-portal install
+- Export `tigerduck-export-<timestamp>.tar.gz` (custom-format `pg_dump` + a manifest naming the environment and schema revision); restore an export of the same environment with the backend stopped, after a dump of the live database the page can roll back to
 - Compose and dispatch a custom push to a single device or a named device-list cohort, with payload preview and recent-history view
 - Per device: its sync switches and synced sections, bulletin subscriptions, hardware model and queued push jobs; the Tests sections send a test reauth notice or Live Activity
 - Write and edit announcements

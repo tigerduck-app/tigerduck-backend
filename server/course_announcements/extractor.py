@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from functools import partial
 from typing import Any
 
@@ -35,6 +35,7 @@ from server.course_announcements.models import (
     ItemState,
 )
 from server.db import session_scope
+from server.push.course_reminders import period_start
 
 logger = structlog.get_logger(__name__)
 
@@ -314,6 +315,16 @@ async def store_result(
             output,
             now,
             auto_apply=extractor.settings.course_announcements_auto_apply,
+            first_period_start=min(
+                (
+                    start
+                    for start in map(
+                        period_start, extractor.settings.course_period_start_times.values()
+                    )
+                    if start is not None
+                ),
+                default=time(0),
+            ),
         )
         term, codes = announcement.term_code, list(announcement.course_codes)
     # Apart, after the course locks are released: an operator's review locks

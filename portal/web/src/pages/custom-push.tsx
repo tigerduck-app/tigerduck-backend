@@ -1,13 +1,13 @@
 // Custom push: one-off notifications from an operator, to device classes
-// narrowed by a list, a course this term, a student or a device. The portal
-// files the push jobs itself; the backend's pipeline delivers them.
+// narrowed by a list, a course this term, a student or a device. The backend
+// holds the audience reviewed and sends to it alone, once per request id.
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { Send } from "lucide-react";
-import { api, errorText } from "@/lib/api";
+import { ApiError, api, errorText } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -17,6 +17,7 @@ import type {
   CustomPushRecentItem,
   CustomPushRequest,
   CustomPushSendResponse,
+  CustomPushSendState,
   DeviceList,
 } from "@/types/api";
 import { CustomPushDialog } from "./custom-push/CustomPushDialog";
@@ -24,6 +25,22 @@ import { CLASSES, ClassIcon, KINDS } from "./custom-push/kinds";
 
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 const SHOWN = 30;
+
+/** A send that failed in transit, which its request id could not tell went out or not. */
+class SendUnsettled extends Error {}
+
+async function send(req: CustomPushRequest): Promise<CustomPushSendResponse> {
+  try {
+    return await api<CustomPushSendResponse>("/api/custom-push", { method: "POST", json: req });
+  } catch (e) {
+    // A 409 names fields that differ from the send that went out, so it is shown, not taken as success.
+    if (e instanceof ApiError && e.status < 500) throw e;
+    const state = await api<CustomPushSendState>(`/api/custom-push/${req.request_id}`).catch(() => null);
+    if (state === null) throw new SendUnsettled(errorText(e));
+    if (state.sent) return state;
+    throw e;
+  }
+}
 
 function targets(r: CustomPushRecentItem): string {
   if (CLASSES.every((c) => r.target_classes.includes(c.id))) return "All classes";
@@ -131,15 +148,17 @@ export function CustomPushPage() {
   });
 
   const sendMut = useMutation({
-    mutationFn: (req: CustomPushRequest) =>
-      api<CustomPushSendResponse>("/api/custom-push", { method: "POST", json: req }),
+    mutationFn: send,
     onSuccess: (r) => {
       toast.success(`Queued ${r.queued.toLocaleString("en-US")} devices · request ${r.request_id.slice(0, 8)}`);
       setComposing(null);
       qc.invalidateQueries({ queryKey: ["custom-push-recent"] });
     },
-    onError: (e) => toast.error(`Send failed · ${errorText(e)}`),
+    // The dialog holds an expired audience again and says so.
+    onError: (e) => !(e instanceof ApiError && e.status === 410) && toast.error(`Send failed · ${errorText(e)}`),
   });
+  // Until a send's outcome is known, only sending the same request again may follow.
+  const unsettled = sendMut.error instanceof SendUnsettled;
 
   const sends = recentQ.data;
   const table = useTable({
@@ -252,8 +271,9 @@ export function CustomPushPage() {
         <CustomPushDialog
           listId={composing}
           pending={sendMut.isPending}
-          onClose={() => !sendMut.isPending && setComposing(null)}
-          onSend={(req) => sendMut.mutate(req)}
+          unsettled={unsettled}
+          onClose={() => !sendMut.isPending && !unsettled && setComposing(null)}
+          onSend={(req) => sendMut.mutateAsync(req)}
         />
       )}
     </>

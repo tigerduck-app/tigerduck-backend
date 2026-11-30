@@ -64,6 +64,16 @@ PERIOD_RANK = {
 CHANNEL = "course"
 
 
+def period_start(raw: str) -> time | None:
+    """A period's start as `course_period_start_times` writes it, "H:MM" or
+    "HH:MM"; None for anything else."""
+    hour, _, minute = raw.partition(":")
+    try:
+        return time(int(hour), int(minute))
+    except ValueError:
+        return None
+
+
 def _entry_start_time(
     entry: object, period_times: dict[str, str]
 ) -> tuple[int, time, str] | None:
@@ -82,10 +92,8 @@ def _entry_start_time(
         raw = period_times.get(str(period))
         if raw is None:
             continue
-        hour, _, minute = raw.partition(":")
-        try:
-            starts.append((time(int(hour), int(minute)), str(period)))
-        except ValueError:
+        start = period_start(raw)
+        if start is None:
             # Malformed operator config ("HH:MM" expected) must degrade to
             # "no reminder for this period", not crash the whole scan tick.
             logger.warning(
@@ -94,6 +102,7 @@ def _entry_start_time(
                 value=raw,
             )
             continue
+        starts.append((start, str(period)))
     if not starts:
         return None
     return day, *min(starts)

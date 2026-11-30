@@ -15,27 +15,34 @@ import pytest_asyncio
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from portal.app.config import Settings as PortalSettings  # noqa: E402
 from portal.app.db import _asyncpg_dsn  # noqa: E402
 from portal.app.routes.deregister import (  # noqa: E402
-    DeregisterRequest,
-    deregister_student,
+    LookupRequest,
+    PreviewRequest,
     lookup_students,
     preview_student,
 )
 from portal.app.routes.device_lists import list_members  # noqa: E402
 from portal.app.routes.devices import list_devices  # noqa: E402
+from server.tests.test_portal_account_deregister import (  # noqa: E402
+    _deregister_previewed,
+    _preview,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 def _request(path: str = "/api/x") -> SimpleNamespace:
     return SimpleNamespace(
-        state=SimpleNamespace(actor="ops@example.com"), url=SimpleNamespace(path=path)
+        state=SimpleNamespace(actor="ops@example.com"),
+        url=SimpleNamespace(path=path),
+        app=SimpleNamespace(state=SimpleNamespace(settings=PortalSettings(env="development"))),
     )
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def pool(test_settings, db_session):
+async def pool(test_settings, db_session, portal_deletions_log):
     p = await asyncpg.create_pool(
         _asyncpg_dsn(test_settings.database_url), min_size=1, max_size=2
     )
@@ -163,7 +170,8 @@ async def test_a_lookup_by_student_id_ignores_case_and_returns_that_student(pool
     await _person(pool, "B99900001", "王小明", ("ios", "iphone"), ("ipados", "ipad"))
     await _person(pool, "B99900011", "王小明", ("ios", "iphone"))
 
-    students = _body(await lookup_students(_request(), pool=pool, q=" b99900001 "))["students"]
+    found = await lookup_students(LookupRequest(q=" b99900001 "), _request(), pool=pool)
+    students = _body(found)["students"]
 
     assert len(students) == 1
     assert students[0]["student_id"] == "B99900001"
@@ -178,7 +186,8 @@ async def test_a_lookup_by_name_returns_everyone_whose_name_contains_it(pool):
     await _person(pool, "M99900002", "王小明", ("android", "android"))
     await _person(pool, "B99900003", "林小美", ("ios", "iphone"))
 
-    students = _body(await lookup_students(_request(), pool=pool, q="小明"))["students"]
+    found = await lookup_students(LookupRequest(q="小明"), _request(), pool=pool)
+    students = _body(found)["students"]
 
     assert sorted(s["student_id"] for s in students) == ["B99900001", "M99900002"]
 
@@ -186,7 +195,9 @@ async def test_a_lookup_by_name_returns_everyone_whose_name_contains_it(pool):
 async def test_a_lookup_without_a_match_is_empty(pool):
     await _person(pool, "B99900001", "王小明", ("ios", "iphone"))
 
-    assert _body(await lookup_students(_request(), pool=pool, q="B99900009"))["students"] == []
+    found = await lookup_students(LookupRequest(q="B99900009"), _request(), pool=pool)
+
+    assert _body(found)["students"] == []
 
 
 async def test_the_preview_lists_what_the_deregister_then_deletes(pool):
@@ -200,22 +211,20 @@ async def test_the_preview_lists_what_the_deregister_then_deletes(pool):
         phone,
     )
 
-    preview = _body(await preview_student(_request(), pool=pool, student_id="B99900001"))
-    report = _body(
-        await deregister_student(
-            DeregisterRequest(student_id="B99900001"), _request(), pool=pool
-        )
-    )
+    preview = await _preview(pool, "B99900001")
+    report = _body(await _deregister_previewed(pool, preview["preview_id"], "B99900001"))
 
     assert preview["display_name"] == "王小明"
     assert preview["deleted_counts"]["auth_sessions"] == 1
     assert preview["deleted_counts"] == report["deleted_counts"]
-    assert preview["devices"] == report["devices"]
+    assert len(preview["devices"]) == report["devices"]
     assert await pool.fetchval("SELECT count(*) FROM users") == 0
 
 
 async def test_a_preview_of_an_unknown_student_is_not_found(pool):
-    response = await preview_student(_request(), pool=pool, student_id="B99900009")
+    response = await preview_student(
+        PreviewRequest(student_id="B99900009"), _request(), pool=pool
+    )
 
     assert response.status_code == 404
 
@@ -223,8 +232,8 @@ async def test_a_preview_of_an_unknown_student_is_not_found(pool):
 async def test_lookup_and_preview_are_audited_without_the_student_id(pool):
     user_id, _ = await _person(pool, "B99900001", "王小明", ("ios", "iphone"))
 
-    await lookup_students(_request("/api/deregister/lookup"), pool=pool, q="小明")
-    await preview_student(_request(), pool=pool, student_id="B99900001")
+    await lookup_students(LookupRequest(q="小明"), _request("/api/deregister/lookup"), pool=pool)
+    await preview_student(PreviewRequest(student_id="B99900001"), _request(), pool=pool)
 
     rows = await pool.fetch(
         "SELECT action, target_user_id, detail::text AS detail FROM admin_audit_log ORDER BY id"
@@ -242,7 +251,9 @@ async def test_lookup_and_preview_are_audited_without_the_student_id(pool):
 async def test_a_blank_lookup_lists_no_one(pool):
     await _person(pool, "B99900001", "王小明", ("ios", "iphone"))
 
-    assert _body(await lookup_students(_request(), pool=pool, q="   "))["students"] == []
+    found = await lookup_students(LookupRequest(q="   "), _request(), pool=pool)
+
+    assert _body(found)["students"] == []
 
 
 async def test_lookup_and_preview_leave_out_deregistered_devices(pool):
@@ -251,8 +262,9 @@ async def test_lookup_and_preview_leave_out_deregistered_devices(pool):
     )
     await pool.execute("UPDATE user_devices SET deleted_at = now() WHERE id = $1", tablet)
 
-    (student,) = _body(await lookup_students(_request(), pool=pool, q="B99900001"))["students"]
-    preview = _body(await preview_student(_request(), pool=pool, student_id="B99900001"))
+    found = await lookup_students(LookupRequest(q="B99900001"), _request(), pool=pool)
+    (student,) = _body(found)["students"]
+    preview = await _preview(pool, "B99900001")
 
     assert student["devices"] == 1
     assert [d["device_id"] for d in preview["devices"]] == [str(phone)]
@@ -261,7 +273,7 @@ async def test_lookup_and_preview_leave_out_deregistered_devices(pool):
 async def test_a_preview_matches_the_student_id_in_any_case(pool):
     await _person(pool, "B99900001", "王小明", ("ios", "iphone"))
 
-    preview = _body(await preview_student(_request(), pool=pool, student_id=" b99900001 "))
+    preview = await _preview(pool, " b99900001 ")
 
     assert preview["student_id"] == "B99900001"
 
@@ -282,12 +294,8 @@ async def test_the_preview_counts_the_push_tokens_of_deregistered_devices(pool):
             str(device),
         )
 
-    preview = _body(await preview_student(_request(), pool=pool, student_id="B99900001"))
-    report = _body(
-        await deregister_student(
-            DeregisterRequest(student_id="B99900001"), _request(), pool=pool
-        )
-    )
+    preview = await _preview(pool, "B99900001")
+    report = _body(await _deregister_previewed(pool, preview["preview_id"], "B99900001"))
 
     assert preview["deleted_counts"]["device_push_tokens"] == 2
     assert report["deleted_counts"] == preview["deleted_counts"]

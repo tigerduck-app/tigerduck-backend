@@ -55,6 +55,7 @@ done
 
 echo "[clean-db] docker compose up -d --build"
 ensure_monitor_db_password
+ensure_deregister_key
 docker compose "${COMPOSE_FILE_ARGS[@]}" up -d --build
 echo
 echo "[clean-db] stack is up. logs: ./logs.sh"

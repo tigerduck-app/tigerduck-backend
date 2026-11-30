@@ -29,10 +29,15 @@ async def test_force_push_tick_calls_the_admin_listener(
         lambda **kw: real_client(transport=httpx.MockTransport(backend), **kw),
     )
     settings = Settings.model_construct(api_shared_secret="s3cret")
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=settings)))
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(settings=settings)),
+        state=SimpleNamespace(actor="ops@example.com"),
+    )
 
     resp = await push.force_push_tick(request)
 
     assert resp.status_code == 200
     assert str(sent[0].url) == "http://tigerduck-internal-admin:9001/push-tick"
     assert sent[0].headers["X-Push-Token"] == "s3cret"
+    # The backend journals the tick under this operator before it runs.
+    assert sent[0].headers["X-Admin-Actor"] == "ops@example.com"

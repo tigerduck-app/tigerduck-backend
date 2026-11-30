@@ -42,7 +42,7 @@ TigerDuck Backend 是 [TigerDuck](https://github.com/tigerduck-app/tigerduck-app
 ### 🎓 Server-Side Academic Sync（`server/syncjobs/`）
 - **排程代抓** — `sync_policies`（admin 可調）× `sync_jobs`（登入時 provision）× `sync_runs`（審計）；executor 用 advisory lock + `FOR UPDATE SKIP LOCKED` 認領，多 worker 安全
 - **憑證失效** — 代抓只用已存的 Moodle token，不會拿密碼重新登入。token 遺失或被拒屬於認證類失敗，絕不重試：直接停用該使用者所有同步工作，並排一筆 reauth 系統通知；App 用 `PATCH /v3/auth/credentials` 送新 token 後同步自動恢復
-- **學校端故障** — Moodle 或 SSO 故障、Moodle 限流時退避重試；重試用完後隔一個 policy 間隔（預設 8 小時）再試，不會停在 `failed`。只有我們這邊的錯誤（未預期的例外、資料庫錯誤、worker 執行到一半中止）才會讓同步工作停在 `failed`，直到 portal 的 Retry all failed 重新排入
+- **學校端故障** — Moodle 或 SSO 故障、Moodle 限流時退避重試；重試用完後隔一個 policy 間隔（預設 8 小時）再試，不會停在 `failed`。只有我們這邊的錯誤（未預期的例外、資料庫錯誤、worker 執行到一半中止）才會讓同步工作停在 `failed`，直到 portal 的 Retry jobs 重新排入
 - **作業鏡像** — 抓 Moodle 作業權威 upsert / 軟刪除，寫入 changelog 讓所有裝置同步
 - **助教課程** — 只抓使用者能繳交作業的課程（`mod/assign:submit`）：擔任助教的課程不抓，下次代抓會軟刪除已存的作業並撤回其提醒
 - **繳交狀態** — 每次作業同步後，向 Moodle 查詢時間窗內（預設 48 小時）到期作業的繳交狀態；新繳交的作業撤回待送提醒、結束倒數中的即時動態
@@ -174,7 +174,7 @@ docker compose exec backend python -c "import urllib.request; print(urllib.reque
 
 - 看 stack 狀態（containers 走 docker engine UDS、postgres rows、LLM 連線、APNs/FCM secrets 在不在）
 - 看每個 container 的 log（6 個 tab：Backend / Announcement / DB / Portal / Android / Apple），每個 tab 自帶搜尋；Announcement / Android / Apple 是針對 backend log 做關鍵字過濾
-- 匯出 `tigerduck-export-<timestamp>.tar.gz`（含 `pg_dump --format=custom` + manifest）/ 匯入相同格式或單純的 `pg_dump` 檔
+- 匯出 `tigerduck-export-<timestamp>.tar.gz`（含 `pg_dump --format=custom` + 記下環境與 schema revision 的 manifest）；停掉 backend 後還原同一環境的匯出檔，還原前先備份現有資料庫，可從頁面回復
 - 組合並發送自訂推播，支援單一裝置或命名裝置清單作為目標，含 payload 預覽與最近發送紀錄
 - 逐裝置檢視同步開關與同步項目、公告訂閱、硬體型號與排隊中的推播；Tests 區可送出測試用的 reauth 通知與即時動態
 - 撰寫與修改公告

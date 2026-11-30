@@ -1,20 +1,7 @@
-"""DB-level coverage for custom-push behaviors formerly exercised via the
-retired /v2/custom-push route.
-
-The HTTP endpoints (preview / send / recent) were deleted in the v2 sunset
-(commit 101b4fb) — the admin portal now reads and writes postgres directly
-and delivers via v3 push_jobs. What remains live server-side is the
-targeting resolver in `server.push.custom_push_targeting` (used by the
-bulletin dispatcher for `dispatch_filter_json` bulletins) and the
-`custom_push_dispatches` drain in `server.push.custom_push_dispatcher`
-(scheduler tick). Those are covered by test_custom_push_targeting.py,
-test_custom_push_dispatcher.py, test_payload_custom_push.py and
-test_bulletins_dispatcher_custom_filter.py.
-
-This file keeps the two route-era guarantees NOT already covered there:
-the three-class preview breakdown (android included) and the
-empty-filter-matches-nothing guard.
-"""
+"""The anonymous devices' counts across the Apple and Android classes, and
+an empty class filter matching no one, in the targeting the custom push and
+the bulletin dispatcher share (`server/push/custom_push_targeting.py`). The
+admin listener's custom push is covered in test_custom_push_admin.py."""
 
 from __future__ import annotations
 
@@ -22,11 +9,8 @@ import pytest
 from sqlalchemy import insert
 
 from server.models import DeviceRegistration
-from server.push.custom_push_targeting import (
-    TargetFilter,
-    count_by_class,
-    resolve_target_device_ids,
-)
+from server.push.custom_push_targeting import TargetFilter, resolve_target_device_ids
+from server.tests.test_custom_push_targeting import anonymous_counts
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -55,10 +39,6 @@ async def _seed(session, **overrides):
 
 
 async def test_preview_returns_per_class_counts(db_session):
-    # Route-era /v2/custom-push/preview contract across all three device
-    # classes: each class is counted separately and total sums them.
-    # (test_custom_push_targeting.py only covers iphone/ipad + legacy
-    # buckets for count_by_class — this keeps the android class covered.)
     await _seed(db_session, device_id="p1", device_class="iphone")
     await _seed(db_session, device_id="p2", device_class="ipad")
     await _seed(
@@ -71,22 +51,18 @@ async def test_preview_returns_per_class_counts(db_session):
         attrs_type="",
         apns_env="",
     )
-    counts = await count_by_class(
+    counts = await anonymous_counts(
         db_session, TargetFilter(target_classes=["iphone", "ipad", "android"])
     )
     assert counts == {"iphone": 1, "ipad": 1, "android": 1, "total": 3}
 
 
 async def test_empty_target_classes_matches_nothing(db_session):
-    # The retired route rejected an empty target_classes list with 422 at
-    # the schema layer. The guard that remains live server-side is in the
-    # resolver: an empty filter must never fan out to (or count) anyone,
-    # even when otherwise-matching devices exist — the bulletin dispatcher
-    # feeds `dispatch_filter_json` straight into this resolver.
+    # The bulletin dispatcher passes a bulletin's stored classes as they are.
     await _seed(db_session, device_id="p1", device_class="iphone")
     ids = await resolve_target_device_ids(
         db_session, TargetFilter(target_classes=[])
     )
     assert ids == []
-    counts = await count_by_class(db_session, TargetFilter(target_classes=[]))
+    counts = await anonymous_counts(db_session, TargetFilter(target_classes=[]))
     assert counts == {"total": 0}

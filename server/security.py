@@ -15,6 +15,10 @@ from fastapi import Header, HTTPException, Request, status
 # The operator the portal's Cloudflare Access check verified, which the portal
 # sends to an admin endpoint that records it in admin_audit_log.
 AdminActor = Annotated[str, Header(alias="X-Admin-Actor", min_length=1, max_length=320)]
+# For an endpoint the portal also calls on its own, after an action it audited.
+OptionalAdminActor = Annotated[
+    str | None, Header(alias="X-Admin-Actor", min_length=1, max_length=320)
+]
 
 
 async def require_shared_secret(
