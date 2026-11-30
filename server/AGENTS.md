@@ -217,6 +217,10 @@ into the backend container via `docker-compose.yml`.
   idle-in-transaction timeouts would otherwise cut it off. No request
   handler may hold a transaction open across a call to Moodle, APNs or
   FCM; commit first.
+- A retention purge goes in `RETENTION_PURGES` (`scheduler/runtime.py`):
+  the backend runs each nightly and once as it starts, before the
+  scheduler, so rows a portal restore brings back are purged before any
+  writer sees them.
 - asyncpg refuses a statement with more than 32,767 bind parameters. A
   filter on ids gathered across users goes through `in_array` (`db.py`),
   one array parameter, rather than `in_()`, which binds one per value, and
@@ -630,5 +634,6 @@ into the backend container via `docker-compose.yml`.
   a typed search, a push body or a token.
 - Do not let the portal drive backend lifecycle (start/stop/restart).
   Its docker socket mount is read-only on purpose; container lifecycle
-  belongs to the host operator running `./start.sh`. The import flow
-  shows the user a "restart manually" banner instead.
+  belongs to the host operator running `./start.sh`. A restore checks that
+  the operator stopped the backend and shows a "restart manually" banner
+  after.

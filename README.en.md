@@ -174,7 +174,7 @@ All four scripts read `TIGERDUCK_ENV` from `.env`; when it's `development` they 
 
 - Show stack status (every field `./start.sh` prints, plus containers via the docker engine UDS, backend version via `/version`, postgres row counts, LLM reachability, APNs/FCM secret presence, host LAN IPs as clickable links)
 - Stream the last N lines of each container's logs in 6 tabs (Backend / Announcement / DB / Portal / Android / Apple) with per-tab search; the Announcement / Android / Apple tabs are substring-filtered slices of the backend log
-- Export `tigerduck-export-<timestamp>.tar.gz` (custom-format `pg_dump` + manifest); import the same format OR a bare `pg_dump` from a pre-portal install
+- Export `tigerduck-export-<timestamp>.tar.gz` (custom-format `pg_dump` + a manifest naming the environment and schema revision); restore an export of the same environment with the backend stopped, after a dump of the live database the page can roll back to
 - Compose and dispatch a custom push to a single device or a named device-list cohort, with payload preview and recent-history view
 - Per device: its sync switches and synced sections, bulletin subscriptions, hardware model and queued push jobs; the Tests sections send a test reauth notice or Live Activity
 - Write and edit announcements

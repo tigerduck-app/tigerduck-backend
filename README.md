@@ -174,7 +174,7 @@ docker compose exec backend python -c "import urllib.request; print(urllib.reque
 
 - 看 stack 狀態（containers 走 docker engine UDS、postgres rows、LLM 連線、APNs/FCM secrets 在不在）
 - 看每個 container 的 log（6 個 tab：Backend / Announcement / DB / Portal / Android / Apple），每個 tab 自帶搜尋；Announcement / Android / Apple 是針對 backend log 做關鍵字過濾
-- 匯出 `tigerduck-export-<timestamp>.tar.gz`（含 `pg_dump --format=custom` + manifest）/ 匯入相同格式或單純的 `pg_dump` 檔
+- 匯出 `tigerduck-export-<timestamp>.tar.gz`（含 `pg_dump --format=custom` + 記下環境與 schema revision 的 manifest）；停掉 backend 後還原同一環境的匯出檔，還原前先備份現有資料庫，可從頁面回復
 - 組合並發送自訂推播，支援單一裝置或命名裝置清單作為目標，含 payload 預覽與最近發送紀錄
 - 逐裝置檢視同步開關與同步項目、公告訂閱、硬體型號與排隊中的推播；Tests 區可送出測試用的 reauth 通知與即時動態
 - 撰寫與修改公告

@@ -45,9 +45,32 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `auth.refresh.revoked_token` with `reason=logout`. Two installs that
   share a device id and an account now end each other's session at every
   sign-in.
+- **The portal's Restore takes only an export of this environment, with
+  the backend stopped.** An export's manifest now names its schema revision
+  (bundle version 2). Restore refuses a bare dump, an export from another
+  environment, one without a revision (every export taken before this
+  release) and one at a revision `server/migrations/versions` does not hold;
+  the portal mounts that folder read-only, so `./start.sh` once. It also
+  refuses while `tigerduck-internal` runs or another database session is
+  open: `docker stop tigerduck-internal`, restore, then
+  `./stop.sh && ./start.sh`. An older export or an R2 backup goes back by
+  hand, as "Restore from R2 by hand" under 3.4.0 shows, without these
+  checks.
+- **Restores are journaled and can be rolled back.** Each pre-restore dump
+  keeps its manifest beside it, and `journal.jsonl` in the
+  `tigerduck_portal_pre_restore` volume records every restore: operator,
+  reason, file, schema revisions, pre-restore dump and outcome. The Backup
+  page lists them, each with a Roll back that restores its kept dump the
+  same way. After `pg_restore` the portal puts back the audit rows written
+  since the export and deletes again the accounts they deregistered, in the
+  transaction that writes the restore's own audit row.
+- **The backend runs the retention purges as it starts,** before its
+  scheduler and workers, so the expired rows a restored dump brings back
+  are gone before any job runs.
 - **No migration and no `.env` change.** `logout` is an existing revoked
   reason. Rollback: check out 4.7.0 and run `./start.sh`; sessions
-  already ended stay ended.
+  already ended stay ended. Exports taken on this release carry bundle
+  version 2, which the 4.7.0 portal refuses.
 
 ## Upgrading to 4.7.0
 
@@ -1023,8 +1046,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   deploy/backup/tigerduck-backup.sh fetch tigerduck-20261101T203000Z.dump.gpg
   ```
 
-  That writes `tigerduck-<UTC>.dump`, a plain `pg_dump` file. Restore it
-  with the portal's Restore button, or with the backend stopped:
+  That writes `tigerduck-<UTC>.dump`, a plain `pg_dump` file. The portal's
+  Restore takes only its own exports, so restore it with the backend stopped:
 
   ```bash
   docker compose stop backend
