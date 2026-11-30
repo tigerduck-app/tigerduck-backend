@@ -46,7 +46,7 @@ const DEGRADED = [
   light("push", { state: "stale", value: "99.4%", detail: "8,102 of 8,151 accepted by Apple or Google", as_of: minutesAgo(190), stale_after_s: 1800, last_state: "ok" }),
   light("school", { state: "unknown", as_of: null, error: "Probe timed out after 10 s" }),
   light("reviews", { state: "bad", value: "26", detail: "Oldest waiting 4 d" }),
-  light("backup", { state: "bad", value: "Failed", detail: "14:30 run stopped at upload to R2", as_of: minutesAgo(64), stale_after_s: 9 * 3600 }),
+  light("backup", { state: "bad", value: "Failed", detail: "06:30 and 14:30 runs stopped at upload to R2", as_of: minutesAgo(64), stale_after_s: 9 * 3600 }),
   light("tls", { state: "bad", value: "12 d", detail: "First pin set expires Dec 12", stale_after_s: 86400 }),
 ];
 

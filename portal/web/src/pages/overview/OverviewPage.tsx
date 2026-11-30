@@ -50,7 +50,7 @@ const LIGHTS: Record<LightKey, Def> = {
   backup: {
     title: "Last backup",
     to: "/backup",
-    thresholds: ["Succeeded within 9 h (daily backup: 26 h)", "9–26 h ago (daily backup: 26–50 h)", "Over 26 h ago (daily backup: 50 h), or the last run failed"],
+    thresholds: ["Succeeded within 8 h 30 min (daily backup: 26 h)", "8 h 30 min–16 h 30 min ago, or the last run failed (daily backup: 26–50 h)", "Over 16 h 30 min ago, or the last two runs failed (daily backup: over 50 h)"],
   },
   tls: {
     title: "TLS pin expiry",
