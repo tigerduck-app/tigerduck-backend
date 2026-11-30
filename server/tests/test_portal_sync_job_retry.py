@@ -257,13 +257,24 @@ async def test_each_retried_job_is_audited_under_one_operation_id(
     assert second["previous"] == {"status": "pending", "attempts": 0, "last_error": None}
 
 
-async def test_a_retry_that_takes_nothing_writes_no_row(make_job, portal_pool):
+async def test_a_retry_that_takes_nothing_still_keeps_its_reason(make_job, portal_pool):
+    """As Clear queue does: the reason and what was skipped are what an
+    incident needs, even when nothing changed."""
     jobs = await _queue(make_job)
 
     result = await retry_jobs(_REQUEST, _ask("all", jobs["running"]), pool=portal_pool)
 
     assert (result["retried"], result["skipped"]) == (0, 1)
-    assert await portal_pool.fetchval("SELECT count(*) FROM admin_audit_log") == 0
+    row = await portal_pool.fetchrow(
+        "SELECT action, target_user_id, detail FROM admin_audit_log"
+    )
+    assert (row["action"], row["target_user_id"]) == ("sync.retry", None)
+    assert json.loads(row["detail"]) == {
+        "operation_id": result["operation_id"],
+        "reason": "Moodle is back after the outage",
+        "scope": "all",
+        "skipped": [jobs["running"].id],
+    }
 
 
 async def test_the_expire_notification_goes_only_to_a_student_waiting_to_sign_in(

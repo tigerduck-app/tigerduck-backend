@@ -182,12 +182,14 @@ async def retry_preview(
 @router.post("/retry")
 async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)):
     """Runs again the listed jobs still in the scope, one every
-    `retry_spacing_seconds`, and a pending one no later than it was due.
-    Each keeps its last error until a run succeeds; a failed one starts its
-    attempts over, as run-now revives it. The expire notice goes to the
-    students of `notify_job_ids` still waiting to sign in. A job the sync
-    worker holds is skipped, not waited for: it may be marking a student's
-    jobs (`mark_credentials_invalid`) while holding one of them."""
+    `retry_spacing_seconds` in the preview's order, and a pending one no
+    later than it was due. Each keeps its last error until a run succeeds;
+    a failed one starts its attempts over, as run-now revives it. The
+    expire notice goes to the students of `notify_job_ids` still waiting to
+    sign in. A job the sync worker holds is skipped, not waited for: it may
+    be marking a student's jobs (`mark_credentials_invalid`) while holding
+    one of them. Skipped jobs, or a retry that changes nothing, leave one
+    row without a student that keeps the reason."""
     operation_id = str(uuid.uuid4())
     async with pool.acquire() as conn, conn.transaction():
         waiting = await conn.fetch(
@@ -239,11 +241,16 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
         await audit_each(
             conn, request, "sync.expire_notice", [(u, common) for u in notified]
         )
+        skipped = sorted(set(req.job_ids) - {job["id"] for job in retried})
+        if skipped or not (retried or notified):
+            await audit(
+                conn, request, "sync.retry", **common, scope=req.scope, skipped=skipped
+            )
 
     return {
         "operation_id": operation_id,
         "retried": len(retried),
-        "skipped": len(set(req.job_ids)) - len(retried),
+        "skipped": len(skipped),
         "notified": len(notified),
     }
 
