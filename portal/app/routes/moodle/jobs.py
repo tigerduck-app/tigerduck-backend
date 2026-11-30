@@ -6,8 +6,9 @@ import uuid
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
-from ...audit import Reason, audit, audit_each
+from ...audit import audit, audit_each
 from ...db import get_pool
+from ...operator_text import Reason
 from ..course_changes import BIGINT_MAX
 
 router = APIRouter(prefix="/api/moodle")

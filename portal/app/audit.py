@@ -6,35 +6,15 @@ of a bulk action, itself once the action has succeeded,
 inside the action's transaction where it has one: a failed or rolled-back
 action leaves no row. Rows name accounts
 and devices by `users.id` and `user_devices.id`; `detail` holds counts,
-filters and the operator's `Reason`, never a student id, a typed search, a
-push body or a token.
+filters and the operator's reason (`operator_text.Reason`), never a student
+id, a typed search, a push body or a token.
 """
 from __future__ import annotations
 
 import json
-import re
-from typing import Annotated, Any
+from typing import Any
 
 from fastapi import Request
-from pydantic import AfterValidator
-
-REASON_MAX = 200
-# Control characters and line separators break the line, bidi controls can
-# reorder it on screen; Postgres refuses NUL and lone surrogates in jsonb.
-_NOT_ONE_LINE = re.compile(
-    r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
-)
-
-
-def _one_line(value: str) -> str:
-    value = value.strip()
-    if not value or len(value) > REASON_MAX or _NOT_ONE_LINE.search(value):
-        raise ValueError(f"a reason is one line of at most {REASON_MAX} characters")
-    return value
-
-
-# The operator's reason for an action, which its audit rows keep.
-Reason = Annotated[str, AfterValidator(_one_line)]
 
 # ip stays null: a token holder going around Cloudflare can forge Cf-Connecting-IP.
 _INSERT = """

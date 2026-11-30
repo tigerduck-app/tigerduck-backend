@@ -8,8 +8,9 @@ import httpx
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from ...audit import Reason, audit
+from ...audit import audit
 from ...db import get_pool
+from ...operator_text import Reason
 from ...student_ids import student_id_key
 from ..course_changes import BIGINT_MAX
 from ._shared import logger
