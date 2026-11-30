@@ -54,6 +54,24 @@ export type GlobalSyncJob = {
   run_after: string | null;
 };
 
+/** A job the retry may take, with the narrowest scope that takes it (moodle/jobs.py). */
+export type RetryJob = {
+  id: number;
+  student_id: string;
+  job_type: string;
+  status: string;
+  attempts: number;
+  last_error: string | null;
+  scope: "failed" | "all";
+};
+
+export type RetryPreview = {
+  jobs: RetryJob[];
+  /** Per scope, the jobs left out because the executor would refuse their credential. */
+  invalid_credentials: { failed: number; all: number };
+  spacing_seconds: number;
+};
+
 export type StudentMatch = {
   student_id: string;
   display_name: string | null;

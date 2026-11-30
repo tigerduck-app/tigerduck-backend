@@ -1,8 +1,9 @@
 // Small controls the Moodle pages repeat: segmented buttons, underline tabs,
-// filter chips and the banner a failed load shows.
+// filter chips, the banner a failed load shows and an action's reason field.
 
 import type { ReactNode } from "react";
 import { RefreshCw, TriangleAlert } from "lucide-react";
+import { fieldClass } from "@/components/page";
 import { cn } from "@/lib/cn";
 
 export type Option<V extends string> = { value: V; label: ReactNode; count?: number };
@@ -159,5 +160,21 @@ export function LoadError({ title, detail, onRetry }: { title: string; detail: s
         Try again
       </button>
     </div>
+  );
+}
+
+/** The one-line reason an action's audit rows keep (`Reason` in portal/app/audit.py). */
+export function ReasonField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <label className="flex flex-col gap-1.5 text-[13px] font-medium">
+      Reason
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        maxLength={200}
+        required
+        className={cn(fieldClass, "font-normal")}
+      />
+    </label>
   );
 }

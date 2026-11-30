@@ -46,6 +46,7 @@ PERSONAL_READS = {
     ("moodle/inspection.py", "sync_courses"),
     ("moodle/inspection.py", "sync_events"),
     ("moodle/jobs.py", "list_moodle_jobs"),
+    ("moodle/jobs.py", "retry_preview"),
     ("moodle/logs.py", "sync_logs"),
     ("moodle/status.py", "moodle_stats"),
     ("users.py", "get_user"),

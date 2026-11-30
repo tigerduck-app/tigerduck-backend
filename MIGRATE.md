@@ -51,6 +51,14 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   instead of recording pushes it never sends as sent. Development still
   records them. The backend's start log names the senders it uses
   (`apns.using_real_sender`, `fcm.using_real_sender`).
+- **The portal's Retry jobs lists the jobs it takes** and retries only
+  those still in the chosen scope, with a one-line reason. It leaves out a
+  job whose Moodle credential the sync worker would refuse, keeps each job's
+  last error until a run succeeds, starts the jobs 15 seconds apart and
+  writes one `sync.retry` audit row per job (and one `sync.expire_notice`
+  per student notified) under one `operation_id`. `POST
+  /api/moodle/retry-all` and `/retry-all-jobs` are replaced by
+  `/api/moodle/retry`.
 - **No migration and no `.env` change.** `logout` is an existing revoked
   reason. Rollback: check out 4.7.0 and run `./start.sh`; sessions
   already ended stay ended.

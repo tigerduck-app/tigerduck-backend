@@ -12,7 +12,7 @@ import { PageHeading } from "@/components/page";
 import { LoadError } from "./moodle/controls";
 import { clock, errorText, post } from "./moodle/format";
 import { Kpis, QueueCard, RunsChart } from "./moodle/SyncCharts";
-import { RetryDialog, SuspendDialog } from "./moodle/SyncDialogs";
+import { RetryDialog, SuspendDialog, type RetryBody } from "./moodle/SyncDialogs";
 import { SyncLists } from "./moodle/SyncLists";
 import type { GlobalSyncJob, MoodleStatus, SyncStatsData } from "./moodle/types";
 
@@ -66,13 +66,12 @@ export function MoodlePage() {
     onError: (e) => toast.error(errorText(e)),
   });
   const retryMut = useMutation({
-    mutationFn: ({ scope, notify }: { scope: "failed" | "all"; notify: boolean }) =>
-      post<{ retried: number; notified: number }>(
-        scope === "all" ? "/api/moodle/retry-all-jobs" : "/api/moodle/retry-all",
-        { notify },
-      ),
-    onSuccess: ({ retried, notified }) => {
-      toast.success(`Re-queued ${retried} jobs${notified ? `, notified ${notified} users` : ""}`);
+    mutationFn: (body: RetryBody) =>
+      post<{ retried: number; skipped: number; notified: number }>("/api/moodle/retry", body),
+    onSuccess: ({ retried, skipped, notified }) => {
+      toast.success(
+        `Re-queued ${retried} jobs${skipped ? `, ${skipped} skipped` : ""}${notified ? `, notified ${notified} users` : ""}`,
+      );
       setDialog(null);
       refresh();
     },
@@ -156,7 +155,7 @@ export function MoodlePage() {
           counts={status.job_counts}
           pending={retryMut.isPending}
           onClose={() => setDialog(null)}
-          onConfirm={(scope, notify) => retryMut.mutate({ scope, notify })}
+          onConfirm={(body) => retryMut.mutate(body)}
         />
       )}
     </>
