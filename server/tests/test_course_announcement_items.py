@@ -1101,6 +1101,35 @@ async def test_a_change_no_post_states_any_more_gets_one_remove_item(announcemen
     assert await removals() == [(applied, "pending")]
 
 
+async def test_a_post_that_drops_its_change_for_a_moved_exam_offers_both(announcement_course):
+    first, second = [
+        await announcement_course.applied(
+            None, day, kind="assessment", note_zh="期中考", note_en="Midterm exam"
+        )
+        for day in (date(2026, 11, 9), date(2026, 11, 16))
+    ]
+    post = await announcement_course.post()
+    cancelled = await announcement_course.applied(post, date(2026, 11, 19))
+    await announcement_course.extract(CANCEL_19)
+    text = "第二次期中考由 11/16 改到 11/23（一）"
+    await announcement_course.post(text=text, edited=timedelta(days=1), scores={"exam_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["exam_change"],
+            exams=[extracted_exam(name="第二次期中考", date="2026-11-23", moved=True,
+                                  evidence=text)],
+        )
+    )
+
+    items = await announcement_course.items(post)
+    assert [i.checks["other_date"] for i in items if i.payload.get("kind") == "assessment"] == [
+        {"ok": False, "change_ids": [first, second]}
+    ]
+    assert [(i.action, i.course_change_id) for i in items if i.action == "remove"] == [
+        ("remove", cancelled)
+    ]
+
 async def test_a_post_stating_a_range_to_the_end_of_the_term_restates_the_shortened_change(
     announcement_course,
 ):

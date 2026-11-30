@@ -179,9 +179,9 @@ async def record_items(
                 sources = [exam for exam in exams if exam_payload(exam) == payload]
                 checks["exam_details"] = exam_details(sources, (change for change, _ in facts))
                 moved = any(exam["moved"] for exam in sources)
-                earlier = _other_dates(payload, stored) if moved else []
-                checks["other_date"] = {"ok": not earlier, "change_ids": earlier}
-                needs_review = needs_review or bool(earlier)
+                other_dates = _other_dates(payload, stored) if moved else []
+                checks["other_date"] = {"ok": not other_dates, "change_ids": other_dates}
+                needs_review = needs_review or bool(other_dates)
             items.append(
                 _item(
                     extraction,
