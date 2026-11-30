@@ -148,7 +148,7 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q46). Open ite
 
   Reversible ones get one-click undo from the timeline.
 - **Q20.** Logs read Loki:
-  - a time range within the 30 days kept;
+  - a time range within what Loki keeps (1 year, Q33);
   - a filter by student or device, on lines that already carry those ids (no new ids written to
     logs);
   - live mode is kept;
