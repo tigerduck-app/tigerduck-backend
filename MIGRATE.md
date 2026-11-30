@@ -55,8 +55,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   Course changes, extractions and their items stay, as before; a term with
   no `semester_terms` row keeps its announcement text. A device's newest
   session stays while the session reauth scan reads it, 28 days past its
-  end. A refresh token presented more than 7 days after it expired gets
-  `401 invalid_refresh_token` rather than `401 refresh_token_expired`. Retired
+  end. A refresh token presented more than 7 days after it expired, and
+  not its device's newest, gets `401 invalid_refresh_token` rather than
+  `401 refresh_token_expired`. Retired
   devices and push tokens go by `delete_in_batches`; a deleted push token
   leaves its deliveries' `token_hash`. Two jobs join the nightly ones:
   `device_history_retention` at 03:30 and `announcement_text_retention` at

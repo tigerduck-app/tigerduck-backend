@@ -20,6 +20,10 @@ from server.auth.models.enums import APP_FAMILIES
 FDROID_SUFFIX = "-fdroid"
 
 
+#: The device's app version, a blank one read as unknown.
+APP_VERSION = func.nullif(func.btrim(UserDevice.app_version), "")
+
+
 def app_channel() -> ColumnElement[str]:
     """Where a device's app came from, from its `user_devices` row: its
     family (APP_FAMILIES), with Android split into `android_play` and
@@ -28,8 +32,8 @@ def app_channel() -> ColumnElement[str]:
     family = case(APP_FAMILIES, value=UserDevice.platform, else_="other")
     return case(
         (family != "android", family),
-        (UserDevice.app_version.endswith(FDROID_SUFFIX), "android_fdroid"),
-        (UserDevice.app_version.is_not(None), "android_play"),
+        (APP_VERSION.endswith(FDROID_SUFFIX), "android_fdroid"),
+        (APP_VERSION.is_not(None), "android_play"),
         else_="android",
     )
 
@@ -54,7 +58,7 @@ async def record_active_day(
             literal(at.astimezone(SCHOOL_TZ).date(), Date()),
             literal(at, DateTime(timezone=True)),
             literal(at, DateTime(timezone=True)),
-            UserDevice.app_version,
+            APP_VERSION,
             UserDevice.app_build,
             app_channel(),
         ).where(UserDevice.id == device_id),

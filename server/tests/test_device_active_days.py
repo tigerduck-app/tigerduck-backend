@@ -117,6 +117,8 @@ async def test_the_day_keeps_the_build_and_channel_of_the_version(client) -> Non
     assert await register("unknown") == 200
     # A newer version without a build leaves the build unknown.
     assert await register("play", app_version="4.1.1") == 200
+    # A blank version is unknown and leaves the day's alone.
+    assert await register("play", app_version=" ") == 200
     for build in ("3 1", "é", "1" * 33):
         assert await register("play", app_version="4.1.2", app_build=build) == 422, build
     bad_login = {**LOGIN_BODY, "device_info": {**DEVICE, "app_build": "3 1"}}
