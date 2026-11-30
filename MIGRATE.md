@@ -54,20 +54,24 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **The portal's Retry jobs lists the jobs it takes** in the chosen scope,
   the first 20,000 with the failed ones newest failure first, and retries
   only those still in that scope and not held by the sync worker, with a
-  one-line reason; a job the worker holds is counted as skipped. It leaves
-  out a job whose Moodle credential the sync worker would refuse, keeps
-  each job's last error until a run succeeds, starts the jobs in the order
-  listed, spaced by the sync worker's Moodle budget (12 seconds apart at the
-  default `TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE` of 10, which the portal
-  now reads too), a pending one no later than it was due, and writes one
-  `sync.retry` audit row per job under one `operation_id`, plus one without
-  a student holding the reason and the skipped ids when it skips any or
+  one-line reason; the result counts a job another transaction holds as
+  busy and one that left the scope since the preview as changed. It leaves
+  out a job whose credential is not active or has no stored row; it cannot
+  see a credential without a Moodle token or one that will not decrypt,
+  which the worker refuses at the job's next run, disabling it and asking
+  the student to sign in. It keeps each job's last error until a run
+  succeeds, starts the jobs in the order listed, spaced by the sync
+  worker's Moodle budget (12 seconds apart at the default
+  `TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE` of 10, which the portal now reads
+  too), a pending one no later than it was due, and writes one `sync.retry`
+  audit row per job under one `operation_id`, plus one without a student
+  holding the reason and the busy and changed ids when there are any or it
   changes nothing. The expire notice goes only to students whose disabled
-  jobs the dialog listed and who have not had it for their current
-  credential, with one `sync.expire_notice` row each, and can be sent with
-  no job to retry. A reason refuses bidi controls and stray tag characters
-  and one that shows nothing; the dialogs check it by the same rule
-  (`portal/app/operator_text.json`).
+  jobs the dialog listed, whose credential the worker refuses and who have
+  not had it for their current credential, with one `sync.expire_notice`
+  row each, and can be sent with no job to retry. A reason refuses bidi
+  controls and stray tag characters and one that shows nothing; the
+  dialogs check it by the same rule (`portal/app/operator_text.json`).
   `POST /api/moodle/retry-all` and `/retry-all-jobs` are replaced by
   `/api/moodle/retry`.
 - **Data inspection's Clear queue cancels only the pushes ticked** in the

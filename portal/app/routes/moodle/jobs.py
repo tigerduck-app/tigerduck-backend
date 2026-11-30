@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field, model_validator
 from ...audit import audit, audit_each
-from ...db import get_pool
+from ...db import get_pool, transaction_retrying_deadlocks
 from ...operator_text import Reason
 from ..course_changes import BIGINT_MAX
 
@@ -31,6 +31,10 @@ _CREDENTIAL_USABLE = """EXISTS (
     JOIN external_account_credentials c ON c.external_account_id = ea.id
     WHERE ea.id = sj.external_account_id AND ea.credential_status = 'active'
 )"""
+# The jobs a retry of each scope takes.
+_TAKES = {
+    scope: f"{_MOODLE_JOBS} AND {taken} AND {_CREDENTIAL_USABLE}" for scope, taken in SCOPES.items()
+}
 # Every job asks Moodle for at least the student's site info and courses
 # (`fetch_courses` in server/syncjobs/moodle_client.py).
 _MOODLE_REQUESTS_PER_JOB = 2
@@ -62,13 +66,15 @@ class RetryRequest(BaseModel):
         return self
 
 
-# The jobs of users waiting for a sign-in (a disabled job): only they get the
+# The jobs of users waiting for a sign-in (a disabled job whose credential the
+# worker refuses; one it accepts is retried instead): only they get the
 # expire notification (tigerduck-backend#54), and only with an iPhone or iPad
 # syncing, the devices `mark_credentials_invalid` sends it to.
-WAITING_TO_SIGN_IN = """
+WAITING_TO_SIGN_IN = f"""
     FROM sync_jobs sj
     WHERE job_type IN ('moodle_assignments', 'ntust_courses')
       AND status = 'disabled'
+      AND NOT {_CREDENTIAL_USABLE}
       AND EXISTS (
           SELECT 1 FROM user_devices d
           WHERE d.user_id = sj.user_id AND d.deleted_at IS NULL
@@ -141,7 +147,7 @@ async def retry_preview(
             SELECT sj.id, u.student_id, sj.job_type, sj.status, sj.attempts, sj.last_error
             FROM sync_jobs sj
             JOIN users u ON u.id = sj.user_id
-            WHERE {_MOODLE_JOBS} AND {SCOPES[scope]} AND {_CREDENTIAL_USABLE}
+            WHERE {_TAKES[scope]}
             ORDER BY {_MOST_NEEDED_FIRST}
             LIMIT $1
         """, _RETRY_MAX_JOBS)
@@ -186,14 +192,16 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
     later than it was due. Each keeps its last error until a run succeeds;
     a failed one starts its attempts over, as run-now revives it. The
     expire notice goes to the students of `notify_job_ids` still waiting to
-    sign in. A job the sync worker holds is skipped, not waited for: it may
-    be marking a student's jobs (`mark_credentials_invalid`) while holding
-    one of them. Skipped jobs, or a retry that changes nothing, leave one
-    row without a student that keeps the reason."""
+    sign in. A job another transaction holds is left alone, not waited
+    for: the sync worker may be marking a student's jobs
+    (`mark_credentials_invalid`) while holding one of them. Held jobs, jobs
+    that left the scope since the preview, or a retry that changes nothing
+    leave one row without a student that keeps the reason."""
     operation_id = str(uuid.uuid4())
-    async with pool.acquire() as conn, conn.transaction():
+
+    async def run() -> dict:
         waiting = await conn.fetch(
-            f"SELECT sj.user_id {WAITING_TO_SIGN_IN} AND sj.id = ANY($1::bigint[])"
+            f"SELECT sj.id, sj.user_id {WAITING_TO_SIGN_IN} AND sj.id = ANY($1::bigint[])"
             " FOR UPDATE OF sj SKIP LOCKED",
             req.notify_job_ids,
         )
@@ -202,8 +210,7 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
                 SELECT sj.id, sj.user_id, sj.job_type, sj.status, sj.attempts, sj.last_error,
                        sj.last_failure_at, sj.run_after
                 FROM sync_jobs sj
-                WHERE sj.id = ANY($1::bigint[]) AND {_MOODLE_JOBS}
-                  AND {SCOPES[req.scope]} AND {_CREDENTIAL_USABLE}
+                WHERE sj.id = ANY($1::bigint[]) AND {_TAKES[req.scope]}
                 ORDER BY sj.id
                 FOR UPDATE OF sj SKIP LOCKED
             ), picked AS (
@@ -224,6 +231,16 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
             WHERE s.id = p.id
             RETURNING p.id, p.user_id, p.job_type, p.status, p.attempts, p.last_error
         """, req.job_ids, retry_spacing_seconds(request.app.state.settings))
+        # Still eligible in their last committed state, yet not taken: held.
+        taken = {r["id"] for r in retried}
+        held_jobs = {r["id"] for r in await conn.fetch(
+            f"SELECT sj.id FROM sync_jobs sj WHERE sj.id = ANY($1::bigint[]) AND {_TAKES[req.scope]}",
+            sorted(set(req.job_ids) - taken),
+        )}
+        held_notices = {r["id"] for r in await conn.fetch(
+            f"SELECT sj.id {WAITING_TO_SIGN_IN} AND sj.id = ANY($1::bigint[])",
+            sorted(set(req.notify_job_ids) - {r["id"] for r in waiting}),
+        )}
         notified = await _notify_expired(conn, list({r["user_id"] for r in waiting}))
         common = {"operation_id": operation_id, "reason": req.reason}
         await audit_each(conn, request, "sync.retry", [
@@ -238,21 +255,25 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
             })
             for job in sorted(retried, key=lambda r: r["id"])
         ])
-        await audit_each(
-            conn, request, "sync.expire_notice", [(u, common) for u in notified]
-        )
-        skipped = sorted(set(req.job_ids) - {job["id"] for job in retried})
-        if skipped or not (retried or notified):
+        await audit_each(conn, request, "sync.expire_notice", [(u, common) for u in notified])
+        held = sorted(held_jobs | held_notices)
+        skipped = sorted(set(req.job_ids) - taken - held_jobs)
+        if held or skipped or not (retried or notified):
             await audit(
-                conn, request, "sync.retry", **common, scope=req.scope, skipped=skipped
+                conn, request, "sync.retry", **common, scope=req.scope, held=held, skipped=skipped
             )
+        return {
+            "operation_id": operation_id,
+            "retried": len(retried),
+            "held": len(held),
+            "skipped": len(skipped),
+            "notified": len(notified),
+        }
 
-    return {
-        "operation_id": operation_id,
-        "retried": len(retried),
-        "skipped": len(skipped),
-        "notified": len(notified),
-    }
+    async with pool.acquire() as conn:
+        # The notice's push_jobs row needs the student's users row, which a
+        # deregister locks before the jobs this holds.
+        return await transaction_retrying_deadlocks(conn, run, what="retry")
 
 
 @router.get("/jobs")

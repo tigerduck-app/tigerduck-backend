@@ -195,7 +195,7 @@ async def test_a_retry_takes_the_previewed_jobs_still_in_its_scope(
         pool=portal_pool,
     )
 
-    assert (result["retried"], result["skipped"], result["notified"]) == (1, 3, 0)
+    assert (result["retried"], result["held"], result["skipped"], result["notified"]) == (1, 0, 3, 0)
     assert await _requeued(db_session, jobs) == {"failed"}
 
 
@@ -277,6 +277,7 @@ async def test_a_retry_that_takes_nothing_still_keeps_its_reason(make_job, porta
         "operation_id": result["operation_id"],
         "reason": "Moodle is back after the outage",
         "scope": "all",
+        "held": [],
         "skipped": [jobs["running"].id],
     }
 
@@ -567,8 +568,15 @@ async def test_a_job_the_sync_worker_holds_is_skipped_not_waited_for(
     finally:
         await worker.close()
 
-    assert (result["retried"], result["skipped"], result["notified"]) == (1, 1, 0)
+    assert (result["retried"], result["held"], result["skipped"], result["notified"]) == (1, 2, 0, 0)
     assert (await _reload(db_session, held)).status == "failed"
+    # The student whose notice was held is in the audit, not silently dropped.
+    row = await portal_pool.fetchrow(
+        "SELECT detail FROM admin_audit_log WHERE action = 'sync.retry' AND target_user_id IS NULL"
+    )
+    assert (json.loads(row["detail"])["held"], json.loads(row["detail"])["skipped"]) == (
+        sorted([held.id, waiting.id]), []
+    )
 
 
 async def test_a_retry_starts_the_newest_failure_first(db_session, make_job, portal_pool):
@@ -626,3 +634,80 @@ async def test_a_second_retry_of_the_same_jobs_queues_them_once(
     assert await portal_pool.fetchval("SELECT count(*) FROM push_jobs") == 1
     again = [(await _reload(db_session, job)).run_after for job in jobs]
     assert all(later <= earlier for earlier, later in zip(starts, again))
+
+
+async def test_a_disabled_job_the_worker_would_run_is_retried_not_told_to_sign_in(
+    db_session, make_job, portal_pool
+):
+    """Its credential is usable, so the retry revives it; asking its student
+    to sign in again would be wrong."""
+    job = await make_job("v1", status="disabled", last_error="credential_invalid")
+    db_session.add(UserDevice(user_id=job.user_id, client_device_id="iphone-1", platform="ios"))
+    await db_session.commit()
+
+    preview = await retry_preview(_REQUEST, pool=portal_pool)
+    assert ([j["id"] for j in preview["jobs"]], preview["notify_job_ids"]) == ([job.id], [])
+    result = await retry_jobs(_REQUEST, _ask("failed", job, notify=[job.id]), pool=portal_pool)
+
+    assert (result["retried"], result["notified"]) == (1, 0)
+    assert await portal_pool.fetchval("SELECT count(*) FROM push_jobs") == 0
+
+
+async def test_pending_jobs_are_listed_due_latest_first(make_job, portal_pool):
+    """After those still failed: a pending job with an error, then healthy
+    ones, each due latest first, which a retry moves furthest forward."""
+    now = datetime.now(UTC)
+    soon = await make_job("p1", status="pending", run_after=now + timedelta(hours=1))
+    late = await make_job("p2", status="pending", run_after=now + timedelta(hours=5))
+    erred = await make_job(
+        "p3", status="pending", last_error="sync_failed:http_503", run_after=now + timedelta(hours=2)
+    )
+    erred_late = await make_job(
+        "p4", status="pending", last_error="sync_failed:http_503", run_after=now + timedelta(hours=7)
+    )
+
+    everything = await retry_preview(_REQUEST, scope="all", pool=portal_pool)
+
+    assert [job["id"] for job in everything["jobs"]] == [
+        erred_late.id, erred.id, late.id, soon.id,
+    ]
+
+
+async def test_a_retry_deadlocked_with_a_deregister_is_tried_again(
+    db_session, make_job, portal_pool, test_settings, caplog
+):
+    """The notice's push_jobs row needs the student's users row; a deregister
+    holds that row and then waits for the student's jobs, which the retry
+    holds. Postgres aborts the retry, and the retry runs again."""
+    waiting = await make_job("x1", status="disabled", credential="invalid")
+    db_session.add(UserDevice(user_id=waiting.user_id, client_device_id="iphone-1", platform="ios"))
+    await db_session.commit()
+
+    deregister = await asyncpg.connect(_asyncpg_dsn(test_settings.database_url))
+    try:
+        async with deregister.transaction():
+            # So that the retry, waiting first, is the one Postgres aborts.
+            await deregister.execute("SET LOCAL deadlock_timeout = '30s'")
+            await deregister.execute("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", waiting.user_id)
+            retrying = asyncio.create_task(
+                retry_jobs(_REQUEST, _ask("failed", notify=[waiting.id]), pool=portal_pool)
+            )
+            await _blocked_by(portal_pool, await deregister.fetchval("SELECT pg_backend_pid()"))
+            await deregister.execute("SELECT 1 FROM sync_jobs WHERE id = $1 FOR UPDATE", waiting.id)
+    finally:
+        await deregister.close()
+
+    result = await asyncio.wait_for(retrying, timeout=10)
+    assert result["notified"] == 1
+    assert "retry aborted as a deadlock" in caplog.text
+
+
+async def _blocked_by(pool, pid: int) -> None:
+    for _ in range(200):
+        if await pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            pid,
+        ):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"nothing waited for backend {pid}")

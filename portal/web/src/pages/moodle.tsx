@@ -67,12 +67,13 @@ export function MoodlePage() {
   });
   const retryMut = useMutation({
     mutationFn: (body: RetryBody) =>
-      post<{ retried: number; skipped: number; notified: number }>("/api/moodle/retry", body),
-    onSuccess: ({ retried, skipped, notified }) => {
-      (skipped > 0 ? toast.warning : toast.success)(
+      post<{ retried: number; held: number; skipped: number; notified: number }>("/api/moodle/retry", body),
+    onSuccess: ({ retried, held, skipped, notified }) => {
+      (held + skipped > 0 ? toast.warning : toast.success)(
         [
           (retried > 0 || notified === 0) && `Re-queued ${retried} jobs`,
-          skipped > 0 && `${skipped} skipped`,
+          held > 0 && `${held} busy`,
+          skipped > 0 && `${skipped} changed since the preview`,
           notified > 0 && `Notified ${notified} users`,
         ]
           .filter(Boolean)
