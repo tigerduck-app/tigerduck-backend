@@ -1,7 +1,7 @@
 // The Sync page's two dialogs: suspending the scheduler and retrying jobs.
 
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Info, Users } from "lucide-react";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -106,19 +106,20 @@ export function RetryDialog({
   const [scope, setScope] = useState<Scope>("failed");
   const [notify, setNotify] = useState(false);
   const [reason, setReason] = useState("");
-  // Read once per opening, outside the page's "moodle" queries that refresh:
-  // the retry takes the jobs listed here.
+  // Read once per scope chosen, outside the page's "moodle" queries that
+  // refresh: the retry takes the jobs listed here.
   const previewQ = useQuery({
-    queryKey: ["retry-preview"],
-    queryFn: () => api<RetryPreview>("/api/moodle/retry-preview"),
+    queryKey: ["retry-preview", scope],
+    queryFn: () => api<RetryPreview>(`/api/moodle/retry-preview?scope=${scope}`),
     staleTime: Infinity,
     gcTime: 0,
     refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
   });
   const preview = previewQ.data;
   const color = Object.fromEntries(QUEUE.map((q) => [q.key, q.color])) as Record<QueueKey, string>;
-  const listed = (s: Scope) => (preview?.jobs ?? []).filter((j) => s === "all" || j.scope === "failed");
-  const tally = (s: Scope, status: string) => listed(s).filter((j) => j.status === status).length;
+  const tally = (s: Scope, status: "failed" | "disabled" | "pending") => preview?.counts[s][status] ?? 0;
+  const total = (s: Scope) => tally(s, "failed") + tally(s, "disabled") + tally(s, "pending");
   // The routes' own picks (portal/app/routes/moodle/jobs.py); neither touches a running job.
   const scopes: Record<Scope, { label: string; taken: QueueKey[]; parts: [string, number, string][] }> = {
     failed: {
@@ -140,11 +141,11 @@ export function RetryDialog({
       ],
     },
   };
-  const jobs = listed(scope);
+  const loaded = !!preview && !previewQ.isPlaceholderData;
+  const jobs = loaded ? preview.jobs : [];
   const leftOut = preview?.invalid_credentials[scope] ?? 0;
-  const total = preview?.total[scope] ?? 0;
   const users = preview?.notify_students ?? counts.waiting_to_sign_in;
-  const ready = !!preview && jobs.length > 0 && reason.trim() !== "";
+  const ready = loaded && jobs.length > 0 && reason.trim() !== "";
   return (
     <FormDialog
       open
@@ -211,7 +212,7 @@ export function RetryDialog({
                 <span className="flex items-baseline justify-between gap-3">
                   <span className="font-semibold">{s.label}</span>
                   <span className="text-[13px] tabular-nums text-ink-2">
-                    {preview ? listed(id).length.toLocaleString("en-US") : "—"} jobs
+                    {preview ? total(id).toLocaleString("en-US") : "—"} jobs
                   </span>
                 </span>
                 <QueueBar counts={counts} taken={s.taken} className="h-2" />
@@ -231,7 +232,7 @@ export function RetryDialog({
       {previewQ.isError && (
         <LoadError title="Couldn’t load the jobs" detail={errorText(previewQ.error)} onRetry={() => void previewQ.refetch()} />
       )}
-      {!preview && previewQ.isPending && <Skeleton className="h-[120px] rounded-xl" />}
+      {!loaded && !previewQ.isError && <Skeleton className="h-[120px] rounded-xl" />}
       {jobs.length > 0 && (
         <ul aria-label="Jobs to retry" className="flex max-h-[220px] flex-col overflow-y-auto rounded-xl border border-line">
           {jobs.map((j) => (
@@ -246,10 +247,10 @@ export function RetryDialog({
           ))}
         </ul>
       )}
-      {total > jobs.length && (
+      {total(scope) > jobs.length && jobs.length > 0 && (
         <span className="flex items-center gap-2 text-[13px] text-ink-3">
           <Info className="h-4 w-4 shrink-0" />
-          First {jobs.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")} listed
+          First {jobs.length.toLocaleString("en-US")} of {total(scope).toLocaleString("en-US")} listed
         </span>
       )}
       {leftOut > 0 && (

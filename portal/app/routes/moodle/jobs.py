@@ -96,55 +96,60 @@ async def _notify_expired(conn, user_ids: list) -> list:
     return [r["user_id"] for r in rows]
 
 
+# Jobs still failed or disabled first, newest failure first, then pending
+# ones due latest first, which a retry moves furthest forward. A job a retry
+# took is pending and due soon, so the next preview lists it after the rest.
+_MOST_NEEDED_FIRST = """
+    CASE WHEN sj.status <> 'pending' THEN 0 WHEN sj.last_error IS NOT NULL THEN 1 ELSE 2 END,
+    CASE WHEN sj.status <> 'pending' THEN sj.last_failure_at END DESC NULLS LAST,
+    sj.run_after DESC, sj.id
+"""
+
+
 @router.get("/retry-preview")
-async def retry_preview(request: Request, pool=Depends(get_pool)):
-    """The first `_RETRY_MAX_JOBS` jobs a retry may take, with the narrowest
-    scope that takes each; per scope how many there are and how many are
-    left out for their credential; and the jobs whose students the expire
-    notice goes to."""
+async def retry_preview(
+    request: Request, scope: Literal["failed", "all"] = "failed", pool=Depends(get_pool)
+):
+    """The first `_RETRY_MAX_JOBS` jobs a retry of `scope` may take, most
+    needed first; per scope and status how many it may take, and how many
+    it leaves out for their credential; and the jobs whose students the
+    expire notice goes to."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(f"""
-            SELECT sj.id, u.student_id, sj.job_type, sj.status, sj.attempts,
-                   sj.last_error, {SCOPES['failed']} AS failed
+            SELECT sj.id, u.student_id, sj.job_type, sj.status, sj.attempts, sj.last_error
             FROM sync_jobs sj
             JOIN users u ON u.id = sj.user_id
-            WHERE {_MOODLE_JOBS} AND {SCOPES['all']} AND {_CREDENTIAL_USABLE}
-            ORDER BY sj.id
+            WHERE {_MOODLE_JOBS} AND {SCOPES[scope]} AND {_CREDENTIAL_USABLE}
+            ORDER BY {_MOST_NEEDED_FIRST}
             LIMIT $1
         """, _RETRY_MAX_JOBS)
-        counts = await conn.fetchrow(f"""
-            SELECT count(*) FILTER (WHERE usable AND failed) AS total_failed,
-                   count(*) FILTER (WHERE usable) AS total_all,
-                   count(*) FILTER (WHERE NOT usable AND failed) AS invalid_failed,
+        n = await conn.fetchrow(f"""
+            SELECT count(*) FILTER (WHERE usable AND status = 'failed') AS failed,
+                   count(*) FILTER (WHERE usable AND status = 'disabled') AS disabled,
+                   count(*) FILTER (WHERE usable AND status = 'pending' AND in_failed)
+                       AS pending_failed,
+                   count(*) FILTER (WHERE usable AND status = 'pending') AS pending_all,
+                   count(*) FILTER (WHERE NOT usable AND in_failed) AS invalid_failed,
                    count(*) FILTER (WHERE NOT usable) AS invalid_all
             FROM (
-                SELECT {_CREDENTIAL_USABLE} AS usable, {SCOPES['failed']} AS failed
+                SELECT sj.status, {_CREDENTIAL_USABLE} AS usable,
+                       {SCOPES['failed']} AS in_failed
                 FROM sync_jobs sj
                 WHERE {_MOODLE_JOBS} AND {SCOPES['all']}
             ) AS jobs
         """)
         waiting = await conn.fetch(
-            f"SELECT sj.id, sj.user_id {WAITING_TO_SIGN_IN} ORDER BY sj.id LIMIT $1", _RETRY_MAX_JOBS
+            f"SELECT sj.id, sj.user_id {WAITING_TO_SIGN_IN} ORDER BY sj.id LIMIT $1",
+            _RETRY_MAX_JOBS,
         )
         await audit(conn, request, "user.list", count=len(rows))
     return {
-        "jobs": [
-            {
-                "id": r["id"],
-                "student_id": r["student_id"],
-                "job_type": r["job_type"],
-                "status": r["status"],
-                "attempts": r["attempts"],
-                "last_error": r["last_error"],
-                "scope": "failed" if r["failed"] else "all",
-            }
-            for r in rows
-        ],
-        "total": {"failed": counts["total_failed"], "all": counts["total_all"]},
-        "invalid_credentials": {
-            "failed": counts["invalid_failed"],
-            "all": counts["invalid_all"],
+        "jobs": [dict(r) for r in rows],
+        "counts": {
+            "failed": {"failed": n["failed"], "disabled": n["disabled"], "pending": n["pending_failed"]},
+            "all": {"failed": n["failed"], "disabled": n["disabled"], "pending": n["pending_all"]},
         },
+        "invalid_credentials": {"failed": n["invalid_failed"], "all": n["invalid_all"]},
         "spacing_seconds": retry_spacing_seconds(request.app.state.settings),
         "notify_job_ids": [r["id"] for r in waiting],
         "notify_students": len({r["user_id"] for r in waiting}),

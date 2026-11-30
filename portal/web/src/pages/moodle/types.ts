@@ -54,7 +54,7 @@ export type GlobalSyncJob = {
   run_after: string | null;
 };
 
-/** A job the retry may take, with the narrowest scope that takes it (moodle/jobs.py). */
+/** A job the retry may take (moodle/jobs.py). */
 export type RetryJob = {
   id: number;
   student_id: string;
@@ -62,14 +62,15 @@ export type RetryJob = {
   status: string;
   attempts: number;
   last_error: string | null;
-  scope: "failed" | "all";
 };
 
+type RetryCounts = { failed: number; disabled: number; pending: number };
+
 export type RetryPreview = {
-  /** The first 20,000 jobs a retry may take. */
+  /** The first 20,000 jobs a retry of the asked scope may take, most needed first. */
   jobs: RetryJob[];
-  /** Per scope, every job a retry may take. */
-  total: { failed: number; all: number };
+  /** Per scope and status, every job a retry may take. */
+  counts: { failed: RetryCounts; all: RetryCounts };
   /** Per scope, the jobs left out because the executor would refuse their credential. */
   invalid_credentials: { failed: number; all: number };
   spacing_seconds: number;

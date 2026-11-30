@@ -152,15 +152,17 @@ async def test_the_preview_lists_what_each_scope_takes_and_leaves_out(
     jobs = await _queue(make_job)
 
     preview = await retry_preview(_REQUEST, pool=portal_pool)
+    everything = await retry_preview(_REQUEST, scope="all", pool=portal_pool)
 
-    listed = {job["id"]: job["scope"] for job in preview["jobs"]}
-    assert listed == {
-        jobs["failed"].id: "failed",
-        jobs["retrying"].id: "failed",
-        jobs["healthy"].id: "all",
-    }
+    assert [job["id"] for job in preview["jobs"]] == [jobs["failed"].id, jobs["retrying"].id]
+    assert [job["id"] for job in everything["jobs"]] == [
+        jobs["failed"].id, jobs["retrying"].id, jobs["healthy"].id,
+    ]
     assert preview["invalid_credentials"] == {"failed": 2, "all": 2}
-    assert preview["total"] == {"failed": 2, "all": 3}
+    assert preview["counts"] == {
+        "failed": {"failed": 1, "disabled": 0, "pending": 1},
+        "all": {"failed": 1, "disabled": 0, "pending": 2},
+    }
     assert preview["spacing_seconds"] == SPACING
     first = next(job for job in preview["jobs"] if job["id"] == jobs["failed"].id)
     assert (first["student_id"], first["attempts"], first["last_error"]) == (
@@ -379,16 +381,47 @@ async def test_the_notice_reaches_only_the_students_the_preview_listed(
     assert await portal_pool.fetchval("SELECT user_id FROM push_jobs") == listed.user_id
 
 
-async def test_the_preview_lists_as_many_jobs_as_a_retry_takes(
+async def _failed_at(make_job, student_id: str, hours_ago: int) -> SyncJob:
+    return await make_job(
+        student_id, status="failed", attempts=3, last_error="sync_failed:RuntimeError",
+        last_failure_at=datetime.now(UTC) - timedelta(hours=hours_ago),
+    )
+
+
+async def test_the_failed_scope_lists_every_failed_job_however_many_are_pending(
     make_job, portal_pool, monkeypatch
 ):
+    """tigerduck-backend#289: the cap cut the combined list, so healthy
+    pending jobs could fill it and hide every failed one."""
+    monkeypatch.setattr(jobs_module, "_RETRY_MAX_JOBS", 3)
+    for i in range(4):
+        await make_job(f"h{i}", status="pending")
+    older = await _failed_at(make_job, "f1", hours_ago=5)
+    newer = await _failed_at(make_job, "f2", hours_ago=1)
+
+    failed = await retry_preview(_REQUEST, scope="failed", pool=portal_pool)
+    everything = await retry_preview(_REQUEST, scope="all", pool=portal_pool)
+
+    assert [job["id"] for job in failed["jobs"]] == [newer.id, older.id]
+    assert [job["id"] for job in everything["jobs"]][:2] == [newer.id, older.id]
+    assert len(everything["jobs"]) == 3
+    assert everything["counts"]["all"]["pending"] == 4
+
+
+async def test_the_next_preview_reaches_the_jobs_a_cut_left_out(
+    make_job, portal_pool, monkeypatch
+):
+    """A job a retry took is pending and due soon, so it no longer takes a
+    place ahead of the jobs still failed."""
     monkeypatch.setattr(jobs_module, "_RETRY_MAX_JOBS", 2)
-    jobs = [await make_job(f"f{i}", status="failed", attempts=3) for i in range(3)]
+    jobs = [await _failed_at(make_job, f"f{i}", hours_ago=i + 1) for i in range(3)]
 
-    preview = await retry_preview(_REQUEST, pool=portal_pool)
+    first = await retry_preview(_REQUEST, pool=portal_pool)
+    assert [job["id"] for job in first["jobs"]] == [jobs[0].id, jobs[1].id]
+    await retry_jobs(_REQUEST, _ask("failed", jobs[0], jobs[1]), pool=portal_pool)
+    second = await retry_preview(_REQUEST, pool=portal_pool)
 
-    assert [job["id"] for job in preview["jobs"]] == [jobs[0].id, jobs[1].id]
-    assert preview["total"] == {"failed": 3, "all": 3}
+    assert second["jobs"][0]["id"] == jobs[2].id
 
 
 async def test_the_spacing_follows_the_sync_workers_moodle_budget(monkeypatch):
