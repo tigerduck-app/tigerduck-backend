@@ -56,6 +56,8 @@ case "$4" in
         esac
         case "${STUB_SIZE_FORMAT:-}" in
             spaced) printf '{\\n  "count": 7,\\n  "bytes": %s ,\\n  "sizeless": 0\\n}\\n' "$bytes" ;;
+            split) printf '{\\n  "count":\\n    7,\\n  "bytes":\\n    %s,\\n  "sizeless": 0\\n}\\n' "$bytes" ;;
+            unit) printf '{"count":7,"bytes":"%s B","sizeless":0}\\n' "$bytes" ;;
             *) printf '{"count":7,"bytes":%s,"sizeless":0}\\n' "$bytes" ;;
         esac ;;
 esac
