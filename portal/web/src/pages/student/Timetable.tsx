@@ -4,8 +4,11 @@
 // classes and assessments tagged.
 
 import { cn } from "@/lib/cn";
+import { changeFor } from "@/pages/moodle/Timetable";
 import type { UserDetail } from "@/types/api";
-import { changeFor } from "../moodle/Timetable";
+
+/** A week of classes: the term's courses and the changes that reach them. */
+export type Week = Pick<UserDetail, "courses" | "changes" | "week_start">;
 
 // NTUST periods and their start times, as in server/config.py
 // `course_period_start_times`.
@@ -45,7 +48,7 @@ export function isoDate(start: string, offset: number): string {
 }
 
 /** Each meeting split into runs of consecutive periods. */
-function blocks({ courses, changes, week_start: weekStart }: UserDetail): Block[] {
+function blocks({ courses, changes, week_start: weekStart }: Week): Block[] {
   const places = changes.filter((c) => c.kind === "room" || c.kind === "online");
   const assessments = changes.filter((c) => c.kind === "assessment");
   const cancels = changes.filter((c) => c.kind === "cancelled");
@@ -76,7 +79,7 @@ function blocks({ courses, changes, week_start: weekStart }: UserDetail): Block[
   return out;
 }
 
-export function Timetable({ user }: { user: UserDetail }) {
+export function Timetable({ user }: { user: Week }) {
   const weekStart = user.week_start;
   const all = blocks(user);
   // Weekdays and periods 1 to 10 always; a weekend day or evening period only when a class meets then.
@@ -97,7 +100,7 @@ export function Timetable({ user }: { user: UserDetail }) {
   );
 
   return (
-    <div className="overflow-x-auto">
+    <div tabIndex={0} role="region" aria-label="Timetable" className="relative overflow-x-auto">
       <div
         role="img"
         aria-label={`Timetable for this week with ${meetings} class meetings${cancelled.length ? `; cancelled: ${[...new Set(cancelled)].join(", ")}` : ""}${moved.length ? `; changes: ${moved.join(", ")}` : ""}`}
