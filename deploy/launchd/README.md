@@ -1,6 +1,6 @@
 # launchd services
 
-Version-controlled launchd plists for TigerDuck services that run NATIVE on the host (not inside Docker): the course announcement classifier and the nightly off-site backup. The backend runs in Docker compose.
+Version-controlled launchd plists for TigerDuck services that run NATIVE on the host (not inside Docker): the course announcement classifier, the nightly off-site backup and the restic snapshots. The backend runs in Docker compose.
 
 ## LLM
 
@@ -60,4 +60,8 @@ Logs: `~/Library/Logs/tigerduck-classifier.{out,err}.log`. The service never log
 
 ## ai.tigerduck.backup
 
-Runs `deploy/backup/tigerduck-backup.sh nightly` at 04:30: an encrypted `pg_dump` to Cloudflare R2, and on Sundays a restore drill into a throwaway container. Install, verify and restore steps are in MIGRATE.md under "Upgrading to 3.4.0". Log: `~/Library/Logs/tigerduck-backup.log`.
+Runs `deploy/backup/tigerduck-backup.sh nightly` at 04:30: an encrypted `pg_dump` to Cloudflare R2, and on Sundays a restore drill into a throwaway container. It also checks that 20 GiB stay free for a restore. Install, verify and restore steps are in MIGRATE.md under "Upgrading to 3.4.0". Log: `~/Library/Logs/tigerduck-backup.log`.
+
+## ai.tigerduck.snapshot
+
+Runs `deploy/backup/tigerduck-backup.sh snapshot` at 06:30, 14:30 and 22:30: a plain `pg_dump` into each restic repository (off-site rest-server and R2), and on Sunday mornings the week's full file and the restore drills. Install, verify and restore steps are in `deploy/backup/README.md`. Log: `~/Library/Logs/tigerduck-backup.log`.
