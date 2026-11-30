@@ -1,6 +1,6 @@
 # Portal redesign: requirements agreed with the owner
 
-Settled in the requirements interview of 2026-11-30 (questions Q1-Q44). Open items are marked
+Settled in the requirements interview of 2026-11-30 (questions Q1-Q46). Open items are marked
 **Open**. Read with `MOCK-SPEC.md`; where the two differ, this file wins.
 
 ## Scope and users
@@ -79,13 +79,19 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q44). Open ite
   - Exceptions: sessions 7 days past expiry (refresh tokens live 90 days at most); `user_change_log`
     30 days (it serves incremental sync, not history).
   - Estimate: about 35 GB after a year, about 50 GB with 1.5x user growth.
-- **Q33.** Backups move to restic, which deduplicates and encrypts:
-  - Off-site keeps every snapshot for 14 days, one a day for 1 year, one a week for 3 years
-    (`--keep-within 14d --keep-daily 365 --keep-weekly 156`), estimated 20-55 GB over 3 years.
-    The off-site side is a rest-server in append-only mode, so the server cannot delete snapshots;
-    pruning runs off-site.
-  - R2 keeps 30 days in a restic repository and is held under 9 GB so it stays free.
-  - The Sunday restore drill restores from restic.
+- **Q33, Q46.** Backups are both incremental and full, with different tools and formats so that
+  either survives the other failing:
+  - **Incremental:** a logical dump twice a day into a restic repository, which deduplicates and
+    encrypts. Every snapshot is kept for 3 years (`--keep-within 3y`, about 2,190 points),
+    estimated 25-70 GB. The off-site side is a rest-server in append-only mode, so the server
+    cannot delete snapshots; pruning runs off-site.
+  - **Full:** Sunday's dump is also stored as a standalone encrypted file outside restic, kept 3
+    years (156 files, up to about 120 GB). It restores without restic.
+  - Off-site total about 145-190 GB of 500 GB.
+  - **R2, free tier only:** the last 30 days of the restic repository plus the latest full file,
+    about 4 GB, held under 9 GB.
+  - **Verification:** every Sunday the week's full file and the latest snapshot are each restored
+    into a throwaway database; every month `restic check` reads a 10% data subset.
   - Dumps include all history tables.
 - **Q34.** Two backups a day, at 06:30 and 22:30 Taipei time.
 - **Q42.** The retention changes, writing device active days on activity, the twice-daily backups and
@@ -101,7 +107,15 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q44). Open ite
 - **Q5.** The questions it answers: why a student got no push, why their data did not sync, why a
   course change or announcement is wrong.
 - **Q40.** The diagnostics search finds a student by student id, name or device id and opens the
-  student page. The diagnostics area also lists the devices that crashed recently (see Q45).
+  student page. The diagnostics area also lists the devices that crashed recently.
+- **Q45.** Crashes reach the backend from the platforms' own reports, with no third-party service:
+  - iOS uses MetricKit: the system hands over the previous crash at the next launch, up to 24 hours
+    later.
+  - Android uses ApplicationExitInfo (Android 11 and later).
+  - Each app uploads what it gets. The backend stores the device, app version and build, OS, time,
+    exception type and a short stack summary, for 1 year.
+  - Crashes show in the diagnostics area's recent-crash list and on the student timeline.
+  - Both apps change; Android follows Sam's side.
 - **Q19.** One student page, keyed by student id, replaces `/users/:id` and `/inspect`:
   - Top: a summary and the student's devices.
   - Middle: one timeline of sign-ins, syncs, pushes, course changes and admin interventions.
