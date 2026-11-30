@@ -71,9 +71,52 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   term's posts again, and gives a replace item for each applied change
   whose room was stored without its hyphen (EE503) where two students'
   timetables list the room, which an operator approves or rejects.
-- **No migration and no `.env` change.** `logout` is an existing revoked
-  reason. Rollback: check out 4.7.0 and run `./start.sh`; sessions
-  already ended stay ended.
+- **Production refuses to start without APNs or FCM.** With
+  `TIGERDUCK_ENV=production`, a missing APNs key id, team id or key file, or
+  a missing FCM project id or service account, stops the backend at startup
+  instead of recording pushes it never sends as sent. Development still
+  records them. The backend's start log names the senders it uses
+  (`apns.using_real_sender`, `fcm.using_real_sender`).
+- **The portal's Retry jobs lists the jobs it takes** in the chosen scope,
+  the first 20,000 with the failed ones newest failure first, and retries
+  only those still in that scope and not held by the sync worker, with a
+  one-line reason; the result counts a job another transaction holds as
+  busy and one that left the scope since the preview as changed. It leaves
+  out a job whose credential is not active or has no stored row; it cannot
+  see a credential without a Moodle token or one that will not decrypt,
+  which the worker refuses at the job's next run, disabling it and asking
+  the student to sign in. It keeps each job's last error until a run
+  succeeds, starts the jobs in the order listed, spaced by the sync
+  worker's Moodle budget (12 seconds apart at the default
+  `TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE` of 10, which the portal now reads
+  too), a pending one no later than it was due, and writes one `sync.retry`
+  audit row per job under one `operation_id`, plus one without a student
+  holding the reason and the busy and changed ids when there are any or it
+  changes nothing. The expire notice goes only to students whose disabled
+  jobs the dialog listed, whose credential the worker refuses and who have
+  not had it for their current credential, with one `sync.expire_notice`
+  row each, and can be sent with no job to retry. A reason refuses bidi
+  controls and stray tag characters and one that shows nothing; the
+  dialogs check it by the same rule (`portal/app/operator_text.json`).
+  `POST /api/moodle/retry-all` and `/retry-all-jobs` are replaced by
+  `/api/moodle/retry`.
+- **Data inspection's Clear queue cancels only the pushes ticked** in the
+  list the dialog opened with, Live Activity ends unticked by default, and
+  takes a one-line reason. A push a tick is sending, or claiming to send, is
+  left alone and counted apart; an id that is not one of the student's
+  pushes counts as not found. Its `push.clear` audit row, written even when
+  nothing is cancelled, lists each cancelled push. **Run push tick** is now
+  audited by the backend: a `push.tick` row before the tick starts and a
+  `push.tick_result` row with its outcome when it ends, under one
+  `operation_id`; a tick shutdown stops waiting for is recorded as
+  `interrupted`.
+- **No migration.** `logout` is an existing revoked reason. Before
+  deploying, check that `.env` sets `TIGERDUCK_APNS_KEY_ID`,
+  `TIGERDUCK_APNS_TEAM_ID`, `TIGERDUCK_APNS_KEY_PATH`,
+  `TIGERDUCK_FCM_PROJECT_ID` and `TIGERDUCK_FCM_CREDENTIALS_PATH`, and that
+  the APNs key and the FCM service account they name are in
+  `./server/secrets`. Rollback: check out 4.7.0 and run `./start.sh`;
+  sessions already ended stay ended.
 
 ## Upgrading to 4.7.0
 

@@ -54,6 +54,31 @@ export type GlobalSyncJob = {
   run_after: string | null;
 };
 
+/** A job the retry may take (moodle/jobs.py). */
+export type RetryJob = {
+  id: number;
+  student_id: string;
+  job_type: string;
+  status: string;
+  attempts: number;
+  last_error: string | null;
+};
+
+type RetryCounts = { failed: number; disabled: number; pending: number };
+
+export type RetryPreview = {
+  /** The first 20,000 jobs a retry of the asked scope may take, most needed first. */
+  jobs: RetryJob[];
+  /** Per scope and status, every job a retry may take. */
+  counts: { failed: RetryCounts; all: RetryCounts };
+  /** Per scope, the jobs left out because the executor would refuse their credential. */
+  invalid_credentials: { failed: number; all: number };
+  spacing_seconds: number;
+  /** The jobs whose students the expire notice goes to, and how many students. */
+  notify_job_ids: number[];
+  notify_students: number;
+};
+
 export type StudentMatch = {
   student_id: string;
   display_name: string | null;
@@ -211,7 +236,7 @@ export type SyncEventsResponse = {
   push_jobs?: SourceJob[];
   push_deliveries?: PushDeliveryRow[];
   queued_jobs?: QueuedJob[];
-  /** Every pending push Clear queue cancels; `queued_jobs` lists the first 300. */
+  /** Every pending push; `queued_jobs` lists the first 300, which Clear queue offers. */
   queued_total?: number;
   topology?: {
     revision: number;

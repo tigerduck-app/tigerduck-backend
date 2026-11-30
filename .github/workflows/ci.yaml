@@ -57,7 +57,7 @@ jobs:
           fi
           {
             echo "server=$(printf '%s\n' "$files" | grep -vE '^portal/web/' | any)"
-            echo "web=$(printf '%s\n' "$files" | grep -E '^portal/web/' | any)"
+            echo "web=$(printf '%s\n' "$files" | grep -E '^portal/(web/|app/operator_text\.json$)' | any)"
             echo "app=$(printf '%s\n' "$files" | grep -E '^portal/' | grep -vE '^portal/web/' | any)"
           } >> "$GITHUB_OUTPUT"
 

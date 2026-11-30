@@ -6,6 +6,7 @@ feeds both services), with a few portal-only keys under the
 """
 from __future__ import annotations
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,6 +28,8 @@ class Settings(BaseSettings):
     # shadow mode and links each announcement to Moodle.
     course_announcements_auto_apply: bool = False
     moodle_base_url: str = ""
+    # The sync worker's Moodle budget; paces the Moodle page's Retry jobs.
+    sync_job_requests_per_minute: int = Field(default=10, ge=1)
     log_level: str = "INFO"
     database_url: str = ""
     apns_key_path: str = ""
@@ -86,6 +89,7 @@ class Settings(BaseSettings):
                 in {"true", "1", "yes"}
             ),
             moodle_base_url=env.get("TIGERDUCK_MOODLE_BASE_URL", "https://moodle2.ntust.edu.tw"),
+            sync_job_requests_per_minute=env.get("TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE", 10),
             log_level=env.get("TIGERDUCK_LOG_LEVEL", "INFO"),
             database_url=env.get("TIGERDUCK_DATABASE_URL", ""),
             apns_key_path=env.get("TIGERDUCK_APNS_KEY_PATH", ""),
