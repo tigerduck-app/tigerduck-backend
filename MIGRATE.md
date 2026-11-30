@@ -50,18 +50,25 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **Deregister and custom push run on a stored preview.** `admin_previews`
   (migration `c4e1a7b9d2f6`) keeps what the operator was shown, and the
   action runs only on it, within 10 minutes and once; the nightly audit
-  purge drops a preview a day after it expires. `POST /api/deregister`
-  takes `preview_id`, `student_id` and a one-line `reason` that does not
-  name the student id, and the preview is `POST /api/deregister/preview`;
-  it counts every table the account's deletion cascades to and the rows it
-  only unlinks, and fails when a count fails. A custom push holds its audience with
-  `POST /api/custom-push/audiences` and sends with the `request_id` it
-  returns, plus a one-line `reason`; sending the same id again answers the
-  first send. The backend's admin listener (`/admin/custom-push`) now
+  purge drops a preview a day after it expires. The backend runs the
+  migration as it starts, and the portal does not wait for the backend:
+  until the migration has run, the new portal's deregister answers 500.
+- **Deregister.** `POST /api/deregister/preview` counts every table the
+  account's deletion cascades to and the rows it only unlinks, and fails
+  when a count fails. `POST /api/deregister` takes `preview_id`,
+  `student_id` and a one-line `reason` that does not name the student id.
+  A repeat on a used preview answers with the first report when it names
+  the same student id, and 409 otherwise.
+- **Custom push.** The backend's admin listener (`/admin/custom-push`) now
   counts, holds and sends, by the push pipeline's own rule: a device with
-  only an expired token or a Mac no longer counts. The send goes to the
-  devices held that still take pushes, and a recorded push to the
-  anonymous devices held, not to those registered since.
+  only an expired token or a Mac no longer counts.
+  `POST /api/custom-push/audiences` holds the audience, and the send names
+  it by the `request_id` it returns, with a one-line `reason`; a push to one
+  student refuses a reason that names their student id. Sending the same
+  id again answers the first send, or 409 when the title, body, sound or
+  reason differ. The send goes to the devices held that still take pushes,
+  and a recorded push to the anonymous devices held, not to those
+  registered since.
 - **New `.env` key `TIGERDUCK_PORTAL_DEREGISTER_KEY`.** A deregister's
   audit row keeps an HMAC of the student id under it and lists what was
   deleted; the Deregister page's lookup finds that receipt by the id.
