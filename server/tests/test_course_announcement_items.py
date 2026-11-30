@@ -205,6 +205,36 @@ async def test_an_exam_moved_to_a_day_without_class_still_names_the_applied_old_
     assert [c.id for c in await announcement_course.changes()] == [old]
 
 
+async def test_a_moved_exam_holds_the_posts_other_changes_once_its_own_item_is_past(
+    announcement_course,
+):
+    old = await announcement_course.applied(
+        None, date(2026, 11, 9), kind="assessment", note_zh="期中考", note_en="Midterm exam"
+    )
+    moved = "期中考延到 11/16（一）"
+    await announcement_course.post(
+        text=f"{moved}；11/19（四）停課", scores={"exam_change": 0.98, "class_cancel": 0.98}
+    )
+    # Extracted after the new exam day, so only the cancellation waits as an add.
+    announcement_course.now = datetime(2026, 11, 17, 2, 0, tzinfo=UTC)
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["exam_change", "class_cancel"],
+            exams=[extracted_exam(moved=True, evidence=moved)],
+            course_changes=[extracted_change()],
+        ),
+        auto_apply=True,
+    )
+
+    items = {i.payload.get("kind"): i for i in await announcement_course.items()}
+    assert (items["assessment"].state, items["assessment"].checks["other_date"]) == (
+        "past", {"ok": False, "change_ids": [old]},
+    )
+    assert (items["cancelled"].state, items["cancelled"].passes_checks) == ("pending", True)
+    assert [c.id for c in await announcement_course.changes()] == [old]
+
+
 async def test_a_moved_exam_names_every_assessment_of_its_name_on_another_day(
     announcement_course,
 ):
