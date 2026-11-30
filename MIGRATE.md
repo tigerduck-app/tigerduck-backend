@@ -63,7 +63,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   (`other_date`, listing every such date and holding the post for review;
   the operator removes the one the post moves). A class held as usual
   revokes a cancellation, and an online class only when held in person. A
-  change its own post drops stays while another post still states it. The
+  change its own post drops stays while another post still states it,
+  until the last one drops it. The
   portal lists an extraction that was not certain as "Not certain" and
   offers no Approve the Course changes checks would refuse.
   Extractions stored before keep their items and values;

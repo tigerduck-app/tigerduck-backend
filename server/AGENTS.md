@@ -486,7 +486,8 @@ into the backend container via `docker-compose.yml`.
   course's own room fails the `timetable` check. A day held as usual
   removes or contradicts a cancellation, and an online class when the
   evidence says in person (`checks.held_revokes`). A change its own post
-  drops stays while another post of the course still states it. An
+  drops stays while another post of the course still states it, and gets
+  one remove item when the last post that stated it drops it. An
   assessment takes
   `exam_info` or `exam_change` from both models in place of `class_change`,
   and an announcement's dated exams count as its assessments in the

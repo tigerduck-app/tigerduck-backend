@@ -8,18 +8,19 @@ a replace item when the announcement already has an applied change of that
 kind on its day, and no item when the course already has the same change,
 whoever recorded it. A change other than a cancellation for one day of a
 weekday the course never meets on is a make-up class. An applied change of
-the announcement that the extraction no longer states and no other
-announcement of the course does, or whose day this or a later announcement
-of the course holds as usual in words that end it
-(`checks.held_revokes`), becomes a remove item. A code no student has class
-times for is listed as skipped. An item whose days have all passed in Taipei
-is past, at extraction or by the daily pass.
+the announcement, or one an earlier extraction of it stated, that the
+extraction no longer states and no other announcement of the course does,
+or whose day this or a later announcement of the course holds as usual in
+words that end it (`checks.held_revokes`), becomes a remove item, one per
+change while it waits. A code no student has class times for is listed as
+skipped. An item whose days have all passed in Taipei is past, at
+extraction or by the daily pass.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import date, datetime, time
 from typing import Any
 
@@ -27,7 +28,7 @@ from sqlalchemy import Date, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.academic_calendar.models import CourseChange
-from server.academic_calendar.terms import SCHOOL_TZ
+from server.academic_calendar.terms import SCHOOL_TZ, TermDates
 from server.course_announcements.apply import apply_items
 from server.course_announcements.checks import (
     EXAM_NAMES,
@@ -51,6 +52,7 @@ from server.course_announcements.checks import (
     normalize_rooms,
     passes,
     same_class_time,
+    stated_changes,
     stated_weekdays,
     stored_payload,
     within_term,
@@ -59,6 +61,7 @@ from server.course_announcements.models import (
     CourseAnnouncement,
     CourseAnnouncementExtraction,
     CourseAnnouncementItem,
+    ExtractionStatus,
     ItemAction,
     ItemKind,
     ItemState,
@@ -89,6 +92,7 @@ async def record_items(
     term_days = await lock_courses(session, term, codes)
     listed = await listed_rooms(session, term)
     statements = await course_statements(session, term, codes, listed)
+    earlier = await _earlier_changes(session, extraction, listed, term_days)
     output = normalize_rooms(output, listed)
     facts = _unique(
         (within_term(change_payload(fact), term_days), fact["evidence"])
@@ -190,12 +194,14 @@ async def record_items(
                 )
             )
         for change, source_posted_at in sourced:
+            payload = stored_payload(change)
             reason = _removal(
                 change,
                 source_posted_at,
                 announcement=announcement,
                 code=code,
-                stated=change in replaced,
+                stated=change in replaced or any(_same(payload, p) for p, _ in stated),
+                stated_before=any(_same(payload, p) for p in earlier),
                 held=held,
                 statements=statements,
             )
@@ -454,6 +460,23 @@ def _agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     )
 
 
+async def _earlier_changes(
+    session: AsyncSession,
+    extraction: CourseAnnouncementExtraction,
+    listed: Collection[str],
+    term_days: TermDates | None,
+) -> list[dict[str, Any]]:
+    """The changes the announcement's earlier finished extractions stated."""
+    outputs = await session.scalars(
+        select(CourseAnnouncementExtraction.raw_output).where(
+            CourseAnnouncementExtraction.announcement_id == extraction.announcement_id,
+            CourseAnnouncementExtraction.id < extraction.id,
+            CourseAnnouncementExtraction.status == ExtractionStatus.done.value,
+        )
+    )
+    return [change for output in outputs for change in stated_changes(output, listed, term_days)]
+
+
 async def _course_changes(
     session: AsyncSession, term: str, course_no: str
 ) -> list[tuple[CourseChange, datetime | None]]:
@@ -511,13 +534,15 @@ def _removal(
     announcement: CourseAnnouncement,
     code: str,
     stated: bool,
+    stated_before: bool,
     held: Sequence[tuple[date, str]],
     statements: Sequence[Statement],
 ) -> str | None:
     """Why `change` should be removed: the evidence of a day held as usual
-    that ends it (`held_revokes`); "" when the announcement no longer states
-    it (`stated` is whether a fact of the extraction is paired with it) and
-    no other announcement of the course does; None to keep it."""
+    that ends it (`held_revokes`); "" when the announcement it came from, or
+    one whose earlier extraction stated it (`stated_before`), no longer
+    states it (`stated`) and no other announcement of the course does; None
+    to keep it."""
     own = change.source_announcement_id == announcement.id
     payload = stored_payload(change)
 
@@ -528,9 +553,7 @@ def _removal(
         for day, evidence in held:
             if held_on(day, evidence):
                 return evidence
-    if not own:
-        return None
-    if not stated:
+    if not stated and (own or stated_before):
         restated = any(
             statement.announcement_id != announcement.id
             and code in statement.course_codes
@@ -538,6 +561,8 @@ def _removal(
             for statement in statements
         )
         return None if restated else ""
+    if not own:
+        return None
     later = any(
         statement.announcement_id != announcement.id
         and code in statement.course_codes

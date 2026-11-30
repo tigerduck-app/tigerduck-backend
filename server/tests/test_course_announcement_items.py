@@ -1071,6 +1071,36 @@ async def test_a_change_another_post_still_states_stays_when_its_own_post_drops_
     assert [c.id for c in await announcement_course.changes()] == [applied]
 
 
+async def test_a_change_no_post_states_any_more_gets_one_remove_item(announcement_course):
+    first = await announcement_course.post()
+    applied = await announcement_course.applied(first, date(2026, 11, 19))
+    await announcement_course.extract(CANCEL_19)
+    later = await announcement_course.post(
+        2, text="提醒：11/19（四）停課", posted=timedelta(days=1)
+    )
+    await announcement_course.extract(CANCEL_19)
+    await announcement_course.post(text="課程講義已上傳", edited=timedelta(days=2))
+    await announcement_course.extract(extraction_answer())
+
+    async def removals() -> list[tuple]:
+        return [
+            (item.course_change_id, item.state)
+            for key in (first, later)
+            for item in await announcement_course.items(key)
+            if item.action == "remove"
+        ]
+
+    await announcement_course.post(
+        2, text="下週見", posted=timedelta(days=1), edited=timedelta(days=2)
+    )
+    await announcement_course.extract(extraction_answer())
+    assert await removals() == [(applied, "pending")]
+
+    await announcement_course.post(text="課程講義已更新", edited=timedelta(days=3))
+    await announcement_course.extract(extraction_answer())
+    assert await removals() == [(applied, "pending")]
+
+
 async def test_a_post_stating_a_range_to_the_end_of_the_term_restates_the_shortened_change(
     announcement_course,
 ):
