@@ -19,7 +19,6 @@ export function SyncPage() {
   return (
     <PageFrame>
       <PageHeading
-        group="Analytics"
         title="Sync"
         actions={
           <Link to="/moodle" className="text-[13px] text-link hover:underline">
@@ -40,8 +39,8 @@ export function SyncPage() {
           </Card>
         </div>
       )}
-      <TrendCard title="Sync runs per day" metric="sync" record="R12" colors={["#1baf7a", "#eda100", "#e34948", "#6250d6"]} />
-      <TrendCard title="School servers, daily success" metric="school" record="R24" percent />
+      <TrendCard title="Sync runs per day" metric="sync" colors={["#1baf7a", "#eda100", "#e34948", "#6250d6"]} />
+      <TrendCard title="School servers, daily success" metric="school" percent />
     </PageFrame>
   );
 }

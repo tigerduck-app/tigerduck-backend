@@ -12,7 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, errorText } from "@/lib/api";
 import { fullDate, monthDayTime } from "@/lib/format";
 import { platformLabel } from "@/lib/platform";
-import { PageFrame, PhaseBadge } from "@/shell/Page";
+import { PageFrame } from "@/shell/Page";
 import { SOURCE_LABEL, type CrashDetail, type CrashRow, type CrashSource, type CrashSummary } from "./types";
 
 const FILTERS = ["platform", "app_version", "exception_type", "source"] as const;
@@ -85,7 +85,7 @@ export function CrashesPage() {
 
   return (
     <PageFrame>
-      <PageHeading group="Diagnostics" title="Recent crashes" badge={<PhaseBadge />} meta={s ? `Since ${fullDate(s.starts_at)}` : undefined} actions={<PiiToggle shown={shown} onToggle={() => setShown((v) => !v)} />} />
+      <PageHeading title="Recent crashes" meta={s ? `Since ${fullDate(s.starts_at)}` : undefined} actions={<PiiToggle shown={shown} onToggle={() => setShown((v) => !v)} />} />
       <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3 phone:grid-cols-2">
         <Tile label="Crashes, last 7 days" value={s ? fmt(s.last_7d) : null} note={s ? `${fmt(s.previous_7d)} the 7 days before` : ""} />
         <Tile label="Devices affected" value={s ? fmt(s.devices_7d) : null} note="Last 7 days" />

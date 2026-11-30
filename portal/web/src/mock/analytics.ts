@@ -4,9 +4,10 @@
 
 import { addDays, todayIso } from "@/lib/academic";
 import { compareVersions, familyOf, minorOf } from "@/lib/version";
-import type { AppFamily, Channel, MinimumPreview, MinimumsResponse, VersionDetail, VersionsDaily, VersionsResponse } from "@/pages/analytics/types";
+import type { AppFamily, MinimumChannel, MinimumsResponse, VersionDetail, VersionsDaily, VersionsResponse } from "@/pages/analytics/types";
 import type { FeatureKey } from "@/types/api";
 import { allDevices, type Device } from "./people";
+import { allowed } from "@/pages/analytics/minimum";
 import { fail, hash, OPERATOR, seeded, type Route } from "./util";
 
 const signedIn = () => allDevices().filter((d) => d.user_uuid);
@@ -132,65 +133,52 @@ function daily(family: AppFamily, days: number): VersionsDaily {
 }
 
 // Minimum versions: Apple, Play and F-Droid each have their own (Q59, Sam 2026-11-30).
-const channelOf = (d: Device): Channel => (familyOf(d.platform) === "apple" ? "apple" : d.app_version?.endsWith("-fdroid") ? "fdroid" : "play");
-const minimums: Record<Channel, { minimum: string | null; set_at: string | null; set_by: string | null }> = {
+type ChannelSeed = { id: string; name: string; platforms: string[]; refreshed: number; safe_from: string | null; owns: (d: Device) => boolean };
+const CHANNELS: ChannelSeed[] = [
+  // iOS registers at every launch and the Mac passively, so stored versions stay current.
+  { id: "apple", name: "Apple", platforms: ["ios", "ipados", "macos", "watchos"], refreshed: 0.996, safe_from: null, owns: (d) => familyOf(d.platform) === "apple" },
+  // Android registers again after an update only from 4.2.0 on.
+  { id: "play", name: "Android Play", platforms: ["android", "wearos"], refreshed: 0.64, safe_from: "4.2.0", owns: (d) => familyOf(d.platform) === "android" && !d.app_version?.endsWith("-fdroid") },
+  { id: "fdroid", name: "Android F-Droid", platforms: ["android"], refreshed: 0.42, safe_from: "4.2.0", owns: (d) => !!d.app_version?.endsWith("-fdroid") },
+];
+const minimums: Record<string, { minimum: string | null; set_at: string | null; set_by: string | null }> = {
   apple: { minimum: "2.6.0", set_at: "2026-10-30T10:12:00+08:00", set_by: OPERATOR },
   play: { minimum: null, set_at: null, set_by: null },
   fdroid: { minimum: null, set_at: null, set_by: null },
 };
-// Share of a channel's active devices that registered in the last 7 days. iOS registers at every launch and the Mac passively;
-// Android registers again after an update only from 4.2.0 on.
-const REFRESHED: Record<Channel, number> = { apple: 0.996, play: 0.64, fdroid: 0.42 };
-const BLOCKER: Record<Channel, string | null> = {
-  apple: null,
-  play: "Waits for Android 4.2.0, the first build that registers again after an update, to be the minimum",
-  fdroid: "F-Droid devices have not yet refreshed their stored version",
-};
 const THRESHOLD = 0.95;
+const plain = (v: string) => v.replace(/-fdroid$/, "");
 
-function minimumsOf(): MinimumsResponse {
-  const devices = signedIn().filter((d) => d.app_version);
+function channelOf(c: ChannelSeed): MinimumChannel {
   const ago = (d: Device) => (Date.now() - Date.parse(d.last_seen_at)) / 86_400_000;
+  const own = signedIn().filter((d) => d.app_version && c.owns(d));
+  const active = own.filter((d) => ago(d) <= 30);
+  const newest = own.filter((d) => ago(d) <= 14).map((d) => plain(d.app_version!)).sort(compareVersions).at(-1) ?? "";
+  const versions = [...new Set(active.map((d) => plain(d.app_version!)))].filter((v) => compareVersions(v, newest) <= 0).sort((x, y) => compareVersions(y, x));
+  const active7 = own.filter((d) => ago(d) <= 7).length;
   return {
-    channels: (["apple", "play", "fdroid"] as const).map((channel) => {
-      const own = devices.filter((d) => channelOf(d) === channel);
-      const seen14 = own.filter((d) => ago(d) <= 14).map((d) => d.app_version!);
-      const active7 = own.filter((d) => ago(d) <= 7).length;
-      const refreshed = Math.round(active7 * REFRESHED[channel]);
-      return {
-        channel,
-        ...minimums[channel],
-        newest_14d: seen14.sort(compareVersions).at(-1) ?? "",
-        versions: counts(
-          own.filter((d) => ago(d) <= 30),
-          (d) => d.app_version!,
-        )
-          .map(([version, n]) => ({ version, active_30d: n }))
-          .sort((a, b) => compareVersions(b.version, a.version)),
-        refresh: { active_7d: active7, refreshed_7d: refreshed, threshold: THRESHOLD, ready: refreshed / Math.max(1, active7) >= THRESHOLD, blocker: BLOCKER[channel] },
-      };
-    }),
-    missing_version: { sign_in: 0, register: 3, other: 1_284 },
+    id: c.id,
+    name: c.name,
+    platforms: c.platforms,
+    ...minimums[c.id],
+    newest_14d: newest,
+    active_30d: active.length,
+    options: versions.map((version) => ({ version, blocked: active.filter((d) => compareVersions(plain(d.app_version!), version) < 0).length })),
+    refresh: { active_7d: active7, refreshed_7d: Math.round(active7 * c.refreshed), threshold: THRESHOLD, safe_from: c.safe_from },
   };
 }
 
-function preview(channel: string, minimum: string | null): MinimumPreview {
-  const c = minimumsOf().channels.find((x) => x.channel === channel);
-  if (!c) fail(404, "channel not found");
-  const below = minimum ? c.versions.filter((v) => compareVersions(v.version.replace(/-fdroid$/, ""), minimum) < 0) : [];
-  return { cut_off: below.reduce((s, v) => s + v.active_30d, 0), versions: below };
-}
+const minimumsOf = (): MinimumsResponse => ({ channels: CHANNELS.map(channelOf), missing_version: { sign_in: 0, register: 3, other: 1_284 } });
 
-function save(channel: string, body: { minimum?: string | null; reason?: string }) {
-  const c = minimumsOf().channels.find((x) => x.channel === channel);
-  if (!c) fail(404, "channel not found");
+function save(id: string, body: { minimum?: string | null; reason?: string }) {
+  const seed = CHANNELS.find((c) => c.id === id) ?? fail(404, "channel not found");
+  const c = channelOf(seed);
   const minimum = body.minimum ?? null;
   if (!body.reason?.trim()) fail(422, "A reason is required.");
-  if (minimum && !c.refresh.ready) fail(409, `Gate refused: ${c.refresh.blocker}.`);
-  if (minimum && compareVersions(minimum, c.newest_14d.replace(/-fdroid$/, "")) > 0)
-    fail(409, `The minimum cannot be above ${c.newest_14d}, the newest version seen in the last 14 days.`);
-  minimums[channel as Channel] = { minimum, set_at: new Date().toISOString(), set_by: OPERATOR };
-  return minimumsOf().channels.find((x) => x.channel === channel);
+  if (minimum && !allowed(c, minimum)) fail(409, "Stored versions are not refreshed yet.");
+  if (minimum && compareVersions(minimum, c.newest_14d) > 0) fail(409, `Above ${c.newest_14d}, the newest version seen in 14 days.`);
+  minimums[id] = { minimum, set_at: new Date().toISOString(), set_by: OPERATOR };
+  return channelOf(seed);
 }
 
 export const analyticsRoutes: Route[] = [
@@ -202,6 +190,5 @@ export const analyticsRoutes: Route[] = [
   ],
   ["GET", /^\/api\/analytics\/app-versions\/(apple|android)\/([^/]+)$/, ([family, version]) => detail(family, version)],
   ["GET", /^\/api\/app-versions\/minimums$/, () => minimumsOf()],
-  ["POST", /^\/api\/app-versions\/minimums\/(\w+)\/preview$/, ([channel], body) => preview(channel, (body as { minimum?: string | null }).minimum ?? null)],
   ["PUT", /^\/api\/app-versions\/minimums\/(\w+)$/, ([channel], body) => save(channel, body as { minimum?: string | null; reason?: string })],
 ];

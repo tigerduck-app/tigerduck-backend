@@ -9,7 +9,6 @@ import { ChevronRight, ExternalLink } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ErrorAlert, PageHeading, Panel, Pill, type Tone } from "@/components/page";
-import { MockNote } from "@/components/mock-note";
 import { api, errorText } from "@/lib/api";
 import { ago } from "@/lib/format";
 import { cn } from "@/lib/cn";
@@ -18,44 +17,36 @@ import { GRAFANA_URL } from "@/shell/nav";
 import { PageFrame } from "@/shell/Page";
 import type { Light, LightKey, LightState, Overview } from "./types";
 
-type Def = { title: string; to: string; thresholds: [green: string, amber: string, red: string] };
+type Def = { title: string; to: string };
 
-/** The written thresholds (Q54); the backend evaluates the same numbers. */
 const LIGHTS: Record<LightKey, Def> = {
   backend: {
     title: "Backend and jobs",
     to: "/stack",
-    thresholds: ["Every container up; every job succeeded on time", "A job late (over 2× its interval) or failed once", "A container down, or a job failed 3 runs in a row"],
   },
   moodle_queue: {
     title: "Moodle sync queue",
     to: "/moodle",
-    thresholds: ["Oldest pending under 10 min; under 1% failing", "Oldest pending 10–60 min, or 1–5% failing", "Oldest pending over 60 min, over 5% failing, or paused"],
   },
   push: {
     title: "Push, last 24 h",
     to: "/analytics/push",
-    thresholds: ["99% or more accepted by Apple or Google", "97–99% accepted", "Under 97% accepted"],
   },
   school: {
     title: "School servers",
     to: "/analytics/sync",
-    thresholds: ["Moodle, course system and bulletins each 98%+ in the last hour, p95 under 3 s", "Any of them 90–98%, or p95 3–10 s", "Any under 90%, or none succeeded for 15 min"],
   },
   reviews: {
     title: "Announcements to review",
     to: "/course-announcements",
-    thresholds: ["Nothing waiting over 24 h", "Oldest waiting 1–3 d, or over 20 waiting", "Oldest waiting over 3 d"],
   },
   backup: {
     title: "Last backup",
     to: "/backup",
-    thresholds: ["Succeeded within 8 h 30 min (daily backup: 26 h)", "8 h 30 min–16 h 30 min ago, or the last run failed (daily backup: 26–50 h)", "Over 16 h 30 min ago, or the last two runs failed (daily backup: over 50 h)"],
   },
   tls: {
     title: "TLS pin expiry",
     to: "/tls-pins",
-    thresholds: ["Every pin set valid for over 60 d", "A pin set expires in 30–60 d", "Under 30 d, or a host's chain matches no pin"],
   },
 };
 
@@ -89,26 +80,23 @@ export function OverviewPage() {
   return (
     <PageFrame>
       <PageHeading
-        group="Portal"        title="Overview"
+        title="Overview"
         actions={
           import.meta.env.MODE === "mock" && (
-            <div className="flex items-center gap-2">
-              <MockNote>variant</MockNote>
-              <ToggleGroup type="single" variant="outline" size="sm" value={variant} onValueChange={(v) => v && setVariant(v)} aria-label="Mock data">
-                {VARIANTS.map(([v, label]) => (
-                  <ToggleGroupItem key={v} value={v}>
-                    {label}
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
-            </div>
+            <ToggleGroup type="single" variant="outline" size="sm" value={variant} onValueChange={(v) => v && setVariant(v)} aria-label="Mock data">
+              {VARIANTS.map(([v, label]) => (
+                <ToggleGroupItem key={v} value={v}>
+                  {label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
           )
         }
       />
       {lights && (
         <p aria-live="polite" className="-mt-3 text-[13px] text-ink-3">
           {attention ? `${attention} need${attention === 1 ? "s" : ""} attention` : "Nothing needs attention"}
-          {missing > 0 && ` · ${missing} without current data`}
+          {missing > 0 && ` · ${missing} no data`}
           {overview.data && ` · updated ${new Date(overview.data.generated_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`}
         </p>
       )}
@@ -187,25 +175,6 @@ function LightCard({ light }: { light: Light }) {
             ? `Measured ${ago(light.as_of)}`
             : " "}
       </p>
-      <details className="relative z-[1] mt-auto border-t border-divider pt-2 text-xs text-ink-3 [&[open]>summary]:mb-1.5">
-        <summary className="w-fit cursor-pointer rounded hover:text-ink">Thresholds</summary>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1">
-          {(["ok", "warn", "bad"] as const).map((k, i) => (
-            <div key={k} className="contents">
-              <dt className="flex items-center gap-1.5 text-ink-2">
-                <span aria-hidden="true" className={cn("size-2 rounded-full", STATE[k].dot)} />
-                {["Green", "Amber", "Red"][i]}
-              </dt>
-              <dd>{def.thresholds[i]}</dd>
-            </div>
-          ))}
-          <dt className="flex items-center gap-1.5 text-ink-2">
-            <span aria-hidden="true" className={cn("size-2 rounded-full", STATE.stale.dot)} />
-            Stale
-          </dt>
-          <dd>Measured over {light.stale_after_s >= 3600 ? `${Math.round(light.stale_after_s / 3600)} h` : `${Math.round(light.stale_after_s / 60)} min`} ago</dd>
-        </dl>
-      </details>
     </article>
   );
 }

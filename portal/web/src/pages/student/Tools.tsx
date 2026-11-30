@@ -8,7 +8,6 @@ import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorAlert, Pill, type Tone } from "@/components/page";
-import { MockNote } from "@/components/mock-note";
 import { api, errorText } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
 import { changesLink } from "@/pages/moodle/Timetable";
@@ -109,7 +108,7 @@ export function SyncTabView({ studentId, deviceName }: { studentId: string; devi
             />
           </Card>
           <div className="flex flex-wrap gap-6">
-            <Card title="Applied on devices" className="flex-[2_1_420px]" aside={<MockNote>R3 device_sync_applies</MockNote>}>
+            <Card title="Applied on devices" className="flex-[2_1_420px]">
               <Grid
                 label="Applied on devices"
                 head={["Device", "Last apply", "Result", "Error"]}
@@ -167,7 +166,7 @@ export function PushQueueView({ studentId, deviceName }: { studentId: string; de
               ])}
             />
           </Card>
-          <Card title="Send attempts" aside={<MockNote>R20 push_attempts</MockNote>}>
+          <Card title="Send attempts">
             <Grid
               label="Send attempts"
               head={["Time", "Kind", "Device", "Provider", "Result", "Code"]}
@@ -185,7 +184,7 @@ export function SessionsView({ studentId, deviceName, onEnd }: { studentId: stri
   return (
     <Loaded q={q}>
       {(d) => (
-        <Card title="Sessions" aside={<MockNote>R15 refresh token reuse</MockNote>}>
+        <Card title="Sessions">
           <Grid
             label="Sessions"
             head={["Device", "Signed in", "Last refresh", "Expires", "Refresh token", ""]}

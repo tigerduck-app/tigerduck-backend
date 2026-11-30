@@ -21,7 +21,7 @@ export function PushPage() {
   const failed = s?.pushes.channels.reduce((t, c) => t + c.failed, 0) ?? 0;
   return (
     <PageFrame>
-      <PageHeading group="Analytics" title="Push" />
+      <PageHeading title="Push" />
       {stats.isError && <ErrorAlert onRetry={() => stats.refetch()}>{errorText(stats.error)}</ErrorAlert>}
       {!s ? (
         <Skeleton className="h-[420px] w-full rounded-[14px]" />
@@ -29,9 +29,9 @@ export function PushPage() {
         <>
           <Tiles
             tiles={[
-              { label: "Accepted, last 24 h", value: pct(sent, sent + failed), note: `${num(sent)} of ${num(sent + failed)} by Apple or Google` },
-              { label: "Failed, last 24 h", value: num(failed), note: "Refused by Apple or Google" },
-              { label: "Accepted, last 7 days", value: num(s.pushes.daily.reduce((t, d) => t + d.sent, 0)), note: "Per day below", spark: s.pushes.daily.map((d) => d.sent) },
+              { label: "Accepted, last 24 h", value: pct(sent, sent + failed), note: `${num(sent)} / ${num(sent + failed)}` },
+              { label: "Failed, last 24 h", value: num(failed) },
+              { label: "Accepted, last 7 days", value: num(s.pushes.daily.reduce((t, d) => t + d.sent, 0)), spark: s.pushes.daily.map((d) => d.sent) },
             ]}
           />
           <div className="flex flex-wrap items-stretch gap-6">
@@ -50,7 +50,7 @@ export function PushPage() {
           </div>
         </>
       )}
-      <TrendCard title="Outcomes per day" metric="push" record="R11" colors={["#2a78d6", "#e34948", "#eda100", "#9aa0a8"]} />
+      <TrendCard title="Outcomes per day" metric="push" colors={["#2a78d6", "#e34948", "#eda100", "#9aa0a8"]} />
     </PageFrame>
   );
 }

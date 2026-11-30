@@ -273,7 +273,6 @@ export function LinksPage() {
   return (
     <>
       <PageHeading
-        group="Operations"
         title="Links"
         meta={`${host}/links/<name>`}
         actions={

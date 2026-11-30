@@ -106,7 +106,7 @@ export function StudentsPage() {
 
   return (
     <PageFrame>
-      <PageHeading group="Diagnostics" title="Students" />
+      <PageHeading title="Students" />
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <ListSearch

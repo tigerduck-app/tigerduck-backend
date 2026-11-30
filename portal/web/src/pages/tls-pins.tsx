@@ -206,9 +206,7 @@ export function TlsPinsPage() {
   return (
     <>
       <PageHeading
-        group="Operations"
         title="TLS pins"
-        meta="/.well-known/tigerduck/tls-pins.json · watcher hourly"
         actions={
           <>
             <Button
@@ -645,7 +643,7 @@ function DocumentsPanel({ documents }: { documents: PinDocument[] }) {
     <Panel title="Documents" aside={<span className="text-xs text-ink-3">Every signed document published</span>}>
       {documents.length === 0 ? (
         <p className="px-6 py-8 text-center text-[13px] text-ink-3">
-          No document yet. The apps use their built-in pins.
+          No document yet
         </p>
       ) : (
         <DataTable table={table} rowKey={(d) => String(d.serial)} empty="No documents match" />

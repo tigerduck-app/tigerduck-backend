@@ -41,7 +41,7 @@ export function useStats() {
   });
 }
 
-export type Tile = { label: string; value: string; note: string; spark?: number[] };
+export type Tile = { label: string; value: string; note?: string; spark?: number[] };
 
 export function Tiles({ tiles }: { tiles: Tile[] }) {
   return (
@@ -50,9 +50,11 @@ export function Tiles({ tiles }: { tiles: Tile[] }) {
         <div key={t.label} className="flex min-w-0 flex-col gap-1 rounded-[14px] border border-line bg-surface px-[18px] pt-4 pb-3.5">
           <span className="text-xs font-medium text-ink-3">{t.label}</span>
           <span className="text-[26px] font-semibold tracking-[-0.01em] tabular-nums">{t.value}</span>
-          <span title={t.note} className="truncate text-xs text-ink-2">
-            {t.note}
-          </span>
+          {t.note && (
+            <span title={t.note} className="truncate text-xs text-ink-2">
+              {t.note}
+            </span>
+          )}
           {t.spark && <Spark values={t.spark} />}
         </div>
       ))}

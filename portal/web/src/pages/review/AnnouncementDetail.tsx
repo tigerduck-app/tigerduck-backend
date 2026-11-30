@@ -144,7 +144,7 @@ export function AnnouncementDetail({
             <Kbd className="hidden bg-on-ink/20 text-on-ink sm:inline-flex">{MAC ? "⌘↵" : "Ctrl ↵"}</Kbd>
           </Button>
           {blocked && (
-            <span id={`${id}-done-hint`} className="text-xs text-ink-3">
+            <span id={`${id}-done-hint`} className="sr-only">
               Save or cancel the open form first
             </span>
           )}

@@ -13,7 +13,6 @@ import { api, errorText } from "@/lib/api";
 import { CHART } from "@/lib/chart";
 import { fullDate, monthDay } from "@/lib/format";
 import { Card } from "@/pages/status/Card";
-import { PhaseBadge } from "@/shell/Page";
 
 /** New. `since` is the first day recorded. */
 export type Trend = {
@@ -29,14 +28,11 @@ export function TrendCard({
   metric,
   colors = CHART,
   percent = false,
-  record,
 }: {
   title: string;
   metric: "push" | "sync" | "school";
   colors?: readonly string[];
   percent?: boolean;
-  /** The record that feeds it, such as "R11". */
-  record: string;
 }) {
   const [range, setRange] = React.useState<(typeof RANGES)[number]>("30");
   const q = useQuery({
@@ -60,7 +56,6 @@ export function TrendCard({
       title={title}
       aside={
         <div className="flex items-center gap-2">
-          <PhaseBadge />
           <ToggleGroup type="single" variant="outline" size="sm" value={range} onValueChange={(v) => v && setRange(v as typeof range)} aria-label="Range">
             {RANGES.map((r) => (
               <ToggleGroupItem key={r} value={r} aria-label={`Last ${r} days`}>
@@ -72,7 +67,7 @@ export function TrendCard({
       }
     >
       <p className="-mt-2 text-[13px] text-ink-3">
-        {record} · data since {t ? fullDate(t.since, true) : "…"}
+        Since {t ? fullDate(t.since, true) : "…"}
       </p>
       {q.isError && <ErrorAlert onRetry={() => q.refetch()}>{errorText(q.error)}</ErrorAlert>}
       {t ? (

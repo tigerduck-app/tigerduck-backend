@@ -33,7 +33,6 @@ export function Adoption() {
   const minors = d ? Object.keys(d.days[0]?.minors ?? {}).sort((a, b) => compareVersions(b, a)) : [];
   const config = Object.fromEntries(minors.map((m, i) => [m, { label: m, color: minorColor(family, i, minors.length, dark) }])) satisfies ChartConfig;
   const data = d?.days.map((x) => ({ day: x.day, ...x.minors })) ?? [];
-  const short = d && d.days.length < Number(range);
   const last = d?.days.at(-1);
   const total = last ? Object.values(last.minors).reduce((s, n) => s + n, 0) : 0;
 
@@ -57,8 +56,7 @@ export function Adoption() {
       }
     >
       <p className="-mt-2 text-[13px] text-ink-3">
-        Signed-in request that Taipei day · data since {d ? fullDate(d.since, true) : "…"}
-        {short && `, so ${d.days.length} of ${range} days`}
+        Since {d ? fullDate(d.since, true) : "…"}
       </p>
       {daily.isError && <ErrorAlert onRetry={() => daily.refetch()}>{errorText(daily.error)}</ErrorAlert>}
       {d ? (

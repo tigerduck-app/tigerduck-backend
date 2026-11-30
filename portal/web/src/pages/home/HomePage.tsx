@@ -8,7 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ErrorAlert, PageHeading } from "@/components/page";
 import { api, errorText } from "@/lib/api";
-import { PageFrame, PhaseBadge } from "@/shell/Page";
+import { PageFrame } from "@/shell/Page";
 import { GreetingTab } from "./GreetingTab";
 import { IconTab } from "./IconTab";
 import { HOME_KEY } from "./format";
@@ -18,15 +18,11 @@ export function HomePage() {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") === "icon" ? "icon" : "greeting";
   const home = useQuery({ queryKey: HOME_KEY, queryFn: () => api<AppHome>("/api/app-home") });
-  const floors = home.data?.floors;
 
   return (
     <PageFrame>
       <PageHeading
-        group="Content"
         title="Home"
-        badge={<PhaseBadge />}
-        meta={floors && `Read by Apple ${floors.apple}+ and Android ${floors.android}+`}
       />
       <Tabs value={tab} onValueChange={(v) => setParams(v === "icon" ? { tab: "icon" } : {}, { replace: true })}>
         <TabsList aria-label="Home settings" className="self-start">

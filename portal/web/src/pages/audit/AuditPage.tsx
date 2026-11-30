@@ -8,7 +8,7 @@ import { FacetFilter, ListTable, Pager, useListQuery, useListTable, type ListCol
 import { ErrorAlert, PageHeading, Pill } from "@/components/page";
 import { api, errorText } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
-import { PageFrame, PhaseBadge } from "@/shell/Page";
+import { PageFrame } from "@/shell/Page";
 import { ACTION_LABEL, REASON_LABEL, type AuditRow } from "./types";
 
 const FILTERS = ["actor", "action", "target_kind", "reason_code"] as const;
@@ -74,7 +74,7 @@ export function AuditPage() {
   const table = useListTable({ columns, data: audit.data?.items ?? [], sort: list.query.sort, onSort: list.setSort, getRowId: (r) => String(r.id) });
   return (
     <PageFrame>
-      <PageHeading group="Diagnostics" title="Audit log" badge={<PhaseBadge />} meta="Kept 3 years" />
+      <PageHeading title="Audit log" />
       <div role="group" aria-label="Filters" className="relative flex flex-wrap gap-2">
         {FILTERS.map((key) => (
           <FacetFilter

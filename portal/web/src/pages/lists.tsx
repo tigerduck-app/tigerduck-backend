@@ -291,7 +291,6 @@ export function ListsPage() {
   return (
     <>
       <PageHeading
-        group="Content"
         title="Device lists"
         actions={
           <Button variant="ink" size="form" onClick={() => actions.edit(null)}>
@@ -558,7 +557,6 @@ export function ListDetailPage() {
       {list && (
         <div className="-mt-3">
           <PageHeading
-            group="Device lists"
             title={<span className="break-all font-mono">{list.name}</span>}
             meta={
               <span className="font-sans">

@@ -127,7 +127,7 @@ export function DevicesPage() {
 
   return (
     <PageFrame>
-      <PageHeading group="Diagnostics" title="Devices" />
+      <PageHeading title="Devices" />
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <ListSearch
@@ -224,8 +224,7 @@ function DeregisterButton({ selection, body, onDone }: { selection: Selection; b
         <AlertDialogHeader>
           <AlertDialogTitle>Deregister {plural(n)}?</AlertDialogTitle>
           <AlertDialogDescription>
-            {selection.kind === "matching" ? "Every device the current filters and search match. " : ""}
-            Soft delete. Push tokens are invalidated.
+            Push tokens are invalidated.
           </AlertDialogDescription>
         </AlertDialogHeader>
         {mutation.isError && <ErrorAlert>{errorText(mutation.error)}</ErrorAlert>}

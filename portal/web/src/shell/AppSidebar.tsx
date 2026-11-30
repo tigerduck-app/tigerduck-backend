@@ -16,7 +16,11 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { AppIcon } from "@/components/app-icon";
 import { api } from "@/lib/api";
+import { HOME_KEY } from "@/pages/home/format";
+import type { AppHome } from "@/pages/home/types";
+import type { BackendVersion } from "@/types/api";
 import { GRAFANA_URL, NAV, navItemOf, type NavItem } from "./nav";
 
 /** The Course announcements badge; the review screen invalidates this key after each decision. */
@@ -30,7 +34,18 @@ export function usePendingCount() {
   }).data?.pending;
 }
 
+/** The icon the apps show on their Default option: the first of the backend's order. */
+function useDefaultIcon() {
+  const home = useQuery({ queryKey: HOME_KEY, queryFn: () => api<AppHome>("/api/app-home"), staleTime: 60_000 });
+  return home.data?.icon_order[0] ?? "TigerDuck";
+}
+
 export function AppSidebar() {
+  const version = useQuery({
+    queryKey: ["version"],
+    queryFn: () => api<BackendVersion>("/api/version"),
+    staleTime: 60_000,
+  }).data?.version;
   return (
     <Sidebar collapsible="icon">
       {/* The shadcn sidebar renders plain divs, so the landmark is added here. */}
@@ -40,16 +55,9 @@ export function AppSidebar() {
             <SidebarMenuItem>
               <SidebarMenuButton size="lg" asChild>
                 <NavLink to="/">
-                  <span
-                    aria-hidden="true"
-                    className="flex aspect-square size-8 items-center justify-center rounded-lg bg-brand text-sm font-bold text-side"
-                  >
-                    T
-                  </span>
-                  <span className="flex flex-col leading-tight">
-                    <span className="font-semibold">TigerDuck</span>
-                    <span className="text-xs text-muted-foreground">Backend portal</span>
-                  </span>
+                  <AppIcon name={useDefaultIcon()} size={32} />
+                  <span className="font-semibold">TigerDuck</span>
+                  {version && <span className="font-mono text-[11px] text-ink-3">v{version}</span>}
                 </NavLink>
               </SidebarMenuButton>
             </SidebarMenuItem>

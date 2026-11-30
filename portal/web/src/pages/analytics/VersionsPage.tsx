@@ -27,7 +27,6 @@ import type { AppFamily, VersionsResponse } from "./types";
 type Family = VersionsResponse["families"][number];
 
 const HUE: Record<AppFamily, number> = { apple: 214, android: 24 };
-const PLATFORMS: Record<AppFamily, string> = { apple: "iOS, iPadOS, macOS, watchOS", android: "Android, Wear OS" };
 
 /** The i-th of n minors, newest first: strongest in the theme's direction, so the newest stands out on either background. */
 export function minorColor(family: AppFamily, i: number, n: number, dark: boolean): string {
@@ -45,9 +44,8 @@ export function VersionsPage() {
   return (
     <PageFrame>
       <PageHeading
-        group="Analytics"
         title="App versions"
-        meta={versions.data ? `Signed-in devices by the version each last reported · ${new Date(versions.data.as_of).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}` : undefined}
+        meta={versions.data ? `${new Date(versions.data.as_of).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}` : undefined}
       />
       {versions.isError && <ErrorAlert onRetry={() => versions.refetch()}>{errorText(versions.error)}</ErrorAlert>}
       <div className="grid gap-6 min-[1180px]:grid-cols-2">
@@ -74,7 +72,7 @@ function FamilyCard({ family: f }: { family: Family }) {
       title={FAMILY_NAME[f.family]}
       aside={
         <span className="text-[13px] text-ink-3">
-          <span className="font-semibold text-ink tabular-nums">{num(f.devices)}</span> devices · {PLATFORMS[f.family]}
+          <span className="font-semibold text-ink tabular-nums">{num(f.devices)}</span> devices
         </span>
       }
     >

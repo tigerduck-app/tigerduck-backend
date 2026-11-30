@@ -9,12 +9,11 @@ import { toast } from "sonner";
 import { Smartphone, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { MockNote } from "@/components/mock-note";
 import { EmptyState, ErrorAlert, FormDialog, PageHeading, Panel } from "@/components/page";
 import { api, ApiError, errorText } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
 import { platformLabel } from "@/lib/platform";
-import { PageFrame, PhaseBadge } from "@/shell/Page";
+import { PageFrame } from "@/shell/Page";
 import { deviceName, when } from "@/pages/student/format";
 import { Timeline } from "@/pages/student/Timeline";
 import type { StudentDevice } from "@/pages/student/types";
@@ -38,9 +37,7 @@ export function DevicePage() {
   return (
     <PageFrame>
       <PageHeading
-        group="Diagnostics"
         title={d ? `${platformLabel(d.platform)} ${d.client_device_id}` : "Device"}
-        badge={<PhaseBadge />}
         meta={d ? d.device_id : undefined}
         actions={d && <DeregisterButton device={d} />}
       />
@@ -55,7 +52,7 @@ export function DevicePage() {
         <>
           {q.data.user_id && (
             <p className="rounded-[10px] bg-badge-info px-3.5 py-3 text-[13px] text-badge-info-fg">
-              This device is signed in. <Link to={`/students/${q.data.user_id}`} className="font-medium underline">Open the student</Link>
+              <Link to={`/students/${q.data.user_id}`} className="font-medium underline">Open student</Link>
             </p>
           )}
           <div className="flex flex-wrap gap-6">
@@ -74,7 +71,6 @@ export function DevicePage() {
                 <dt className="text-ink-3">Notifications</dt>
                 <dd className="flex items-center gap-2">
                   {d.notifications ? d.notifications[0].toUpperCase() + d.notifications.slice(1) : "Not reported"}
-                  <MockNote>R18</MockNote>
                 </dd>
                 <dt className="text-ink-3">Registered</dt>
                 <dd>{monthDayTime(d.created_at)}</dd>
@@ -128,7 +124,7 @@ function DeregisterButton({ device }: { device: StudentDevice }) {
         open={open}
         onOpenChange={(o) => !m.isPending && setOpen(o)}
         title="Deregister this device?"
-        meta="Soft delete. Push tokens are invalidated."
+        meta="Push tokens are invalidated."
         width={480}
         footer={
           <>

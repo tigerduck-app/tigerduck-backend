@@ -29,7 +29,7 @@ export function ActivityPage() {
 
   return (
     <PageFrame>
-      <PageHeading group="Analytics" title="Activity" />
+      <PageHeading title="Activity" />
       {stats.isError && <ErrorAlert onRetry={() => stats.refetch()}>{errorText(stats.error)}</ErrorAlert>}
       {!s ? (
         <Skeleton className="h-[480px] w-full rounded-[14px]" />
@@ -45,7 +45,7 @@ export function ActivityPage() {
                 note: [...byPlatform].sort((a, b) => b[1] - a[1]).map(([p, n]) => `${platformLabel(p)} ${num(n)}`).join(" · "),
                 spark: s.devices.daily.map((d) => d.devices),
               },
-              { label: "Devices without an account", value: num(s.anonymous_devices), note: "Bulletins only" },
+              { label: "Devices without an account", value: num(s.anonymous_devices) },
             ]}
           />
           <div className="flex flex-wrap items-stretch gap-6">
@@ -62,7 +62,7 @@ export function ActivityPage() {
                 </ToggleGroup>
               }
             >
-              <p className="-mt-2 text-[13px] text-ink-3">Signed-in request that Taipei day · data since {fullDate(s.active.daily[0].day, true)}</p>
+              <p className="-mt-2 text-[13px] text-ink-3">Since {fullDate(s.active.daily[0].day, true)}</p>
               <ColumnChart
                 axis
                 className="gap-0.5"

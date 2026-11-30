@@ -99,13 +99,7 @@ export function DeregisterPage() {
   return (
     <>
       <PageHeading
-        group="Operations"
         title="Deregister student"
-        meta={
-          <span className="font-sans">
-            Permanent · account, devices, sessions, credentials, sync state and push jobs
-          </span>
-        }
       />
 
       {done && (

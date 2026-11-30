@@ -1,8 +1,5 @@
-// Minimum versions (Q27, Q59; Sam, 2026-11-30), phase 2: one per channel.
-// Signed-in requests from a device whose stored version is older get 410
-// app_version_retired; sign-in and device register are never blocked. The
-// gate stays refused until the channel's active devices refresh their stored
-// version, and a minimum cannot pass the newest version seen in 14 days.
+// Minimum versions (Q27, Q59), one row per channel the backend lists. Each
+// option names the devices active in 30 days it would block.
 
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -11,146 +8,127 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ErrorAlert, FormDialog, Pill } from "@/components/page";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ErrorAlert, FormDialog } from "@/components/page";
 import { api, errorText } from "@/lib/api";
-import { compareVersions, versionLabel } from "@/lib/version";
-import { monthDay } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { Card } from "@/pages/status/Card";
-import { num } from "@/pages/status/format";
-import { PhaseBadge } from "@/shell/Page";
-import type { Channel, MinimumPreview, MinimumsResponse } from "./types";
+import { num, PLATFORM_ICON } from "@/pages/status/format";
+import { allowed, isReady, refreshShare } from "./minimum";
+import type { MinimumChannel, MinimumsResponse } from "./types";
 
-const NAME: Record<Channel, string> = { apple: "Apple", play: "Android, Play", fdroid: "Android, F-Droid" };
 const NONE = "none";
 const KEY = ["app-versions", "minimums"];
 
-type Row = MinimumsResponse["channels"][number];
+const pct = (n: number, of: number) => `${of ? ((n / of) * 100).toFixed(1) : "0.0"}%`;
 
 export function MinimumVersions() {
   const q = useQuery({ queryKey: KEY, queryFn: () => api<MinimumsResponse>("/api/app-versions/minimums") });
-  const m = q.data?.missing_version;
   return (
-    <Card
-      title="Minimum versions"
-      aside={<PhaseBadge />}
-    >
-      <p className="-mt-2 text-[13px] text-ink-3">
-        Older versions get the update prompt on signed-in requests. Sign-in and device register are never blocked.
-      </p>
+    <Card title="Minimum versions">
       {q.isError && <ErrorAlert onRetry={() => q.refetch()}>{errorText(q.error)}</ErrorAlert>}
-      <div className="grid gap-4 min-[1180px]:grid-cols-3">
-        {q.data?.channels.map((c) => <ChannelCard key={c.channel} row={c} />)}
+      <div tabIndex={0} role="region" aria-label="Minimum versions table" className="relative -mx-6 overflow-x-auto phone:-mx-4">
+        <table className="w-full min-w-[720px] border-collapse text-[13px]">
+          <thead>
+            <tr className="text-left text-xs text-ink-3">
+              <th scope="col" className="py-2 pr-3 pl-6 font-medium phone:pl-4">Channel</th>
+              <th scope="col" className="px-3 py-2 font-medium">Minimum</th>
+              <th scope="col" className="px-3 py-2 font-medium">Newest</th>
+              <th scope="col" className="px-3 py-2 font-medium">Refreshed</th>
+              <th scope="col" className="py-2 pr-6 pl-3 font-medium phone:pr-4">
+                New minimum <span className="font-normal">· blocked · share</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {q.data?.channels.map((c) => <ChannelRow key={c.id} channel={c} />)}
+          </tbody>
+        </table>
       </div>
-      {m && (
-        <p className="text-xs text-ink-3">
-          Requests without a version, last 7 days: sign-in {num(m.sign_in)} · register {num(m.register)} · other {num(m.other)}
-        </p>
-      )}
     </Card>
   );
 }
 
-function ChannelCard({ row }: { row: Row }) {
-  const [pick, setPick] = React.useState(row.minimum ?? NONE);
+function ChannelRow({ channel: c }: { channel: MinimumChannel }) {
+  const [pick, setPick] = React.useState(c.minimum ?? NONE);
   const [confirm, setConfirm] = React.useState(false);
   const minimum = pick === NONE ? null : pick;
-  const changed = minimum !== row.minimum;
-  const preview = useQuery({
-    queryKey: [...KEY, row.channel, "preview", minimum],
-    queryFn: () => api<MinimumPreview>(`/api/app-versions/minimums/${row.channel}/preview`, { method: "POST", json: { minimum } }),
-    enabled: changed,
-  });
-  const r = row.refresh;
-  const pct = r.active_7d ? r.refreshed_7d / r.active_7d : 0;
-  // Only versions up to the newest seen in 14 days, plain versions only; F-Droid's suffix is implied by the channel.
-  const options = [...new Set(row.versions.map((v) => v.version.replace(/-fdroid$/, "")))]
-    .filter((v) => compareVersions(v, row.newest_14d.replace(/-fdroid$/, "")) <= 0)
-    .sort((a, b) => compareVersions(b, a));
-  const refused = minimum !== null && !r.ready;
-
+  const changed = minimum !== c.minimum;
+  const ok = minimum === null || allowed(c, minimum);
+  const Icon = PLATFORM_ICON[c.platforms[0]];
+  const label = (v: string | null) => {
+    const blocked = v ? (c.options.find((o) => o.version === v)?.blocked ?? 0) : 0;
+    return { blocked, text: `${v ?? "None"} · ${num(blocked)} · ${pct(blocked, c.active_30d)}` };
+  };
   return (
-    <section aria-label={`${NAME[row.channel]} minimum`} className="flex flex-col gap-3 rounded-[12px] border border-line p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-[14px] font-semibold">{NAME[row.channel]}</h3>
-        <Pill tone={row.minimum ? "info" : "neutral"}>{row.minimum ? `Minimum ${row.minimum}` : "No minimum"}</Pill>
-      </div>
-      {row.set_at && (
-        <p className="-mt-2 text-xs text-ink-3">
-          Set {monthDay(row.set_at)} by {row.set_by}
-        </p>
-      )}
-      <div>
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-ink-2">Stored version refreshed</span>
-          <span className={cn("font-semibold tabular-nums", r.ready ? "text-badge-success-fg" : "text-badge-warning-fg")}>
-            {(pct * 100).toFixed(1)}%
-          </span>
+    <tr className="border-t border-divider">
+      <th scope="row" className="py-2.5 pr-3 pl-6 text-left font-medium whitespace-nowrap phone:pl-4">
+        <span className="inline-flex items-center gap-2">
+          {Icon && <Icon aria-hidden="true" className="size-4 text-ink-3" />}
+          {c.name}
+        </span>
+      </th>
+      <td className="px-3 py-2.5 font-mono tabular-nums" title={c.set_at ? `${c.set_by} · ${new Date(c.set_at).toLocaleDateString("en-GB")}` : undefined}>
+        {c.minimum ?? <span className="font-sans text-ink-3">None</span>}
+      </td>
+      <td className="px-3 py-2.5 font-mono tabular-nums">{c.newest_14d}</td>
+      <td className="px-3 py-2.5">
+        <Readiness channel={c} />
+      </td>
+      <td className="py-2 pr-6 pl-3 phone:pr-4">
+        <div className="flex items-center gap-2">
+          <Select value={pick} onValueChange={setPick}>
+            <SelectTrigger aria-label={`${c.name} minimum`} className="h-9 w-[220px] font-mono text-[13px] tabular-nums">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {[null, ...c.options.map((o) => o.version)].map((v) => (
+                <SelectItem key={v ?? NONE} value={v ?? NONE} disabled={v !== null && !allowed(c, v)} className="font-mono tabular-nums">
+                  {label(v).text}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button variant="ink" size="sm" disabled={!changed || !ok} onClick={() => setConfirm(true)}>
+            Save
+          </Button>
         </div>
-        <div aria-hidden="true" className="relative mt-1 h-2 rounded-full bg-divider">
-          <div className={cn("h-2 rounded-full", r.ready ? "bg-dot-ok" : "bg-dot-warn")} style={{ width: `${pct * 100}%` }} />
-          <span className="absolute -top-0.5 h-3 w-0.5 bg-ink-2" style={{ left: `${r.threshold * 100}%` }} />
-        </div>
-        <p className="mt-1 text-xs text-ink-3">
-          {num(r.refreshed_7d)} of {num(r.active_7d)} active devices · needs {Math.round(r.threshold * 100)}%
-        </p>
-        {r.blocker && <p className="mt-1 text-xs text-badge-warning-fg">{r.blocker}.</p>}
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`min-${row.channel}`} className="text-xs text-ink-2">
-          Minimum
-        </Label>
-        <Select value={pick} onValueChange={setPick}>
-          <SelectTrigger id={`min-${row.channel}`}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NONE}>No minimum</SelectItem>
-            {options.map((v) => (
-              <SelectItem key={v} value={v}>
-                {v}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <p className="text-xs text-ink-3">Up to {versionLabel(row.newest_14d)}, the newest seen in 14 days</p>
-      </div>
-      {changed && (
-        <div aria-live="polite" className="rounded-lg bg-ground px-3 py-2 text-[13px]">
-          {preview.data ? (
-            minimum === null ? (
-              "Removes the gate for every version."
-            ) : (
-              <>
-                <span className="font-semibold tabular-nums">{num(preview.data.cut_off)}</span> devices active in 30 days get the update prompt
-                {preview.data.versions.length > 0 && (
-                  <span className="mt-1 block text-xs text-ink-3">
-                    {preview.data.versions.map((v) => `${versionLabel(v.version)} ${num(v.active_30d)}`).join(" · ")}
-                  </span>
-                )}
-              </>
-            )
-          ) : (
-            "…"
-          )}
-        </div>
-      )}
-      <Button variant="ink" size="sm" className="self-start" disabled={!changed || refused} onClick={() => setConfirm(true)}>
-        Save minimum
-      </Button>
-      {refused && <p className="-mt-1 text-xs text-ink-3">Refused until the stored versions are refreshed.</p>}
-      {confirm && <ConfirmDialog row={row} minimum={minimum} cutOff={preview.data?.cut_off ?? 0} onClose={() => setConfirm(false)} />}
-    </section>
+        {confirm && <ConfirmDialog channel={c} minimum={minimum} blocked={label(minimum).text} onClose={() => setConfirm(false)} />}
+      </td>
+    </tr>
   );
 }
 
-function ConfirmDialog({ row, minimum, cutOff, onClose }: { row: Row; minimum: string | null; cutOff: number; onClose: () => void }) {
+/** A bar with the threshold marked; green once the stored versions are fresh enough to gate on. */
+function Readiness({ channel: c }: { channel: MinimumChannel }) {
+  const share = refreshShare(c);
+  const ready = isReady(c);
+  const r = c.refresh;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={0} className="inline-flex items-center gap-2 rounded outline-link focus-visible:outline-2">
+          <span aria-hidden="true" className="relative h-1.5 w-14 rounded-full bg-divider">
+            <span className={cn("absolute inset-y-0 left-0 rounded-full", ready ? "bg-dot-ok" : "bg-dot-warn")} style={{ width: `${share * 100}%` }} />
+            <span className="absolute -top-0.5 h-2.5 w-px bg-ink-2" style={{ left: `${r.threshold * 100}%` }} />
+          </span>
+          <span className={cn("tabular-nums", ready ? "text-ink-2" : "text-badge-warning-fg")}>{(share * 100).toFixed(1)}%</span>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>
+        {num(r.refreshed_7d)} / {num(r.active_7d)} · needs {Math.round(r.threshold * 100)}%{r.safe_from && !ready ? ` or ${r.safe_from}+` : ""}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function ConfirmDialog({ channel: c, minimum, blocked, onClose }: { channel: MinimumChannel; minimum: string | null; blocked: string; onClose: () => void }) {
   const [reason, setReason] = React.useState("");
   const qc = useQueryClient();
   const save = useMutation({
-    mutationFn: () => api(`/api/app-versions/minimums/${row.channel}`, { method: "PUT", json: { minimum, reason } }),
+    mutationFn: () => api(`/api/app-versions/minimums/${c.id}`, { method: "PUT", json: { minimum, reason } }),
     onSuccess: async () => {
-      toast.success(minimum ? `${NAME[row.channel]} minimum is ${minimum}` : `${NAME[row.channel]} has no minimum`);
+      toast.success(`${c.name}: ${minimum ?? "None"}`);
       await qc.invalidateQueries({ queryKey: KEY });
       onClose();
     },
@@ -159,23 +137,23 @@ function ConfirmDialog({ row, minimum, cutOff, onClose }: { row: Row; minimum: s
     <FormDialog
       open
       onOpenChange={(o) => !o && !save.isPending && onClose()}
-      title={minimum ? `Set the ${NAME[row.channel]} minimum to ${minimum}?` : `Remove the ${NAME[row.channel]} minimum?`}
-      meta={`${row.minimum ?? "No minimum"} → ${minimum ?? "No minimum"}${minimum ? ` · ${num(cutOff)} active devices get the update prompt` : ""}`}
-      width={520}
+      title={`${c.name} minimum`}
+      meta={`${c.minimum ?? "None"} → ${blocked}`}
+      width={480}
       footer={
         <>
           <Button variant="line" size="form" disabled={save.isPending} onClick={onClose}>
             Cancel
           </Button>
           <Button variant="ink" size="form" disabled={!reason.trim() || save.isPending} onClick={() => save.mutate()}>
-            {save.isPending ? "Saving…" : "Save minimum"}
+            {save.isPending ? "Saving…" : "Save"}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="min-reason">Reason</Label>
-        <Input id="min-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} autoFocus />
+        <Label htmlFor={`min-reason-${c.id}`}>Reason</Label>
+        <Input id={`min-reason-${c.id}`} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} autoFocus />
       </div>
       {save.isError && <ErrorAlert>{errorText(save.error)}</ErrorAlert>}
     </FormDialog>

@@ -185,9 +185,7 @@ export function ReviewPage() {
             onDone={afterDone}
           />
         ) : (
-          <p className="p-6 text-sm text-muted-foreground">
-            {listed.length ? "Pick an announcement, or press j." : "Every announcement is reviewed."}
-          </p>
+          !listed.length && <p className="p-6 text-sm text-muted-foreground">Nothing to review</p>
         )}
       </section>
     </div>

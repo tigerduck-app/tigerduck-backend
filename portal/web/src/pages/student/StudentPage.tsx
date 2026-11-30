@@ -12,12 +12,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PiiToggle } from "@/components/data-table";
 import { Private } from "@/components/list-table";
-import { MockNote } from "@/components/mock-note";
 import { Dot, EmptyState, ErrorAlert, PageHeading, Panel, Pill } from "@/components/page";
 import { api, ApiError, errorText } from "@/lib/api";
 import { fullDate, monthDayTime } from "@/lib/format";
 import { ACCOUNT, PLATFORM_ICON } from "@/pages/status/format";
-import { PageFrame, PhaseBadge } from "@/shell/Page";
+import { PageFrame } from "@/shell/Page";
 import { deviceName, when } from "./format";
 import { InterventionDialog, type Request } from "./Intervene";
 import { PushCheckDialog } from "./PushCheck";
@@ -45,11 +44,11 @@ export function StudentPage() {
     <PageFrame>
       {q.isPending && (
         <>
-          <PageHeading group="Diagnostics" title="Student" badge={<PhaseBadge />} />
+          <PageHeading title="Student" />
           <Skeleton className="h-[420px] w-full rounded-[14px]" />
         </>
       )}
-      {(missing || (q.isError && !missing)) && <PageHeading group="Diagnostics" title="Student" badge={<PhaseBadge />} />}
+      {(missing || (q.isError && !missing)) && <PageHeading title="Student" />}
       {missing && (
         <Panel>
           <EmptyState icon={UserX} title="No such student" />
@@ -65,7 +64,7 @@ function Deleted({ student }: { student: DeletedStudent }) {
   const d = student.deleted;
   return (
     <>
-      <PageHeading group="Diagnostics" title="Deleted account" badge={<PhaseBadge />} meta={student.id} />
+      <PageHeading title="Deleted account" meta={student.id} />
       <Panel title="Deletion receipt">
         <dl className="grid grid-cols-[160px_1fr] gap-x-4 gap-y-2 px-6 py-5 text-[13px] phone:grid-cols-[120px_1fr] phone:px-4">
           <dt className="text-ink-3">Receipt</dt>
@@ -108,9 +107,7 @@ function Student({ student: s }: { student: StudentDetail }) {
   return (
     <>
       <PageHeading
-        group="Diagnostics"
         title={shown ? s.display_name : "Student"}
-        badge={<PhaseBadge />}
         meta={<Private value={s.student_id} shown={shown} />}
         actions={
           <>
@@ -225,7 +222,7 @@ function Devices({ devices, onAction }: { devices: StudentDevice[]; onAction: (b
       </Panel>
     );
   return (
-    <Panel title="Devices" aside={<MockNote>R18 notifications</MockNote>}>
+    <Panel title="Devices">
       <div className="relative overflow-x-auto">
         <table aria-label="Devices" className="w-full min-w-max border-collapse text-[13px]">
           <thead>

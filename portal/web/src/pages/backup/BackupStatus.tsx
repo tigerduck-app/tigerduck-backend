@@ -10,7 +10,6 @@ import { dayDate } from "@/lib/academic";
 import { api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { ago, fileSize } from "@/lib/format";
-import { PhaseBadge } from "@/shell/Page";
 import type { BackupCheck, BackupCopy, BackupRun, BackupState, BackupStatus as Status } from "./types";
 
 const STATE: Record<BackupState, [label: string, tone: Tone, dot: DotTone]> = {
@@ -21,9 +20,9 @@ const STATE: Record<BackupState, [label: string, tone: Tone, dot: DotTone]> = {
 };
 const COPY: Record<BackupCopy["id"], [name: string, format: string, keeps: string]> = {
   offsite: ["Off-site restic", "Plain dump · append-only", "Every snapshot, 3 years"],
-  r2: ["R2 restic", "Plain dump", "Last 30 days and the latest full file"],
+  r2: ["R2 restic", "Plain dump", "30 days + latest full file"],
   weekly_full: ["Weekly full file", "Custom format · GPG", "156 Sundays, 3 years"],
-  legacy_r2: ["Old daily backup", "Custom format · R2", "30 days, until a restic restore passes"],
+  legacy_r2: ["Old daily backup", "Custom format · R2", "30 days"],
 };
 const CHECK: Record<BackupCheck["id"], [name: string, every: string]> = {
   restore_full: ["Restore the full file", "Sundays"],
@@ -66,7 +65,6 @@ export function BackupStatus() {
         <h2 id={id} className="text-lg font-semibold">
           Status
         </h2>
-        <PhaseBadge />
         {q.data && <span className="ml-auto text-[13px] text-ink-3">Checked {ago(q.data.checked_at)}</span>}
       </div>
       {q.isPending && <Skeleton className="h-[360px] w-full rounded-[14px]" />}
@@ -86,28 +84,28 @@ function Body({ s }: { s: Status }) {
   const restoreState: BackupState = restores.some((c) => c.state === "failed") ? "failed" : restores.some((c) => c.state === "stale") ? "stale" : "ok";
   const used = s.disk.parts.reduce((t, p) => t + p.bytes, 0);
   const lastRun = s.runs.find((r) => r.kind === "incremental")!;
-  const tiles: { label: string; state: BackupState; value: string; note: string; bar?: [number, number] }[] = [
+  const tiles: { label: string; state: BackupState; value: string; note?: string; bar?: [number, number] }[] = [
     {
       label: "Last backup",
       state: lastRun.state === "failed" ? "failed" : "ok",
       value: when(s.last_success_at),
-      note: `Next ${hhmm(s.next_at)} · daily at ${s.times.join(", ")}`,
+      note: `Next ${hhmm(s.next_at)}`,
     },
-    { label: "Off-site", state: copy("offsite").state, value: STATE[copy("offsite").state][0], note: "Waits for the off-site machine" },
-    { label: "R2", state: r2Used > s.r2_cap_bytes ? "failed" : "ok", value: fileSize(r2Used), note: `of ${fileSize(s.r2_cap_bytes)} cap · free tier 10 GB`, bar: [r2Used, s.r2_cap_bytes] },
-    { label: "Restore test", state: restoreState, value: restoreState === "ok" ? "Passed" : STATE[restoreState][0], note: `${dayDate(dayOf(restores[0].last_at!))} · full file and snapshot` },
+    { label: "Off-site", state: copy("offsite").state, value: STATE[copy("offsite").state][0] },
+    { label: "R2", state: r2Used > s.r2_cap_bytes ? "failed" : "ok", value: fileSize(r2Used), note: `of ${fileSize(s.r2_cap_bytes)}`, bar: [r2Used, s.r2_cap_bytes] },
+    { label: "Restore test", state: restoreState, value: restoreState === "ok" ? "Passed" : STATE[restoreState][0], note: dayDate(dayOf(restores[0].last_at!)) },
     {
       label: "restic check",
       state: check("restic_check").state,
       value: STATE[check("restic_check").state][0],
-      note: `Last ${dayDate(dayOf(check("restic_check").last_at!))} · monthly`,
+      note: dayDate(dayOf(check("restic_check").last_at!)),
     },
-    { label: "Deletion log", state: s.deletion_log.state, value: `${s.deletion_log.entries} entries`, note: "Since the last full file · replayed after a restore" },
+    { label: "Deletion log", state: s.deletion_log.state, value: `${s.deletion_log.entries} entries` },
     {
       label: "Server disk",
       state: s.disk.budget_bytes - used < s.disk.reserve_bytes ? "failed" : "ok",
       value: fileSize(used),
-      note: `of ${fileSize(s.disk.budget_bytes)} · ${fileSize(s.disk.reserve_bytes)} kept free for a restore`,
+      note: `of ${fileSize(s.disk.budget_bytes)}`,
       bar: [used, s.disk.budget_bytes - s.disk.reserve_bytes],
     },
   ];

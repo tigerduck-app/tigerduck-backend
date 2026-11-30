@@ -212,7 +212,6 @@ export function AnnouncementPage() {
   return (
     <>
       <PageHeading
-        group="Content"
         title="Bulletins"
         actions={
           <>

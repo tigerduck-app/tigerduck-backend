@@ -65,7 +65,7 @@ export function GreetingTab({ home }: { home: AppHome }) {
         }
       >
         {home.greetings.length === 0 ? (
-          <EmptyState icon={MessageSquareText} title="No rules" line="Every phone shows the built-in greeting." />
+          <EmptyState icon={MessageSquareText} title="No rules" />
         ) : (
           <ul>
             {home.greetings.map((g) => (

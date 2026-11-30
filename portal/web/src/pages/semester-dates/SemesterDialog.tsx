@@ -111,7 +111,6 @@ export function SemesterDialog({
           ? editing ? `Edit ${termLabel(code)}` : "Add term"
           : editing ? "Edit holiday" : "Add holiday"
       }
-      meta={isTerm ? "First and last day of classes, inclusive" : "Classes do not meet on these days"}
       footer={
         <>
           {editing && (

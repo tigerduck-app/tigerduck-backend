@@ -8,7 +8,8 @@ import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, us
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowDown, ArrowUp, GripVertical, ImageOff, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, GripVertical, Plus, X } from "lucide-react";
+import { AppIcon } from "@/components/app-icon";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ErrorAlert, FormDialog, Panel } from "@/components/page";
@@ -18,18 +19,8 @@ import { compareVersions } from "@/lib/version";
 import { FAMILY, HOME_KEY, deviceCount, num, versionsOf } from "./format";
 import type { AppFamily, AppHome, AppVersion } from "./types";
 
-const PREVIEWS = import.meta.glob<string>("./previews/*.png", { eager: true, import: "default" });
-const previewOf = (name: string) => PREVIEWS[`./previews/${name}.png`];
 /** The platforms whose Default icon follows the order; Macs and watches keep theirs (Q61). */
 const SWITCHING: Record<AppFamily, string[]> = { apple: ["ios", "ipados"], android: ["android"] };
-const FACTS = [
-  "Only devices on the Default option change.",
-  "Applies once, at the app's next launch.",
-  "iOS shows a system alert.",
-  "Android may close the open window.",
-  "Mac and watch apps keep their icon.",
-];
-
 /** What a device on the Default option shows: the first listed icon its build ships, or the app's own. */
 const shownBy = (v: AppVersion, order: readonly string[]) => order.find((n) => v.icons?.includes(n)) ?? null;
 
@@ -74,7 +65,7 @@ export function IconTab({ home }: { home: AppHome }) {
                 .filter((n) => !order.includes(n))
                 .map((n) => (
                   <DropdownMenuItem key={n} onSelect={() => setOrder((o) => [...o, n])} className="gap-3">
-                    <IconImage name={n} size={28} />
+                    <AppIcon name={n} size={28} />
                     <span className="flex min-w-0 flex-col">
                       <span className="font-mono text-[13px]">{n}</span>
                       <span className="text-xs text-ink-3">{availability(reading, n)}</span>
@@ -86,7 +77,7 @@ export function IconTab({ home }: { home: AppHome }) {
         }
       >
         {order.length === 0 ? (
-          <p className="px-6 py-8 text-center text-[13px] text-ink-3 phone:px-4">No icons. Devices on Default keep the app's own icon.</p>
+          <p className="px-6 py-8 text-center text-[13px] text-ink-3 phone:px-4">No icons</p>
         ) : (
           <DndContext sensors={sensors} collisionDetection={closestCenter} modifiers={[restrictToVerticalAxis]} onDragEnd={onDragEnd}>
             <SortableContext items={order} strategy={verticalListSortingStrategy}>
@@ -131,11 +122,6 @@ export function IconTab({ home }: { home: AppHome }) {
           {(["apple", "android"] as const).map((family) => (
             <FamilyResult key={family} home={home} family={family} order={order} />
           ))}
-          <ul className="flex flex-col gap-1 border-t border-divider pt-4 text-xs text-ink-3">
-            {FACTS.map((f) => (
-              <li key={f}>{f}</li>
-            ))}
-          </ul>
         </div>
       </Panel>
 
@@ -144,7 +130,7 @@ export function IconTab({ home }: { home: AppHome }) {
           open
           onOpenChange={(o) => !o && !save.isPending && setConfirming(false)}
           title="Save icon order?"
-          meta={order.length ? order.join(" > ") : "Empty: devices keep the app's own icon"}
+          meta={order.length ? order.join(" > ") : "None"}
           width={520}
           footer={
             <>
@@ -231,7 +217,7 @@ function IconRow({
         <GripVertical className="size-4" />
       </button>
       <span className="w-4 shrink-0 text-center text-[13px] font-semibold tabular-nums text-ink-3">{rank}</span>
-      <IconImage name={name} size={40} />
+      <AppIcon name={name} size={40} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate font-mono text-[13px] font-medium">{name}</span>
         <span className="truncate text-xs text-ink-3">{where}</span>
@@ -311,20 +297,8 @@ function FamilyResult({ home, family, order }: { home: AppHome; family: AppFamil
 function IconLabel({ name }: { name: string | null }) {
   return (
     <span className="inline-flex items-center gap-1.5">
-      <IconImage name={name ?? "TigerDuck"} size={20} />
+      <AppIcon name={name ?? "TigerDuck"} size={20} />
       <span className={cn("font-mono text-xs", !name && "font-sans text-ink-3")}>{name ?? "App's own"}</span>
-    </span>
-  );
-}
-
-function IconImage({ name, size }: { name: string; size: number }) {
-  const src = previewOf(name);
-  const radius = Math.round(size * 0.225);
-  return src ? (
-    <img src={src} alt="" width={size} height={size} style={{ borderRadius: radius }} className="shrink-0 border border-line" />
-  ) : (
-    <span aria-hidden="true" style={{ width: size, height: size, borderRadius: radius }} className="flex shrink-0 items-center justify-center bg-soft text-ink-3">
-      <ImageOff className="size-1/2" />
     </span>
   );
 }

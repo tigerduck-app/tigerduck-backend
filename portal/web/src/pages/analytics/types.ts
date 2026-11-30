@@ -50,27 +50,34 @@ export type VersionDetail = {
   last_seen: { day: number; week: number; month: number; older: number };
 };
 
-export type Channel = "apple" | "play" | "fdroid";
-
-/** GET /api/app-versions/minimums (Q27, Q59). New. */
+/**
+ * GET /api/app-versions/minimums (Q27, Q59). New. The channels are data: Apple,
+ * Android Play and Android F-Droid today, Windows and web later, with no portal change.
+ */
 export type MinimumsResponse = {
-  channels: {
-    channel: Channel;
-    minimum: string | null;
-    set_at: string | null;
-    set_by: string | null;
-    /** The newest version seen in the last 14 days: the highest minimum allowed. */
-    newest_14d: string;
-    /** Versions seen in the last 30 days, newest first. */
-    versions: { version: string; active_30d: number }[];
-    /**
-     * Whether stored versions are current enough to gate on: active devices
-     * (last 7 days) whose stored version was written by a register in that time.
-     */
-    refresh: { active_7d: number; refreshed_7d: number; threshold: number; ready: boolean; blocker: string | null };
-  }[];
-  /** R9: requests without an app version in the last 7 days. */
+  channels: MinimumChannel[];
+  /** R9: requests without an app version in the last 7 days; not shown. */
   missing_version: { sign_in: number; register: number; other: number };
 };
 
-export type MinimumPreview = { cut_off: number; versions: { version: string; active_30d: number }[] };
+export type MinimumChannel = {
+  id: string;
+  name: string;
+  /** The platforms it serves; the first picks the icon. */
+  platforms: string[];
+  minimum: string | null;
+  set_at: string | null;
+  set_by: string | null;
+  /** The newest version seen in 14 days: the highest minimum allowed. */
+  newest_14d: string;
+  /** Devices active in the last 30 days. */
+  active_30d: number;
+  /** Each allowed minimum, newest first: the active devices it would block, on versions below it. */
+  options: { version: string; blocked: number }[];
+  /**
+   * Active devices (last 7 days) whose stored version a register wrote in that time. A minimum is
+   * allowed when the share reaches `threshold`, or when it is at or above `safe_from`, the first
+   * release that registers again after an update.
+   */
+  refresh: { active_7d: number; refreshed_7d: number; threshold: number; safe_from: string | null };
+};

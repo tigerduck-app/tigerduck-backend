@@ -17,7 +17,7 @@ import { ErrorAlert, PageHeading, Pill, Switch } from "@/components/page";
 import { api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { GRAFANA_URL } from "@/shell/nav";
-import { PageFrame, PhaseBadge } from "@/shell/Page";
+import { PageFrame } from "@/shell/Page";
 import { SERVICES, type LogLevel, type LogQuery, type LogResult, type LokiLine } from "./types";
 
 const RANGES: [string, string, number][] = [
@@ -107,9 +107,7 @@ export function LogsPage() {
   return (
     <PageFrame>
       <PageHeading
-        group="Diagnostics"
         title="Logs"
-        badge={<PhaseBadge />}
         actions={
           <Button asChild variant="line" size="form">
             <a href={exploreUrl(range[2], levels, services)} target="_blank" rel="noreferrer">

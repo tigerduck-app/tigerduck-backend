@@ -19,7 +19,6 @@ import type {
   CustomPushSendResponse,
   DeviceList,
 } from "@/types/api";
-import { MockNote } from "@/components/mock-note";
 import { CustomPushDialog } from "./custom-push/CustomPushDialog";
 import { CLASSES, ClassIcon, KINDS } from "./custom-push/kinds";
 
@@ -111,7 +110,7 @@ const columns: Column<RecentSend>[] = [
     label: "Accepted",
     header: (
       <span className="inline-flex items-center gap-1.5" title="Accepted by Apple or Google">
-        Accepted <MockNote>accepted</MockNote>
+        Accepted
       </span>
     ),
     align: "right",
@@ -124,7 +123,7 @@ const columns: Column<RecentSend>[] = [
     label: "Failed",
     header: (
       <span className="inline-flex items-center gap-1.5">
-        Failed <MockNote>failed</MockNote>
+        Failed
       </span>
     ),
     align: "right",
@@ -222,7 +221,7 @@ export function CustomPushPage() {
 
   return (
     <>
-      <PageHeading group="Content" title="Custom push" actions={newButton} />
+      <PageHeading title="Custom push" actions={newButton} />
 
       {going.length > 0 && (
         <Panel

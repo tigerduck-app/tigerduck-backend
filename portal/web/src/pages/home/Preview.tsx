@@ -5,7 +5,7 @@ import { Ellipsis, Shuffle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Panel, fieldClass } from "@/components/page";
 import { cn } from "@/lib/cn";
-import { FAMILY, taipeiNow, timeText, versionsOf } from "./format";
+import { taipeiNow, timeText, versionsOf } from "./format";
 import { resolve, type Lang } from "./greeting";
 import type { AppFamily, AppHome } from "./types";
 
@@ -30,13 +30,13 @@ export function Preview({ home }: { home: AppHome }) {
   const source =
     out.kind === "rule"
       ? out.chances.length > 1
-        ? `Drawn from ${out.chances.length} rules, kept for this device today`
-        : "The only matching rule"
+        ? `${out.chances.length} rules`
+        : "1 rule"
       : out.reason === "too_old"
-        ? `Built-in greeting · ${FAMILY[family]} ${version} is older than ${floor}`
+        ? `Built-in · below ${floor}`
         : out.reason === "language"
-          ? "Built-in greeting, in the device's language"
-          : "Built-in greeting · no rule matches";
+          ? "Built-in · language"
+          : "Built-in · no match";
 
   return (
     <Panel title="Preview" className="@5xl/app:sticky @5xl/app:top-20">
@@ -144,7 +144,6 @@ export function Preview({ home }: { home: AppHome }) {
             </ul>
           </div>
         )}
-        <p className="text-xs text-ink-3">Apps fetch the rules once a day and fall back to the built-in greeting after 7 days offline.</p>
       </div>
     </Panel>
   );

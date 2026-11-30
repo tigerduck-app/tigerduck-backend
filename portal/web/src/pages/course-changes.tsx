@@ -160,7 +160,7 @@ export function CourseChangesPage() {
   if (calendarQ.isError) {
     return (
       <>
-        <PageHeading group="Content" title="Course changes" />
+        <PageHeading title="Course changes" />
         <ErrorAlert className="items-center" onRetry={() => calendarQ.refetch()}>
           Failed to load the calendar: {asMessage(calendarQ.error)}
         </ErrorAlert>
@@ -171,7 +171,6 @@ export function CourseChangesPage() {
   return (
     <>
       <PageHeading
-        group="Content"
         title="Course changes"
         meta={term && <span className="font-sans">{termMeta(term, today)}</span>}
         actions={term && <TermPicker terms={terms} term={term} onPick={(c) => setPicked(c)} />}

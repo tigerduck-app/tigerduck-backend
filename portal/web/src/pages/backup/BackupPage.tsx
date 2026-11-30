@@ -9,7 +9,7 @@ import { Transfer } from "./Transfer";
 export function BackupPage() {
   return (
     <PageFrame>
-      <PageHeading group="Operations" title="Backup" meta="tigerduck database · pg_dump --format=custom" />
+      <PageHeading title="Backup" meta="tigerduck database · pg_dump --format=custom" />
       <BackupStatus />
       <Transfer />
     </PageFrame>
