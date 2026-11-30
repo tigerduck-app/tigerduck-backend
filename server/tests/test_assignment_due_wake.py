@@ -12,11 +12,18 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import Float, literal_column, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from server.auth.crypto import CredentialCipher
-from server.auth.models import DevicePushToken, PushDelivery, PushJob, User, UserDevice
+from server.auth.models import (
+    REMINDER_DUE_EPOCH,
+    DevicePushToken,
+    PushDelivery,
+    PushJob,
+    User,
+    UserDevice,
+)
 from server.db import build_session_factory
 from server.push.apns_client import RecordingSender, SendResult
 from server.push.fcm_client import RecordingFcmSender
@@ -233,6 +240,19 @@ async def test_a_reminder_without_a_numeric_due_time_wakes_nothing(
 
     assert await wake_at_due_times(build_session_factory(prepared_engine)) == 0
     assert await _triggers(db_session, user) == []
+
+
+@asyncio_session
+async def test_a_word_for_a_due_time_reads_as_none(db_session):
+    """Postgres may test a row against the due time before it tests that the
+    due time is a number, so reading it must not fail on a word."""
+    user = await _user(db_session)
+    job = await _reminder(db_session, user, due_at=_ago(seconds=10))
+    job.payload = {**job.payload, "due_epoch": "soon"}
+    await db_session.flush()
+
+    due = literal_column(REMINDER_DUE_EPOCH, Float)
+    assert await db_session.scalar(select(due).where(PushJob.id == job.id)) is None
 
 
 @asyncio_session

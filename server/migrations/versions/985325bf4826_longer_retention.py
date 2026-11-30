@@ -33,7 +33,8 @@ _INDEXES = {
     "idx_push_jobs_user_pending": "push_jobs (user_id, channel) WHERE status = 'pending'",
     "idx_push_jobs_sync_trigger": "push_jobs (user_id, fire_at, id) WHERE scenario = 'sync_trigger'"
     " AND status IN ('pending', 'processing', 'sent', 'partial_failed')",
-    "idx_push_jobs_reminder_due": "push_jobs (((payload ->> 'due_epoch')::float8))"
+    "idx_push_jobs_reminder_due": "push_jobs ((CASE WHEN jsonb_typeof(payload -> 'due_epoch')"
+    " = 'number' THEN (payload ->> 'due_epoch')::float8 END))"
     " WHERE channel = 'assignment' AND status IN ('sent', 'partial_failed')"
     " AND jsonb_typeof(payload -> 'due_epoch') = 'number'",
     "idx_push_jobs_key_held": "push_jobs (updated_at) WHERE status IN ('sent', 'partial_failed')"

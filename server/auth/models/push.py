@@ -59,12 +59,16 @@ SYNC_TRIGGER_ACTIVE_WHERE = sa.text(
 
 #: A delivered assignment reminder that carries its due time, and that due
 #: time in epoch seconds, as SQL text for the same reason: the predicate and
-#: expression of `idx_push_jobs_reminder_due`.
+#: expression of `idx_push_jobs_reminder_due`. Postgres may read the due time
+#: before it tests the predicate, so the cast checks the type itself.
 SENT_REMINDER_WHERE = sa.text(
     "channel = 'assignment' AND status IN ('sent', 'partial_failed')"
     " AND jsonb_typeof(payload -> 'due_epoch') = 'number'"
 )
-REMINDER_DUE_EPOCH = "(payload ->> 'due_epoch')::float8"
+REMINDER_DUE_EPOCH = (
+    "CASE WHEN jsonb_typeof(payload -> 'due_epoch') = 'number'"
+    " THEN (payload ->> 'due_epoch')::float8 END"
+)
 
 #: What a finished job's dedupe key becomes once the job lets go of it: the
 #: key, this mark and the job's id.
