@@ -102,9 +102,14 @@ case "$*" in
         if [ "${STUB_FAIL:-}" = deletions ]; then exit 1; fi
         dir="$STUB_LOG.deletions"
         mkdir -p "$dir"
-        if [ "${STUB_DELETIONS:-}" != missing ]; then printf '\\n{"user_id":"u1"}\\n' > "$dir/deletions.jsonl"; fi
+        case "${STUB_DELETIONS:-}" in
+            missing) ;;
+            # Without the entry the repository's last deletion log holds.
+            lost) printf '\\n{"user_id":"u1"}\\n' > "$dir/deletions.jsonl" ;;
+            *) printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id":"u1"}\\n' > "$dir/deletions.jsonl" ;;
+        esac
         for script; do :; done
-        sh -c "${script//\\/deletions\\//$dir/}" ;;
+        (cd "$dir" && sh -c "${script//\\/deletions\\//./}") ;;
     # The backend, stopped.
     *tigerduck-internal*) exit 1 ;;
     *pg_restore*)
@@ -156,6 +161,7 @@ case "$1" in
         fi
         dump="$(cat "$STUB_LOG.stream")"
         echo "restic stdin: $dump" >> "$STUB_LOG.env"
+        if [ -z "$database" ]; then cp "$STUB_LOG.stream" "$STUB_LOG.deletions-$target"; fi
         if [ -n "$database" ] && [ "$target" = r2 ]; then echo taken >> "$STUB_LOG.r2"; fi
         echo '{"message_type":"status","percent_done":1}'
         if [ "${STUB_FAIL:-}" = summary ]; then exit 0; fi
@@ -163,6 +169,11 @@ case "$1" in
     # STUB_SNAPSHOTS database snapshots and as many deletion logs, less
     # those forgotten, with those taken since.
     snapshots)
+        # STUB_PREVIOUS_DELETIONS=none: no deletion log stored yet.
+        case "$*" in
+            *"--tag deletions --latest 1"*)
+                if [ "${STUB_PREVIOUS_DELETIONS:-}" = none ] && [ ! -e "$STUB_LOG.deletions-$target" ]; then echo '[]'; exit 0; fi ;;
+        esac
         forgot=$(grep -c -- "--keep-last" "$STUB_LOG" || true)
         taken=$(cat "$STUB_LOG.r2" 2>/dev/null | wc -l)
         each=$(( ${STUB_SNAPSHOTS:-3} - forgot + taken ))
@@ -174,7 +185,7 @@ case "$1" in
         if [ "${STUB_FAIL:-}" = "dump-$target" ]; then exit 1; fi
         case "$*" in
             *"--tag deletions"*)
-                if [ "${STUB_DELETIONS:-}" = missing ]; then printf '\\n'; elif [ "${STUB_FAIL:-}" = garbled ]; then echo '{"user_id":'; elif [ "${STUB_FAIL:-}" = torn ]; then printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "a\\n'; else printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n'; fi ;;
+                if [ -e "$STUB_LOG.deletions-$target" ]; then cat "$STUB_LOG.deletions-$target"; elif [ "${STUB_FAIL:-}" = garbled ]; then echo '{"user_id":'; elif [ "${STUB_FAIL:-}" = torn ]; then printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "a\\n'; else printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n'; fi ;;
             *) echo "PLAIN-from-$target" ;;
         esac ;;
     check) if [ "${STUB_FAIL:-}" = "check-$target" ]; then exit 1; fi ;;

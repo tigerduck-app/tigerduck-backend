@@ -159,7 +159,8 @@ def test_a_failed_snapshot_leaves_the_other_repository_running(tmp_path):
 
 
 def test_a_volume_without_the_log_yet_is_an_empty_log(tmp_path):
-    result, _, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="missing")
+    result, _, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="missing",
+                               STUB_PREVIOUS_DELETIONS="none")
 
     assert result.returncode == 0, result.stderr
     assert LOG_LINE not in Path(f"{log}.env").read_text()
@@ -229,7 +230,8 @@ def test_sunday_morning_stores_the_full_file_and_restores_each_copy(tmp_path):
         assert f"psql restore stdin: PLAIN-from-{target}" in env
         assert f"drill restored latest snapshot in {target}: alembic=516f9bad27f0" in result.stdout
     assert calls.count("dump --tag database latest /tigerduck.sql") == 2
-    assert calls.count("dump --tag deletions latest /deletions.jsonl") == 2
+    # Each repository: the check before its snapshot, then its drill.
+    assert calls.count("dump --tag deletions latest /deletions.jsonl") == 4
     assert "the latest deletion log in r2 names 1 accounts" in result.stdout
     drills = re.findall(r"run -d --rm --name (tigerduck-backup-drill-\d+) --network none", calls)
     assert len(drills) == 3
@@ -432,12 +434,26 @@ def test_a_deletion_log_that_names_no_account_fails_its_drill(tmp_path):
     assert _outcomes(log)["drill_snapshot_r2"] == FAILED
 
 
-def test_an_empty_deletion_log_passes_the_drill(tmp_path):
-    result, _, log = _snapshot(tmp_path, "drill-restic", STUB_DELETIONS="missing")
+def test_an_empty_deletion_log_snapshotted_passes_the_drill(tmp_path):
+    _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="missing", STUB_PREVIOUS_DELETIONS="none")
+    result, _, log = _snapshot(tmp_path, "drill-restic", host=R2_ONLY)
 
     assert result.returncode == 0, result.stderr
     assert "the latest deletion log in r2 names 0 accounts, 0 lines none" in result.stdout
     assert _outcomes(log)["drill_snapshot_r2"] == OK
+
+
+# The log only grows: one missing a line of the last snapshot's is a lost or
+# recreated volume, which must not become the latest the runbook restores.
+@pytest.mark.parametrize("volume", ["missing", "lost"])
+def test_a_deletion_log_that_lost_lines_is_not_snapshotted(tmp_path, volume):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS=volume)
+
+    assert result.returncode == 1
+    assert "the account deletion log lacks 1 lines of the last one in r2" in result.stderr
+    assert "--tag deletions --stdin-filename" not in calls
+    assert calls.count(SNAPSHOT) == 1
+    assert _outcomes(log)["snapshot_r2"] == FAILED
 
 
 def test_a_line_a_killed_portal_cut_off_passes_the_drill(tmp_path):

@@ -460,6 +460,31 @@ deletions_volume() {
 # the dump, it names every account deleted before the dump. It is read in a
 # container of its own, which needs neither the backend nor the portal up;
 # a volume without the file yet is an empty log.
+# read_deletions VOLUME: the account deletion log, empty while the portal has
+# written none, read in a container with no network and the volume read-only.
+read_deletions() {
+    docker run --rm --network none -v "$1:/deletions:ro" --entrypoint sh "${DRILL_IMAGE}" \
+        -c "test ! -e /deletions/${DELETIONS_FILE} || cat /deletions/${DELETIONS_FILE}"
+}
+
+# deletion_log_kept TARGET VOLUME: whether the log still holds every line of
+# TARGET's latest deletion snapshot. The portal only appends to it, so a line
+# gone means a lost or recreated volume, and its snapshot would become the
+# `latest` the restore runbook puts back, without those accounts.
+deletion_log_kept() {
+    local previous current lost
+    [ -n "$(restic_on "$1" snapshots --json --tag deletions --latest 1 | tr -d '[:space:][]')" ] ||
+        return 0
+    previous="$(restic_on "$1" dump --tag deletions latest "/${DELETIONS_FILE}")" || return 1
+    current="$(read_deletions "$2")" || return 1
+    lost="$(printf '%s\n' "${previous}" | grep -v '^[[:space:]]*$' |
+        grep -cvxF -f <(printf '%s\n' "${current}") || true)"
+    if [ "${lost}" -gt 0 ]; then
+        echo "tigerduck-backup: error: the account deletion log lacks ${lost} lines of the last one in $1; put it back from that snapshot (deploy/backup/README.md) before the next run" >&2
+        return 1
+    fi
+}
+
 snapshot_to() {
     local target="$1" output summary id added stored usage objects="" bytes="" volume logged=1
     if [ "${target}" = r2 ]; then
@@ -479,7 +504,7 @@ snapshot_to() {
     added="$(json_field data_added "${summary}")"
     stored="$(json_field data_added_packed "${summary}")"
     log "snapshot ${id} in ${target}: added to the repository ${added} bytes (${stored} stored)"
-    if volume="$(deletions_volume)"; then
+    if volume="$(deletions_volume)" && deletion_log_kept "${target}" "${volume}"; then
         # restic refuses an empty stream, so the log starts with a newline,
         # as each portal write does; a volume with no log yet is that alone.
         restic_on "${target}" backup --quiet --host tigerduck --tag deletions \

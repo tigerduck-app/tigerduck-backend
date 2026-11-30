@@ -40,6 +40,10 @@ restic cannot put a stream and a file in one snapshot; taken after the dump,
 the log names every account deleted before it. A run that finds no such
 volume or cannot read the log fails its snapshot part, once the dump's
 snapshot is recorded and R2's 30-day prune has run.
+The log only grows, so before storing it the run checks that it still holds
+every line of the repository's latest deletion snapshot. When it does not,
+the volume was lost or recreated: the run stores no log and fails its
+snapshot part, until the log is put back as "Restore" below says.
 
 A run that the Mac slept through starts when it wakes, and the Sunday parts
 belong to the 06:30 run: they run only when that start is between 06:30 and
