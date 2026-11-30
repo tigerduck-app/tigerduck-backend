@@ -43,13 +43,15 @@ case "$4" in
         case "$5" in tigerduck_r2:*) echo encrypted > "$6" ;; esac
         case "$6" in tigerduck_r2:*) if [ "${STUB_FAIL:-}" = upload ]; then exit 1; fi ;; esac ;;
     delete) if [ "${STUB_FAIL:-}" = prune ]; then exit 1; fi ;;
-    # The bucket grows by STUB_SNAPSHOT_BYTES for each R2 snapshot taken
-    # and shrinks by 1 GB for each time restic forgot; STUB_R2_OUTSIDE of it
-    # is outside the restic repository, STUB_R2_FULL under full/.
+    # The bucket grows by STUB_SNAPSHOT_BYTES for each R2 database snapshot
+    # taken and STUB_LOG_BYTES for each deletion log, and shrinks by 1 GB for
+    # each time restic forgot; STUB_R2_OUTSIDE of it is outside the restic
+    # repository, STUB_R2_FULL under full/.
     size)
         forgot=$(grep -c -- "--keep-last" "$STUB_LOG" || true)
-        taken=$(cat "$STUB_LOG.r2" 2>/dev/null | wc -l)
-        bytes=$(( ${STUB_R2_BYTES:-1000} + taken * ${STUB_SNAPSHOT_BYTES:-0} - forgot * 1000000000 ))
+        taken=$(grep -c '^database$' "$STUB_LOG.r2" 2>/dev/null || true)
+        logs=$(grep -c '^deletions$' "$STUB_LOG.r2" 2>/dev/null || true)
+        bytes=$(( ${STUB_R2_BYTES:-1000} + ${taken:-0} * ${STUB_SNAPSHOT_BYTES:-0} + ${logs:-0} * ${STUB_LOG_BYTES:-0} - forgot * 1000000000 ))
         case "$6" in
             */restic) bytes=$(( bytes - ${STUB_R2_OUTSIDE:-0} )) ;;
             */full) bytes=${STUB_R2_FULL:-0} ;;
@@ -192,12 +194,18 @@ case "$1" in
         dump="$(cat "$STUB_LOG.stream")"
         echo "restic stdin: $dump" >> "$STUB_LOG.env"
         if [ -z "$database" ]; then cp "$STUB_LOG.stream" "$STUB_LOG.deletions-$target"; fi
-        if [ -n "$database" ] && [ "$target" = r2 ]; then echo taken >> "$STUB_LOG.r2"; fi
+        if [ "$target" = r2 ]; then
+            if [ -n "$database" ]; then echo database; else echo deletions; fi >> "$STUB_LOG.r2"
+        fi
         echo '{"message_type":"status","percent_done":1}'
         if [ "${STUB_FAIL:-}" = summary ]; then exit 0; fi
         echo "{\\"message_type\\":\\"summary\\",\\"data_added\\":1234,\\"data_added_packed\\":567,\\"snapshot_id\\":\\"snap$target\\"}" ;;
-    # STUB_SNAPSHOTS database snapshots and as many deletion logs, less
-    # those forgotten, with those taken since.
+    # Forgetting keeps the newest N of each tag.
+    forget)
+        n=$(printf '%s\\n' "$*" | sed -n 's/.*--keep-last \\([0-9]*\\).*/\\1/p')
+        if [ -n "$n" ] && [ "$target" = r2 ]; then echo "keep $n" >> "$STUB_LOG.r2"; fi ;;
+    # STUB_SNAPSHOTS database snapshots and as many deletion logs, with
+    # those taken and forgotten since.
     snapshots)
         # STUB_PREVIOUS_DELETIONS=none: no deletion log stored yet.
         case "$*" in
@@ -205,10 +213,17 @@ case "$1" in
                 if [ "${STUB_FAIL:-}" = deletions-list ]; then exit 1; fi
                 if [ "${STUB_PREVIOUS_DELETIONS:-}" = none ] && [ ! -e "$STUB_LOG.deletions-$target" ]; then echo '[]'; exit 0; fi ;;
         esac
-        forgot=$(grep -c -- "--keep-last" "$STUB_LOG" || true)
-        taken=$(cat "$STUB_LOG.r2" 2>/dev/null | wc -l)
-        each=$(( ${STUB_SNAPSHOTS:-3} - forgot + taken ))
-        case "$*" in *"--tag database"*) ;; *) each=$(( each * 2 )) ;; esac
+        case "$*" in *"--tag deletions"*) tag=deletions ;; *) tag=database ;; esac
+        each=${STUB_SNAPSHOTS:-3}
+        if [ -e "$STUB_LOG.r2" ]; then
+            while read -r event n; do
+                case "$event" in
+                    "$tag") each=$(( each + 1 )) ;;
+                    keep) if [ "$each" -gt "$n" ]; then each=$n; fi ;;
+                esac
+            done < "$STUB_LOG.r2"
+        fi
+        case "$*" in *"--tag "*) ;; *) each=$(( each * 2 )) ;; esac
         for _ in $(seq 1 "$each"); do
             printf '{"time":"2026-01-04T06:30:00.123+08:00","short_id":"x"}'
         done ;;

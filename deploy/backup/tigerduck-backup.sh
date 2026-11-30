@@ -68,7 +68,6 @@ DRILL_CONTAINER=""
 RUNNING=""
 FAILED=""
 MORNING=""
-DELETION_LOG_KEPT=""
 
 usage() {
     sed -n 's/^#   \(tigerduck-backup.sh \)/usage: \1/p' "$0" >&2
@@ -387,17 +386,18 @@ r2_usage() {
     printf '%s %s' "${count}" "${bytes}"
 }
 
-r2_database_snapshots() {
+# r2_snapshots TAG: how many snapshots R2 holds with TAG.
+r2_snapshots() {
     local count
-    count="$(restic_on r2 snapshots --json --tag database | { grep -o '"short_id"' || true; } | wc -l | tr -d ' ')" ||
+    count="$(restic_on r2 snapshots --json --tag "$1" | { grep -o '"short_id"' || true; } | wc -l | tr -d ' ')" ||
         die "listing the R2 snapshots failed"
     printf '%s' "${count}"
 }
 
-# keep_r2_within_budget EXTRA: forget R2's oldest database snapshots, one at
-# a time with as many deletion logs, until the bucket and EXTRA more bytes
-# (less than zero for a file it replaces) fit in R2_BUDGET_BYTES. It keeps
-# one database snapshot, and forgets nothing when the rest of the bucket
+# keep_r2_within_budget EXTRA: forget the oldest of R2's database snapshots
+# and of its deletion logs, one of each at a time, until the bucket and EXTRA
+# more bytes (less than zero for a file it replaces) fit in R2_BUDGET_BYTES.
+# It keeps one of each, and forgets nothing when the rest of the bucket
 # alone does not fit. A forget is recorded as a failed r2_budget: the morning
 # prune leaves nothing much past 30 days, so the guard cuts into them.
 over_budget() {
@@ -407,7 +407,7 @@ over_budget() {
 }
 
 keep_r2_within_budget() {
-    local usage bytes outside count previous=""
+    local usage bytes outside count logs previous=""
     : >"${WORK}/r2_budget_checked"
     while :; do
         usage="$(r2_usage)"
@@ -417,7 +417,9 @@ keep_r2_within_budget() {
         outside=$((bytes - ${usage#* }))
         [ $((outside + $1)) -le "${R2_BUDGET_BYTES}" ] ||
             over_budget "R2 holds ${outside} bytes outside the restic repository; with $1 more that is over the budget of ${R2_BUDGET_BYTES}"
-        count="$(r2_database_snapshots)"
+        count="$(r2_snapshots database)"
+        logs="$(r2_snapshots deletions)"
+        [ "${logs}" -le "${count}" ] || count="${logs}"
         [ "${count}" -gt 1 ] ||
             over_budget "R2 holds ${bytes} bytes with ${count} database snapshot left, over the budget of ${R2_BUDGET_BYTES}"
         [ -z "${previous}" ] || [ "${count}" -lt "${previous}" ] ||
@@ -463,59 +465,78 @@ read_deletions() {
         -c "test ! -e /deletions/${DELETIONS_FILE} || cat /deletions/${DELETIONS_FILE}"
 }
 
-# deletion_ids FILE: the accounts the deletion log FILE names, one user id a
-# line as 32 lowercase hex digits. A line names one when it is a JSON object
-# whose user_id is a uuid in a form the backend reads (uuid.UUID in
+# deletion_ids FILE [UNREAD]: the accounts the deletion log FILE names, one
+# user id a line as 32 lowercase hex digits; UNREAD gets every other line
+# that is not blank. A line names one when it is a JSON object whose user_id
+# is a uuid in a form the backend reads (uuid.UUID in
 # server/auth/deletions.py): urn: and uuid: dropped, braces at the ends
 # stripped, hyphens dropped, 32 hex digits left. A line a killed portal cut
 # off names none.
 deletion_ids() {
     perl -MJSON::PP -e '
         open my $log, "<", $ARGV[0] or die "$ARGV[0]: $!\n";
+        my $unread;
+        if (defined $ARGV[1]) { open $unread, ">", $ARGV[1] or die "$ARGV[1]: $!\n"; }
         while (my $line = <$log>) {
             my $doc = eval { JSON::PP->new->decode($line) };
             my $id = ref $doc eq "HASH" ? $doc->{user_id} : undef;
-            next unless defined $id && !ref $id;
-            (my $hex = $id) =~ s/urn:|uuid://g;
+            my $hex = defined $id && !ref $id ? $id : "";
+            $hex =~ s/urn:|uuid://g;
             $hex =~ s/\A[{}]+|[{}]+\z//g;
             $hex =~ tr/-//d;
-            print lc($hex), "\n" if $hex =~ /\A[0-9a-fA-F]{32}\z/;
+            if ($hex =~ /\A[0-9a-fA-F]{32}\z/) {
+                print lc($hex), "\n";
+            } elsif ($unread && $line =~ /\S/) {
+                chomp $line;
+                print $unread "$line\n";
+            }
         }
-        close $log or die "$ARGV[0]: $!\n";' "$1"
+        close $log or die "$ARGV[0]: $!\n";
+        !$unread || close $unread or die "$ARGV[1]: $!\n";' "$@"
 }
 
-# deletion_log_kept TARGET: whether the run's copy of the deletion log still
-# names every account TARGET's latest deletion snapshot names; 2 when it
-# does not, 1 when TARGET cannot tell. The portal only appends to the log,
-# so an account gone means a lost or recreated volume, and storing the copy
-# would make it the `latest` the restore runbook puts back, without that
-# account.
+# deletion_log_kept TARGET: whether the run's copy of the deletion log keeps
+# all that TARGET's latest deletion snapshot holds: every account it names,
+# and every other line, whole or as the start of one a read caught half
+# written, since the backend may read an account from a line this script
+# cannot; 2 when it does not, 1 when TARGET cannot tell. The portal only
+# appends to the log, so one gone means a lost or recreated volume, and
+# storing the copy would make it the `latest` the restore runbook puts back.
 deletion_log_kept() {
     local listed
     listed="$(restic_on "$1" snapshots --json --tag deletions --latest 1)" || return 1
     [ -n "$(printf '%s' "${listed}" | tr -d '[:space:][]')" ] || return 0
     restic_on "$1" dump --tag deletions latest "/${DELETIONS_FILE}" >"${WORK}/deletions.previous" ||
         return 1
-    deletion_ids "${WORK}/deletions.previous" >"${WORK}/deletions.previous.ids" || return 1
+    deletion_ids "${WORK}/deletions.previous" "${WORK}/deletions.previous.unread" \
+        >"${WORK}/deletions.previous.ids" || return 1
     # grep exits 1 when it selects no line and 2 when it fails.
     grep -vxF -f "${WORK}/deletions.current.ids" "${WORK}/deletions.previous.ids" \
         >"${WORK}/deletions.lost" || [ "$?" -eq 1 ] || return 1
+    perl -e '
+        open my $log, "<", $ARGV[0] or die "$ARGV[0]: $!\n";
+        my @lines = <$log>;
+        open my $unread, "<", $ARGV[1] or die "$ARGV[1]: $!\n";
+        while (my $line = <$unread>) {
+            chomp $line;
+            print "$line\n" unless grep { index($_, $line) == 0 } @lines;
+        }' "${WORK}/deletions.current" "${WORK}/deletions.previous.unread" \
+        >>"${WORK}/deletions.lost" || return 1
     if [ -s "${WORK}/deletions.lost" ]; then
-        echo "tigerduck-backup: error: the account deletion log lacks $(grep -c '' "${WORK}/deletions.lost") accounts of the last one in $1; put it back from that snapshot (deploy/backup/README.md, Restore) before the next run" >&2
+        echo "tigerduck-backup: error: the account deletion log lacks $(grep -c '' "${WORK}/deletions.lost") entries of the last one in $1; put it back from that snapshot (deploy/backup/README.md, Restore) before the next run" >&2
         return 2
     fi
 }
 
-# read_deletion_log: the account deletion log, read once a run into
-# WORK/deletions.current, the copy every repository stores, and checked
-# against the latest of each. restic refuses an empty stream, so the copy
-# starts with a newline, as each portal write does; a volume with no log
-# yet is that alone. A repository whose snapshot failed this run and that
-# cannot be checked stores nothing, so it holds back no other. An account
-# brought back on purpose (MIGRATE.md 4.8.0) may go from the log once
+# read_deletion_log TARGET: the account deletion log, read into
+# WORK/deletions.current after TARGET's dump, so that it names every account
+# deleted before the dump ended, and checked against TARGET's latest. restic
+# refuses an empty stream, so the copy starts with a newline, as each portal
+# write does; a volume with no log yet is that alone. An account brought
+# back on purpose (MIGRATE.md 4.8.0) may go from the log once
 # TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID names it.
 read_deletion_log() {
-    local volume target kept
+    local volume
     volume="$(deletions_volume)" || return 1
     { echo && read_deletions "${volume}"; } >"${WORK}/deletions.current" || return 1
     deletion_ids "${WORK}/deletions.current" >"${WORK}/deletions.current.ids" || return 1
@@ -527,15 +548,7 @@ read_deletion_log() {
         printf '%s\n' "${TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID}" | tr 'A-F' 'a-f' | tr -d '-' \
             >>"${WORK}/deletions.current.ids"
     fi
-    for target in ${RESTIC_TARGETS}; do
-        deletion_log_kept "${target}" && continue
-        kept=$?
-        if [ "${kept}" -eq 1 ] && [ ! -e "${WORK}/dumped-${target}" ]; then
-            log "not comparing the account deletion log with ${target}'s, whose snapshot failed"
-        else
-            return 1
-        fi
-    done
+    deletion_log_kept "$1"
 }
 
 # snapshot_to TARGET: a plain dump, uncompressed so that restic finds what the
@@ -578,10 +591,11 @@ snapshot_to() {
     fi
 }
 
-# store_deletion_log TARGET: the run's checked copy of the account deletion
-# log, which restic cannot take into the same snapshot as the dump's stream.
+# store_deletion_log TARGET: the account deletion log, read and checked after
+# TARGET's dump, in a snapshot of its own beside it, since restic cannot take
+# a stream and a file into one.
 store_deletion_log() {
-    [ -n "${DELETION_LOG_KEPT}" ] &&
+    read_deletion_log "$1" &&
         restic_on "$1" backup --quiet --host tigerduck --tag deletions \
             --stdin --stdin-filename "${DELETIONS_FILE}" <"${WORK}/deletions.current" ||
         die "the snapshot of the account deletion log into $1 failed"
@@ -719,6 +733,7 @@ part() {
         # Not a die: the parts after this one, a deletion log among them, still run.
         record last_success_at "${kind}" || {
             echo "tigerduck-backup: error: could not record the ${kind} in ops.backup_status (run ./start.sh so monitor-role creates it)" >&2
+            record last_failure_at "${kind}" || true
             FAILED="${FAILED} ${kind}"
         }
     else
@@ -774,15 +789,7 @@ cmd_snapshot() {
     part disk check_disk
     for target in ${RESTIC_TARGETS}; do
         part "snapshot_${target}" snapshot_to "${target}"
-    done
-    # Read after the dumps, so it names every account they lack, and once,
-    # so every repository stores the same copy. In a subshell: a die there
-    # fails the deletion log, not the run.
-    if (read_deletion_log); then
-        DELETION_LOG_KEPT=1
-    fi
-    for target in ${RESTIC_TARGETS}; do
-        # Beside every dump that landed, though its bookkeeping failed after.
+        # Beside a dump that landed, though its bookkeeping failed after.
         if [ -e "${WORK}/dumped-${target}" ]; then
             part "deletions_${target}" store_deletion_log "${target}"
         fi
