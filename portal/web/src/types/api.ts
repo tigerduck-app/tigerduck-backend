@@ -312,6 +312,7 @@ export type CustomPushTargetClass =
 
 export type CustomPushTargetFilter = {
   target_classes: CustomPushTargetClass[];
+  keeps_record: boolean;
   user_id?: string;
   device_id?: string;
   list_id?: number;
@@ -362,11 +363,18 @@ export type CustomPushPreviewResponse = {
   course: CustomPushCourse | null;
 };
 
-export type CustomPushRequest = CustomPushTargetFilter & {
+/** An audience the backend holds for one send; its id is the send's request id. */
+export type CustomPushAudience = CustomPushPreviewResponse & {
+  request_id: string;
+  expires_at: string;
+};
+
+export type CustomPushRequest = {
+  request_id: string;
   title: string;
   body: string;
-  keeps_record: boolean;
   force_ring: boolean;
+  reason: string;
 };
 
 export type CustomPushSendResponse = {
@@ -375,6 +383,9 @@ export type CustomPushSendResponse = {
   matched: number;
   queued: number;
 };
+
+/** Whether a held audience was sent to, with the send's answer if so. */
+export type CustomPushSendState = ({ sent: true } & CustomPushSendResponse) | { sent: false };
 
 export type CustomPushRecentItem = {
   id: string;

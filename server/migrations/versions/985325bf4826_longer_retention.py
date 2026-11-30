@@ -6,7 +6,7 @@ tables kept a year and the device keys a retired device's delete reaches get
 the indexes their purges and readers need
 
 Revision ID: 985325bf4826
-Revises: fefd80be557b
+Revises: c4e1a7b9d2f6
 Create Date: 2026-11-30 21:00:00.000000
 
 """
@@ -17,7 +17,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = '985325bf4826'
-down_revision: str | Sequence[str] | None = 'fefd80be557b'
+down_revision: str | Sequence[str] | None = 'c4e1a7b9d2f6'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

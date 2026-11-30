@@ -2,8 +2,11 @@
 is read: the course changes, the days held as usual, the make-up classes and
 the exams it states, each with a span quoted from the text.
 
-The rules and schema are the benchmarked ones with the days held as usual,
-the online class and an exam's name added, and the text is the unmasked one
+The rules and schema started as the benchmarked ones. Since then they gained
+the days held as usual, the online class, an exam's name and the
+`presentation` kind, and rules for changes that reach only some students,
+what is no exam, postponed exams and whether an exam moves, recorded
+lectures, periods and 24-hour times; the benchmark has not been run on these. The text is the unmasked one
 the portal shows, against which the evidence is checked.
 """
 
@@ -30,14 +33,15 @@ RULES = """# 課程公告抽取規則
 
 ## course_changes：這門課既有上課的變動
 
-- `cancelled`：停課。`room`：改教室，`room` 填新教室。`start` / `end`：上課時間提早或延後，填新的 `HH:mm`。`online`：那次課改線上，同步或非同步都算，`note_zh` 寫 40 字內的中文說明，沒有說明就 null。`note`：其他變動，`note_zh` 寫 40 字內的中文說明。
+- `cancelled`：停課。`room`：改教室，`room` 填新教室。`start` / `end`：上課時間提早或延後，填新的 `HH:mm`，24 小時制（晚上 7 點是 19:00）。`online`：那次課改成同步線上上課，`note_zh` 寫 40 字內的中文說明，沒有說明就 null。改為錄影授課（看預錄的影片代替上課）是 `cancelled`，不是 `online`。`note`：其他變動，`note_zh` 寫 40 字內的中文說明。
 - 每個受影響的日期一筆，`mode` 為 `day`，`end_date` 等於 `start_date`。原文明寫一段連續期間（「12/1 到 12/15 停課」）才用 `range`。`excluded_weekdays` 除非原文寫明，一律空陣列。
-- `periods`：原文寫了節次才填（NTUST 節次字串，如 "3"、"A"），否則 null。沒寫的欄位一律 null。
+- `periods`：原文寫了節次才填（NTUST 節次字串，如 "3"、"A"），否則 null。原文的 W2、F9-10 是星期代碼加節次，只填節次（"2"；"9"、"10"）。沒寫的欄位一律 null。
 - 補課不放這裡，放 `makeup_classes`。照常上課不放這裡，放 `held_as_usual`。
+- 只適用部分學生的變動（某些組別、公告列出的其中一個課號或班別、TA 課或習題課、實習分組、隔週上課）不放這裡，`certain` 設 false。
 
 ## held_as_usual：照常上課的日期
 
-- 原文明寫某天照常上課（例如「下週一照常上課」「11/18 不停課，照常上課」）時，每個日期一筆，填 `date`。
+- 原文明寫某天照常上課（例如「下週一照常上課」「11/18 不停課，照常上課」「12/2 課程照常進行」「下週一恢復上課」「12/1 恢復實體上課」）時，每個日期一筆，填 `date`。這類句子不寫成 course_changes 的 `note`。
 - 沒寫明照常上課的日期不要填。
 
 ## 日期
@@ -50,7 +54,10 @@ RULES = """# 課程公告抽取規則
 ## makeup_classes 與 exams
 
 - `makeup_classes`：另外加開的補課，填日期、時間或節次、教室。
-- `exams`：有寫考試的公告。`kind` 是 `midterm`（期中）、`final`（期末）、`quiz`（小考）或 `other`。`name` 是原文寫的考試名稱，沒寫就 null。沒寫日期時 `date` 為 null。`scope` 是 40 字內的考試範圍，沒寫就 null。
+- `exams`：有寫考試的公告。`kind` 依內容選 `midterm`（期中）、`final`（期末）、`quiz`（小考、隨堂測驗）或 `presentation`（口頭報告、簡報），原文沒寫考試名稱也一樣；都不是才用 `other`。`name` 是原文寫的考試名稱，沒寫就 null；`presentation` 的原文寫了期中或期末時，`name` 要包含（例如「期末簡報」）。沒寫日期時 `date` 為 null。`scope` 是 40 字內的考試範圍，沒寫就 null。
+- 不是考試：發回考卷、檢討考卷、演講、課程主題異動。口頭報告、簡報是 `presentation`，不是 `quiz`。
+- 考試延期時，`exams` 填新的日期，不在 course_changes 寫 `start`。改成考試的那次課不是 `cancelled`，只放 `exams`。
+- `moved`：原文說這場考試從原本的日期改到新的日期（延期、提前、改期）時為 true。第二次考試、補考、同一考試的另一場次不是改期，為 false。
 
 ## evidence
 
@@ -137,9 +144,10 @@ SCHEMA: dict[str, Any] = {
             evidence=_EVIDENCE,
         ),
         "exams": _facts(
-            kind={"enum": ["midterm", "final", "quiz", "other"]},
+            kind={"enum": ["midterm", "final", "quiz", "presentation", "other"]},
             name=_TEXT,
             date={**_DATE, "type": ["string", "null"]},
+            moved={"type": "boolean"},
             start_time=_TEXT,
             end_time=_TEXT,
             room=_TEXT,

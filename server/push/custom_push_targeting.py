@@ -1,29 +1,51 @@
 """Shared device-filter resolution for the custom-push pipeline.
 
 Used by:
-* `POST /api/custom-push/preview` — operator dry-run count.
-* `POST /api/custom-push` — actual send (record-keeping path stamps the
-  filter into `Bulletin.dispatch_filter_json`; pure-notification path
-  resolves and fans out into `custom_push_dispatches`).
+* The portal's custom push (`server/routes/custom_push.py`): its preview
+  counts and the audience a send is bound to.
 * The bulletin dispatcher when `bulletin.dispatch_filter_json` is set.
-* The custom-push dispatcher.
 
 Keeping this in one place guarantees the preview count and the actual
-send target the same rows.
+send target the same rows. A signed-in device counts only when the push
+pipeline would deliver to it (`deliverable` in `push/pipeline.py`).
 """
 
 from __future__ import annotations
 
+import uuid
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import Text, and_, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from server.auth.models import DevicePushToken, PushTokenKind, User, UserDevice
 from server.db import in_array
-from server.models import DevicePlatform, DeviceRegistration
+from server.models import DeviceListMember, DevicePlatform, DeviceRegistration
+from server.push.pipeline import deliverable
+from server.sync.models import UserCourse
 
 TargetClass = Literal["iphone", "ipad", "mac", "android", "android_tablet"]
+
+# The platform a signed-in device of each class reports, for a row from
+# before `device_class` existed, which names only its platform.
+_SIGNED_IN_PLATFORM = {
+    "iphone": "ios",
+    "ipad": "ipados",
+    "mac": "macos",
+    "android": "android",
+    "android_tablet": "android",
+}
+# The same for an anonymous registration (`device_registrations`).
+_ANONYMOUS_PLATFORM = {
+    "iphone": "apple",
+    "ipad": "apple",
+    "mac": "apple",
+    "android": "android",
+    "android_tablet": "android",
+}
 
 
 @dataclass(frozen=True)
@@ -35,21 +57,27 @@ class TargetFilter:
     # signed-in devices (`user_devices`), so with it set no anonymous
     # registration matches.
     list_id: int | None = None
+    # The takers of this course in `term`; anonymous devices take none.
+    course_code: str | None = None
+    term: str | None = None
+    # Only these devices, as of a held audience: `user_devices` ids to
+    # `resolve_signed_in_targets`, anonymous device ids to
+    # `resolve_target_device_ids`.
+    among: Sequence[uuid.UUID] | Sequence[str] | None = None
+
+
+@dataclass(frozen=True)
+class SignedInTarget:
+    device_id: uuid.UUID
+    user_id: uuid.UUID
+    device_class: str
+    platform: str
 
 
 def _legacy_platforms_for(classes: list[str]) -> set[str]:
     """Legacy rows (device_class='') predate the column; fall back to
     matching by platform."""
-    out: set[str] = set()
-    if "iphone" in classes or "ipad" in classes or "mac" in classes:
-        out.add("apple")
-    # A legacy Android row cannot say whether it is a phone or a tablet, the
-    # same way a legacy Apple row cannot pick between three. Both Android
-    # classes therefore pull in the unclassified rows, and `count_by_class`
-    # buckets them separately when the choice is ambiguous.
-    if "android" in classes or "android_tablet" in classes:
-        out.add("android")
-    return out
+    return {_ANONYMOUS_PLATFORM[c] for c in classes}
 
 
 async def resolve_target_device_ids(
@@ -58,16 +86,13 @@ async def resolve_target_device_ids(
 ) -> list[str]:
     """Return device_ids matching the filter. Order: ascending device_id."""
     classes = list(filt.target_classes)
-    if not classes or filt.list_id is not None:
+    if not classes or filt.list_id is not None or filt.course_code is not None:
         return []
 
     legacy_platforms = _legacy_platforms_for(classes)
     class_clause = DeviceRegistration.device_class.in_(classes)
-    legacy_clause = (
-        (DeviceRegistration.device_class == "")
-        & (DeviceRegistration.platform.in_(legacy_platforms))
-        if legacy_platforms
-        else None
+    legacy_clause = (DeviceRegistration.device_class == "") & (
+        DeviceRegistration.platform.in_(legacy_platforms)
     )
 
     # Apple alert pushes consume the standard APNs `device_token_hex`;
@@ -88,70 +113,126 @@ async def resolve_target_device_ids(
     stmt = select(DeviceRegistration.device_id).where(
         DeviceRegistration.server_push_enabled.is_(True),
         # Linked devices are served by the user-level push_jobs flow, which
-        # the portal targets straight off `user_devices` at send time. Without
+        # `resolve_signed_in_targets` reaches through `user_devices`. Without
         # this a device present in both tables receives every custom push
         # twice — the same rule `bulletins/matcher` already applies, and the
         # one `DeviceRegistration.linked_user_id` was added for.
         DeviceRegistration.linked_user_id.is_(None),
         token_clause,
-        or_(class_clause, legacy_clause) if legacy_clause is not None else class_clause,
+        or_(class_clause, legacy_clause),
     )
     if filt.user_id is not None:
         stmt = stmt.where(DeviceRegistration.user_id == filt.user_id)
     if filt.device_id is not None:
         stmt = stmt.where(DeviceRegistration.device_id == filt.device_id)
+    if filt.among is not None:
+        stmt = stmt.where(in_array(DeviceRegistration.device_id, filt.among))
     stmt = stmt.order_by(DeviceRegistration.device_id)
 
     rows = (await session.execute(stmt)).scalars().all()
     return list(rows)
 
 
-async def count_by_class(
-    session: AsyncSession,
-    filt: TargetFilter,
-) -> dict[str, int]:
-    """Per-class breakdown for the preview endpoint."""
-    ids = await resolve_target_device_ids(session, filt)
-    counts: dict[str, int] = {cls: 0 for cls in filt.target_classes}
-    if not ids:
-        return {**counts, "total": 0}
-
-    rows = (
-        await session.execute(
-            select(
-                DeviceRegistration.device_class,
-                DeviceRegistration.platform,
-            ).where(in_array(DeviceRegistration.device_id, ids))
+async def resolve_signed_in_targets(
+    session: AsyncSession, filt: TargetFilter, now: datetime
+) -> list[SignedInTarget]:
+    """The signed-in devices matching the filter that the push pipeline
+    sends a custom push to at `now`. Order: ascending device id."""
+    classes = list(filt.target_classes)
+    if not classes:
+        return []
+    platforms = {_SIGNED_IN_PLATFORM[c] for c in classes}
+    stmt = (
+        select(
+            UserDevice.id,
+            UserDevice.user_id,
+            func.coalesce(UserDevice.device_class, ""),
+            UserDevice.platform,
         )
-    ).all()
+        .distinct()
+        .join(DevicePushToken, DevicePushToken.device_id == UserDevice.id)
+        .where(
+            *deliverable(PushTokenKind.standard.value, now),
+            UserDevice.server_push_enabled.is_(True),
+            or_(
+                UserDevice.device_class.in_(classes),
+                and_(
+                    func.coalesce(UserDevice.device_class, "") == "",
+                    UserDevice.platform.in_(platforms),
+                ),
+            ),
+        )
+        .order_by(UserDevice.id)
+    )
+    if filt.user_id is not None:
+        # A student id matches as sign-in stores it, trimmed and upper-cased.
+        stmt = stmt.join(User, User.id == UserDevice.user_id).where(
+            or_(
+                User.student_id == filt.user_id.strip().upper(),
+                cast(User.id, Text) == filt.user_id,
+            )
+        )
+    if filt.device_id is not None:
+        stmt = stmt.where(cast(UserDevice.id, Text) == filt.device_id)
+    if filt.among is not None:
+        stmt = stmt.where(in_array(UserDevice.id, filt.among))
+    if filt.list_id is not None:
+        stmt = stmt.where(
+            exists().where(
+                DeviceListMember.device_id == UserDevice.id,
+                DeviceListMember.list_id == filt.list_id,
+            )
+        )
+    if filt.course_code is not None:
+        # Its enrolled rows in the term, as the class reminder scan reads them.
+        stmt = stmt.where(
+            exists().where(
+                UserCourse.user_id == UserDevice.user_id,
+                UserCourse.semester == filt.term,
+                UserCourse.course_no == filt.course_code,
+                UserCourse.enrollment_status == "enrolled",
+            )
+        )
+    rows = (await session.execute(stmt)).all()
+    return [SignedInTarget(*row) for row in rows]
+
+
+def by_class(rows: Iterable[tuple[str, str]], classes: list[str]) -> dict[str, int]:
+    """Count `(device_class, platform)` rows per selected class, plus a total.
+
+    A row with no class is one of the classes sharing its platform, but which
+    one is unknowable. It is credited only when the selection leaves no
+    ambiguity; otherwise it is its own "<platform> (unspecified)" line rather
+    than inflating whichever class happens to sort first.
+    """
+    matched = {c: 0 for c in classes}
     for device_class, platform in rows:
-        if device_class in counts:
-            counts[device_class] += 1
-        elif device_class == "" and platform == "apple":
-            # Legacy Apple rows predate device_class and can't be told
-            # apart as iPhone vs iPad. If exactly one Apple class is
-            # selected, attribute to it; if both are, the split is
-            # unknowable, so bucket separately rather than skewing iPhone
-            # (and leaving iPad showing 0 while these rows are targeted).
-            apple_selected = [c for c in ("iphone", "ipad", "mac") if c in counts]
-            if len(apple_selected) == 1:
-                counts[apple_selected[0]] += 1
-            else:
-                counts["apple (unspecified)"] = (
-                    counts.get("apple (unspecified)", 0) + 1
-                )
-        elif device_class == "" and platform == "android":
-            # Same rule as the Apple branch: attribute to the single Android
-            # class if only one is selected, otherwise bucket separately
-            # rather than quietly crediting phones for devices that might be
-            # tablets.
-            android_selected = [
-                c for c in ("android", "android_tablet") if c in counts
-            ]
-            if len(android_selected) == 1:
-                counts[android_selected[0]] += 1
-            elif android_selected:
-                counts["android (unspecified)"] = (
-                    counts.get("android (unspecified)", 0) + 1
-                )
-    return {**counts, "total": sum(counts.values())}
+        if device_class in matched:
+            matched[device_class] += 1
+            continue
+        candidates = [
+            c
+            for c in classes
+            if platform in (_SIGNED_IN_PLATFORM[c], _ANONYMOUS_PLATFORM[c])
+        ]
+        if len(candidates) == 1:
+            matched[candidates[0]] += 1
+        elif candidates:
+            key = f"{platform} (unspecified)"
+            matched[key] = matched.get(key, 0) + 1
+    return {**matched, "total": sum(matched.values())}
+
+
+async def anonymous_classes(
+    session: AsyncSession, device_ids: list[str]
+) -> list[tuple[str, str]]:
+    """`(device_class, platform)` of each anonymous registration in `device_ids`."""
+    if not device_ids:
+        return []
+    rows = await session.execute(
+        select(DeviceRegistration.device_class, DeviceRegistration.platform).where(
+            in_array(DeviceRegistration.device_id, device_ids)
+        )
+    )
+    return [tuple(row) for row in rows.all()]
+

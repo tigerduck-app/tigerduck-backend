@@ -8,11 +8,19 @@ from server.auth.models import User, UserDevice
 from server.models import DeviceList, DeviceListMember, DeviceRegistration
 from server.push.custom_push_targeting import (
     TargetFilter,
-    count_by_class,
+    anonymous_classes,
+    by_class,
     resolve_target_device_ids,
 )
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+async def anonymous_counts(session, filt: TargetFilter) -> dict[str, int]:
+    """The anonymous devices' counts per class, as the custom push's preview
+    makes them (`server/routes/custom_push.py`)."""
+    ids = await resolve_target_device_ids(session, filt)
+    return by_class(await anonymous_classes(session, ids), list(filt.target_classes))
 
 
 async def _seed(session, **overrides):
@@ -166,36 +174,36 @@ async def test_a_device_list_matches_no_anonymous_registration(db_session):
     filt = TargetFilter(target_classes=["iphone"], list_id=cohort.id)
 
     assert await resolve_target_device_ids(db_session, filt) == []
-    assert await count_by_class(db_session, filt) == {"iphone": 0, "total": 0}
+    assert await anonymous_counts(db_session, filt) == {"iphone": 0, "total": 0}
 
 
-async def test_count_by_class_basic(db_session):
+async def test_anonymous_counts_basic(db_session):
     await _seed(db_session, device_id="p1", device_class="iphone")
     await _seed(db_session, device_id="p2", device_class="iphone")
     await _seed(db_session, device_id="p3", device_class="ipad")
-    counts = await count_by_class(
+    counts = await anonymous_counts(
         db_session, TargetFilter(target_classes=["iphone", "ipad"])
     )
     assert counts == {"iphone": 2, "ipad": 1, "total": 3}
 
 
-async def test_count_by_class_legacy_apple_single_class_attributed(db_session):
+async def test_anonymous_counts_legacy_apple_single_class_attributed(db_session):
     # Only one Apple class selected → the legacy (blank-class) row is
     # unambiguously that class for counting purposes.
     await _seed(db_session, device_id="legacy-a", device_class="")
-    counts = await count_by_class(
+    counts = await anonymous_counts(
         db_session, TargetFilter(target_classes=["ipad"])
     )
     assert counts == {"ipad": 1, "total": 1}
 
 
-async def test_count_by_class_legacy_apple_both_classes_bucketed(db_session):
+async def test_anonymous_counts_legacy_apple_both_classes_bucketed(db_session):
     # Both Apple classes selected → a blank-class row can't be told apart,
     # so it must NOT skew iphone (and leave ipad showing 0); it lands in a
     # dedicated bucket while the total still reflects it.
     await _seed(db_session, device_id="legacy-a", device_class="")
     await _seed(db_session, device_id="p1", device_class="iphone")
-    counts = await count_by_class(
+    counts = await anonymous_counts(
         db_session, TargetFilter(target_classes=["iphone", "ipad"])
     )
     assert counts == {
@@ -254,7 +262,7 @@ async def test_legacy_android_row_counts_as_unspecified_when_ambiguous(db_sessio
         db_session, device_id="a-legacy", platform="android",
         device_class="", device_token_hex=None, attrs_type="", apns_env="",
     )
-    both = await count_by_class(
+    both = await anonymous_counts(
         db_session, TargetFilter(target_classes=["android", "android_tablet"])
     )
     assert both["android"] == 0
@@ -263,7 +271,7 @@ async def test_legacy_android_row_counts_as_unspecified_when_ambiguous(db_sessio
     assert both["total"] == 1
 
     # Only one Android class selected — no ambiguity left to preserve.
-    only_phones = await count_by_class(
+    only_phones = await anonymous_counts(
         db_session, TargetFilter(target_classes=["android"])
     )
     assert only_phones["android"] == 1
@@ -289,6 +297,6 @@ async def test_the_preview_counts_more_devices_than_one_statement_binds(db_sessi
     )
     await db_session.commit()
 
-    counts = await count_by_class(db_session, TargetFilter(target_classes=["iphone"]))
+    counts = await anonymous_counts(db_session, TargetFilter(target_classes=["iphone"]))
 
     assert counts == {"iphone": 32_768, "total": 32_768}

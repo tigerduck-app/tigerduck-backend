@@ -361,8 +361,8 @@ async def test_inspection_keeps_sent_pushes_and_the_jobs_a_device_started(
 
 
 async def test_inspection_counts_every_queued_push_the_clear_cancels(db_session, pool):
-    """The queue lists the first 300; Clear queue cancels all of them, so
-    its dialog needs the full count."""
+    """The queue lists the first 300, the most Clear queue offers, and its
+    dialog says how many of all of them it lists."""
     user = await _user(db_session, "B99915023")
     now = datetime.now(UTC)
     db_session.add_all([

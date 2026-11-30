@@ -133,6 +133,11 @@ async def load_moodle_token(
     _, blob = await load_credential_blob(
         session, cipher, external_account_id=account_id
     )
+    return moodle_token_of(blob)
+
+
+def moodle_token_of(blob: dict) -> str:
+    """The Moodle token in a decrypted credential, or CredentialInvalid."""
     token = (blob.get("token_cache") or {}).get("moodle_token")
     if not isinstance(token, str) or not token:
         raise CredentialInvalid("moodle_token_missing")
