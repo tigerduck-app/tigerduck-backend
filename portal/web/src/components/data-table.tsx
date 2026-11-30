@@ -345,9 +345,12 @@ function HeaderCell<R>({
       )}
     >
       {c.pii ? (
-        <Reveal shown={showPii} width={c.pii}>
-          {content}
-        </Reveal>
+        <>
+          {!showPii && <span className="sr-only">{c.label}</span>}
+          <Reveal shown={showPii} width={c.pii}>
+            {content}
+          </Reveal>
+        </>
       ) : (
         content
       )}
