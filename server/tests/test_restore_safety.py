@@ -31,13 +31,12 @@ sys.path.insert(0, str(REPO_ROOT))
 from portal.app import db as portal_db  # noqa: E402
 from portal.app import restore as restore_db  # noqa: E402
 from portal.app.status import live_revision  # noqa: E402
-
-pytestmark = pytest.mark.asyncio(loop_scope="session")
-
-_REQUEST = SimpleNamespace(
-    state=SimpleNamespace(actor="ops@example.com"), url=SimpleNamespace(path="/api/x")
+from server.tests.test_portal_account_deregister import (  # noqa: E402
+    _deregister_previewed,
+    _preview,
 )
 
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 @asynccontextmanager
 async def _pool(test_settings):
@@ -330,6 +329,12 @@ async def _student(pool, student_id: str):
     return user_id
 
 
+async def _deregister(pool, student_id: str):
+    """Deregister's preview, then the deregister it allows."""
+    preview = await _preview(pool, student_id)
+    return await _deregister_previewed(pool, preview["preview_id"], student_id)
+
+
 def _logged(log: Path) -> list[dict]:
     if not log.exists():
         return []
@@ -341,16 +346,13 @@ async def test_an_account_deleted_after_a_dump_is_deleted_again_before_writers_s
 ) -> None:
     """Deleted with the portal, then brought back by restoring a dump taken
     before the deletion: the backend deletes it again before its scheduler."""
-    from portal.app.routes.deregister import DeregisterRequest, deregister_student
 
     async with _pool(test_settings) as pool:
         user_id = await _student(pool, "B10000003")
         async with pool.acquire() as conn:
             dumped = {t: await _rows(conn, t, user_id) for t in ("users", "external_accounts")}
 
-        deleted = await deregister_student(
-            DeregisterRequest(student_id="B10000003"), _REQUEST, pool=pool
-        )
+        deleted = await _deregister(pool, "B10000003")
         assert deleted.status_code == 200
 
         async with pool.acquire() as conn:
@@ -378,13 +380,12 @@ async def test_a_deregister_that_rolls_back_leaves_no_line_and_the_account_stays
     async def failing_audit(*args, **kwargs):
         raise RuntimeError("admin_audit_log is locked")
 
-    monkeypatch.setattr(route, "audit", failing_audit)
     async with _pool(test_settings) as pool:
         user_id = await _student(pool, "B10000004")
+        preview = await _preview(pool, "B10000004")
+        monkeypatch.setattr(route, "audit", failing_audit)
         with pytest.raises(RuntimeError):
-            await route.deregister_student(
-                route.DeregisterRequest(student_id="B10000004"), _REQUEST, pool=pool
-            )
+            await _deregister_previewed(pool, preview["preview_id"], "B10000004")
         async with _backend(test_settings, monkeypatch, portal_deletions_log):
             left = await pool.fetchval("SELECT count(*) FROM users WHERE id = $1", user_id)
 
@@ -395,7 +396,6 @@ async def test_a_deregister_that_rolls_back_leaves_no_line_and_the_account_stays
 async def test_a_committed_deregister_whose_line_was_not_written_is_journaled_at_the_next_start(
     test_settings, db_session, monkeypatch, portal_deletions_log
 ) -> None:
-    from portal.app.routes.deregister import DeregisterRequest, deregister_student
 
     append = restore_db.append_lines
 
@@ -405,9 +405,7 @@ async def test_a_committed_deregister_whose_line_was_not_written_is_journaled_at
     async with _pool(test_settings) as pool:
         user_id = await _student(pool, "B10000005")
         monkeypatch.setattr(restore_db, "append_lines", disk_full)
-        deleted = await deregister_student(
-            DeregisterRequest(student_id="B10000005"), _REQUEST, pool=pool
-        )
+        deleted = await _deregister(pool, "B10000005")
         unjournaled = _logged(portal_deletions_log)
         monkeypatch.setattr(restore_db, "append_lines", append)
         # What the portal runs as it starts.
@@ -421,15 +419,12 @@ async def test_a_committed_deregister_whose_line_was_not_written_is_journaled_at
 async def test_a_deregister_without_the_deletion_log_deletes_nothing(
     test_settings, db_session, monkeypatch, tmp_path
 ) -> None:
-    from portal.app.routes.deregister import DeregisterRequest, deregister_student
 
     monkeypatch.setattr(restore_db, "DELETIONS_LOG", tmp_path / "gone" / "deletions.jsonl")
     async with _pool(test_settings) as pool:
         user_id = await _student(pool, "B10000006")
         with pytest.raises(HTTPException) as refused:
-            await deregister_student(
-                DeregisterRequest(student_id="B10000006"), _REQUEST, pool=pool
-            )
+            await _deregister(pool, "B10000006")
         left = await pool.fetchval("SELECT count(*) FROM users WHERE id = $1", user_id)
 
     assert refused.value.status_code == 503
@@ -485,7 +480,7 @@ async def test_the_backend_does_not_start_in_production_without_the_deletion_log
             pass
 
 
-async def test_a_logged_account_that_fails_to_delete_leaves_the_others(
+async def test_a_logged_account_that_fails_to_delete_stops_the_start_after_the_others(
     test_settings, db_session, monkeypatch, tmp_path
 ) -> None:
     from server.auth import deletions
@@ -508,16 +503,16 @@ async def test_a_logged_account_that_fails_to_delete_leaves_the_others(
     monkeypatch.setattr(deletions, "lock_accounts", lock_or_fail)
     engine = build_engine(test_settings)
     try:
-        deleted = await deletions.replay_account_deletions(
-            build_session_factory(engine),
-            test_settings.model_copy(update={"account_deletions_log": log}),
-        )
+        with pytest.raises(RuntimeError, match="1 logged account deletions failed"):
+            await deletions.replay_account_deletions(
+                build_session_factory(engine),
+                test_settings.model_copy(update={"account_deletions_log": log}),
+            )
     finally:
         await engine.dispose()
     async with _pool(test_settings) as pool:
         left = {r["id"] for r in await pool.fetch("SELECT id FROM users")}
 
-    assert deleted == 1
     assert stuck in left and gone not in left
     assert timeouts == ["0"]
 
@@ -618,13 +613,12 @@ async def test_a_portal_restore_and_its_rollback_delete_the_logged_accounts_befo
 ) -> None:
     """A dump taken before a Deregister, restored through the portal and then
     exported, with no backend start."""
-    from portal.app.routes.deregister import DeregisterRequest, deregister_student
 
     backup = _backup_routes(monkeypatch)
     async with _pool(test_settings) as pool:
         user_id = await _student(pool, "B10000009")
         dump = await _dump(pool, user_id)
-        await deregister_student(DeregisterRequest(student_id="B10000009"), _REQUEST, pool=pool)
+        await _deregister(pool, "B10000009")
         request, slot = await _staged_restore(
             backup, monkeypatch, tmp_path, test_settings, pool, dump
         )
@@ -659,13 +653,12 @@ async def test_a_restore_whose_audit_row_fails_commits_none_of_its_follow_up(
 ) -> None:
     """The carried audit rows, the deletion replay and the restore's own audit
     row share one transaction: when the last fails, the others roll back."""
-    from portal.app.routes.deregister import DeregisterRequest, deregister_student
 
     backup = _backup_routes(monkeypatch)
     async with _pool(test_settings) as pool:
         user_id = await _student(pool, "B10000010")
         dump = await _dump(pool, user_id)
-        await deregister_student(DeregisterRequest(student_id="B10000010"), _REQUEST, pool=pool)
+        await _deregister(pool, "B10000010")
         request, slot = await _staged_restore(
             backup, monkeypatch, tmp_path, test_settings, pool, dump, wipe_audit=True
         )
