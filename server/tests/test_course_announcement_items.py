@@ -1071,6 +1071,32 @@ async def test_a_change_another_post_still_states_stays_when_its_own_post_drops_
     assert [c.id for c in await announcement_course.changes()] == [applied]
 
 
+async def test_a_post_stating_a_range_to_the_end_of_the_term_restates_the_shortened_change(
+    announcement_course,
+):
+    text = "11/30 起停課至學期末"
+    until_term_end = extraction_answer(
+        labels=["class_cancel"],
+        course_changes=[
+            extracted_change(mode="range", start_date="2026-11-30", end_date="2027-01-31",
+                             evidence=text)
+        ],
+    )
+    first = await announcement_course.post(text=text)
+    applied = await announcement_course.applied(
+        first, date(2026, 11, 30), mode="range", end_date=date(2027, 1, 8)
+    )
+    await announcement_course.extract(until_term_end)
+    await announcement_course.post(2, text=f"提醒：{text}", posted=timedelta(days=1))
+    await announcement_course.extract(until_term_end)
+
+    await announcement_course.post(text="課程講義已上傳", edited=timedelta(days=2))
+    await announcement_course.extract(extraction_answer())
+
+    assert await announcement_course.items(first) == []
+    assert [c.id for c in await announcement_course.changes()] == [applied]
+
+
 async def _extractions(course: AnnouncementCourse, key: str) -> list[str]:
     async with course.factory() as session:
         rows = await session.scalars(

@@ -20,14 +20,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from typing import Any
 
 from sqlalchemy import Date, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.academic_calendar.models import CourseChange
-from server.academic_calendar.terms import SCHOOL_TZ, TermDates
+from server.academic_calendar.terms import SCHOOL_TZ
 from server.course_announcements.apply import apply_items
 from server.course_announcements.checks import (
     EXAM_NAMES,
@@ -53,6 +53,7 @@ from server.course_announcements.checks import (
     same_class_time,
     stated_weekdays,
     stored_payload,
+    within_term,
 )
 from server.course_announcements.models import (
     CourseAnnouncement,
@@ -67,9 +68,6 @@ from server.db import in_array, session_scope
 # Fields a stored change keeps that an extraction does not state, or states
 # only as a default an operator may have edited: the English text.
 _UNSTATED = ("note_en",)
-# How far past the term's last day a range may end and still mean "until the
-# end of the term", which the LLM writes as the end of a month.
-_TERM_END_SLACK = timedelta(days=31)
 
 
 async def record_items(
@@ -93,7 +91,7 @@ async def record_items(
     statements = await course_statements(session, term, codes, listed)
     output = normalize_rooms(output, listed)
     facts = _unique(
-        (_within_term(change_payload(fact), term_days), fact["evidence"])
+        (within_term(change_payload(fact), term_days), fact["evidence"])
         for fact in output["course_changes"]
     )
     dated = [exam for exam in output["exams"] if exam["date"]]
@@ -362,20 +360,6 @@ def _unique(
     for payload, evidence in facts:
         seen.setdefault(json.dumps(payload, sort_keys=True), (payload, evidence))
     return list(seen.values())
-
-
-def _within_term(payload: dict[str, Any], term_days: TermDates | None) -> dict[str, Any]:
-    """A range that starts in the term and runs up to `_TERM_END_SLACK` past
-    its last day ending on that day, as a post's "until the end of the term"
-    means; a later end is a wrong date the term check shows."""
-    first, last = days_of(payload)
-    if (
-        term_days is None
-        or payload["mode"] != "range"
-        or not first <= term_days[1] < last <= term_days[1] + _TERM_END_SLACK
-    ):
-        return payload
-    return {**payload, "end_date": term_days[1].isoformat()}
 
 
 def _info(facts: Iterable[Mapping[str, Any]]) -> list[tuple[dict[str, Any], str]]:
