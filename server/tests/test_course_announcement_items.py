@@ -112,7 +112,7 @@ async def test_make_up_classes_and_exams_are_shown_and_wait_for_nobody(announcem
 
     items = await announcement_course.items()
     assert [(i.course_no, i.kind, i.action, i.state) for i in items] == [
-        (None, "makeup", None, "info"),
+        ("CS1001301", "makeup", None, "info"),
         (None, "exam", None, "info"),
         (None, "exam", None, "info"),
     ]
@@ -615,12 +615,15 @@ async def test_a_class_on_a_weekday_the_courses_never_meet_on_is_make_up_informa
         )
     )
 
-    (item,) = await announcement_course.items()
-    assert (item.course_no, item.kind, item.action, item.state) == (None, "makeup", None, "info")
-    assert item.payload == {
+    items = await announcement_course.items()
+    assert [(i.course_no, i.kind, i.action, i.state) for i in items] == [
+        ("CS1001301", "makeup", None, "info"),
+        ("CS1001302", "makeup", None, "info"),
+    ]
+    assert items[0].payload == {
         "date": "2026-11-21", "start_time": None, "end_time": None, "periods": None, "room": None,
     }
-    assert item.evidence == text
+    assert items[0].evidence == text
 
 
 async def test_a_make_up_filed_as_a_change_holds_the_posts_other_changes_for_review(
@@ -701,6 +704,35 @@ async def test_a_make_up_stated_in_parts_is_one_class_and_another_meeting_stays_
          "room": "TR-411"},
     ]
     assert items[0].evidence == room
+
+
+async def test_a_make_up_stated_once_as_a_make_up_and_once_as_a_change_is_one_class(
+    announcement_course,
+):
+    periods = "11/21（六）第 9-10 節補課"
+    room = "11/21（六）第 9、10 節補課在 IB-302"
+    await announcement_course.post(text=f"{periods}，{room}", scores={"class_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            makeup_classes=[
+                {"date": "2026-11-21", "start_time": None, "end_time": None,
+                 "periods": ["S9-10"], "room": None, "evidence": periods},
+            ],
+            course_changes=[
+                extracted_change(kind="room", room="IB-302", periods=["9", "10"],
+                                 start_date="2026-11-21", end_date="2026-11-21", evidence=room)
+            ],
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert (item.course_no, item.kind, item.evidence) == ("CS1001301", "makeup", periods)
+    assert item.payload == {
+        "date": "2026-11-21", "start_time": None, "end_time": None, "periods": ["9", "10"],
+        "room": "IB-302",
+    }
 
 
 async def test_a_make_up_naming_the_class_it_replaces_is_make_up_information(

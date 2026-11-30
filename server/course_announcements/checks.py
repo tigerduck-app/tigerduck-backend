@@ -101,9 +101,7 @@ _IN_PERSON = re.compile(r"實體|面授|in[- ]person|face[- ]to[- ]face", re.IGN
 def change_payload(fact: Mapping[str, Any]) -> dict[str, Any]:
     """An extracted change in `course_changes` field names, with only its
     kind's own value, as the portal reads a change."""
-    periods = fact["periods"] and _periods(fact["periods"], _weekdays(fact, *days_of(fact)))
-    if periods and set(periods) <= set(PERIOD_RANK):
-        periods = sorted(set(periods), key=PERIOD_RANK.__getitem__)
+    periods = normalize_periods(fact["periods"], _weekdays(fact, *days_of(fact)))
     own = _KIND_FIELDS.get(fact["kind"], ())
     return {
         "kind": fact["kind"],
@@ -115,6 +113,19 @@ def change_payload(fact: Mapping[str, Any]) -> dict[str, Any]:
         **{field: _strip(fact[field]) if field in own else None for field in VALUE_FIELDS[1:]},
         "note_en": None,
     }
+
+
+def normalize_periods(
+    periods: Sequence[str] | None, weekdays: Collection[int]
+) -> list[str] | None:
+    """Extracted periods as NTUST names them (`_periods`), in its order when
+    each is a period."""
+    if not periods:
+        return periods
+    named = _periods(periods, weekdays)
+    if set(named) <= set(PERIOD_RANK):
+        return sorted(set(named), key=PERIOD_RANK.__getitem__)
+    return named
 
 
 def _periods(periods: Iterable[str], weekdays: Collection[int]) -> list[str]:

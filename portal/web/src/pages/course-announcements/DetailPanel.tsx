@@ -53,7 +53,7 @@ export function DetailPanel({
   const changeItems = detail.items.filter((i) => i.kind === "course_change");
   const unique = (kind: DetailItem["kind"]) => [
     ...new Map(
-      detail.items.filter((i) => i.kind === kind).map((i) => [JSON.stringify(i.payload), i.payload]),
+      detail.items.filter((i) => i.kind === kind).map((i) => [JSON.stringify([i.course_no, i.payload]), i]),
     ).values(),
   ];
   const exams = unique("exam");
@@ -127,7 +127,7 @@ export function DetailPanel({
 
       {exams.length > 0 && (
         <Section title="Exams">
-          {exams.map((e, n) => (
+          {exams.map(({ payload: e }, n) => (
             <Fact key={n} label={EXAM_KIND[String(e.kind)] ?? EXAM_KIND.other} fact={e} extra={e.scope} />
           ))}
         </Section>
@@ -135,7 +135,12 @@ export function DetailPanel({
       {makeups.length > 0 && (
         <Section title="Make-up classes">
           {makeups.map((m, n) => (
-            <Fact key={n} fact={m} extra={m.note_zh} />
+            <Fact
+              key={n}
+              course={detail.course_codes.length > 1 ? m.course_no : null}
+              fact={m.payload}
+              extra={m.payload.note_zh}
+            />
           ))}
         </Section>
       )}
@@ -170,13 +175,25 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Fact({ label, fact, extra }: { label?: string; fact: Record<string, unknown>; extra?: unknown }) {
+function Fact({
+  label,
+  course,
+  fact,
+  extra,
+}: {
+  label?: string;
+  /** The course code, where the post lists several. */
+  course?: string | null;
+  fact: Record<string, unknown>;
+  extra?: unknown;
+}) {
   const date = typeof fact.date === "string" ? fact.date : null;
   const time = [fact.start_time, fact.end_time].filter((t) => typeof t === "string").join("–");
   const periods = Array.isArray(fact.periods) ? fact.periods.filter((p) => typeof p === "string") : [];
   return (
     <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-line px-3 py-2.5">
       {label && <Pill tone="info">{label}</Pill>}
+      {course && <span className="font-mono text-xs text-ink-3">{course}</span>}
       {date && <span className="font-medium">{dayDate(date)}</span>}
       {time && <span className="font-mono text-xs text-ink-2">{time}</span>}
       {periods.length > 0 && <span className="text-xs text-ink-3">{periodsText(periods)}</span>}

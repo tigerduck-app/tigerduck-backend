@@ -45,6 +45,7 @@ from server.course_announcements.checks import (
     listed_rooms,
     lock_courses,
     meeting_weekdays,
+    normalize_periods,
     normalize_room,
     normalize_rooms,
     passes,
@@ -116,7 +117,7 @@ async def record_items(
         )
     )
     items: list[CourseAnnouncementItem] = []
-    makeups = _info(output["makeup_classes"])
+    makeups = [_extracted_makeup(fact, codes) for fact in output["makeup_classes"]]
     # Whether the adds wait for an operator: the extraction asks to replace or
     # remove an applied change, counting a removal another announcement's
     # pending item already asks for, files a make-up class as a change, or
@@ -149,7 +150,7 @@ async def record_items(
             if current is None and any(_same(stored_payload(c), payload) for c, _ in stored):
                 continue
             if current is None and output["certain"] and _off_day(payload, evidence, weekdays):
-                makeups.append((_makeup(payload), evidence))
+                makeups.append((code, _makeup(payload), evidence))
                 needs_review = True
                 continue
             needs_review = needs_review or current is not None
@@ -215,11 +216,14 @@ async def record_items(
                     evidence=reason or None,
                 )
             )
-    shown = ((ItemKind.makeup, _merged(makeups)), (ItemKind.exam, _info(output["exams"])))
+    shown = (
+        (ItemKind.makeup, _merged(makeups)),
+        (ItemKind.exam, [(None, *info) for info in _info(output["exams"])]),
+    )
     for kind, info in shown:
-        for payload, evidence in info:
+        for course_no, payload, evidence in info:
             items.append(
-                _item(extraction, None, kind=kind, state=ItemState.info, payload=payload,
+                _item(extraction, course_no, kind=kind, state=ItemState.info, payload=payload,
                       evidence=evidence)
             )
     today = now.astimezone(SCHOOL_TZ).date()
@@ -415,6 +419,17 @@ def _other_dates(
     ]
 
 
+def _extracted_makeup(
+    fact: Mapping[str, Any], codes: Sequence[str]
+) -> tuple[str | None, dict[str, Any], str]:
+    """An extracted make-up class as information for the post's course code,
+    when it lists one, its periods named as a change's are."""
+    ((payload, evidence),) = _info([fact])
+    weekday = date.fromisoformat(payload["date"]).isoweekday()
+    periods = normalize_periods(payload["periods"], {weekday})
+    return (codes[0] if len(codes) == 1 else None, {**payload, "periods": periods}, evidence)
+
+
 def _makeup(payload: Mapping[str, Any]) -> dict[str, Any]:
     """A change as a make-up class's information payload, with its
     description when it has one."""
@@ -426,20 +441,24 @@ def _makeup(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _merged(
-    makeups: Iterable[tuple[dict[str, Any], str]],
-) -> list[tuple[dict[str, Any], str]]:
-    """The make-up classes, those of one date and periods whose details agree
-    merged into one with the first one's evidence: a room and a start time
-    stated apart are one class, two rooms two classes."""
-    merged: list[tuple[dict[str, Any], str]] = []
-    for payload, evidence in makeups:
-        for n, (kept, kept_evidence) in enumerate(merged):
-            if _agree(kept, payload):
+    makeups: Iterable[tuple[str | None, dict[str, Any], str]],
+) -> list[tuple[str | None, dict[str, Any], str]]:
+    """The make-up classes, each with its course code or None, those of one
+    course, date and periods whose details agree merged into one with the
+    first one's evidence: a room and a start time stated apart are one class,
+    two rooms two classes. A class of no named course merges into one of a
+    course."""
+    merged: list[tuple[str | None, dict[str, Any], str]] = []
+    for course_no, payload, evidence in makeups:
+        for n, (kept_course_no, kept, kept_evidence) in enumerate(merged):
+            if (None in (course_no, kept_course_no) or course_no == kept_course_no) and _agree(
+                kept, payload
+            ):
                 details = {key: value for key, value in kept.items() if value is not None}
-                merged[n] = ({**payload, **details}, kept_evidence)
+                merged[n] = (kept_course_no or course_no, {**payload, **details}, kept_evidence)
                 break
         else:
-            merged.append((payload, evidence))
+            merged.append((course_no, payload, evidence))
     return merged
 
 

@@ -38,8 +38,9 @@ type ItemFields = {
 
 /** A course change item. */
 export type Item = ItemFields & { kind: "course_change"; course_no: string };
-/** An exam or make-up class, which names no course. */
-export type InfoItem = ItemFields & { kind: "makeup" | "exam"; course_no: null };
+/** An exam, which names no course, or a make-up class, which names its course
+ * when the post lists one or the class was stated as a change of one. */
+export type InfoItem = ItemFields & { kind: "makeup" | "exam"; course_no: string | null };
 
 export type ReviewItem = Item & { announcement_id: string; subject: string; posted_at: string };
 
