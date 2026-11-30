@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -43,6 +44,8 @@ from server.tls_pins.document import PinSigner, ensure_current_document
 from server.tls_pins.watcher import run_pin_watch
 
 
+logger = structlog.get_logger(__name__)
+
 # The nightly purges by job id, in the order they run.
 RETENTION_PURGES = (
     ("bulletin_retention", bulletin_jobs.retention_job),
@@ -58,9 +61,13 @@ async def run_retention_purges(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings
 ) -> None:
     """Every purge once. A restored dump brings back the rows they removed,
-    so the backend runs them as it starts, before any writer of its own."""
-    for _, purge in RETENTION_PURGES:
-        await purge(session_factory, settings)
+    so the backend runs them as it starts, before any writer of its own. One
+    that fails is logged and left to its nightly run, as the scheduler does."""
+    for job_id, purge in RETENTION_PURGES:
+        try:
+            await purge(session_factory, settings)
+        except Exception:
+            logger.exception("retention.startup_failed", job_id=job_id)
 
 
 def build_llm_provider(settings: Settings) -> LLMProvider:

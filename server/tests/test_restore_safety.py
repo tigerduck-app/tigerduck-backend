@@ -149,3 +149,34 @@ async def test_the_known_revisions_are_every_alembic_revision(monkeypatch) -> No
     script = ScriptDirectory.from_config(Config(str(REPO_ROOT / "alembic.ini")))
 
     assert restore_db.known_revisions() == {s.revision for s in script.walk_revisions()}
+
+
+async def test_a_purge_that_fails_at_startup_leaves_the_others_to_run(
+    test_settings, monkeypatch
+) -> None:
+    """A crash loop on one purge would keep the whole backend down."""
+    from server.scheduler import runtime
+
+    ran = []
+
+    async def broken(session_factory, settings):
+        raise RuntimeError("canceling statement due to lock timeout")
+
+    async def fine(session_factory, settings):
+        ran.append("fine")
+
+    monkeypatch.setattr(runtime, "RETENTION_PURGES", (("broken", broken), ("fine", fine)))
+
+    await runtime.run_retention_purges(object(), test_settings)
+
+    assert ran == ["fine"]
+
+
+async def test_live_tables_are_alembics(test_settings, db_session) -> None:
+    conn = await asyncpg.connect(portal_db._asyncpg_dsn(test_settings.database_url))
+    try:
+        tables = await restore_db.live_tables(conn)
+    finally:
+        await conn.close()
+
+    assert {"users", "admin_audit_log", "external_accounts"} <= tables
