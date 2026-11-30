@@ -464,9 +464,12 @@ async def test_the_log_takes_every_deregistration_it_lacks_from_the_audit_log(
 
 
 async def test_the_backend_does_not_start_in_production_without_the_deletion_log(
-    test_settings, tmp_path
+    test_settings, monkeypatch, tmp_path
 ) -> None:
     from server import main
+
+    # Production also refuses without APNs and FCM, which this suite has not.
+    monkeypatch.setattr(main, "build_router", lambda settings: None)
 
     app = FastAPI()
     app.state.settings = test_settings.model_copy(
