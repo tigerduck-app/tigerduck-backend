@@ -65,6 +65,12 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   leaves its deliveries' `token_hash`. Two jobs join the nightly ones:
   `device_history_retention` at 03:30 and `announcement_text_retention` at
   03:35 Taipei.
+- **A sent push job lets its dedupe key go after 7 days.** Kept a year, a
+  sent or partly failed job held its key in `ux_push_jobs_dedupe_active`
+  for as long, so a key that repeats, such as a reauth prompt's, could not
+  be filed again. The nightly push job purge moves a job sent more than 7
+  days ago to `<key>:finished:<id>` first, as a Live Activity end job
+  already was; the job's `updated_at` stays.
 - **Prometheus and Loki keep a year** (`docker-compose.yml`,
   `monitoring/loki/loki.yml`), up from 30 days, and one Loki query may
   span the year. Check the disk: both grow for a year before they level
@@ -89,8 +95,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `device_active_days.app_version`, `app_build` and `channel`, regroups
   the table's rows by Taipei day with the days of the sessions still kept,
   creates `version_reporting_days`, and indexes `push_jobs`,
-  `push_deliveries` and `sync_log_entries` for the purges and the metrics
-  without blocking writes. Do not deploy during a backup (the nightly one
+  `push_deliveries`, `sync_log_entries` and `user_change_log` for the
+  purges, the metrics, a user's pending jobs and latest sync trigger, and
+  the due-time wake, without blocking writes. Do not deploy during a backup (the nightly one
   at 04:30 and the snapshots at 06:30, 14:30 and 22:30 Taipei) or another
   long transaction: the concurrent builds wait for it, and past the
   10-second lock timeout the upgrade fails and restarts with the container.

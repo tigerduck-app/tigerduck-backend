@@ -20,6 +20,7 @@ from server.auth.dependencies import CurrentAuthDep
 from server.auth.models import (
     PUSH_JOB_DEDUPE_ACTIVE_STATUSES,
     PUSH_JOB_DEDUPE_ACTIVE_WHERE,
+    RELEASED_KEY_MARK,
     PUSH_TOKEN_ACTIVE_WHERE,
     DevicePushToken,
     PushJob,
@@ -91,7 +92,7 @@ async def _retire_finished_end_job(
         in (PushJobStatus.sent.value, PushJobStatus.partial_failed.value)
     ]
     for job in finished:
-        job.dedupe_key = f"{dedupe_key}:finished:{job.id}"
+        job.dedupe_key = f"{dedupe_key}{RELEASED_KEY_MARK}{job.id}"
     if finished:
         # Before the upsert reads the index.
         await session.flush()

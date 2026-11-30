@@ -166,7 +166,7 @@ async def test_the_expire_notification_goes_only_to_a_student_waiting_to_sign_in
 async def test_a_later_credential_that_expires_is_notified_again(
     db_session, portal_pool
 ):
-    """A sent notification keeps its key for the 7-day retention, so a fixed
+    """A sent notification keeps its key for a week (DEDUPE_KEY_HOLD), so a fixed
     key per student left one whose next token expired that week untold, the
     gap tigerduck-backend#91 fixed for the server's own prompt."""
     job = await _job(db_session, "b2", status="disabled", last_error="credential_invalid")

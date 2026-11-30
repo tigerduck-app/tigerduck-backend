@@ -29,7 +29,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import structlog
-from sqlalchemy import ColumnElement, case, func, literal, or_, select, update
+from sqlalchemy import ColumnElement, Float, func, literal, literal_column, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -37,6 +37,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from server.academic_calendar.terms import current_term_code
 from server.auth.models import (
     APPLE_HANDHELD_PLATFORMS,
+    PUSH_JOB_PENDING_WHERE,
+    REMINDER_DUE_EPOCH,
+    SENT_REMINDER_WHERE,
     DevicePushToken,
     PushJob,
     PushJobStatus,
@@ -350,7 +353,7 @@ async def scan_assignment_reminders(
                     select(PushJob)
                     .where(
                         PushJob.channel == CHANNEL,
-                        PushJob.status == PushJobStatus.pending.value,
+                        PUSH_JOB_PENDING_WHERE,
                     )
                     .with_for_update(skip_locked=True)
                 )
@@ -492,12 +495,7 @@ async def wake_at_due_times(
     time stays unmarked, so a device back within the hour is still woken.
     """
     now = datetime.now(UTC)
-    due_epoch = case(
-        (
-            func.jsonb_typeof(PushJob.payload["due_epoch"]) == "number",
-            PushJob.payload["due_epoch"].as_float(),
-        )
-    )
+    due_epoch = literal_column(REMINDER_DUE_EPOCH, Float)
     async with session_scope(session_factory) as session:
         await session.execute(select(func.pg_advisory_xact_lock(_DUE_WAKE_LOCK_KEY)))
         rows = await session.execute(
@@ -507,10 +505,7 @@ async def wake_at_due_times(
                 due_epoch,
                 PushJob.payload.has_key(_DUE_WAKE_MARK),
             ).where(
-                PushJob.channel == CHANNEL,
-                PushJob.status.in_(
-                    (PushJobStatus.sent.value, PushJobStatus.partial_failed.value)
-                ),
+                SENT_REMINDER_WHERE,
                 due_epoch > (now - DUE_WAKE_MISSED).timestamp(),
                 due_epoch <= now.timestamp(),
             )

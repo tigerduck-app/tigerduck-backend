@@ -20,6 +20,11 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 REVISION = "985325bf4826"
 BEFORE = "fefd80be557b"
 INDEXES = [
+    "idx_change_log_device",
+    "idx_push_jobs_key_held",
+    "idx_push_jobs_reminder_due",
+    "idx_push_jobs_sync_trigger",
+    "idx_push_jobs_user_pending",
     "idx_push_deliveries_device",
     "idx_push_deliveries_finished",
     "idx_push_deliveries_token",

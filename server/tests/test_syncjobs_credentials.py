@@ -16,6 +16,8 @@ from server.auth.models import (
     User,
     UserDevice,
 )
+from server.db import build_session_factory
+from server.push.retention import DEDUPE_KEY_HOLD, release_held_keys
 from server.syncjobs.credentials import (
     CredentialInvalid,
     load_credential_blob,
@@ -143,7 +145,7 @@ async def test_mark_credentials_invalid_disables_and_notifies(db_session):
 
 
 async def test_a_later_credential_that_fails_prompts_again(db_session):
-    """A sent prompt keeps its key until retention prunes it days later, so a
+    """A sent prompt keeps its key for a week (DEDUPE_KEY_HOLD), so a
     fixed key left a student whose next token failed that week unprompted
     (#91)."""
     cipher = _cipher()
@@ -174,3 +176,50 @@ async def test_a_later_credential_that_fails_prompts_again(db_session):
         )
     ).scalars()
     assert len(set(keys)) == 2
+
+
+async def test_a_sent_prompt_lets_its_key_go_a_week_after_it_went_out(
+    db_session, prepared_engine
+):
+    """Finished jobs are kept a year, and a sent prompt's key without the
+    credential's time in it held off the next prompt for as long."""
+    cipher = _cipher()
+    user, account, _ = await _setup(db_session, cipher)
+    assert account.last_auth_success_at is None
+    factory = build_session_factory(prepared_engine)
+
+    async def prompts() -> list[tuple[str, datetime]]:
+        rows = await db_session.execute(
+            select(PushJob.dedupe_key, PushJob.updated_at)
+            .where(PushJob.user_id == user.id)
+            .order_by(PushJob.id)
+            .execution_options(populate_existing=True)
+        )
+        return [tuple(row) for row in rows]
+
+    async def fail_again() -> None:
+        await mark_credentials_invalid(
+            db_session, account=account, user_id=user.id, error="credential_invalid"
+        )
+        await db_session.commit()
+
+    await fail_again()
+    first = (await db_session.execute(select(PushJob))).scalar_one()
+    key = first.dedupe_key
+    first.status = "sent"
+    first.updated_at = datetime.now(UTC) - DEDUPE_KEY_HOLD + timedelta(hours=1)
+    await db_session.commit()
+    assert await release_held_keys(factory) == 0
+    await fail_again()
+    assert [k for k, _ in await prompts()] == [key]
+
+    sent_at = datetime.now(UTC) - DEDUPE_KEY_HOLD - timedelta(hours=1)
+    first.updated_at = sent_at
+    await db_session.commit()
+    assert await release_held_keys(factory) == 1
+    await fail_again()
+
+    rows = await prompts()
+    assert [k for k, _ in rows] == [f"{key}:finished:{first.id}", key]
+    # Its settling time stays, which the portal and the exporter read.
+    assert rows[0][1] == sent_at

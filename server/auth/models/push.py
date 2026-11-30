@@ -47,6 +47,37 @@ PUSH_JOB_FINISHED_WHERE = sa.text(
     "status IN ('sent', 'partial_failed', 'failed', 'cancelled')"
 )
 
+#: A job yet to go out, as SQL text for the same reason: the predicate of
+#: `idx_push_jobs_due` and `idx_push_jobs_user_pending`.
+PUSH_JOB_PENDING_WHERE = sa.text("status = 'pending'")
+
+#: A sync trigger that holds its dedupe key, as SQL text for the same reason:
+#: the predicate of `idx_push_jobs_sync_trigger`.
+SYNC_TRIGGER_ACTIVE_WHERE = sa.text(
+    f"scenario = 'sync_trigger' AND {PUSH_JOB_DEDUPE_ACTIVE_WHERE.text}"
+)
+
+#: A delivered assignment reminder that carries its due time, and that due
+#: time in epoch seconds, as SQL text for the same reason: the predicate and
+#: expression of `idx_push_jobs_reminder_due`.
+SENT_REMINDER_WHERE = sa.text(
+    "channel = 'assignment' AND status IN ('sent', 'partial_failed')"
+    " AND jsonb_typeof(payload -> 'due_epoch') = 'number'"
+)
+REMINDER_DUE_EPOCH = "(payload ->> 'due_epoch')::float8"
+
+#: What a finished job's dedupe key becomes once the job lets go of it: the
+#: key, this mark and the job's id.
+RELEASED_KEY_MARK = ":finished:"
+
+#: A finished job that still holds its dedupe key in
+#: `ux_push_jobs_dedupe_active`, as SQL text for the same reason: the
+#: predicate of `idx_push_jobs_key_held`.
+PUSH_JOB_KEY_HELD_WHERE = sa.text(
+    "status IN ('sent', 'partial_failed')"
+    f" AND dedupe_key NOT LIKE '%{RELEASED_KEY_MARK}%'"
+)
+
 
 class PushJob(Base):
     """One logical notification to a user (fan-out happens in
@@ -137,10 +168,10 @@ class PushJob(Base):
             "fire_at",
             "available_at",
             "priority",
-            postgresql_where=sa.text("status = 'pending'"),
+            postgresql_where=PUSH_JOB_PENDING_WHERE,
         ),
         # The stale-lock sweep that opens every push tick. Only the few jobs
-        # mid-delivery are in `processing`, out of 7 days of mostly finished
+        # mid-delivery are in `processing`, out of a year of mostly finished
         # rows.
         Index(
             "idx_push_jobs_stale_lock",
@@ -159,6 +190,36 @@ class PushJob(Base):
             "idx_push_jobs_device",
             "device_id",
             postgresql_where=sa.text("device_id IS NOT NULL"),
+        ),
+        # A user's jobs yet to go out on a channel, which the schedule,
+        # reminder and cancel scans read by key prefix, out of a year of the
+        # user's jobs.
+        Index(
+            "idx_push_jobs_user_pending",
+            "user_id",
+            "channel",
+            postgresql_where=PUSH_JOB_PENDING_WHERE,
+        ),
+        # A user's latest sync trigger (`push.sync_trigger`).
+        Index(
+            "idx_push_jobs_sync_trigger",
+            "user_id",
+            "fire_at",
+            "id",
+            postgresql_where=SYNC_TRIGGER_ACTIVE_WHERE,
+        ),
+        # The reminders whose due time just passed, read every 30 seconds
+        # (`push.reminders.wake_at_due_times`).
+        Index(
+            "idx_push_jobs_reminder_due",
+            sa.text(f"({REMINDER_DUE_EPOCH})"),
+            postgresql_where=SENT_REMINDER_WHERE,
+        ),
+        # The finished jobs whose key `push.retention` lets go of.
+        Index(
+            "idx_push_jobs_key_held",
+            "updated_at",
+            postgresql_where=PUSH_JOB_KEY_HELD_WHERE,
         ),
     )
 class PushDelivery(Base):

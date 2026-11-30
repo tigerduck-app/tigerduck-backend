@@ -33,6 +33,7 @@ from server.academic_calendar.terms import (
 )
 from server.auth.models import (
     APPLE_HANDHELD_PLATFORMS,
+    PUSH_JOB_PENDING_WHERE,
     DevicePushToken,
     PushJob,
     PushJobStatus,
@@ -544,7 +545,7 @@ async def scan_course_reminders(
                     select(PushJob)
                     .where(
                         PushJob.channel == CHANNEL,
-                        PushJob.status == PushJobStatus.pending.value,
+                        PUSH_JOB_PENDING_WHERE,
                     )
                     .with_for_update(skip_locked=True)
                 )

@@ -242,7 +242,12 @@ into the backend container via `docker-compose.yml`.
   SQL text (`PUSH_JOB_DEDUPE_ACTIVE_WHERE`, and `PUSH_TOKEN_ACTIVE_WHERE` for
   `ux_push_token_active`), not as `status.in_(...)`: a bound value there
   fails with 42P10 once Postgres plans the statement generically, which the
-  tests do from the start.
+  tests do from the start. A sent job holds its key 7 days after it settled
+  (`push/retention.py` `DEDUPE_KEY_HOLD`), then moves to
+  `<key>:finished:<id>`, so a key that can repeat goes out again a week on.
+  A partial index on push_jobs is read only by a query that has its
+  predicate as SQL text too (`PUSH_JOB_PENDING_WHERE` and the rest in
+  `auth/models/push.py`).
 - Two kinds of Live Activity job share the `schedule` channel, told apart
   by `payload["kind"]`. A start (`schedule`, from `/schedule/sync`) goes to
   the device's `push_to_start` token as an `event: start` push carrying
