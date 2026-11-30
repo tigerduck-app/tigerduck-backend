@@ -11,6 +11,7 @@ dispatcher sends to the anonymous devices held.
 
 from __future__ import annotations
 
+import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
 from itertools import batched
@@ -65,9 +66,14 @@ class AudienceRequest(BaseModel):
     target_classes: list[TargetClass] = Field(min_length=1)
     user_id: str | None = Field(default=None, max_length=64)
     device_id: str | None = Field(default=None, max_length=128)
-    list_id: int | None = Field(default=None, ge=1)
+    list_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
     course_code: str | None = Field(default=None, max_length=16)
     keeps_record: bool = False
+
+    @field_validator("target_classes")
+    @classmethod
+    def _distinct(cls, v: list[TargetClass]) -> list[TargetClass]:
+        return list(dict.fromkeys(v))
 
     @field_validator("course_code")
     @classmethod
@@ -91,9 +97,10 @@ class SendRequest(BaseModel):
     @field_validator("reason")
     @classmethod
     def _one_line(cls, v: str) -> str:
-        if not v.strip() or not v.isprintable():
+        v = v.strip()
+        if not v or any(unicodedata.category(c)[0] == "C" or c in "\u2028\u2029" for c in v):
             raise ValueError("reason must be one line")
-        return v.strip()
+        return v
 
 
 def _refuse_a_targeted_record(req: AudienceRequest) -> None:
@@ -207,11 +214,20 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
     audience = held.subject
     request_id = held.id.hex
     kind = "record" if audience["keeps_record"] else "popup"
-    devices = audience["devices"]
-    matched = len(devices)
+    # The audience held, less the devices that stopped taking pushes since,
+    # as the bulletin dispatcher keeps to the anonymous ones held.
+    devices = await resolve_signed_in_targets(
+        session,
+        TargetFilter(
+            target_classes=audience["target_classes"],
+            among=[uuid.UUID(device_id) for device_id, _ in audience["devices"]],
+        ),
+        now,
+    )
+    matched = len(audience["devices"])
     # The bulletin dispatcher also sends a recorded push to the anonymous
     # devices held, so they belong in the devices reached.
-    queued = matched + len(audience["anonymous_devices"])
+    queued = len(devices) + len(audience["anonymous_devices"])
     session.add(
         CustomPushSend(
             request_id=request_id,
@@ -268,22 +284,22 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
             .values(
                 [
                     {
-                        "user_id": uuid.UUID(user_id),
-                        "device_id": uuid.UUID(device_id),
-                        "dedupe_key": f"custom:{request_id}:{device_id}",
+                        "user_id": target.user_id,
+                        "device_id": target.device_id,
+                        "dedupe_key": f"custom:{request_id}:{target.device_id}",
                         "channel": "custom",
                         "scenario": "custom",
                         "fire_at": now,
                         "available_at": now,
                         "payload": payload,
                     }
-                    for device_id, user_id in chunk
+                    for target in chunk
                 ]
             )
             .on_conflict_do_nothing()
         )
     # A user or device filter matches one account or device.
-    first = devices[0] if devices else None
+    first = audience["devices"][0] if audience["devices"] else None
     session.add(
         AdminAuditLog(
             actor=actor,

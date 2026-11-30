@@ -13,7 +13,7 @@ pipeline would deliver to it (`deliverable` in `push/pipeline.py`).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -60,6 +60,8 @@ class TargetFilter:
     # The takers of this course in `term`; anonymous devices take none.
     course_code: str | None = None
     term: str | None = None
+    # Only these signed-in devices, as of a held audience.
+    among: Sequence[uuid.UUID] | None = None
 
 
 @dataclass(frozen=True)
@@ -168,6 +170,8 @@ async def resolve_signed_in_targets(
         )
     if filt.device_id is not None:
         stmt = stmt.where(cast(UserDevice.id, Text) == filt.device_id)
+    if filt.among is not None:
+        stmt = stmt.where(in_array(UserDevice.id, filt.among))
     if filt.list_id is not None:
         stmt = stmt.where(
             exists().where(

@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
 from server.academic_calendar.models import SemesterTerm
 from server.academic_calendar.terms import current_term_code
@@ -298,6 +298,35 @@ async def test_a_send_goes_to_the_audience_held_and_no_one_since(admin_client, d
     assert sorted(bulletin.dispatch_filter_json["device_ids"]) == ["anon-iphone", "anon-legacy"]
 
 
+async def test_a_send_skips_the_held_devices_that_stopped_taking_pushes(
+    admin_client, db_session
+):
+    """A student who turned pushes off after the review still got the push,
+    and one deregistered meanwhile failed the whole send on a foreign key."""
+    kept = await _device(db_session, "KEPT")
+    off = await _device(db_session, "OFF")
+    gone = await _device(db_session, "GONE")
+    expired = await _device(db_session, "EXPIRED")
+    await db_session.commit()
+    held = await _hold(admin_client, target_classes=["iphone"])
+    await db_session.execute(
+        update(UserDevice).where(UserDevice.id == off.id).values(server_push_enabled=False)
+    )
+    await db_session.execute(delete(User).where(User.id == gone.user_id))
+    await db_session.execute(
+        update(DevicePushToken)
+        .where(DevicePushToken.device_id == expired.id)
+        .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+    )
+    await db_session.commit()
+
+    resp = await _send(admin_client, held["request_id"])
+
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["matched"], resp.json()["queued"]) == (4, 1)
+    assert (await db_session.execute(select(PushJob.device_id))).scalars().all() == [kept.id]
+
+
 async def test_sending_a_request_again_answers_the_first_send(admin_client, db_session):
     """An uncertain retry of the send button sent the push twice."""
     await _recipients(db_session)
@@ -337,7 +366,7 @@ async def test_an_audience_held_too_long_sends_nothing(admin_client, db_session)
     assert await _count(db_session, AdminAuditLog) == 0
 
 
-@pytest.mark.parametrize("reason", ["", "  ", "two\nlines"])
+@pytest.mark.parametrize("reason", ["", "  ", "two\nlines", "two\u2028lines", "nul\x00"])
 async def test_a_send_takes_a_one_line_reason(admin_client, db_session, reason):
     await _recipients(db_session)
     held = await _hold(admin_client, target_classes=["iphone"])
@@ -346,6 +375,34 @@ async def test_a_send_takes_a_one_line_reason(admin_client, db_session, reason):
 
     assert resp.status_code == 422
     assert await _count(db_session, PushJob) == 0
+
+
+async def test_a_reason_may_hold_a_wide_space(admin_client, db_session):
+    await _recipients(db_session)
+    held = await _hold(admin_client, target_classes=["iphone"])
+
+    resp = await _send(admin_client, held["request_id"], reason="颱風\u3000停課")
+
+    assert resp.status_code == 200, resp.text
+
+
+async def test_a_class_named_twice_counts_once(admin_client, db_session):
+    """An iPhone from before device_class counted as unspecified, as if the
+    selection held two classes on its platform."""
+    await _device(db_session, "LEGACY", device_class="")
+    await db_session.commit()
+
+    preview = await _preview(admin_client, target_classes=["iphone", "iphone"])
+
+    assert preview["matched"] == {"iphone": 1, "total": 1}
+
+
+async def test_a_list_id_past_bigint_is_refused(admin_client, db_session):
+    resp = await admin_client.post(
+        "/admin/custom-push/preview", json={"target_classes": ["iphone"], "list_id": 2**63}
+    )
+
+    assert resp.status_code == 422
 
 
 async def test_nobody_to_send_to_holds_nothing(admin_client, db_session):
