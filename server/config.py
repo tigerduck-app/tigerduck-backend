@@ -380,8 +380,8 @@ class Settings(BaseSettings):
     # the portal. Read at start.
     course_announcements_auto_apply: bool = False
     # Days after its term's last day (semester_terms.end_date) a course
-    # announcement keeps its subject and text. A term with no semester_terms
-    # row keeps them.
+    # announcement keeps its text, and its extractions' output and items'
+    # evidence, which quote it. A term with no semester_terms row keeps them.
     announcement_text_retention_days: int = 365
 
     # --- LLM (OpenAI-compatible endpoint: llama.cpp, Gemini, vLLM, ...) ---

@@ -468,7 +468,11 @@ into the backend container via `docker-compose.yml`.
 - Course announcement text may name students: it stays in the
   `course_announcements` tables and the portal, never in a log line, an
   exception, an error column or an app-facing response. Errors carry fixed
-  codes, and tests use invented announcements only.
+  codes, and tests use invented announcements only. A year after its term
+  ends (`announcement_text_retention_days`), `retention.py` clears it
+  together with everything that can quote it: subject, text, raw subject
+  and message, extractions' `raw_output` and items' `evidence`. A new
+  column that can hold announcement text joins that purge.
 - An FCM token is `standard` only; Live Activity token kinds are APNs.
 - Registering a push token retires the device's other active tokens of
   the same kind (`_retire_superseded_tokens`; scope-narrowed only for

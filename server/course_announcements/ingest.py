@@ -214,6 +214,8 @@ async def classify_pending(
                 )
                 .where(
                     CourseAnnouncement.route == AnnouncementRoute.unclassified.value,
+                    # Not one whose text retention.py cleared.
+                    sa.or_(CourseAnnouncement.raw_subject != "", CourseAnnouncement.raw_message != ""),
                     sa.or_(
                         CourseAnnouncement.classify_failed_at.is_(None),
                         CourseAnnouncement.classify_failed_at

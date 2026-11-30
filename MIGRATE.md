@@ -48,12 +48,15 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   | App version reports (new), by day | | 365 days | `VERSION_REPORT_RETENTION_DAYS` |
   | Retired devices, from retirement | forever | 365 days | `RETIRED_DEVICE_RETENTION_DAYS` |
   | Push tokens no longer active, from their last update | forever | 365 days | `PUSH_TOKEN_RETENTION_DAYS` |
-  | A course announcement's subject and text, from its term's last day | forever | 365 days | `ANNOUNCEMENT_TEXT_RETENTION_DAYS` |
+  | A course announcement's text, from its term's last day | forever | 365 days | `ANNOUNCEMENT_TEXT_RETENTION_DAYS` |
   | Portal audit log | 365 days | 1095 days | `ADMIN_AUDIT_RETENTION_DAYS` |
   | Sessions, past expiry | 30 days | 7 days | `AUTH_SESSION_RETENTION_DAYS` |
 
-  Course changes, extractions and their items stay, as before; a term with
-  no `semester_terms` row keeps its announcement text. A device's newest
+  An announcement's text is its subject and text, the raw subject and
+  message of a version not yet classified, its extractions' `raw_output`
+  and its items' `evidence`, all of which can quote it. Course changes,
+  extractions and their items' facts (kind, dates, periods, room) stay, as
+  before; a term with no `semester_terms` row keeps its announcement text. A device's newest
   session stays while the session reauth scan reads it, 28 days past its
   end. A refresh token presented more than 7 days after it expired, and
   not its device's newest, gets `401 invalid_refresh_token` rather than
