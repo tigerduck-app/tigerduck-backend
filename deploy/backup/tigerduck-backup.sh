@@ -562,8 +562,10 @@ drill_snapshot() {
     check_restored "latest snapshot in $1"
     restic_on "$1" dump --tag deletions latest "/${DELETIONS_FILE}" >"${WORK}/${DELETIONS_FILE}" ||
         die "reading the latest deletion log in $1 failed"
-    # The portal starts each write with a newline; every other line names one account.
-    deletions="$(grep -c '"user_id"' "${WORK}/${DELETIONS_FILE}" || true)"
+    # The portal starts each write with a newline. A whole line, as the backend
+    # reads one (server/auth/deletions.py), names one account by its uuid.
+    deletions="$(grep -cE '^\{.*"user_id": *"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}".*\}$' \
+        "${WORK}/${DELETIONS_FILE}" || true)"
     lines="$(grep -c . "${WORK}/${DELETIONS_FILE}" || true)"
     rm -f "${WORK}/${DELETIONS_FILE}"
     # A line a killed portal cut off stays; the portal and the backend skip it.

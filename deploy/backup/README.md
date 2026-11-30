@@ -250,14 +250,14 @@ docker exec tigerduck-portal sh -c 'f=/var/lib/tigerduck/deletions/deletions.jso
     test ! -e "$f" || cat "$f"' >> deletions.jsonl &&
 sort -u deletions.jsonl |
     docker exec -i tigerduck-portal sh -c 'cat > /var/lib/tigerduck/deletions/deletions.jsonl' &&
-rm deletions.jsonl
-./start.sh
+rm deletions.jsonl &&
+./start.sh &&
 docker compose restart backend      # it replays the log as it starts
 ```
 
 Only a missing log file is taken as empty; a step that fails stops the
-chain, before the volume is overwritten, and leaves `deletions.jsonl` to
-check. `./start.sh` leaves a running backend as
+chain, before the volume is overwritten and before the backend starts, and
+leaves `deletions.jsonl` to check. `./start.sh` leaves a running backend as
 it is, hence the restart, and grants the monitor role again.
 
 ## Retiring the nightly dump

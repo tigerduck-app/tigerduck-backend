@@ -157,7 +157,7 @@ case "$1" in
         if [ "${STUB_FAIL:-}" = "dump-$target" ]; then exit 1; fi
         case "$*" in
             *"--tag deletions"*)
-                if [ "${STUB_FAIL:-}" = garbled ]; then echo '{"usr":'; elif [ "${STUB_FAIL:-}" = torn ]; then printf '\\n{"user_id":"u1"}\\n{"us\\n'; else printf '\\n{"user_id":"u1"}\\n'; fi ;;
+                if [ "${STUB_FAIL:-}" = garbled ]; then echo '{"user_id":'; elif [ "${STUB_FAIL:-}" = torn ]; then printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "a\\n'; else printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n'; fi ;;
             *) echo "PLAIN-from-$target" ;;
         esac ;;
     check) if [ "${STUB_FAIL:-}" = "check-$target" ]; then exit 1; fi ;;
