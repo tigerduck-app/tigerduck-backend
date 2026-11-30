@@ -368,8 +368,8 @@ this one wins.
   structured fields (date, periods, room, kind) stay forever.
 - **Q74.** The privacy policy states that sync activity records are kept 1 year.
 - **Q75.** The off-site restic repository is pruned by a maintainer by hand, monthly, from their own
-  computer. The restic password never lives on the off-site machine or on any host that runs
-  unattended jobs.
+  computer. The restic password lives only on the backup host, which needs it to write snapshots, and
+  in each maintainer's offline copy, never on the off-site machine.
 - **Overview layout (2026-11-30).** The Overview is a bento grid. It has no Grafana or Infrastructure
   section, and the cards fill the page. Card sizes follow importance:
   - The largest card is user activity: total users as a line and active users per interval as bars,
