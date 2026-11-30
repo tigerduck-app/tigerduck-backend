@@ -186,8 +186,11 @@ services:
     depends_on:
       monitor-role:
         condition: service_completed_successfully
+    # The address goes in a flag: 0.21 deprecates DATA_SOURCE_URI and 0.22
+    # drops it. The user and password stay in the environment, which the
+    # exporter keeps for secrets, so they never show in the process list.
+    command: ["--datasource.uri=tigerduck-db:5432/tigerduck?sslmode=disable"]
     environment:
-      DATA_SOURCE_URI: tigerduck-db:5432/tigerduck?sslmode=disable
       DATA_SOURCE_USER: tigerduck_monitor
       DATA_SOURCE_PASS: ${TIGERDUCK_MONITOR_DB_PASSWORD:-}
 
