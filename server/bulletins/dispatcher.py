@@ -177,6 +177,12 @@ async def _dispatch_one(
                 list_id=bulletin.dispatch_filter_json.get("list_id"),
             )
             device_ids = await resolve_target_device_ids(session, filt)
+            held = bulletin.dispatch_filter_json.get("device_ids")
+            if held is not None:
+                # The audience the operator confirmed, less the devices
+                # that stopped taking pushes since.
+                held = set(held)
+                device_ids = [d for d in device_ids if d in held]
         else:
             device_ids = await match_device_ids(
                 session,

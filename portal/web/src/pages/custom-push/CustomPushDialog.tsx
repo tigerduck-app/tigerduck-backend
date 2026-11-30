@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { Bell, BellOff, BookOpen, ChevronDown, ChevronUp, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dot, ErrorAlert, FormDialog, Pill, Switch, fieldClass } from "@/components/page";
@@ -8,6 +8,7 @@ import { useEnv } from "@/hooks/use-env";
 import { api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import type {
+  CustomPushAudience,
   CustomPushPreviewResponse,
   CustomPushRequest,
   CustomPushTargetClass,
@@ -101,7 +102,8 @@ const legendClass = "text-xs font-semibold uppercase tracking-[0.06em] text-ink-
 const inputClass = (invalid: boolean, mono = false) =>
   cn(fieldClass, "font-normal", mono && "font-mono text-[13px]", invalid && "border-dot-bad");
 
-/** Composes a custom push and, on review, asks to confirm before `onSend`. */
+/** Composes a custom push and, on review, holds its audience and asks to confirm
+ * before `onSend`, which sends to that audience alone. */
 export function CustomPushDialog({
   listId: initialListId = "",
   pending,
@@ -125,7 +127,9 @@ export function CustomPushDialog({
   const [deviceId, setDeviceId] = useState("");
   const [advanced, setAdvanced] = useState(false);
   const [touched, setTouched] = useState(false);
-  const [step, setStep] = useState<"compose" | "confirm">("compose");
+  const [reason, setReason] = useState("");
+  // Set while confirming: the audience the send goes to.
+  const [held, setHeld] = useState<CustomPushAudience | null>(null);
   const env = useEnv().data?.env;
 
   const listsQ = useQuery<DeviceList[]>({
@@ -168,12 +172,25 @@ export function CustomPushDialog({
   const kindLabel = KINDS[kind].label;
   const preview = { title: title.trim() || "Title", body: body.trim() || "Body" };
 
+  const hold = useMutation({
+    mutationFn: () =>
+      api<CustomPushAudience>("/api/custom-push/audiences", {
+        method: "POST",
+        json: { ...filter, target_classes: classes },
+      }),
+    onSuccess: (audience) => {
+      setReason("");
+      setHeld(audience);
+    },
+  });
+
   const tileCount = (c: CustomPushTargetClass) => {
     const n = (classes.includes(c) ? sel : all)?.matched[c];
     return n === undefined ? "—" : fmt(n);
   };
 
-  if (step === "confirm") {
+  if (held) {
+    const heldTotal = held.matched.total;
     const target = [
       listName,
       course && `${course.code} ${course.name}`,
@@ -186,7 +203,7 @@ export function CustomPushDialog({
       <FormDialog
         open
         onOpenChange={(open) => !open && onClose()}
-        title={`Send to ${count(total, "device")}?`}
+        title={`Send to ${count(heldTotal, "device")}?`}
         meta={
           env && (
             <span className="inline-flex items-center gap-1.5 text-ink-2">
@@ -198,28 +215,16 @@ export function CustomPushDialog({
         width={560}
         footer={
           <>
-            <Button variant="line" size="form" onClick={() => setStep("compose")}>
+            <Button variant="line" size="form" disabled={pending} onClick={() => setHeld(null)}>
               Back
             </Button>
             <Button
               variant="danger"
               size="form"
-              disabled={pending}
-              onClick={() =>
-                onSend({
-                  title,
-                  body,
-                  keeps_record: filter.keeps_record,
-                  force_ring: sound,
-                  target_classes: classes,
-                  list_id: filter.list_id,
-                  course_code: filter.course_code,
-                  user_id: filter.user_id,
-                  device_id: filter.device_id,
-                })
-              }
+              disabled={pending || !reason.trim()}
+              onClick={() => onSend({ request_id: held.request_id, title, body, force_ring: sound, reason })}
             >
-              Send to {fmt(total)}
+              Send to {fmt(heldTotal)}
             </Button>
           </>
         }
@@ -234,8 +239,19 @@ export function CustomPushDialog({
             <span className={legendClass}>Audience</span>
             <Legend />
           </div>
-          <Bars rows={rows} />
+          <Bars rows={rowsOf(held, classes)} />
         </div>
+        <label className="flex flex-col gap-1.5 text-[13px] font-medium">
+          Reason
+          <input
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            maxLength={200}
+            autoComplete="off"
+            autoFocus
+            className={inputClass(false)}
+          />
+        </label>
       </FormDialog>
     );
   }
@@ -258,9 +274,9 @@ export function CustomPushDialog({
           <Button
             variant="ink"
             size="form"
-            aria-disabled={!valid}
-            onClick={() => (valid ? setStep("confirm") : setTouched(true))}
-            className={cn("max-[720px]:flex-1", !valid && "bg-soft text-ink-3 hover:bg-soft")}
+            aria-disabled={!valid || hold.isPending}
+            onClick={() => (!valid ? setTouched(true) : !hold.isPending && hold.mutate())}
+            className={cn("max-[720px]:flex-1", (!valid || hold.isPending) && "bg-soft text-ink-3 hover:bg-soft")}
           >
             Review and send
           </Button>
@@ -476,6 +492,7 @@ export function CustomPushDialog({
                 )}
               </div>
             )}
+            {hold.isError && <ErrorAlert>{errorText(hold.error)}</ErrorAlert>}
           </fieldset>
         </div>
 

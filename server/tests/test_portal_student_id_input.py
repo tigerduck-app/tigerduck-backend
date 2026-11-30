@@ -4,7 +4,6 @@ for the reason test_portal_sync_job_retry.py gives."""
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +15,6 @@ import pytest_asyncio
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from portal.app.db import _asyncpg_dsn  # noqa: E402
-from portal.app.routes.custom_push import _PreviewRequest, preview  # noqa: E402
 from portal.app.routes.deregister import (  # noqa: E402
     DeregisterRequest,
     deregister_student,
@@ -140,14 +138,3 @@ async def test_a_live_activity_end_now_finds_the_job(pool) -> None:
         _request(), student_id=TYPED, job_id=job_id, pool=pool
     )
     assert response.status_code == 200
-
-
-async def test_a_custom_push_to_a_typed_student_id_reaches_the_student(pool) -> None:
-    _, device_id = await _student(pool)
-    await pool.execute(
-        "INSERT INTO device_push_tokens (device_id, provider, token_kind, token_hash,"
-        " token_value, status) VALUES ($1, 'apns', 'standard', 'h', 'tok', 'active')",
-        device_id,
-    )
-    response = await preview(_PreviewRequest(target_classes=["iphone"], user_id=TYPED), pool=pool)
-    assert json.loads(response.body)["matched"]["total"] == 1

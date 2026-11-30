@@ -1,6 +1,6 @@
 // Custom push: one-off notifications from an operator, to device classes
-// narrowed by a list, a course this term, a student or a device. The portal
-// files the push jobs itself; the backend's pipeline delivers them.
+// narrowed by a list, a course this term, a student or a device. The backend
+// holds the audience reviewed and sends to it alone, once per request id.
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

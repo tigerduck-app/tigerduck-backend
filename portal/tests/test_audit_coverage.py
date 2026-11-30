@@ -11,13 +11,14 @@ from pathlib import Path
 
 ROUTES = Path(__file__).resolve().parents[1] / "app" / "routes"
 WRITE_METHODS = {"post", "put", "patch", "delete"}
-# POSTs that only read.
-READ_ONLY_WRITES = {("custom_push.py", "preview")}
+# POSTs that only read, or hold an audience for a send without sending.
+READ_ONLY_WRITES = {("custom_push.py", "preview"), ("custom_push.py", "hold_audience")}
 # Writes the backend's admin listener records in admin_audit_log itself, in
 # the change's transaction, with the operator `forward_to_backend` names in
 # X-Admin-Actor.
 BACKEND_AUDITED_WRITES = {
     ("course_announcements.py", "reextract"),
+    ("custom_push.py", "send"),
     ("links.py", "create_link"),
     ("links.py", "test_link"),
     ("links.py", "update_link"),

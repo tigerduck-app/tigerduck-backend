@@ -1,0 +1,308 @@
+"""The portal's custom push, on the admin listener only: count an audience,
+hold it, and send to the audience held.
+
+A send runs only on an audience held by `POST /admin/custom-push/audiences`
+(an `admin_previews` row), before it expires and once. The audience's id is
+the send's request id, so sending it again answers the first send. Each
+signed-in device gets one `push_jobs` row on channel `custom`, which the push
+pipeline delivers; a recorded push is also a bulletin, which the bulletin
+dispatcher sends to the anonymous devices held.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from itertools import batched
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from server.academic_calendar.terms import current_term_code
+from server.admin_audit import AdminAuditLog, AdminPreview
+from server.auth.models import PushJob
+from server.bulletins.models import Bulletin
+from server.db import INSERT_CHUNK_ROWS, SessionDep
+from server.models import CustomPushSend
+from server.push.custom_push_targeting import (
+    TargetClass,
+    TargetFilter,
+    anonymous_classes,
+    by_class,
+    resolve_signed_in_targets,
+    resolve_target_device_ids,
+)
+from server.push.job_payloads import build_custom_push_payload
+from server.security import AdminActor, require_shared_secret
+from server.sync.models import BulletinUserMatchRun
+
+admin_router = APIRouter(
+    prefix="/admin/custom-push",
+    tags=["admin"],
+    dependencies=[Depends(require_shared_secret)],
+)
+
+ACTION = "push.custom.send"
+AUDIENCE_TTL = timedelta(minutes=10)
+
+# A course's name is its row's in `term_courses`
+# (server/academic_calendar/models.py), its takers its enrolled rows.
+_COURSE = text(
+    """
+    SELECT (SELECT course_name FROM term_courses
+            WHERE semester = :term AND course_no = :code) AS name,
+           count(DISTINCT user_id) AS students
+    FROM user_courses
+    WHERE semester = :term AND course_no = :code AND enrollment_status = 'enrolled'
+    """
+)
+
+
+class AudienceRequest(BaseModel):
+    target_classes: list[TargetClass] = Field(min_length=1)
+    user_id: str | None = Field(default=None, max_length=64)
+    device_id: str | None = Field(default=None, max_length=128)
+    list_id: int | None = Field(default=None, ge=1)
+    course_code: str | None = Field(default=None, max_length=16)
+    keeps_record: bool = False
+
+    @field_validator("course_code")
+    @classmethod
+    def _course_code(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        # Read as no course, a blank code would send to every student.
+        if not v.strip():
+            raise ValueError("course_code is blank")
+        return v.strip().upper()
+
+
+class SendRequest(BaseModel):
+    # The held audience's id, as `hold_audience` answered it.
+    request_id: uuid.UUID
+    title: str = Field(min_length=1, max_length=500)
+    body: str = Field(min_length=1, max_length=2000)
+    force_ring: bool
+    reason: str = Field(min_length=1, max_length=200)
+
+    @field_validator("reason")
+    @classmethod
+    def _one_line(cls, v: str) -> str:
+        if not v.strip() or not v.isprintable():
+            raise ValueError("reason must be one line")
+        return v.strip()
+
+
+def _refuse_a_targeted_record(req: AudienceRequest) -> None:
+    # A record is a bulletin every user's feed lists, not only the target's.
+    if not req.keeps_record:
+        return
+    if req.course_code is not None:
+        raise HTTPException(status_code=422, detail="a course push cannot keep a record")
+    if req.user_id is not None or req.device_id is not None or req.list_id is not None:
+        raise HTTPException(status_code=422, detail="a targeted push cannot keep a record")
+
+
+async def _audience(session: AsyncSession, req: AudienceRequest, now: datetime) -> dict:
+    """The devices `req` reaches at `now`, with their counts per class: the
+    signed-in ones by the push pipeline's rule, and for a recorded push the
+    anonymous ones the bulletin dispatcher sends to."""
+    term = await current_term_code(session, now)
+    course = None
+    if req.course_code is not None and term is not None:
+        row = (await session.execute(_COURSE, {"term": term, "code": req.course_code})).one()
+        if row.students:
+            course = {"code": req.course_code, "name": row.name, "students": row.students}
+    filt = TargetFilter(
+        target_classes=list(req.target_classes),
+        user_id=req.user_id,
+        device_id=req.device_id,
+        list_id=req.list_id,
+        course_code=req.course_code,
+        term=term,
+    )
+    # A course nobody takes this term reaches nobody.
+    missed = req.course_code is not None and course is None
+    signed = [] if missed else await resolve_signed_in_targets(session, filt, now)
+    anonymous = await resolve_target_device_ids(session, filt) if req.keeps_record else []
+    anonymous_rows = await anonymous_classes(session, anonymous)
+    classes = list(req.target_classes)
+    return {
+        "devices": [[str(t.device_id), str(t.user_id)] for t in signed],
+        "anonymous_devices": anonymous,
+        "matched": by_class(
+            [*((t.device_class, t.platform) for t in signed), *anonymous_rows], classes
+        ),
+        # The part of `matched` that no account is signed in on.
+        "anonymous": by_class(anonymous_rows, classes),
+        "term": term,
+        "course": course,
+    }
+
+
+def _counts(audience: dict) -> dict:
+    return {key: audience[key] for key in ("matched", "anonymous", "term", "course")}
+
+
+@admin_router.post("/preview")
+async def preview(req: AudienceRequest, session: SessionDep) -> dict:
+    """The counts `hold_audience` would hold now; holds nothing."""
+    _refuse_a_targeted_record(req)
+    return _counts(await _audience(session, req, datetime.now(UTC)))
+
+
+@admin_router.post("/audiences")
+async def hold_audience(req: AudienceRequest, session: SessionDep) -> dict:
+    """Resolve the audience and hold it for a send for `AUDIENCE_TTL`."""
+    _refuse_a_targeted_record(req)
+    now = datetime.now(UTC)
+    audience = await _audience(session, req, now)
+    if req.course_code is not None and audience["course"] is None:
+        term = audience["term"]
+        raise HTTPException(
+            status_code=422,
+            detail=f"no student takes {req.course_code} in {term}"
+            if term
+            else "no term is published",
+        )
+    if not audience["matched"]["total"]:
+        raise HTTPException(status_code=422, detail="no device matches")
+    held = AdminPreview(
+        action=ACTION,
+        expires_at=now + AUDIENCE_TTL,
+        subject={
+            **audience,
+            "keeps_record": req.keeps_record,
+            "target_classes": list(req.target_classes),
+            "list_id": req.list_id,
+            "course_code": req.course_code,
+            "by_user": req.user_id is not None,
+            "by_device": req.device_id is not None,
+        },
+    )
+    session.add(held)
+    await session.flush()
+    return {
+        "request_id": held.id.hex,
+        "expires_at": held.expires_at.isoformat(),
+        **_counts(audience),
+    }
+
+
+@admin_router.post("")
+async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict:
+    """Queue the push to the held audience, or answer the first send of it."""
+    held = await session.get(AdminPreview, req.request_id, with_for_update=True)
+    if held is None or held.action != ACTION:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audience not found")
+    if held.result is not None:
+        return held.result
+    now = datetime.now(UTC)
+    if held.expires_at <= now:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="audience expired")
+
+    audience = held.subject
+    request_id = held.id.hex
+    kind = "record" if audience["keeps_record"] else "popup"
+    devices = audience["devices"]
+    matched = len(devices)
+    # The bulletin dispatcher also sends a recorded push to the anonymous
+    # devices held, so they belong in the devices reached.
+    queued = matched + len(audience["anonymous_devices"])
+    session.add(
+        CustomPushSend(
+            request_id=request_id,
+            title=req.title,
+            kind=kind,
+            target_classes=",".join(audience["target_classes"]),
+            total=queued,
+        )
+    )
+    bulletin_id = None
+    if audience["keeps_record"]:
+        bulletin = Bulletin(
+            source="custom_push",
+            external_id=f"custom-{request_id}",
+            source_url="",
+            title=req.title,
+            title_clean=req.title,
+            summary=req.body,
+            body_clean=req.body,
+            canonical_org="server",
+            content_tags=["server_notification"],
+            importance="normal",
+            posted_at=now,
+            processing_state="processed",
+            processing_attempts=0,
+            is_deleted=False,
+            dispatch_filter_json={
+                "target_classes": audience["target_classes"],
+                "user_id": None,
+                "device_id": None,
+                "list_id": None,
+                "force_ring": req.force_ring,
+                # The dispatcher sends to these alone (bulletins/dispatcher.py).
+                "device_ids": audience["anonymous_devices"],
+            },
+        )
+        session.add(bulletin)
+        await session.flush()
+        bulletin_id = bulletin.id
+        # Delivered through push_jobs already: the subscription dispatcher
+        # skips a bulletin with a match run.
+        session.add(BulletinUserMatchRun(bulletin_id=bulletin_id))
+
+    payload = build_custom_push_payload(
+        title=req.title,
+        body=req.body,
+        force_ring=req.force_ring,
+        notification_id=None if audience["keeps_record"] else request_id,
+        bulletin_id=bulletin_id,
+    )
+    for chunk in batched(devices, INSERT_CHUNK_ROWS):
+        await session.execute(
+            pg_insert(PushJob)
+            .values(
+                [
+                    {
+                        "user_id": uuid.UUID(user_id),
+                        "device_id": uuid.UUID(device_id),
+                        "dedupe_key": f"custom:{request_id}:{device_id}",
+                        "channel": "custom",
+                        "scenario": "custom",
+                        "fire_at": now,
+                        "available_at": now,
+                        "payload": payload,
+                    }
+                    for device_id, user_id in chunk
+                ]
+            )
+            .on_conflict_do_nothing()
+        )
+    # A user or device filter matches one account or device.
+    first = devices[0] if devices else None
+    session.add(
+        AdminAuditLog(
+            actor=actor,
+            action=ACTION,
+            target_user_id=uuid.UUID(first[1]) if first and audience["by_user"] else None,
+            target_device_id=uuid.UUID(first[0]) if first and audience["by_device"] else None,
+            detail={
+                "request_id": request_id,
+                "kind": kind,
+                "target_classes": audience["target_classes"],
+                "list_id": audience["list_id"],
+                "course_code": audience["course_code"],
+                "term": audience["term"] if audience["course"] else None,
+                "force_ring": req.force_ring,
+                "matched": matched,
+                "queued": queued,
+                "reason": req.reason,
+            },
+        )
+    )
+    held.result = {"request_id": request_id, "kind": kind, "matched": matched, "queued": queued}
+    return held.result

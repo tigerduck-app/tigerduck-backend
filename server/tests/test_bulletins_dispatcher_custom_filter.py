@@ -192,3 +192,68 @@ async def test_dispatch_filter_json_force_ring_false_silences_apple(
     assert req.message["kind"] == "custom_push_bulletin"
     assert req.message["force_ring"] == "false"
     assert "sound" not in req.message["aps"]
+
+
+async def test_a_held_audience_takes_no_device_registered_since(
+    prepared_engine: AsyncEngine, test_settings: Settings
+) -> None:
+    """A recorded custom push names the anonymous devices the operator
+    confirmed; the dispatcher resolved its filter again and reached every
+    device registered in between too."""
+    factory = async_sessionmaker(prepared_engine, expire_on_commit=False)
+    async with factory() as session:
+        for did in ("held-1", "held-gone", "late-1"):
+            session.add(
+                DeviceRegistration(
+                    device_id=did,
+                    user_id="u",
+                    platform=DevicePlatform.apple.value,
+                    pts_token_hex="",
+                    # held-gone lost its token after the audience was held.
+                    device_token_hex=None if did == "held-gone" else "ef" * 32,
+                    bundle_id="org.ntust.app.TigerDuck",
+                    attrs_type="",
+                    apns_env="development",
+                    device_class="iphone",
+                    server_push_enabled=True,
+                )
+            )
+        bulletin = Bulletin(
+            source="custom_push",
+            external_id="custom-held",
+            source_url="",
+            title="t3",
+            title_clean="t3",
+            summary="b3",
+            canonical_org="server",
+            content_tags=["server_notification"],
+            importance="normal",
+            processing_state=BulletinProcessingState.processed.value,
+            dispatch_filter_json={
+                "target_classes": ["iphone"],
+                "user_id": None,
+                "device_id": None,
+                "list_id": None,
+                "force_ring": False,
+                "device_ids": ["held-1", "held-gone"],
+            },
+        )
+        session.add(bulletin)
+        await session.commit()
+        bulletin_id = bulletin.id
+
+    router = PushRouter(apple=RecordingSender(), android=RecordingFcmSender())
+    try:
+        await dispatch_pending_bulletins(factory, router, test_settings)
+    finally:
+        await router.close()
+
+    async with factory() as session:
+        reached = (
+            await session.execute(
+                select(BulletinDispatch.device_id).where(
+                    BulletinDispatch.bulletin_id == bulletin_id
+                )
+            )
+        ).scalars().all()
+    assert reached == ["held-1"]

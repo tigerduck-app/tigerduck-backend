@@ -362,11 +362,18 @@ export type CustomPushPreviewResponse = {
   course: CustomPushCourse | null;
 };
 
-export type CustomPushRequest = CustomPushTargetFilter & {
+/** An audience the backend holds for one send; its id is the send's request id. */
+export type CustomPushAudience = CustomPushPreviewResponse & {
+  request_id: string;
+  expires_at: string;
+};
+
+export type CustomPushRequest = {
+  request_id: string;
   title: string;
   body: string;
-  keeps_record: boolean;
   force_ring: boolean;
+  reason: string;
 };
 
 export type CustomPushSendResponse = {
