@@ -1,6 +1,6 @@
 # Portal redesign: requirements agreed with the owner
 
-Settled in the requirements interview of 2026-11-30 (questions Q1-Q28). Open items are marked
+Settled in the requirements interview of 2026-11-30 (questions Q1-Q32). Open items are marked
 **Open**. Read with `MOCK-SPEC.md`; where the two differ, this file wins.
 
 ## Scope and users
@@ -31,8 +31,11 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q28). Open ite
 
 - **Q4.** Trends over time, at least 7- and 30-day ranges, longer where retention allows (Q17).
 - **Q14.** Record each device's app version per day, so adoption curves exist from now on (past
-  history cannot be rebuilt). At least 20 more candidate records are being analysed for the owner to
-  pick from.
+  history cannot be rebuilt).
+- **Q29.** New records, from `_handoff/reviews/portal-pick-list.md` (details in
+  `codex-portal-records-retention.md`): R1-R15, R17, R18, R20-R26. Not R16 (feature use), R19 (push
+  opens), R27 (bulletin tag samples) or R28 (push token transitions). R3, R4, R17 and R18 need both
+  apps to send something new.
 - **Q15.** Both apps report their build number with the version; builds without one show as
   "unknown". **Decision for later:** the backend will reject requests that report no app version,
   which forces old clients to update and blocks malformed or malicious clients. Needs Sam's
@@ -48,6 +51,8 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q28). Open ite
   clients with 410 `app_version_retired`, which the iOS app already turns into an update prompt
   (`APIVersionGate`). Saving first previews how many devices would be cut off. Rejecting requests
   with no version (Q15) uses the same path once Sam agrees.
+- **Q30.** Retention follows the pick list's section 2, with Loki at 90 days. **Open:** the owner
+  asks for one year where possible within a 50 GB total budget.
 - **Q17.** Retention is lengthened where the data is small, for every table, not only pushes.
   Analysis running. Production facts (2026-11-30): database 522 MB, Docker volumes 656 MB
   (Postgres), 2.0 GB (Prometheus), 122 MB (Loki), 471 GiB free.
@@ -74,6 +79,12 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q28). Open ite
   - reset the Moodle sign-in failure state.
 
   More kinds are added as cases come up. No generic database editor.
+- **Q32.** Changing a student's sync switch from the portal stores a separate, reversible admin
+  override. It never runs the cleanup that deletes the student's shared sync data; deleting that
+  data is a separate action that previews what it removes first.
+- **Q31.** The live-risk gaps G1, G3, G4, G5, G6 and G22 (`codex-portal-gaps.md`) are fixed in the
+  backend before the redesign. G2 needs no fix of its own: the cleanup is the student's own switch
+  working as designed, and Q32 keeps admin changes from triggering it.
 - **Q9.** Every intervention that changes a student's state:
   - takes a one-line reason;
   - shows before and after values before it runs;
