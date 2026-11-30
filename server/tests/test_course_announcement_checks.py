@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from server.academic_calendar.models import AcademicHoliday, CourseChange, SemesterTerm
 from server.auth.models import User
+from server.course_announcements import checks
 from server.course_announcements.checks import (
     Announcement,
     Statement,
@@ -492,6 +493,22 @@ async def test_a_one_letter_code_is_split_only_at_its_hyphen():
     assert normalize_room("R10", {"R"}) == "R10"
     assert normalize_room("r 10", {"R"}) == "r 10"
     assert normalize_room("r - 10", {"R"}) == "R-10"
+
+
+async def test_building_codes_are_the_most_used_ones_up_to_a_cap(db_session, course, monkeypatch):
+    monkeypatch.setattr(checks, "_MAX_BUILDINGS", 2)
+    user = await db_session.scalar(select(User))
+    db_session.add(
+        UserCourse(
+            user_id=user.id, semester="1151", course_key="client:1151:EE1001301",
+            course_no="EE1001301", course_name="電路學", classroom="E1-137",
+            classroom_map={"2-3": "E1-137", "2-4": "E1-138", "2-5": "E1-139"},
+        )
+    )
+    await db_session.commit()
+
+    # E1 four times, TR and IB twice, a tie the code breaks.
+    assert await room_buildings(db_session, "1151") == {"E1", "IB"}
 
 
 def _statement(n: int, posted: datetime, *, held=(), changes=(), codes=("CS1001301",)):

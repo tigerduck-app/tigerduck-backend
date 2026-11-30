@@ -182,28 +182,37 @@ def _strip(value: str | None) -> str | None:
     return value.strip() if isinstance(value, str) else value
 
 
+# A course's rooms by "weekday-period". The apps upload the map, so anything
+# but an object reads as none.
+_ROOM_MAP = "CASE jsonb_typeof(classroom_map) WHEN 'object' THEN classroom_map ELSE '{}' END"
 # The code before a timetable room's first hyphen: TR of TR-313, E1 of E1-137.
-# The apps upload the rooms, so a code is held to a letter and up to 3 more.
+# The apps upload the rooms, so a code is held to a letter and up to 3 more,
+# and a term to its most used codes.
+_MAX_BUILDINGS = 64
 _BUILDINGS = text(
-    """
-SELECT DISTINCT upper(split_part(room, '-', 1))
+    f"""
+SELECT upper(split_part(room, '-', 1)) AS code
 FROM term_courses
 CROSS JOIN LATERAL (
     SELECT classroom
     UNION ALL
-    SELECT value FROM jsonb_each_text(
-        CASE jsonb_typeof(classroom_map) WHEN 'object' THEN classroom_map ELSE '{}' END
-    )
+    SELECT value FROM jsonb_each_text({_ROOM_MAP})
 ) AS r(room)
-WHERE semester = :term AND room ~ '^[A-Za-z][A-Za-z0-9]{0,3}-'
+WHERE semester = :term AND room ~ '^[A-Za-z][A-Za-z0-9]{{0,3}}-'
+GROUP BY code
+ORDER BY count(*) DESC, code
+LIMIT :limit
 """
 )
 _ROOM_FACTS = ("course_changes", "makeup_classes", "exams")
 
 
 async def room_buildings(session: AsyncSession, term: str) -> frozenset[str]:
-    """The building codes of the term's timetable rooms."""
-    return frozenset(await session.scalars(_BUILDINGS, {"term": term}))
+    """The building codes of the term's timetable rooms, at most
+    `_MAX_BUILDINGS`."""
+    return frozenset(
+        await session.scalars(_BUILDINGS, {"term": term, "limit": _MAX_BUILDINGS})
+    )
 
 
 def normalize_room(room: str | None, buildings: Collection[str]) -> str | None:
@@ -413,11 +422,8 @@ async def check_change(
 
 
 _TIMETABLE_ROOMS = text(
-    """
-SELECT classroom,
-       CASE jsonb_typeof(classroom_map) WHEN 'object' THEN classroom_map ELSE '{}' END AS rooms
-FROM term_courses WHERE semester = :term AND course_no = :course
-"""
+    f"SELECT classroom, {_ROOM_MAP} AS rooms"
+    " FROM term_courses WHERE semester = :term AND course_no = :course"
 )
 
 
