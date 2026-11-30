@@ -570,6 +570,9 @@ store_deletion_log() {
         restic_on "$1" backup --quiet --host tigerduck --tag deletions \
             --stdin --stdin-filename "${DELETIONS_FILE}" <"${WORK}/deletions.current" ||
         die "the snapshot of the account deletion log into $1 failed"
+    if [ "$1" = r2 ]; then
+        keep_r2_within_budget 0
+    fi
 }
 
 full_files_in_r2() {

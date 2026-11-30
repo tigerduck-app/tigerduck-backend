@@ -69,6 +69,8 @@ def test_each_repository_takes_a_plain_dump_with_its_secrets_off_argv(tmp_path):
     assert calls.count(DELETIONS) == 2
     assert calls.count(READ_DELETIONS) == 1
     assert calls.rindex(SNAPSHOT) < calls.index(READ_DELETIONS) < calls.index(DELETIONS)
+    # R2's budget, checked again with its deletion log in.
+    assert calls.rindex(DELETIONS) < calls.rindex("size --json")
     env = Path(f"{log}.env").read_text()
     assert env.count("restic stdin: PLAIN") == 2
     assert env.count(LOG_LINE) == 2
