@@ -63,12 +63,11 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   counts, holds and sends, by the push pipeline's own rule: a device with
   only an expired token or a Mac no longer counts.
   `POST /api/custom-push/audiences` holds the audience, and the send names
-  it by the `request_id` it returns, with a one-line `reason`; a push to one
-  student refuses a reason that names their student id. Sending the same
-  id again answers the first send, or 409 when the title, body, sound or
-  reason differ. The send goes to the devices held that still take pushes,
-  and a recorded push to the anonymous devices held, not to those
-  registered since.
+  it by the `request_id` it returns, with a one-line `reason` that names no
+  student the push reaches. Sending the same id again answers the first
+  send, or 409 when the title, body, sound or reason differ. The send goes
+  to the devices held that still take pushes, and a recorded push to the
+  anonymous devices held, not to those registered since.
 - **New `.env` key `TIGERDUCK_PORTAL_DEREGISTER_KEY`.** A deregister's
   audit row keeps an HMAC of the student id under it and lists what was
   deleted; the Deregister page's lookup finds that receipt by the id.

@@ -297,7 +297,7 @@ into the backend container via `docker-compose.yml`.
   from `users` and fails when a count does, or when a cascade runs in a
   cycle; its audit row keeps an HMAC of the student id under
   `TIGERDUCK_PORTAL_DEREGISTER_KEY`, never the id. Neither action takes a
-  reason that names the student id it acts on.
+  reason that names a student id it reaches.
 - The `course` and `assignment` channels deliver to iPhone and iPad only
   (`APPLE_HANDHELD_PLATFORMS`); Android posts its own class reminders.
   The reminder scans file nothing for a user with no such device and
