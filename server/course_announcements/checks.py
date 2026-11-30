@@ -92,6 +92,8 @@ _EN_WEEKDAYS = {
 _EN_WEEKDAY = re.compile(
     r"\b(" + "|".join(sorted(_EN_WEEKDAYS, key=len, reverse=True)) + r")\b", re.IGNORECASE
 )
+# A day held as usual in these words is held in person, which ends an online class too.
+_IN_PERSON = re.compile(r"實體|面授|in[- ]person|face[- ]to[- ]face", re.IGNORECASE)
 
 
 def change_payload(fact: Mapping[str, Any]) -> dict[str, Any]:
@@ -459,6 +461,12 @@ async def _timetable_rooms(
     return {room.strip().upper() for room in rooms} - {""}
 
 
+def held_revokes(kind: str, evidence: str) -> bool:
+    """Whether a day held as usual, as `evidence` states it, ends a change of
+    `kind` on that day: a cancellation, or an online class held in person."""
+    return kind == "cancelled" or (kind == "online" and _IN_PERSON.search(evidence) is not None)
+
+
 def stated_weekdays(evidence: str) -> set[int]:
     """The ISO weekdays `evidence` names: 週三, 星期三, （三）, Wed."""
     days = {_WEEKDAY_CHARS[a or b] for a, b in _ZH_WEEKDAY.findall(evidence)}
@@ -510,7 +518,8 @@ class Statement:
     posted_at: datetime
     course_codes: frozenset[str]
     changes: tuple[dict[str, Any], ...]
-    held: tuple[date, ...]
+    # Each day held as usual with its evidence.
+    held: tuple[tuple[date, str], ...]
 
 
 _STATEMENTS = text(
@@ -543,7 +552,9 @@ async def course_statements(
                 course_codes=frozenset(row.course_codes),
                 changes=tuple(change_payload(fact) for fact in output["course_changes"])
                 + tuple(exam_payload(exam) for exam in output["exams"] if exam["date"]),
-                held=tuple(date.fromisoformat(h["date"]) for h in output["held_as_usual"]),
+                held=tuple(
+                    (date.fromisoformat(h["date"]), h["evidence"]) for h in output["held_as_usual"]
+                ),
             )
         )
     return statements
@@ -562,9 +573,9 @@ def contradiction(
     statements: Iterable[Statement],
 ) -> dict[str, Any]:
     """The contradiction check: whether an announcement of the course posted
-    later holds a day of a cancellation as usual, or states another change of
-    that kind for it (a room change or an online class for either), naming the
-    latest that does."""
+    later holds a day of the change as usual in words that end it
+    (`held_revokes`), or states another change of that kind for it (a room
+    change or an online class for either), naming the latest that does."""
     by: Statement | None = None
     for statement in statements:
         if (
@@ -574,8 +585,9 @@ def contradiction(
             or (by is not None and statement.posted_at <= by.posted_at)
         ):
             continue
-        held = payload["kind"] == "cancelled" and any(
-            covers_day(payload, day) for day in statement.held
+        held = any(
+            held_revokes(payload["kind"], evidence) and covers_day(payload, day)
+            for day, evidence in statement.held
         )
         if held or any(
             _same_rule(other["kind"], payload["kind"])

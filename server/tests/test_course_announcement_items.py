@@ -1146,6 +1146,58 @@ async def test_a_later_notice_held_as_usual_does_not_contradict_a_pending_room_c
     assert item.checks["contradiction"] == {"ok": True, "announcement_id": None}
 
 
+@pytest.mark.parametrize(
+    ("held", "removed"),
+    [("11/19 恢復實體上課", True), ("11/19 照常上課", False)],
+    ids=["in-person", "as-usual"],
+)
+async def test_a_later_notice_holding_the_day_in_person_removes_an_applied_online_class(
+    announcement_course, held, removed
+):
+    first = await announcement_course.post(text="11/19 改為線上上課")
+    applied = await announcement_course.applied(first, date(2026, 11, 19), kind="online")
+    later = await announcement_course.post(
+        2, text=held, posted=timedelta(days=1), scores={"class_change": 0.95}
+    )
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"], held_as_usual=[{"date": "2026-11-19", "evidence": held}]
+        )
+    )
+
+    items = await announcement_course.items(later)
+    assert [(i.action, i.course_change_id) for i in items] == (
+        [("remove", applied)] if removed else []
+    )
+
+
+async def test_a_later_notice_holding_the_day_in_person_contradicts_a_pending_online_class(
+    announcement_course,
+):
+    text = "11/19 改為線上上課"
+    await announcement_course.post(text=text, scores={"class_change": 0.98})
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            course_changes=[extracted_change(kind="online", evidence=text)],
+        )
+    )
+    held = "11/19 恢復實體上課"
+    later = await announcement_course.post(
+        2, text=held, posted=timedelta(days=1), scores={"class_change": 0.95}
+    )
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"], held_as_usual=[{"date": "2026-11-19", "evidence": held}]
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert item.checks["contradiction"] == {"ok": False, "announcement_id": later}
+
+
 async def test_a_group_only_later_post_contradicts_and_leaves_the_decision(
     announcement_course,
 ):

@@ -531,13 +531,15 @@ async def test_listed_rooms_are_the_most_listed_up_to_a_cap(db_session, course, 
     assert await listed_rooms(db_session, "1151") == {"E1-137", "AU-101"}
 
 
-def _statement(n: int, posted: datetime, *, held=(), changes=(), codes=("CS1001301",)):
+def _statement(
+    n: int, posted: datetime, *, held=(), held_as="照常上課", changes=(), codes=("CS1001301",)
+):
     return Statement(
         announcement_id=f"{n}-{n}",
         posted_at=posted,
         course_codes=frozenset(codes),
         changes=tuple(change_payload(c) for c in changes),
-        held=tuple(held),
+        held=tuple((day, held_as) for day in held),
     )
 
 
@@ -558,6 +560,24 @@ async def test_a_later_post_holding_the_day_as_usual_contradicts_the_change():
     )
 
     assert mark == {"ok": False, "announcement_id": "3-3"}
+
+
+async def test_a_later_post_holding_the_day_in_person_contradicts_an_online_class():
+    def mark(held_as: str, kind: str = "online", **fields):
+        return contradiction(
+            course_no="CS1001301",
+            payload=change_payload(extracted_change(kind=kind, **fields)),
+            announcement_id="0-0",
+            posted_at=POSTED,
+            statements=[
+                _statement(1, POSTED + timedelta(hours=1), held=[date(2026, 11, 19)],
+                           held_as=held_as)
+            ],
+        )
+
+    assert mark("11/19 恢復實體上課") == {"ok": False, "announcement_id": "1-1"}
+    assert mark("11/19 照常上課")["ok"]
+    assert mark("11/19 恢復實體上課", "room", room="IB-302")["ok"]
 
 
 async def test_a_change_for_other_periods_of_the_day_does_not_contradict():

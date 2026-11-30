@@ -9,9 +9,10 @@ kind on its day, and no item when the course already has the same change,
 whoever recorded it. A change other than a cancellation for one day of a
 weekday the course never meets on is a make-up class. An applied change of
 the announcement that the extraction no longer states, or whose day this or
-a later announcement of the course holds as usual, becomes a remove item. A code no student has class times
-for is listed as skipped. An item whose days have all passed in Taipei is
-past, at extraction or by the daily pass.
+a later announcement of the course holds as usual in words that end it
+(`checks.held_revokes`), becomes a remove item. A code no student has class
+times for is listed as skipped. An item whose days have all passed in Taipei
+is past, at extraction or by the daily pass.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from server.course_announcements.checks import (
     days_of,
     exam_details,
     exam_payload,
+    held_revokes,
     is_class_day,
     listed_rooms,
     lock_courses,
@@ -508,18 +510,19 @@ def _removal(
     held: Sequence[tuple[date, str]],
     statements: Sequence[Statement],
 ) -> str | None:
-    """Why `change` should be removed: for a cancellation, the evidence of a
-    day held as usual; "" when the announcement no longer states it (`stated`
-    is whether a fact of the extraction is paired with it); None to keep it."""
+    """Why `change` should be removed: the evidence of a day held as usual
+    that ends it (`held_revokes`); "" when the announcement no longer states
+    it (`stated` is whether a fact of the extraction is paired with it);
+    None to keep it."""
     own = change.source_announcement_id == announcement.id
     payload = stored_payload(change)
 
-    def held_on(day: date) -> bool:
-        return change.kind == "cancelled" and covers_day(payload, day)
+    def held_on(day: date, evidence: str) -> bool:
+        return held_revokes(change.kind, evidence) and covers_day(payload, day)
 
     if own or source_posted_at < announcement.posted_at:
         for day, evidence in held:
-            if held_on(day):
+            if held_on(day, evidence):
                 return evidence
     if not own:
         return None
@@ -529,7 +532,7 @@ def _removal(
         statement.announcement_id != announcement.id
         and code in statement.course_codes
         and statement.posted_at > announcement.posted_at
-        and any(held_on(day) for day in statement.held)
+        and any(held_on(day, evidence) for day, evidence in statement.held)
         for statement in statements
     )
     return "" if later else None

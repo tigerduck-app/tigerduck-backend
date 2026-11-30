@@ -92,7 +92,7 @@ async def test_the_rules_mark_only_an_exam_that_moves_as_moved():
 
 async def test_the_rules_hold_a_class_as_usual_when_it_goes_ahead_or_resumes():
     held = RULES.split("## held_as_usual", 1)[1].split("##", 1)[0]
-    assert "照常進行" in held and "恢復上課" in held
+    assert "照常進行" in held and "恢復上課" in held and "恢復實體上課" in held
     assert "不寫成 course_changes 的 `note`" in held
 
 
