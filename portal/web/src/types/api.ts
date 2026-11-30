@@ -132,7 +132,8 @@ export type UserStats = {
   users: { total: number; new_7d: number; weekly: { week: string; users: number }[] };
   active: { last_7d: number; daily: { day: string; users: number }[] };
   devices: {
-    versions: { platform: string; app_version: string; devices: number }[];
+    /** `app_build` is new: CFBundleVersion on Apple, versionCode on Android; null before apps send it. */
+    versions: { platform: string; app_version: string; app_build: string | null; devices: number }[];
     /** Users with a signed-in device: what `class_reminders` counts out of. */
     users: number;
     /** Devices with each switch on; `class_reminders`, a user setting, counts users. */
@@ -153,6 +154,25 @@ export type UserStats = {
     channels: { channel: string; sent: number; failed: number }[];
     daily: { day: string; sent: number; failed: number }[];
   };
+};
+
+export type FeatureKey = keyof UserStats["devices"]["features"];
+
+/** GET /api/users/stats/versions/{family}/{version}: one app version's signed-in devices. New. */
+export type VersionDetail = {
+  family: "apple" | "android";
+  version: string;
+  devices: number;
+  /** Signed-in devices on every version of the family. */
+  family_devices: number;
+  platforms: { platform: string; devices: number }[];
+  /** Needs `user_devices.app_build`. */
+  builds: { build: string | null; devices: number }[];
+  os_versions: { platform: string; os_version: string | null; devices: number }[];
+  models: { model: string | null; devices: number }[];
+  features: Record<FeatureKey, number>;
+  /** Devices by `last_seen_at`: within a day, a week, a month, or longer ago. */
+  last_seen: { day: number; week: number; month: number; older: number };
 };
 
 export type UserRow = {
@@ -403,4 +423,36 @@ export type LinkRow = {
 export type LinkTestResult = {
   ok: boolean;
   detail: string;
+};
+
+/** One greeting the app's Home tab may show. New. Times are Taipei's "HH:MM". */
+export type Greeting = {
+  id: number;
+  enabled: boolean;
+  /** `end` before `start` runs past midnight; equal means the whole day. */
+  start: string;
+  end: string;
+  /** ISO weekdays, 1 (Monday) to 7 (Sunday); empty for every day. */
+  weekdays: number[];
+  /** Among the greetings that match a moment, each shows in proportion to its weight. */
+  weight: number;
+  text_zh: string;
+  text_en: string;
+  updated_at: string;
+  updated_by: string;
+};
+
+export type AppFamily = "apple" | "android";
+
+/** GET /api/app-home: the greetings and default icon the apps read. New. */
+export type AppHome = {
+  greetings: Greeting[];
+  /** Asset names, first choice first; a device shows the first one its build ships. */
+  icon_order: string[];
+  /** Each app version signed-in devices run, with the icons it reports shipping. */
+  versions: { family: AppFamily; app_version: string; devices: number; icons: string[] }[];
+  /** The first release of each app that reads these settings. */
+  min_versions: Record<AppFamily, string>;
+  updated_at: string;
+  updated_by: string;
 };
