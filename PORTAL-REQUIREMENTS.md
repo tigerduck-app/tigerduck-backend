@@ -1,6 +1,6 @@
 # Portal redesign: requirements agreed with the owner
 
-Settled in the requirements interview of 2026-11-30 (questions Q1-Q36). Open items are marked
+Settled in the requirements interview of 2026-11-30 (questions Q1-Q44). Open items are marked
 **Open**. Read with `MOCK-SPEC.md`; where the two differ, this file wins.
 
 ## Scope and users
@@ -9,10 +9,28 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q36). Open ite
   phases. Phase 1 is the shared layout (responsive, done in the mock) and the pages below; the other
   pages move into the new groups unchanged.
 - **Q2.** The users are the two maintainers, no other roles. The home page answers "is everything
-  OK": a few status lights (servers, sync, push), each opening its detail.
-- **Q12. Open.** The UI framework: shadcn dashboard blocks and charts with TanStack Table v9, or
-  react-admin (ra-core with shadcn-admin-kit). Effort is no concern; the better result wins. A
-  side-by-side spike decides.
+  OK".
+- **Q39.** It shows seven status lights, each opening its detail:
+  - the backend and background jobs;
+  - the Moodle sync queue;
+  - the 24-hour push delivery rate;
+  - the school's servers (R24);
+  - course announcements waiting for review;
+  - the last backup (R10);
+  - the TLS pin expiry.
+- **Q12.** The UI framework is shadcn's dashboard and sidebar blocks and charts (Recharts), with
+  TanStack Table v9 and TanStack Virtual, on the portal's existing Radix components. A shared data
+  table component keeps sorting, filters and pagination in the URL. react-admin was rejected after
+  the side-by-side spike (`SPIKE-COMPARISON.md`): a second component system, larger bundle, failed
+  accessibility checks, and no help on the custom flows.
+- **Q41.** The portal UI stays in English. Content that the apps show (course change notes,
+  greetings) keeps zh-Hant and en fields side by side.
+- **Q44.** Backend API changes in phase 1:
+  - server-side pagination, sorting and filtering for the device and user lists (today the page
+    loads 10,000 rows and breaks beyond that);
+  - the review endpoint returns items grouped by announcement;
+  - rejection takes a reason code, a note and the handled-manually flag as fields;
+  - a batch approve endpoint.
 - **Q13.** Infrastructure monitoring (servers, database, logs) stays in Grafana; the portal links to
   its dashboards. Product trends (app versions, sync and push success) come from backend APIs and are
   drawn in the portal.
@@ -70,6 +88,9 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q36). Open ite
   - The Sunday restore drill restores from restic.
   - Dumps include all history tables.
 - **Q34.** Two backups a day, at 06:30 and 22:30 Taipei time.
+- **Q42.** The retention changes, writing device active days on activity, the twice-daily backups and
+  the restic move ship as one backend change ahead of the redesign. The off-site part follows Q35.
+  Installing restic on the server and deploying need the owner's word at that time.
 - **Q35. Open.** The off-site machine's connection details come from the owner later.
 - **Q17.** Retention is lengthened where the data is small, for every table, not only pushes.
   Analysis running. Production facts (2026-11-30): database 522 MB, Docker volumes 656 MB
@@ -79,6 +100,8 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q36). Open ite
 
 - **Q5.** The questions it answers: why a student got no push, why their data did not sync, why a
   course change or announcement is wrong.
+- **Q40.** The diagnostics search finds a student by student id, name or device id and opens the
+  student page. The diagnostics area also lists the devices that crashed recently (see Q45).
 - **Q19.** One student page, keyed by student id, replaces `/users/:id` and `/inspect`:
   - Top: a summary and the student's devices.
   - Middle: one timeline of sign-ins, syncs, pushes, course changes and admin interventions.
@@ -129,6 +152,8 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q36). Open ite
   - The announcement detail lists its extracted changes, which can be edited, deleted or added to
     (several per announcement, the course code and announcement link prefilled) in place.
   - "Done" moves to the next announcement.
+  - **Q43.** The button names how many items it approves ("Approve 3 and next") and approves the
+    remaining undecided items as shown. Rejections are always made one item at a time.
 - **Q22.** Rejecting takes one fixed reason; the note is optional, and required for "other". A
   separate checkbox marks "handled on Course changes". The reasons are in
   `_handoff/copy-review/portal-reject-reasons.md` (approved).
@@ -147,6 +172,10 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q36). Open ite
   lecture is `cancelled` with a note; `presentation` becomes an exam kind; an item on a weekday the
   course never meets is stored as make-up information; giving the LLM the timetable is a later
   change with a benchmark rerun.
+- **Q37.** The backend's icon priority list only sets what the app's "Default" icon option shows.
+  A user who picked any other icon is never affected.
+- **Q38.** A greeting rule also takes a date range (exam weeks, holidays, the first week of term)
+  and an app family with a minimum version. Greetings are fixed text, never the student's name.
 - **Home greeting and default icon** (from the first brief):
   - Greeting rules: time windows, weekdays, weights, zh-Hant and en text, an on/off per rule, and a
     preview. The app falls back to today's greeting when no rule matches or the app is too old.
