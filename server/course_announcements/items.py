@@ -8,8 +8,9 @@ a replace item when the announcement already has an applied change of that
 kind on its day, and no item when the course already has the same change,
 whoever recorded it. A change other than a cancellation for one day of a
 weekday the course never meets on is a make-up class. An applied change of
-the announcement that the extraction no longer states, or whose day this or
-a later announcement of the course holds as usual in words that end it
+the announcement that the extraction no longer states and no other
+announcement of the course does, or whose day this or a later announcement
+of the course holds as usual in words that end it
 (`checks.held_revokes`), becomes a remove item. A code no student has class
 times for is listed as skipped. An item whose days have all passed in Taipei
 is past, at extraction or by the daily pass.
@@ -531,8 +532,8 @@ def _removal(
 ) -> str | None:
     """Why `change` should be removed: the evidence of a day held as usual
     that ends it (`held_revokes`); "" when the announcement no longer states
-    it (`stated` is whether a fact of the extraction is paired with it);
-    None to keep it."""
+    it (`stated` is whether a fact of the extraction is paired with it) and
+    no other announcement of the course does; None to keep it."""
     own = change.source_announcement_id == announcement.id
     payload = stored_payload(change)
 
@@ -546,7 +547,13 @@ def _removal(
     if not own:
         return None
     if not stated:
-        return ""
+        restated = any(
+            statement.announcement_id != announcement.id
+            and code in statement.course_codes
+            and any(_same(payload, other) for other in statement.changes)
+            for statement in statements
+        )
+        return None if restated else ""
     later = any(
         statement.announcement_id != announcement.id
         and code in statement.course_codes

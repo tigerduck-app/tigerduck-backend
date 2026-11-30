@@ -1052,6 +1052,25 @@ async def test_a_reminder_of_an_exam_already_recorded_needs_no_item(announcement
     ]
 
 
+async def test_a_change_another_post_still_states_stays_when_its_own_post_drops_it(
+    announcement_course,
+):
+    first = await announcement_course.post()
+    applied = await announcement_course.applied(first, date(2026, 11, 19))
+    await announcement_course.extract(CANCEL_19)
+    later = await announcement_course.post(
+        2, text="提醒：11/19（四）停課", posted=timedelta(days=1)
+    )
+    await announcement_course.extract(CANCEL_19)
+    assert await announcement_course.items(later) == []
+
+    await announcement_course.post(text="課程講義已上傳", edited=timedelta(days=2))
+    await announcement_course.extract(extraction_answer())
+
+    assert await announcement_course.items(first) == []
+    assert [c.id for c in await announcement_course.changes()] == [applied]
+
+
 async def _extractions(course: AnnouncementCourse, key: str) -> list[str]:
     async with course.factory() as session:
         rows = await session.scalars(
