@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { FormDialog } from "@/components/page";
 import { cn } from "@/lib/cn";
 import { LoadError, ReasonField, Segmented } from "./controls";
-import { clock, errorText, jobType, StatusPill } from "./format";
+import { clock, errorText, jobType, StatusPill, until } from "./format";
 import { QUEUE, QueueBar, type QueueKey } from "./SyncCharts";
 import type { MoodleStatus, RetryPreview } from "./types";
 
@@ -149,7 +149,14 @@ export function RetryDialog({
       open
       onOpenChange={(open) => !open && onClose()}
       title="Retry sync jobs"
-      meta={preview && `One job every ${preview.spacing_seconds} s · errors kept`}
+      meta={
+        preview &&
+        `One job every ${preview.spacing_seconds} s${
+          jobs.length > 1
+            ? `, the last ${until(new Date(Date.now() + (jobs.length - 1) * preview.spacing_seconds * 1000).toISOString())}`
+            : ""
+        } · errors kept`
+      }
       width={560}
       footer={
         <>

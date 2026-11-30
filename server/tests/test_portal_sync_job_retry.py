@@ -324,3 +324,15 @@ async def test_the_job_list_is_under_the_key_the_jobs_table_reads(
     assert [(job["student_id"], job["status"]) for job in listed["jobs"]] == [
         ("b1", "failed")
     ]
+
+
+async def test_a_retry_never_moves_a_pending_job_later(db_session, make_job, portal_pool):
+    """Retry all paces jobs from now; a job already due, or a run-now one,
+    keeps its earlier start."""
+    paced = [await make_job(f"d{i}", status="failed", attempts=3) for i in range(3)]
+    due = await make_job("d9", status="pending", run_after=datetime.now(UTC) - timedelta(minutes=1))
+    before = (await _reload(db_session, due)).run_after
+
+    await retry_jobs(_REQUEST, _ask("all", *paced, due), pool=portal_pool)
+
+    assert (await _reload(db_session, due)).run_after == before

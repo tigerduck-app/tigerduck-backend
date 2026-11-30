@@ -1,7 +1,8 @@
 """Operator actions recorded in `admin_audit_log` (model: server/admin_audit.py).
 
 Each route that changes state, shows one account's data or lists many
-students or devices calls `audit()` itself once the action has succeeded,
+students or devices calls `audit()`, or `audit_each()` for a row per account
+of a bulk action, itself once the action has succeeded,
 inside the action's transaction where it has one: a failed or rolled-back
 action leaves no row. Rows name accounts
 and devices by `users.id` and `user_devices.id`; `detail` holds counts,
@@ -18,8 +19,11 @@ from fastapi import Request
 from pydantic import AfterValidator
 
 REASON_MAX = 200
-# Control characters break the line; Postgres refuses NUL and lone surrogates in jsonb.
-_NOT_ONE_LINE = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
+# Control characters and line separators break the line, bidi controls can
+# reorder it on screen; Postgres refuses NUL and lone surrogates in jsonb.
+_NOT_ONE_LINE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
+)
 
 
 def _one_line(value: str) -> str:
@@ -103,3 +107,18 @@ async def audit(
         None if device_id is None else str(device_id),
         json.dumps(detail),
     )
+
+
+async def audit_each(
+    conn, request: Request, action: str, rows: list[tuple[Any, dict[str, Any]]]
+) -> None:
+    """One row per (account id, detail) of a bulk action, in one round trip,
+    so the action's row locks are not held across one per row."""
+    if rows:
+        await conn.executemany(
+            _INSERT,
+            [
+                (request.state.actor, action, str(user_id), None, json.dumps(detail))
+                for user_id, detail in rows
+            ],
+        )

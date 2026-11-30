@@ -54,9 +54,10 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **The portal's Retry jobs lists the jobs it takes** and retries only
   those still in the chosen scope, with a one-line reason. It leaves out a
   job whose Moodle credential the sync worker would refuse, keeps each job's
-  last error until a run succeeds, starts the jobs 15 seconds apart and
-  writes one `sync.retry` audit row per job (and one `sync.expire_notice`
-  per student notified) under one `operation_id`. `POST
+  last error until a run succeeds, starts the jobs 15 seconds apart (a
+  pending one no later than it was due) and writes one `sync.retry` audit
+  row per job (and one `sync.expire_notice` per student notified) under
+  one `operation_id`. `POST
   /api/moodle/retry-all` and `/retry-all-jobs` are replaced by
   `/api/moodle/retry`.
 - **Data inspection's Clear queue cancels only the pushes ticked** in the

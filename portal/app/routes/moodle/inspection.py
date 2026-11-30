@@ -308,7 +308,7 @@ async def sync_events(
             "ORDER BY pj.fire_at, pj.id LIMIT 300",
             uid,
         )
-        # The 300 listed may fall short of the queue, which Clear queue says.
+        # Every queued push, which the 300 listed may fall short of.
         queued_total = await conn.fetchval(
             "SELECT count(*) FROM push_jobs "
             "WHERE user_id = $1 AND status IN ('pending', 'processing')",

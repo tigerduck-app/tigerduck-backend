@@ -7,6 +7,7 @@ these tests do not have. A new route has to land in one of the sets below.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 ROUTES = Path(__file__).resolve().parents[1] / "app" / "routes"
@@ -101,7 +102,7 @@ def test_every_write_route_calls_audit() -> None:
         (module, name)
         for module, name, _, body in writes
         if (module, name) not in READ_ONLY_WRITES | BACKEND_AUDITED_WRITES
-        and "await audit(" not in body
+        and not re.search(r"await audit(_each)?\(", body)
     ]
     unforwarded = [
         (module, name)

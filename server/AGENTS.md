@@ -626,7 +626,7 @@ into the backend container via `docker-compose.yml`.
   `request.state.actor`, taken from the verified token.
 - Do not add a portal route that changes state, shows one account's or
   device's data, or lists many students or devices without an `audit()`
-  call (`portal/app/audit.py`) inside its transaction;
+  or `audit_each()` call (`portal/app/audit.py`) inside its transaction;
   `portal/tests/test_audit_coverage.py` fails for one without it. A route
   that hands the change to the admin listener (the Links page) passes the
   operator in `X-Admin-Actor` instead, and the backend writes the row. `detail` takes counts, filters and the operator's

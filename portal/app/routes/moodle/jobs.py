@@ -6,7 +6,7 @@ import uuid
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
-from ...audit import Reason, audit
+from ...audit import Reason, audit, audit_each
 from ...db import get_pool
 from ..course_changes import BIGINT_MAX
 
@@ -31,8 +31,8 @@ _CREDENTIAL_USABLE = """EXISTS (
 # The sync worker sends Moodle 10 requests a minute (sync_job_requests_per_minute
 # in server/config.py), several per job; jobs due later run between these.
 RETRY_SPACING_SECONDS = 15
-# Bounds the rows one retry locks and audits, as many as the Sync page lists.
-_RETRY_MAX_JOBS = 5000
+# Bounds the rows one retry locks and audits.
+_RETRY_MAX_JOBS = 20_000
 
 
 class RetryRequest(BaseModel):
@@ -61,7 +61,9 @@ WAITING_TO_SIGN_IN = """
 
 async def _waiting_to_sign_in(conn) -> list:
     """Those users, locked until the notification is queued."""
-    rows = await conn.fetch(f"SELECT user_id {WAITING_TO_SIGN_IN} FOR UPDATE OF sj")
+    rows = await conn.fetch(
+        f"SELECT user_id {WAITING_TO_SIGN_IN} ORDER BY sj.id FOR UPDATE OF sj"
+    )
     return list({r["user_id"] for r in rows})
 
 
@@ -131,8 +133,9 @@ async def retry_preview(request: Request, pool=Depends(get_pool)):
 @router.post("/retry")
 async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)):
     """Runs again the listed jobs still in the scope, one every
-    RETRY_SPACING_SECONDS. Each keeps its last error until a run succeeds;
-    a failed one starts its attempts over, as run-now revives it."""
+    RETRY_SPACING_SECONDS, and a pending one no later than it was due. Each
+    keeps its last error until a run succeeds; a failed one starts its
+    attempts over, as run-now revives it."""
     operation_id = str(uuid.uuid4())
     async with pool.acquire() as conn, conn.transaction():
         waiting = await _waiting_to_sign_in(conn) if req.notify else []
@@ -149,7 +152,10 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
             )
             UPDATE sync_jobs s
             SET status = 'pending',
-                run_after = now() + make_interval(secs => p.position * $2::float8),
+                run_after = LEAST(
+                    CASE WHEN p.status = 'pending' THEN s.run_after END,
+                    now() + make_interval(secs => p.position * $2::float8)
+                ),
                 attempts = CASE WHEN p.status = 'failed' THEN 0 ELSE p.attempts END,
                 locked_by = NULL,
                 locked_at = NULL
@@ -158,22 +164,22 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
             RETURNING p.id, p.user_id, p.job_type, p.status, p.attempts, p.last_error
         """, req.job_ids, RETRY_SPACING_SECONDS)
         notified = await _notify_expired(conn, waiting)
-        for job in sorted(retried, key=lambda r: r["id"]):
-            await audit(
-                conn, request, "sync.retry", user_id=job["user_id"],
-                operation_id=operation_id, reason=req.reason, scope=req.scope,
-                job_id=job["id"], job_type=job["job_type"],
-                previous={
+        common = {"operation_id": operation_id, "reason": req.reason}
+        await audit_each(conn, request, "sync.retry", [
+            (job["user_id"], {
+                **common, "scope": req.scope, "job_id": job["id"],
+                "job_type": job["job_type"],
+                "previous": {
                     "status": job["status"],
                     "attempts": job["attempts"],
                     "last_error": job["last_error"],
                 },
-            )
-        for user_id in notified:
-            await audit(
-                conn, request, "sync.expire_notice", user_id=user_id,
-                operation_id=operation_id, reason=req.reason,
-            )
+            })
+            for job in sorted(retried, key=lambda r: r["id"])
+        ])
+        await audit_each(
+            conn, request, "sync.expire_notice", [(u, common) for u in notified]
+        )
 
     return {
         "operation_id": operation_id,

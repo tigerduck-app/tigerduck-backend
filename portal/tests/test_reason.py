@@ -15,7 +15,10 @@ def test_a_reason_is_kept_trimmed() -> None:
 
 @pytest.mark.parametrize(
     "value",
-    ["", "   ", "first\nsecond", "tab\there", "nul\x00", "lone \ud800", "x" * (REASON_MAX + 1)],
+    [
+        "", "   ", "first\nsecond", "tab\there", "nul\x00", "lone \ud800",
+        "next\u2028line", "c1\x85c2", "flip\u202eflop", "x" * (REASON_MAX + 1),
+    ],
 )
 def test_a_reason_is_one_line_of_text(value: str) -> None:
     with pytest.raises(ValidationError):

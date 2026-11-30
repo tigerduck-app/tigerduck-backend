@@ -74,6 +74,10 @@ async def _viewed(pool, user_id, _response) -> bool:
     )
 
 
+async def _answered(_pool, _user_id, response) -> bool:
+    return response.status_code != 404
+
+
 async def _deleted(pool, user_id, _response) -> bool:
     return not await pool.fetchval("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)", user_id)
 
@@ -82,7 +86,13 @@ async def _deleted(pool, user_id, _response) -> bool:
     ("call", "found"),
     [
         (lambda p: sync_logs(_request(), student_id=TYPED, after_id=0, limit=10, pool=p), _viewed),
-        (lambda p: push_routes.clear_push_queue(_request(), student_id=TYPED, pool=p), _viewed),
+        (
+            lambda p: push_routes.clear_push_queue(
+                _request(), push_routes.ClearRequest(job_ids=[1], reason="test"),
+                student_id=TYPED, pool=p,
+            ),
+            _answered,
+        ),
         (
             lambda p: push_routes.force_sync_trigger(student_id=TYPED, pool=p, request=_request()),
             _viewed,
