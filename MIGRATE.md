@@ -70,12 +70,14 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   its kept dump the same way. After `pg_restore` the portal puts back the
   audit rows the dump lacks, in the transaction that writes the restore's
   own audit row. When that step fails, or the portal stops mid-restore,
-  only a rollback to that restore's dump is accepted next. If that rollback
-  is refused because its revision is gone from `server/migrations/versions`
-  (the code moved back past it), check out the release that has it, or
-  restore that dump by hand with `pg_restore --clean --if-exists
-  --single-transaction` and then add `{"id": "<restore id>", "event":
-  "restored"}` as a line of `journal.jsonl`.
+  only a rollback to that restore's dump is accepted next, and until one
+  succeeds every other portal request but the Backup page's list answers
+  503, after a portal restart too. If that rollback is refused because its
+  revision is gone from `server/migrations/versions` (the code moved back
+  past it), check out the release that has it, or restore that dump by
+  hand with `pg_restore --clean --if-exists --single-transaction` and then
+  add `{"id": "<restore id>", "event": "restored"}` as a line of
+  `journal.jsonl`.
 - **Deleted accounts stay deleted after any restore.** Once a Deregister
   commits, the portal appends the account's id and the time to
   `deletions.jsonl` in the new `tigerduck_account_deletions` volume, and
