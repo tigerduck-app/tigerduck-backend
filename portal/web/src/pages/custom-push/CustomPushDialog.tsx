@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { Bell, BellOff, BookOpen, ChevronDown, ChevronUp, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import type {
   CustomPushPreviewResponse,
   CustomPushRequest,
   CustomPushTargetClass,
+  CustomPushTargetFilter,
   DeviceList,
 } from "@/types/api";
 import { ALL_CLASSES, CLASSES, ClassIcon, KINDS, count } from "./kinds";
@@ -128,8 +129,8 @@ export function CustomPushDialog({
   const [advanced, setAdvanced] = useState(false);
   const [touched, setTouched] = useState(false);
   const [reason, setReason] = useState("");
-  // Set while confirming: the audience the send goes to.
-  const [held, setHeld] = useState<CustomPushAudience | null>(null);
+  // Set while confirming: the audience the send goes to, and the filters it was held for.
+  const [held, setHeld] = useState<{ audience: CustomPushAudience; request: CustomPushTargetFilter } | null>(null);
   const env = useEnv().data?.env;
 
   const listsQ = useQuery<DeviceList[]>({
@@ -149,6 +150,9 @@ export function CustomPushDialog({
     device_id: deviceId.trim() || undefined,
   };
   const filterKey = JSON.stringify(filter);
+  const request: CustomPushTargetFilter = { ...filter, target_classes: classes };
+  const requestKey = useRef("");
+  requestKey.current = JSON.stringify(request);
   const settledKey = useDebounced(filterKey, 300);
   const selQ = usePreview(classes, settledKey);
   const allQ = usePreview(ALL_CLASSES, settledKey);
@@ -163,7 +167,6 @@ export function CustomPushDialog({
   const courseMiss = !!filter.course_code && !!all && !course;
   const total = sel?.matched.total ?? 0;
   const rows = sel ? rowsOf(sel, classes) : [];
-  const listName = listsQ.data?.find((l) => String(l.id) === listId)?.name;
 
   const titleErr = touched && !title.trim();
   const bodyErr = touched && !body.trim();
@@ -173,14 +176,13 @@ export function CustomPushDialog({
   const preview = { title: title.trim() || "Title", body: body.trim() || "Body" };
 
   const hold = useMutation({
-    mutationFn: () =>
-      api<CustomPushAudience>("/api/custom-push/audiences", {
-        method: "POST",
-        json: { ...filter, target_classes: classes },
-      }),
-    onSuccess: (audience) => {
+    mutationFn: (sent: CustomPushTargetFilter) =>
+      api<CustomPushAudience>("/api/custom-push/audiences", { method: "POST", json: sent }),
+    onSuccess: (audience, sent) => {
+      // An audience held for filters changed since is not the one on screen.
+      if (JSON.stringify(sent) !== requestKey.current) return;
       setReason("");
-      setHeld(audience);
+      setHeld({ audience, request: sent });
     },
   });
 
@@ -190,12 +192,14 @@ export function CustomPushDialog({
   };
 
   if (held) {
-    const heldTotal = held.matched.total;
+    const { audience, request: sent } = held;
+    const heldTotal = audience.matched.total;
+    const heldKind: Kind = sent.keeps_record ? "record" : "popup";
     const target = [
-      listName,
-      course && `${course.code} ${course.name}`,
-      filter.user_id,
-      filter.device_id?.slice(0, 8),
+      listsQ.data?.find((l) => l.id === sent.list_id)?.name,
+      audience.course && `${audience.course.code} ${audience.course.name}`,
+      sent.user_id,
+      sent.device_id?.slice(0, 8),
     ]
       .filter(Boolean)
       .join(" · ");
@@ -222,7 +226,7 @@ export function CustomPushDialog({
               variant="danger"
               size="form"
               disabled={pending || !reason.trim()}
-              onClick={() => onSend({ request_id: held.request_id, title, body, force_ring: sound, reason })}
+              onClick={() => onSend({ request_id: audience.request_id, title, body, force_ring: sound, reason })}
             >
               Send to {fmt(heldTotal)}
             </Button>
@@ -230,7 +234,7 @@ export function CustomPushDialog({
         }
       >
         <PushCard title={title} body={body}>
-          <Pill tone={KINDS[kind].tone}>{kindLabel}</Pill>
+          <Pill tone={KINDS[heldKind].tone}>{KINDS[heldKind].label}</Pill>
           <Pill>{sound ? "Sound" : "Silent"}</Pill>
           {target && <Pill className="whitespace-normal break-all font-mono">{target}</Pill>}
         </PushCard>
@@ -239,7 +243,7 @@ export function CustomPushDialog({
             <span className={legendClass}>Audience</span>
             <Legend />
           </div>
-          <Bars rows={rowsOf(held, classes)} />
+          <Bars rows={rowsOf(audience, sent.target_classes)} />
         </div>
         <label className="flex flex-col gap-1.5 text-[13px] font-medium">
           Reason
@@ -275,7 +279,7 @@ export function CustomPushDialog({
             variant="ink"
             size="form"
             aria-disabled={!valid || hold.isPending}
-            onClick={() => (!valid ? setTouched(true) : !hold.isPending && hold.mutate())}
+            onClick={() => (!valid ? setTouched(true) : !hold.isPending && hold.mutate(request))}
             className={cn("max-[720px]:flex-1", (!valid || hold.isPending) && "bg-soft text-ink-3 hover:bg-soft")}
           >
             Review and send
@@ -332,7 +336,7 @@ export function CustomPushDialog({
                     type="button"
                     role="radio"
                     aria-checked={on}
-                    disabled={locked}
+                    disabled={locked || hold.isPending}
                     onClick={() => setKind(k)}
                     className={cn(
                       "flex min-h-[60px] flex-[1_1_220px] items-center gap-3 rounded-xl border-2 px-3.5 py-2.5 text-left disabled:cursor-not-allowed disabled:opacity-50",
@@ -362,7 +366,7 @@ export function CustomPushDialog({
             </div>
           </fieldset>
 
-          <fieldset className="flex flex-col gap-3">
+          <fieldset disabled={hold.isPending} className="flex flex-col gap-3">
             <legend className={cn(legendClass, "pb-2.5")}>Audience</legend>
             <div role="group" aria-label="Device classes" className="flex flex-wrap gap-2">
               {CLASSES.map((c) => {

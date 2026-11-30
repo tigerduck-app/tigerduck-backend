@@ -312,6 +312,7 @@ export type CustomPushTargetClass =
 
 export type CustomPushTargetFilter = {
   target_classes: CustomPushTargetClass[];
+  keeps_record: boolean;
   user_id?: string;
   device_id?: string;
   list_id?: number;
