@@ -232,11 +232,3 @@ async def anonymous_classes(
     )
     return [tuple(row) for row in rows.all()]
 
-
-async def count_by_class(
-    session: AsyncSession,
-    filt: TargetFilter,
-) -> dict[str, int]:
-    """Per-class breakdown of the anonymous devices the filter matches."""
-    ids = await resolve_target_device_ids(session, filt)
-    return by_class(await anonymous_classes(session, ids), list(filt.target_classes))
