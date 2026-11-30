@@ -2,7 +2,7 @@
 online one may
 
 Revision ID: 03d951d0be92
-Revises: fefd80be557b
+Revises: c4e1a7b9d2f6
 Create Date: 2026-11-30 12:00:00.000000
 
 """
@@ -12,7 +12,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = '03d951d0be92'
-down_revision: str | Sequence[str] | None = 'fefd80be557b'
+down_revision: str | Sequence[str] | None = 'c4e1a7b9d2f6'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

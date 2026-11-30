@@ -6,6 +6,7 @@ feeds both services), with a few portal-only keys under the
 """
 from __future__ import annotations
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,6 +28,8 @@ class Settings(BaseSettings):
     # shadow mode and links each announcement to Moodle.
     course_announcements_auto_apply: bool = False
     moodle_base_url: str = ""
+    # The sync worker's Moodle budget; paces the Moodle page's Retry jobs.
+    sync_job_requests_per_minute: int = Field(default=10, ge=1)
     log_level: str = "INFO"
     database_url: str = ""
     apns_key_path: str = ""
@@ -37,6 +40,9 @@ class Settings(BaseSettings):
     # For the API's Access JWT check (access.py); Grafana reads the same two.
     cf_access_team_domain: str = ""
     cf_access_aud: str = ""
+    # Keys the reference a deregister's audit row keeps to the student id
+    # (student_ids.deregister_reference); ./start.sh generates it into .env.
+    deregister_reference_key: str = ""
 
     # Public URLs surfaced on the status page so an operator can hop
     # straight from "is it up?" to "open the thing." Defaults match
@@ -86,6 +92,7 @@ class Settings(BaseSettings):
                 in {"true", "1", "yes"}
             ),
             moodle_base_url=env.get("TIGERDUCK_MOODLE_BASE_URL", "https://moodle2.ntust.edu.tw"),
+            sync_job_requests_per_minute=env.get("TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE", 10),
             log_level=env.get("TIGERDUCK_LOG_LEVEL", "INFO"),
             database_url=env.get("TIGERDUCK_DATABASE_URL", ""),
             apns_key_path=env.get("TIGERDUCK_APNS_KEY_PATH", ""),
@@ -99,6 +106,7 @@ class Settings(BaseSettings):
                 "TIGERDUCK_CF_ACCESS_TEAM_DOMAIN", ""
             ).strip(),
             cf_access_aud=env.get("TIGERDUCK_CF_ACCESS_AUD", "").strip(),
+            deregister_reference_key=env.get("TIGERDUCK_PORTAL_DEREGISTER_KEY", "").strip(),
             backend_public_url=env.get(
                 "TIGERDUCK_BACKEND_PUBLIC_URL", default_backend
             ),

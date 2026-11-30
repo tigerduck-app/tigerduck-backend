@@ -68,6 +68,30 @@ _COLLAPSE_KEYS = {
 }
 
 
+def build_custom_push_payload(
+    *,
+    title: str,
+    body: str,
+    force_ring: bool,
+    notification_id: str | None = None,
+    bulletin_id: int | None = None,
+) -> dict:
+    """The push_jobs payload for one of the portal's custom pushes.
+
+    `kind` and its id are what each app routes on: a popup needs its
+    `notification_id` (the apps de-dupe shown popups by it), a recorded push
+    the `bulletin_id` of the stored bulletin it opens. Android's FcmService
+    drops a message that names neither, so without them a custom push
+    reached every Android device and showed on none.
+    """
+    payload: dict = {"title": title, "body": body, "force_ring": force_ring}
+    if bulletin_id is not None:
+        payload.update(kind="custom_push_bulletin", bulletin_id=bulletin_id)
+    else:
+        payload.update(kind="custom_push_popup", notification_id=notification_id)
+    return payload
+
+
 def _collapse_key(channel: str, payload: dict[str, Any]) -> str | None:
     kind = payload.get("kind", "")
     if kind == "sync_trigger":

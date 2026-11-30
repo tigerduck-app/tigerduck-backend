@@ -79,6 +79,9 @@ _MEETING_WEEKDAYS = text(
     " AS m WHERE t.semester = :term AND t.course_no = :course"
 )
 _NOT_CLASS_DAY = {"no_meetings", "no_class_day", "holiday"}
+# How far past the term's last day a range may end and still mean "until the
+# end of the term", which the LLM writes as the end of a month.
+_TERM_END_SLACK = timedelta(days=31)
 # How much earlier than the first period a class may be moved to start.
 _EARLY_START = timedelta(minutes=30)
 
@@ -152,6 +155,32 @@ def _periods(periods: Iterable[str], weekdays: Collection[int]) -> list[str]:
         else:
             named.append(period)
     return named
+
+
+def within_term(payload: dict[str, Any], term_days: TermDates | None) -> dict[str, Any]:
+    """A range that starts in the term and runs up to `_TERM_END_SLACK` past
+    its last day ending on that day, as a post's "until the end of the term"
+    means; a later end is a wrong date the term check shows."""
+    first, last = days_of(payload)
+    if (
+        term_days is None
+        or payload["mode"] != "range"
+        or not first <= term_days[1] < last <= term_days[1] + _TERM_END_SLACK
+    ):
+        return payload
+    return {**payload, "end_date": term_days[1].isoformat()}
+
+
+def stated_changes(
+    output: Mapping[str, Any], listed: Collection[str], term_days: TermDates | None
+) -> tuple[dict[str, Any], ...]:
+    """The changes an extraction states, as its items take them: rooms
+    normalized, a range to the end of the term shortened (`within_term`) and
+    each dated exam an assessment."""
+    output = normalize_rooms(output, listed)
+    return tuple(
+        within_term(change_payload(fact), term_days) for fact in output["course_changes"]
+    ) + tuple(exam_payload(exam) for exam in output["exams"] if exam["date"])
 
 
 def exam_payload(exam: Mapping[str, Any]) -> dict[str, Any]:
@@ -549,8 +578,9 @@ class Statement:
 
 _STATEMENTS = text(
     """
-SELECT a.id, a.posted_at, a.course_codes, e.raw_output
+SELECT a.id, a.posted_at, a.course_codes, e.raw_output, t.start_date, t.end_date
 FROM course_announcements AS a
+LEFT JOIN semester_terms AS t ON t.code = a.term_code
 JOIN LATERAL (
     SELECT raw_output FROM course_announcement_extractions AS x
     WHERE x.announcement_id = a.id AND x.status = 'done' AND x.version = a.modified_at
@@ -565,18 +595,18 @@ async def course_statements(
     session: AsyncSession, term: str, course_nos: Iterable[str], listed: Collection[str]
 ) -> list[Statement]:
     """The statements of every announcement of the term that names one of
-    `course_nos`, their rooms normalized as an item's are."""
+    `course_nos`, their changes as an item's (`stated_changes`)."""
     rows = await session.execute(_STATEMENTS, {"term": term, "codes": sorted(set(course_nos))})
     statements = []
     for row in rows:
-        output = normalize_rooms(row.raw_output, listed)
+        term_days = None if row.start_date is None else (row.start_date, row.end_date)
+        output = row.raw_output
         statements.append(
             Statement(
                 announcement_id=row.id,
                 posted_at=row.posted_at,
                 course_codes=frozenset(row.course_codes),
-                changes=tuple(change_payload(fact) for fact in output["course_changes"])
-                + tuple(exam_payload(exam) for exam in output["exams"] if exam["date"]),
+                changes=stated_changes(output, listed, term_days),
                 held=tuple(
                     (date.fromisoformat(h["date"]), h["evidence"]) for h in output["held_as_usual"]
                 ),

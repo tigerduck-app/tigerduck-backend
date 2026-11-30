@@ -12,7 +12,7 @@ from server.tests.conftest import _alembic
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 REVISION = "03d951d0be92"
-BEFORE = "fefd80be557b"
+BEFORE = "c4e1a7b9d2f6"
 
 _CONSTRAINTS = text(
     "SELECT conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint"

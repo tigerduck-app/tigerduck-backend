@@ -32,6 +32,61 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.8.0
+
+- **Deregister and custom push run on a stored preview.** `admin_previews`
+  (migration `c4e1a7b9d2f6`) keeps what the operator was shown, and the
+  action runs only on it, within 10 minutes and once; the nightly audit
+  purge drops a preview a day after it expires, or once a recorded push
+  sent to it has gone out. The backend runs the
+  migration as it starts, and the portal does not wait for the backend:
+  until the migration has run, the new portal's deregister answers 500.
+- **Deregister.** `POST /api/deregister/preview` counts every table the
+  account's deletion cascades to and the rows it only unlinks, and fails
+  when a count fails. `POST /api/deregister` takes `preview_id`,
+  `student_id` and a `reason` that does not name the student id, checked by
+  the portal's reason rule (`portal/app/operator_text.json`).
+  A repeat on a used preview answers with the first report when it names
+  the same student id, and 409 otherwise. The report counts the devices
+  and lists none of them, and the preview keeps only the counts once used.
+  The lookup lists a student id's earlier receipts also when an account
+  holds that id again.
+- **Custom push.** The backend's admin listener (`/admin/custom-push`) now
+  counts, holds and sends, by the push pipeline's own rule: a device with
+  only an expired token or a Mac no longer counts.
+  `POST /api/custom-push/audiences` holds the audience, and the send names
+  it by the `request_id` it returns, with a `reason` the portal checks by
+  the same rule; a push to one student or device takes no reason naming
+  that student's id.
+  Sending the same id again answers the first send, or 409 when the
+  title, body, sound or reason differ, and
+  `GET /api/custom-push/{request_id}` says whether it was sent. The send
+  goes to the devices held that still take pushes, and a recorded push to
+  the anonymous devices held, not to those registered since; the bulletin
+  row names its audience, not the devices.
+- **New `.env` key `TIGERDUCK_PORTAL_DEREGISTER_KEY`.** A deregister's
+  audit row keeps an HMAC of the student id under it and lists what was
+  deleted; the Deregister page's lookup finds that receipt by the id.
+  The lookup is now `POST /api/deregister/lookup` with `q` in its body,
+  so no student id or name reaches a URL or an access log.
+  `./start.sh` generates the key into `.env` when it is missing. Keep it:
+  a new key no longer finds earlier receipts. A production portal without
+  it refuses to deregister.
+- **A cancelled class may carry a note (#288).** A `cancelled` course change
+  takes an optional `note_zh` / `note_en`, as an online class does; a
+  recorded lecture is a cancellation with 錄影授課 / Recorded lecture,
+  which the extraction now writes. `GET /calendar/course-changes` sends the
+  note to every client, and released apps ignore it. The portal's change
+  dialog shows the note fields for a cancellation, with the preset 錄影授課,
+  and the change list shows the note. Migration `03d951d0be92`, after
+  `c4e1a7b9d2f6`, replaces the `chk_course_change_note` check so a
+  cancelled change may hold a note; every other kind keeps its rule and no
+  row changes.
+- Rollback: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`,
+  which drops the notes of cancelled changes and `admin_previews`, then
+  check out 4.7.1 and run `./start.sh`. The key stays in `.env`, unread.
+
 ## Upgrading to 4.7.1
 
 - **A sign-in ends the device's older sessions (#48).** Signing in revokes
@@ -63,7 +118,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   (`other_date`, listing every such date and holding the post for review;
   the operator removes the one the post moves). A class held as usual
   revokes a cancellation, and an online class only when held in person. A
-  change its own post drops stays while another post still states it. The
+  change its own post drops stays while another post still states it,
+  until the last one drops it. The
   portal lists an extraction that was not certain as "Not certain" and
   offers no Approve the Course changes checks would refuse.
   Extractions stored before keep their items and values;
@@ -71,21 +127,52 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   term's posts again, and gives a replace item for each applied change
   whose room was stored without its hyphen (EE503) where two students'
   timetables list the room, which an operator approves or rejects.
-- **A cancelled class may carry a note (#288).** A `cancelled` course change
-  takes an optional `note_zh` / `note_en`, as an online class does; a
-  recorded lecture is a cancellation with 錄影授課 / Recorded lecture,
-  which the extraction now writes. `GET /calendar/course-changes` sends the
-  note to every client, and released apps ignore it. The portal's change
-  dialog shows the note fields for a cancellation, with the preset 錄影授課,
-  and the change list shows the note.
-- **Migration `03d951d0be92`** replaces the `chk_course_change_note` check
-  so a cancelled change may hold a note; every other kind keeps its rule
-  and no row changes.
-- **No `.env` change.** `logout` is an existing revoked reason. Rollback:
-  stop the backend, run
-  `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`
-  on 4.7.1, which drops the notes of cancelled changes, then check out
-  4.7.0 and run `./start.sh`; sessions already ended stay ended.
+- **Production refuses to start without APNs or FCM.** With
+  `TIGERDUCK_ENV=production`, a missing APNs key id, team id or key file, or
+  a missing FCM project id or service account, stops the backend at startup
+  instead of recording pushes it never sends as sent. Development still
+  records them. The backend's start log names the senders it uses
+  (`apns.using_real_sender`, `fcm.using_real_sender`).
+- **The portal's Retry jobs lists the jobs it takes** in the chosen scope,
+  the first 20,000 with the failed ones newest failure first, and retries
+  only those still in that scope and not held by the sync worker, with a
+  one-line reason; the result counts a job another transaction holds as
+  busy and one that left the scope since the preview as changed. It leaves
+  out a job whose credential is not active or has no stored row; it cannot
+  see a credential without a Moodle token or one that will not decrypt,
+  which the worker refuses at the job's next run, disabling it and asking
+  the student to sign in. It keeps each job's last error until a run
+  succeeds, starts the jobs in the order listed, spaced by the sync
+  worker's Moodle budget (12 seconds apart at the default
+  `TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE` of 10, which the portal now reads
+  too), a pending one no later than it was due, and writes one `sync.retry`
+  audit row per job under one `operation_id`, plus one without a student
+  holding the reason and the busy and changed ids when there are any or it
+  changes nothing. The expire notice goes only to students whose disabled
+  jobs the dialog listed, whose credential the worker refuses and who have
+  not had it for their current credential, with one `sync.expire_notice`
+  row each, and can be sent with no job to retry. A reason refuses bidi
+  controls and stray tag characters and one that shows nothing; the
+  dialogs check it by the same rule (`portal/app/operator_text.json`).
+  `POST /api/moodle/retry-all` and `/retry-all-jobs` are replaced by
+  `/api/moodle/retry`.
+- **Data inspection's Clear queue cancels only the pushes ticked** in the
+  list the dialog opened with, Live Activity ends unticked by default, and
+  takes a one-line reason. A push a tick is sending, or claiming to send, is
+  left alone and counted apart; an id that is not one of the student's
+  pushes counts as not found. Its `push.clear` audit row, written even when
+  nothing is cancelled, lists each cancelled push. **Run push tick** is now
+  audited by the backend: a `push.tick` row before the tick starts and a
+  `push.tick_result` row with its outcome when it ends, under one
+  `operation_id`; a tick shutdown stops waiting for is recorded as
+  `interrupted`.
+- **No migration.** `logout` is an existing revoked reason. Before
+  deploying, check that `.env` sets `TIGERDUCK_APNS_KEY_ID`,
+  `TIGERDUCK_APNS_TEAM_ID`, `TIGERDUCK_APNS_KEY_PATH`,
+  `TIGERDUCK_FCM_PROJECT_ID` and `TIGERDUCK_FCM_CREDENTIALS_PATH`, and that
+  the APNs key and the FCM service account they name are in
+  `./server/secrets`. Rollback: check out 4.7.0 and run `./start.sh`;
+  sessions already ended stay ended.
 
 ## Upgrading to 4.7.0
 

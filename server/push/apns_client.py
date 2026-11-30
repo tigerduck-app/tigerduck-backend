@@ -214,10 +214,17 @@ class RecordingSender:
 
 
 def build_sender(settings: Settings) -> PushSender:
-    """Return the real sender when APNs credentials exist, else a recording stub."""
+    """Return the real sender when APNs credentials exist, else, in
+    development only, a recording stub."""
     if settings.apns_key_id and settings.apns_team_id and settings.apns_key_path.exists():
         logger.info("apns.using_real_sender", env=settings.apns_env)
         return AioApnsSender(settings)
+    if settings.env == "production":
+        # The stub answers success, so every push would be marked sent.
+        raise RuntimeError(
+            "APNs is not configured: production needs TIGERDUCK_APNS_KEY_ID, "
+            "TIGERDUCK_APNS_TEAM_ID and the key at TIGERDUCK_APNS_KEY_PATH"
+        )
     logger.warning(
         "apns.using_recording_sender",
         reason="APNs credentials missing; pushes will not be delivered",

@@ -72,6 +72,7 @@ from server.syncjobs.credentials import (
     CredentialInvalid,
     load_credential,
     mark_credentials_invalid,
+    moodle_token_of,
 )
 from server.syncjobs.models import (
     SyncJob,
@@ -598,9 +599,7 @@ async def _start_run(
         )
         # One row read gives both the token and the nonce a rejection compares.
         nonce = credential.nonce
-        token = (blob.get("token_cache") or {}).get("moodle_token")
-        if not isinstance(token, str) or not token:
-            raise CredentialInvalid("moodle_token_missing")
+        token = moodle_token_of(blob)
         await log_sync(session, user_id=job.user_id, source="executor",
                        message=f"Job started: {job.job_type}",
                        detail={"job_id": job.id, "run_id": run_id})

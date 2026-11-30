@@ -1107,6 +1107,91 @@ async def test_a_change_another_post_still_states_stays_when_its_own_post_drops_
     assert [c.id for c in await announcement_course.changes()] == [applied]
 
 
+async def test_a_change_no_post_states_any_more_gets_one_remove_item(announcement_course):
+    first = await announcement_course.post()
+    applied = await announcement_course.applied(first, date(2026, 11, 19))
+    await announcement_course.extract(CANCEL_19)
+    later = await announcement_course.post(
+        2, text="提醒：11/19（四）停課", posted=timedelta(days=1)
+    )
+    await announcement_course.extract(CANCEL_19)
+    await announcement_course.post(text="課程講義已上傳", edited=timedelta(days=2))
+    await announcement_course.extract(extraction_answer())
+
+    async def removals() -> list[tuple]:
+        return [
+            (item.course_change_id, item.state)
+            for key in (first, later)
+            for item in await announcement_course.items(key)
+            if item.action == "remove"
+        ]
+
+    await announcement_course.post(
+        2, text="下週見", posted=timedelta(days=1), edited=timedelta(days=2)
+    )
+    await announcement_course.extract(extraction_answer())
+    assert await removals() == [(applied, "pending")]
+
+    await announcement_course.post(text="課程講義已更新", edited=timedelta(days=3))
+    await announcement_course.extract(extraction_answer())
+    assert await removals() == [(applied, "pending")]
+
+
+async def test_a_post_that_drops_its_change_for_a_moved_exam_offers_both(announcement_course):
+    first, second = [
+        await announcement_course.applied(
+            None, day, kind="assessment", note_zh="期中考", note_en="Midterm exam"
+        )
+        for day in (date(2026, 11, 9), date(2026, 11, 16))
+    ]
+    post = await announcement_course.post()
+    cancelled = await announcement_course.applied(post, date(2026, 11, 19))
+    await announcement_course.extract(CANCEL_19)
+    text = "第二次期中考由 11/16 改到 11/23（一）"
+    await announcement_course.post(text=text, edited=timedelta(days=1), scores={"exam_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["exam_change"],
+            exams=[extracted_exam(name="第二次期中考", date="2026-11-23", moved=True,
+                                  evidence=text)],
+        )
+    )
+
+    items = await announcement_course.items(post)
+    assert [i.checks["other_date"] for i in items if i.payload.get("kind") == "assessment"] == [
+        {"ok": False, "change_ids": [first, second]}
+    ]
+    assert [(i.action, i.course_change_id) for i in items if i.action == "remove"] == [
+        ("remove", cancelled)
+    ]
+
+async def test_a_post_stating_a_range_to_the_end_of_the_term_restates_the_shortened_change(
+    announcement_course,
+):
+    text = "11/30 起停課至學期末"
+    until_term_end = extraction_answer(
+        labels=["class_cancel"],
+        course_changes=[
+            extracted_change(mode="range", start_date="2026-11-30", end_date="2027-01-31",
+                             evidence=text)
+        ],
+    )
+    first = await announcement_course.post(text=text)
+    applied = await announcement_course.applied(
+        first, date(2026, 11, 30), mode="range", end_date=date(2027, 1, 8)
+    )
+    await announcement_course.extract(until_term_end)
+    await announcement_course.post(2, text=f"提醒：{text}", posted=timedelta(days=1))
+    await announcement_course.extract(until_term_end)
+
+    await announcement_course.post(text="課程講義已上傳", edited=timedelta(days=2))
+    await announcement_course.extract(extraction_answer())
+
+    assert await announcement_course.items(first) == []
+    assert [c.id for c in await announcement_course.changes()] == [applied]
+
+
 async def _extractions(course: AnnouncementCourse, key: str) -> list[str]:
     async with course.factory() as session:
         rows = await session.scalars(

@@ -13,13 +13,23 @@ the same database, so they agree on schema — the v3 tables (`users`,
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import asyncio
+import logging
+import random
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, TypeVar
 
 import asyncpg
+from asyncpg.exceptions import DeadlockDetectedError
 from fastapi import Request
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+
+logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
+_DEADLOCK_ATTEMPTS = 3
 
 
 def _asyncpg_dsn(database_url: str) -> str:
@@ -66,3 +76,23 @@ def get_pool(request: Request) -> asyncpg.Pool:
             detail="portal database not configured (TIGERDUCK_DATABASE_URL unset)",
         )
     return pool
+
+
+async def transaction_retrying_deadlocks(
+    conn, body: Callable[[], Awaitable[_T]], *, what: str
+) -> _T:
+    """`body()` in a transaction of its own on `conn`, run again when Postgres
+    aborts it as a deadlock, up to three tries. For a transaction that locks
+    rows another, such as the sync executor's, locks the other way round
+    (server/AGENTS.md)."""
+    for attempt in range(1, _DEADLOCK_ATTEMPTS + 1):
+        try:
+            async with conn.transaction():
+                return await body()
+        except DeadlockDetectedError:
+            if attempt == _DEADLOCK_ATTEMPTS:
+                raise
+            logger.warning("%s aborted as a deadlock, attempt %d", what, attempt)
+            # Jittered, so the transaction it lost to can finish first.
+            await asyncio.sleep(random.uniform(0.1, 0.5))
+    raise AssertionError("unreachable")
