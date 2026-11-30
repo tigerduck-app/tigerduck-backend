@@ -77,7 +77,8 @@ async def test_the_rules_leave_out_a_change_for_only_some_students_as_uncertain(
 async def test_the_rules_say_what_is_no_exam_and_where_a_moved_exam_goes():
     exams = RULES.split("## makeup_classes 與 exams", 1)[1].split("##", 1)[0]
     assert all(word in exams for word in ("發回考卷", "檢討考卷", "演講", "課程主題"))
-    assert "口頭報告不是 `quiz`" in exams
+    assert "口頭報告、簡報是 `presentation`，不是 `quiz`" in exams
+    assert "presentation" in SCHEMA["properties"]["exams"]["items"]["properties"]["kind"]["enum"]
     assert "延期" in exams and "不在 course_changes 寫 `start`" in exams
     assert "改成考試的那次課不是 `cancelled`" in exams
 

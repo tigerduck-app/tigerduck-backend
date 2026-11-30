@@ -325,15 +325,23 @@ async def test_a_later_post_stating_another_assessment_marks_a_pending_one(annou
 
 
 @pytest.mark.parametrize(
-    ("kind", "names"), [("final", ("期末考", "Final exam")), ("quiz", ("小考", "Quiz"))]
+    ("kind", "name", "names"),
+    [
+        ("final", "考試", ("期末考", "Final exam")),
+        ("quiz", "考試", ("小考", "Quiz")),
+        ("presentation", "期中報告", ("期中簡報", "Midterm presentation")),
+        ("presentation", "Final oral presentation", ("期末簡報", "Final presentation")),
+        ("presentation", " 口頭報告 ", ("口頭報告", None)),
+        ("presentation", "期中與期末報告", ("期中與期末報告", None)),
+    ],
 )
-async def test_an_exam_is_named_by_its_kind(announcement_course, kind, names):
+async def test_an_exam_is_named_by_its_kind(announcement_course, kind, name, names):
     await announcement_course.post(text="11/16（一）考試", scores=EXAM_INFO)
 
     await announcement_course.extract(
         extraction_answer(
             labels=["exam_info"],
-            exams=[extracted_exam(kind=kind, name="考試", evidence="11/16（一）考試")],
+            exams=[extracted_exam(kind=kind, name=name, evidence="11/16（一）考試")],
         )
     )
 

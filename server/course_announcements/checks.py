@@ -55,7 +55,11 @@ EXAM_NAMES = {
     "midterm": ("期中考", "Midterm exam"),
     "final": ("期末考", "Final exam"),
     "quiz": ("小考", "Quiz"),
+    "midterm_presentation": ("期中簡報", "Midterm presentation"),
+    "final_presentation": ("期末簡報", "Final presentation"),
 }
+# The words in a presentation's name that tell a midterm one from a final one.
+_TERM_HALVES = {"midterm": ("期中", "midterm"), "final": ("期末", "final")}
 
 _LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 _VIOLATIONS = text(
@@ -133,10 +137,16 @@ def _periods(periods: Iterable[str], weekdays: Collection[int]) -> list[str]:
 
 def exam_payload(exam: Mapping[str, Any]) -> dict[str, Any]:
     """An extracted exam with a date as an assessment of the course's
-    meetings that day, named by its kind (`EXAM_NAMES`); an exam of another
-    kind keeps its extracted Chinese name and has no English one, which an
-    operator gives it."""
-    note_zh, note_en = EXAM_NAMES.get(exam["kind"], (_strip(exam.get("name")), None))
+    meetings that day, named by its kind (`EXAM_NAMES`), a presentation by
+    the half of the term its name states; any other exam keeps its
+    extracted Chinese name and has no English one, which an operator gives
+    it."""
+    kind = exam["kind"]
+    if kind == "presentation":
+        name = (exam.get("name") or "").casefold()
+        halves = [half for half, words in _TERM_HALVES.items() if any(w in name for w in words)]
+        kind = f"{halves[0]}_presentation" if len(halves) == 1 else kind
+    note_zh, note_en = EXAM_NAMES.get(kind, (_strip(exam.get("name")), None))
     return {
         "kind": "assessment",
         "mode": "day",

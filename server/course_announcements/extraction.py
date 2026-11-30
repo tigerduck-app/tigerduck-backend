@@ -51,8 +51,8 @@ RULES = """# 課程公告抽取規則
 ## makeup_classes 與 exams
 
 - `makeup_classes`：另外加開的補課，填日期、時間或節次、教室。
-- `exams`：有寫考試的公告。`kind` 依內容選 `midterm`（期中）、`final`（期末）或 `quiz`（小考、隨堂測驗），原文沒寫考試名稱也一樣；都不是才用 `other`。`name` 是原文寫的考試名稱，沒寫就 null。沒寫日期時 `date` 為 null。`scope` 是 40 字內的考試範圍，沒寫就 null。
-- 不是考試：發回考卷、檢討考卷、演講、課程主題異動。口頭報告不是 `quiz`。
+- `exams`：有寫考試的公告。`kind` 依內容選 `midterm`（期中）、`final`（期末）、`quiz`（小考、隨堂測驗）或 `presentation`（口頭報告、簡報），原文沒寫考試名稱也一樣；都不是才用 `other`。`name` 是原文寫的考試名稱，沒寫就 null；`presentation` 的原文寫了期中或期末時，`name` 要包含（例如「期末簡報」）。沒寫日期時 `date` 為 null。`scope` 是 40 字內的考試範圍，沒寫就 null。
+- 不是考試：發回考卷、檢討考卷、演講、課程主題異動。口頭報告、簡報是 `presentation`，不是 `quiz`。
 - 考試延期時，`exams` 填新的日期，不在 course_changes 寫 `start`。改成考試的那次課不是 `cancelled`，只放 `exams`。
 
 ## evidence
@@ -140,7 +140,7 @@ SCHEMA: dict[str, Any] = {
             evidence=_EVIDENCE,
         ),
         "exams": _facts(
-            kind={"enum": ["midterm", "final", "quiz", "other"]},
+            kind={"enum": ["midterm", "final", "quiz", "presentation", "other"]},
             name=_TEXT,
             date={**_DATE, "type": ["string", "null"]},
             start_time=_TEXT,

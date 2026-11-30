@@ -279,6 +279,7 @@ export const EXAM_KIND: Record<string, string> = {
   midterm: "Midterm",
   final: "Final",
   quiz: "Quiz",
+  presentation: "Presentation",
   other: "Exam",
 };
 
