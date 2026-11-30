@@ -22,6 +22,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from app.access import JWT_HEADER
 from app.config import Settings
 from app import restore as restore_db
 from app.routes import backup
@@ -813,6 +814,59 @@ async def test_the_portal_holds_its_requests_while_a_restore_runs_after_access(
     assert held(write) and held(read)
     assert backup_page.status_code == 200
     assert unauthenticated.status_code == 403
+
+
+class _Verifier:
+    def verify(self, token: str) -> str:
+        return "ops@example.com"
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=["same portal", "restarted portal"])
+async def test_after_a_half_restore_the_portal_answers_only_the_rollback(
+    h: Harness, monkeypatch, restarted: bool
+) -> None:
+    """The restored database may hold accounts deleted since the export, so no
+    student read runs until the rollback succeeds. The journal keeps that state,
+    so a portal restarted after the failure holds the same."""
+    from app.main import app as portal
+
+    monkeypatch.setattr(portal.state, "settings", h.app.state.settings, raising=False)
+    monkeypatch.setattr(portal.state, "pool", h.app.state.pool, raising=False)
+    monkeypatch.setattr(portal.state, "access_verifier", _Verifier(), raising=False)
+    stage_id = await _staged(h)
+    h.reapply_fails = True
+    transport = httpx.ASGITransport(app=portal)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://portal", headers={JWT_HEADER: "token"}
+    ) as client:
+        # The harness app stands in for the portal process that failed.
+        post = h.post if restarted else client.post
+        failed = await post("/api/backup/restore", json={"id": stage_id, "reason": "Deploy"})
+        assert failed.status_code == 500
+        assert not backup._RESTORING.is_set()
+        (kept,) = h.dumps()
+        h.reapply_fails = False
+
+        # A blank term answers without the database.
+        read = await client.get("/api/deregister/lookup", params={"q": " "})
+        upload = await client.post(
+            "/api/backup/stage", files={"file": ("x.tar.gz", _bundle(_manifest()))}
+        )
+        journal = await client.get("/api/backup/restores")
+        staged = await client.post("/api/backup/stage-rollback", json={"dump": kept})
+        rolled_back = await client.post(
+            "/api/backup/restore", json={"id": staged.json()["id"], "reason": "Undo it"}
+        )
+        reopened = await client.get("/api/deregister/lookup", params={"q": " "})
+
+    def held(r: httpx.Response) -> bool:
+        return r.status_code == 503 and kept in r.json()["detail"]
+
+    assert held(read) and held(upload)
+    assert journal.status_code == 200
+    assert rolled_back.status_code == 200, rolled_back.text
+    assert h.journal()[-1]["event"] == "restored"
+    assert reopened.json() == {"students": []}
 
 
 async def test_a_restore_cut_off_inside_pg_restore_counts_as_changed(h: Harness) -> None:

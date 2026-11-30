@@ -215,27 +215,38 @@ def _unfinished() -> dict | None:
     return newest
 
 
+def _roll_back_first(pending: dict) -> str:
+    return f"The last restore did not finish. Roll back to {pending.get('pre_restore_dump')} first."
+
+
 def _require_finished(source: str) -> None:
     pending = _unfinished()
     if pending is not None and source != pending.get("pre_restore_dump"):
-        raise HTTPException(
-            409,
-            f"The last restore did not finish. Roll back to "
-            f"{pending.get('pre_restore_dump')} first.",
-        )
+        raise HTTPException(409, _roll_back_first(pending))
+
+
+# The Backup page's journal and the rollback, all an unfinished restore lets through.
+_ROLLBACK_REQUESTS = frozenset({
+    ("GET", f"{router.prefix}/restores"),
+    ("POST", f"{router.prefix}/stage-rollback"),
+    ("POST", f"{router.prefix}/restore"),
+})
 
 
 async def hold_requests_during_restore(request: Request, call_next):
-    """HTTP middleware, inside the Access check: a portal write during a
+    """HTTP middleware, inside the Access check. A portal write during a
     restore, or the audit row a read writes, would land in the database being
-    replaced and be lost."""
+    replaced and be lost. After a restore that may have replaced the database
+    without finishing, it may hold accounts deleted since the export, so only
+    the rollback runs until one succeeds."""
     path = request.url.path
-    if (
-        _RESTORING.is_set()
-        and path.startswith("/api/")
-        and not path.startswith(f"{router.prefix}/")
-    ):
-        return JSONResponse({"detail": "A restore is running"}, status_code=503)
+    if not path.startswith("/api/"):
+        return await call_next(request)
+    if _RESTORING.is_set():
+        if not path.startswith(f"{router.prefix}/"):
+            return JSONResponse({"detail": "A restore is running"}, status_code=503)
+    elif (request.method, path) not in _ROLLBACK_REQUESTS and (pending := _unfinished()):
+        return JSONResponse({"detail": _roll_back_first(pending)}, status_code=503)
     return await call_next(request)
 
 
