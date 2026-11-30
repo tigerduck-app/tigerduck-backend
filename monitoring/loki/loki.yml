@@ -30,7 +30,7 @@ schema_config:
         period: 24h
 
 limits_config:
-  retention_period: 720h
+  retention_period: 8760h
   # Loki reads the level out of each line (structlog's JSON "level" field,
   # or words like ERROR / WARNING) into detected_level, which the Logs
   # dashboard filters on.

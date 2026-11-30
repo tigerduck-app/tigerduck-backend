@@ -704,8 +704,8 @@ LIMIT 500
 sync_vars = [
     var_sql("job_type", "Job type", "SELECT job_type FROM sync_policies ORDER BY 1"),
     var_text("search", "Student ID"),
-    var_sql("log_source", "Log source", "SELECT DISTINCT source FROM sync_log_entries ORDER BY 1"),
-    var_sql("log_level", "Log level", "SELECT DISTINCT level FROM sync_log_entries ORDER BY 1"),
+    var_sql("log_source", "Log source", "SELECT DISTINCT source FROM sync_log_entries WHERE $__timeFilter(ts) ORDER BY 1"),
+    var_sql("log_level", "Log level", "SELECT DISTINCT level FROM sync_log_entries WHERE $__timeFilter(ts) ORDER BY 1"),
     var_text("message", "Log message"),
     var_prom_value("sync_stale_lock", 'max(tigerduck_stale_lock_seconds{queue="sync"})'),
 ]
@@ -716,7 +716,7 @@ dashboards["moodle-sync"] = dashboard(
 # ======================================================================= Push
 CH = "channel IN (${channel:sqlstring})"
 DUE = "status = 'pending' AND fire_at <= now() AND available_at <= now()"
-RETENTION = " Finished jobs (and their deliveries) are pruned after push_job_retention_days, 7 by default."
+RETENTION = " Finished jobs (and their deliveries) are pruned after push_job_retention_days, 365 by default."
 L = Layout()
 L.row("Now")
 L.add(stat("Due, not yet sent", PG, [sql(f'SELECT count(*) AS "due" FROM push_jobs WHERE {DUE} AND {CH}')],
@@ -753,7 +753,7 @@ ORDER BY 1
 """, fmt="time_series")], bars=True, stacked=True, regex_colors=True,
     desc="One delivery per device token a job went to, by APNs / FCM and outcome." + RETENTION), 12, 8)
 L.add(series("Queue", PROM, [prom('sum by (status) (tigerduck_push_jobs{channel=~"${channel:regex}"})', "{{status}}")],
-             stacked=True, colors=True, desc="Rows in push_jobs by status, sampled every 30 seconds." + RETENTION), 12, 8)
+             stacked=True, colors=True, desc="Unfinished jobs in push_jobs by status, sampled every 30 seconds."), 12, 8)
 L.add(series("Due backlog", PROM, [prom("tigerduck_push_jobs_due", "due jobs"),
                                    prom("tigerduck_push_oldest_due_seconds", "oldest due (s)", ref="B")],
              desc="Both should sit at zero apart from brief blips."), 12, 8)
@@ -936,7 +936,7 @@ log_vars = [
     var_text("search", "Search", "Case-insensitive text match"),
 ]
 dashboards["logs"] = dashboard(
-    "tigerduck-logs", "Logs", "Every container in the stack, from Loki. 30 days of history.", L.panels, "now-1h",
+    "tigerduck-logs", "Logs", "Every container in the stack, from Loki. A year of history.", L.panels, "now-1h",
     log_vars, refresh="30s")
 
 # ======================================================================= Backend
@@ -1125,7 +1125,7 @@ def stretches(name):
 
 
 # One query feeds the whole top of the dashboard (both graphs and every big
-# number), so auth_sessions is scanned once per refresh rather than once per
+# number), so the activity is read once per refresh rather than once per
 # panel. Every other panel there reads its result through the Dashboard
 # datasource.
 USERBASE_SQL = f"""WITH points AS (
@@ -1140,15 +1140,10 @@ USERBASE_SQL = f"""WITH points AS (
     SELECT now()
 ),
 seen AS (
-    -- Activity: logins and access-token refreshes (an app in use refreshes
-    -- every 15 minutes), each device's first and last of a day once
-    -- auth_sessions has pruned them, plus each device's latest request.
-    SELECT device_id, created_at AS at
-    FROM auth_sessions
-    WHERE device_id IS NOT NULL
-      AND created_at > $__timeFrom()::timestamptz - interval '14 days'
-    UNION ALL
-    SELECT device_id, unnest(ARRAY[first_at, last_at])
+    -- Activity: each device's first and last login, access-token refresh
+    -- (an app in use refreshes every 15 minutes) or sync of a day, plus its
+    -- latest request.
+    SELECT device_id, unnest(ARRAY[first_at, last_at]) AS at
     FROM device_active_days
     WHERE last_at > $__timeFrom()::timestamptz - interval '14 days'
     UNION ALL
@@ -1252,9 +1247,9 @@ def wide_graph(panel):
     return panel
 
 
-ACTIVE_DESC = ("A device is active for 14 days after any login, token refresh or request. Apps in use refresh "
-               "their token every 15 minutes, and each device's first and last refresh of a day is kept, so the "
-               "history reaches back to launch.")
+ACTIVE_DESC = ("A device is active for 14 days after any login, token refresh, sync or request. Apps in use "
+               "refresh their token every 15 minutes, and each device's first and last of a day is kept for a "
+               "year.")
 
 L = Layout()
 L.row("Users")
@@ -1325,7 +1320,7 @@ L.add(new_devices, 12, 8)
 
 dashboards["userbase"] = dashboard(
     "tigerduck-userbase", "Userbase",
-    "Registered and active users and devices over time. Rebuilt from the database, so the history reaches back to launch.",
+    "Registered and active users and devices over time, rebuilt from the database for the last year.",
     L.panels, "now-90d", refresh="5m")
 
 # ----------------------------------------------------------------- write

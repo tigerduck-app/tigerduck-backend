@@ -590,7 +590,7 @@
     {
       "type": "timeseries",
       "title": "Job outcomes per hour",
-      "description": "Jobs by the hour they finished. Finished jobs (and their deliveries) are pruned after push_job_retention_days, 7 by default.",
+      "description": "Jobs by the hour they finished. Finished jobs (and their deliveries) are pruned after push_job_retention_days, 365 by default.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "tigerduck-db"
@@ -1058,7 +1058,7 @@
     {
       "type": "timeseries",
       "title": "Deliveries per hour",
-      "description": "One delivery per device token a job went to, by APNs / FCM and outcome. Finished jobs (and their deliveries) are pruned after push_job_retention_days, 7 by default.",
+      "description": "One delivery per device token a job went to, by APNs / FCM and outcome. Finished jobs (and their deliveries) are pruned after push_job_retention_days, 365 by default.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "tigerduck-db"
@@ -1526,7 +1526,7 @@
     {
       "type": "timeseries",
       "title": "Queue",
-      "description": "Rows in push_jobs by status, sampled every 30 seconds. Finished jobs (and their deliveries) are pruned after push_job_retention_days, 7 by default.",
+      "description": "Unfinished jobs in push_jobs by status, sampled every 30 seconds.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -2605,7 +2605,7 @@
     {
       "type": "table",
       "title": "Jobs by channel",
-      "description": "Every job currently in the table. Finished jobs (and their deliveries) are pruned after push_job_retention_days, 7 by default.",
+      "description": "Every job currently in the table. Finished jobs (and their deliveries) are pruned after push_job_retention_days, 365 by default.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "tigerduck-db"

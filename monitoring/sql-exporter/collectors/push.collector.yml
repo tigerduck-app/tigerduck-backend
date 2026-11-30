@@ -4,12 +4,13 @@ collector_name: tigerduck_push
 metrics:
   - metric_name: tigerduck_push_jobs
     type: gauge
-    help: Rows in push_jobs by channel and status. Finished jobs are pruned after push_job_retention_days.
+    help: Unfinished push_jobs (pending or processing) by channel and status.
     key_labels: [channel, status]
     values: [count]
     query: |
       SELECT channel, status, count(*) AS count
       FROM push_jobs
+      WHERE status = 'pending' OR status = 'processing'
       GROUP BY 1, 2
 
   - metric_name: tigerduck_push_jobs_due

@@ -1,7 +1,7 @@
 {
   "uid": "tigerduck-logs",
   "title": "Logs",
-  "description": "Every container in the stack, from Loki. 30 days of history.",
+  "description": "Every container in the stack, from Loki. A year of history.",
   "tags": [
     "tigerduck"
   ],
