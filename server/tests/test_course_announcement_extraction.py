@@ -88,6 +88,11 @@ async def test_the_rules_hold_a_class_as_usual_when_it_goes_ahead_or_resumes():
     assert "不寫成 course_changes 的 `note`" in held
 
 
+async def test_the_rules_choose_an_exams_kind_even_when_it_is_not_named():
+    (rule,) = [line for line in RULES.splitlines() if line.startswith("- `exams`")]
+    assert "沒寫考試名稱也一樣" in rule and "都不是才用 `other`" in rule
+
+
 async def test_the_rules_take_the_period_out_of_a_weekday_code():
     (rule,) = [line for line in RULES.splitlines() if line.startswith("- `periods`")]
     assert "W2" in rule and "星期代碼" in rule
