@@ -2,16 +2,17 @@
 
 The mock on branch `mock/portal-redesign` of tigerduck-backend is the design. This file says what
 to build behind it: per page, its phase, the API, the tables and migrations, the iOS and Android
-work, and the tests. Read it with `PORTAL-REQUIREMENTS.md` (the decisions, Q1-Q69, which win over
+work, and the tests. Read it with `PORTAL-REQUIREMENTS.md` (the decisions, Q1-Q75, which win over
 this file) and `SPIKE-COMPARISON.md` (why shadcn blocks and TanStack Table, and the clean-up the
 CLI leaves).
 
 - Phase 1 (Q54) is fully interactive in the mock: the shell, Overview, App versions, Students and
   Devices lists, and the review inbox. Existing pages move into the shell unchanged.
-- Phase 2 pages and sections carry an orange "Phase 2" pill in the mock and a `P2` in the sidebar.
-  They are clickable mocks: the shapes below are proposals.
-- Violet `MockNote` pills mark a few fields whose data no record holds today, and the Overview's
-  mock-only fixture switch.
+- Phase 2 pages carry a `P2` in the sidebar; which sections inside a page are phase 2 is said only
+  here. They are clickable mocks: the shapes below are proposals.
+- Pages carry no explanatory text (the owner's review of 2026-11-30): only labels, values, units,
+  times, counts and errors. Thresholds, record ids, phases and the reasons behind a value live in
+  this file. The only mock-only controls are the Overview's layout and data switches.
 
 ## 0. Running the mock
 
@@ -49,14 +50,27 @@ and screenshots: `screens/pages/<page>-<width>-<theme>.png` for every page and
 - `src/App.tsx`: the shadcn sidebar (`src/components/ui/sidebar.tsx`) around every page; a skip
   link; `<main id="main">`. The sidebar collapses to an icon rail (Cmd/Ctrl+B, kept in a cookie)
   and is a drawer under 768 px that closes on navigation.
-- `src/shell/nav.ts`: the groups of Q55. Overview; Analytics (App versions, Activity, Push, Sync);
-  Diagnostics (Students, Devices, Recent crashes, Logs, Audit log); Content (Course announcements,
-  Course changes, Semester dates, Bulletins, Custom push, Device lists, Home); Operations (Moodle
-  sync, Stack, Backup, TLS pins, Links, Deregister). Grafana is the footer link (Q13, Q20).
-- `src/shell/SiteHeader.tsx`: breadcrumb (group > page), environment, backend version, theme. Each
-  page has its own h1 through `PageHeading`.
+- `src/shell/nav.ts`: daily work first, then Q55's groups, each from frequent to rare (the owner,
+  2026-11-30). Untitled top group: Overview, Course announcements, Students, Devices, App versions.
+  Content: Course changes, Custom push, Bulletins, Semester dates, Home, Device lists. Diagnostics:
+  Recent crashes, Logs, Audit log. Analytics: Activity, Push, Sync. Operations: Moodle sync, Stack,
+  Backup, TLS pins, Links, Deregister. Grafana is the footer link (Q13, Q20).
+- Sidebar header (`src/shell/AppSidebar.tsx`): the app icon in effect as the apps' Default, then
+  "TigerDuck" and the backend version (`GET /api/version`) in small monospace ("v4.8.0"). The
+  icon is the first name of `icon_order` from `GET /api/app-home` (2.12), the same query Home's
+  icon tab writes after a save, so the header follows a new order at once; with no order it is
+  "TigerDuck". The previews are bundled with the portal in `src/assets/app-icons/`, light and
+  `-dark` PNGs copied from `swift/AppIcons/Previews.xcassets/<Name>Preview.imageset/` and
+  downscaled to 128 px; `src/components/app-icon.tsx` shows the dark one in dark theme. A new app
+  icon needs its two previews added there too, or the portal shows a placeholder.
+- Sidebar width: the expanded sidebar's edge is a resize handle (`role="separator"`): drag it, or
+  arrow keys in 16 px steps and Home/End, between 200 and 400 px; double-click or Enter returns to
+  256 px. The width is kept per browser (`localStorage` `sidebar_width`). The handle is absent on
+  phones (the drawer) and in the icon rail.
+- `src/shell/SiteHeader.tsx`: breadcrumb (group > page), environment, theme. Each page has its own
+  h1 through `PageHeading` (title, optional meta and actions; no group line or badge).
 - `src/shell/Page.tsx`: `PageFrame` (the page column, `@container/app` for the pages' `phone:` and
-  `tablet:` variants, 1440 px cap) and `PhaseBadge`.
+  `tablet:` variants, 1440 px cap).
 - Old addresses redirect: `/users/*` and `/inspect` to `/students`, `/announcement` to
   `/bulletins`, `/analytics` to `/analytics/versions`.
 - The Course announcements badge counts pending items from
@@ -67,7 +81,8 @@ and screenshots: `screens/pages/<page>-<width>-<theme>.png` for every page and
 
 `src/components/list-table.tsx`, used by Students, Devices, Recent crashes and the Audit log.
 
-- URL state: `page`, `sort` (`-last_seen_at` is descending) and one comma list per filter
+- URL state: `page`, `per_page` (left out at the default), `sort` (`-last_seen_at` is descending) and
+  one comma list per filter
   (`?platform=ios,android&push=off`). Any change but the page returns to page 1. Search text never
   enters the URL (Q63): pages keep it in state and send it in a POST body.
 - Request, as a POST body for lists that search people (Students, Devices) and as query parameters
@@ -92,8 +107,13 @@ and screenshots: `screens/pages/<page>-<width>-<theme>.png` for every page and
 - Rows link to their page from one cell (`linkColumn`) so the keyboard reaches them; a click
   anywhere on the row follows the same link. Student ids and names are dotted out until the eye
   button reveals them, on every load.
-- Numbered pages (`Pager`): first, last and two either side of the current page; page buttons
-  other than the current one hide under 640 px. A live region announces the match count.
+- `Pager`, shared by every table: the range shown ("201–300 of 2,127"), a rows-per-page select
+  (10, 25, 50, 100, 200, plus a table's own default), the numbered pages (first, last and two either
+  side of the current page) and a go-to-page box ("3 / 22") that jumps on Enter or blur, clamped to
+  the range. Under 640 px only the arrows and the box show. On the server-paged lists both values
+  live in the URL; the client-side tables (`components/data-table.tsx`: Stack, Course changes,
+  Semester dates, Bulletins and the like) keep them in state with their sort and filters. A live
+  region announces the match count.
 - The scroll box is `relative` so its `sr-only` text cannot escape it sideways (the a8add66 rule:
   a sideways-scrolling container holding `sr-only` text must be positioned).
 
@@ -102,6 +122,9 @@ and screenshots: `screens/pages/<page>-<width>-<theme>.png` for every page and
 - Done in the mock: `zod`, `@tabler/icons-react`, `next-themes` and `vaul` are uninstalled, the
   CLI's unused `sonner`, `drawer`, `breadcrumb`, `avatar` and `lib/utils` files are gone, and
   `components.json` points `utils` at `lib/cn`. `@dnd-kit/*` stays for the Home icon list.
+  The Moodle inspection components nothing routed to (`pages/moodle/Inspection.tsx`,
+  `InspectDialogs`, `StudentSearch`, `DevicePanel`, `History`, `LiveLog`, `BackendPanel`,
+  `Topology`) are deleted; the student page replaces them (Q40).
 - `card`, `section`, `dialog`, `badge` and `table` under `components/ui/` were already unused on
   `origin/dev`; delete them or use them.
 - Add `tw-animate-css`; the sheet and dialog have no animation without it.
@@ -120,11 +143,10 @@ and screenshots: `screens/pages/<page>-<width>-<theme>.png` for every page and
 
 axe-core (wcag2a, wcag2aa, wcag21a, wcag21aa) clean in light and dark at 1440 and 375 px; no
 horizontal page scroll at 375 px; every control reachable by keyboard. Keep these as the release
-bar; there is no browser test runner in the portal today (see 5.3). With axe's best-practice
-rules too, one finding remains, already on `origin/dev`: Moodle sync's student column header is
-empty while student ids are hidden (`empty-table-header`).
+bar; there is no browser test runner in the portal today (see 5.3). axe's best-practice
+rules pass too; a column of hidden student ids keeps its header name for screen readers.
 
-Every visible string is listed for copy review in `_handoff/copy-review/portal-mock.md`.
+Every visible string is listed for copy review in `copy-review/portal-mock.md` in the zip.
 
 ## 2. Pages
 
@@ -133,16 +155,55 @@ are in each page's `types.ts`; the fixture in `src/mock/` is the reference answe
 
 ### 2.1 Overview `/`, phase 1 (Q2, Q39, Q54)
 
-Seven lights in a card grid, each linking to its detail page, with a `<details>` per light holding
-its written thresholds, plus a panel of Grafana links (servers, database, containers, logs; Q13).
+A one-line summary ("2 need attention · 3 no data · updated 14:05"), then a 4-column bento the
+owner chose on 2026-11-30, sized by weight, with no orphan cell (2 columns on tablets, 1 on
+phones; `grid-flow-row-dense` fills the gaps):
 
-- `GET /api/overview` (new) → `{ generated_at, lights: Light[] }`, where
-  `Light = { key, state, value, detail, as_of, stale_after_s, needs, last_state, error }`.
+- Students, full width: the account total as a line (right axis) and active accounts per interval
+  as bars (left axis) in one chart, with the total and the latest interval's count as headline
+  numbers. Interval 10, 15, 30 or 60 minutes (15 by default), spanning 6, 12, 24 and 48 hours.
+- Announcements to review, one cell: waiting now (with the oldest wait), reviewed in 30 days, and
+  the approve and reject rates of those 30 days. Amber while anything waits.
+- Push, two cells: accepted share, counts and the 24-hour sparkline.
+- Backend and jobs, Moodle sync queue, School servers, Last backup, TLS pin expiry: one cell each.
+
+Each card links to the page that fixes it. A light's dot always comes with its state word for screen
+readers. A light with no data shows "No data", nothing more; which record it waits for (`needs`)
+stays in the API and in this file. Grafana is the sidebar's footer link (Q13); the Overview has no
+Grafana panel.
+
+- `GET /api/overview` (new) → `{ generated_at, lights: Light[], reviews: ReviewStats }`, where
+  `Light = { key, state, value, detail, as_of, stale_after_s, needs, last_state, error, history }`.
   - `key`: `backend | moodle_queue | push | school | reviews | backup | tls`.
   - `state`: `ok | warn | bad | no_data | stale | unknown`. `no_data` names the missing record in
     `needs` (G9, G7, R24, R10). `stale` means the newest measurement is older than
     `stale_after_s`, and `last_state` is what it said then. `unknown` means the check itself
     failed, with `error`.
+  - `history`: `[{ at, value }]`, oldest first, or null: push accepted per hour over 24 h, from
+    `push_deliveries`. The others have none.
+  - `ReviewStats = { pending, oldest_pending_at, reviewed_30d, approved_30d, rejected_30d }`.
+    `pending` and `oldest_pending_at` are the inbox's (announcements with an undecided item).
+    `reviewed_30d` counts announcements with a decision in the last 30 days;
+    `approved_30d` and `rejected_30d` count the item decisions of those 30 days in
+    `course_announcement_item_decisions` (approve, and reject including `superseded`). The page
+    shows each as a share of their sum.
+- `GET /api/overview/activity?interval=10|15|30|60` (new) → `{ interval_min, from, to, points:
+  [{ at, active, total }] }`. Points run from `from` to the last complete interval (36 to 48 of
+  them). `active` is the distinct signed-in accounts with a request in that interval (accounts,
+  not devices: one student on a phone and a Mac counts once); `total` is the accounts that exist
+  at the interval's end (created by then, not deleted by then), from `users`. Optional
+  `family=apple|android` narrows `active`. 422 for another interval.
+- Activity record (new, migration 10): `user_activity_5m (bucket timestamptz, family text, user_id
+  uuid)`, PK (`bucket`, `family`, `user_id`), one row per account, app family and 5-minute bucket
+  with a signed-in request. 10, 15, 30 and 60 minutes are `count(distinct user_id)` over
+  `date_bin` of those buckets, which a sum of per-bucket counts could not give. Written on the
+  signed-in request path: the first request of an account in a bucket inserts with `ON CONFLICT
+  DO NOTHING`, and each worker keeps the current bucket's (`family`, `user_id`) pairs in memory
+  to skip the rest, so it costs at most one insert per active account per 5 minutes per worker.
+  About 1,000 accounts active in some 8 buckets a day is 8,000 rows a day, near 3 million a year.
+  Kept 1 year (Q30). Before a day expires, the daily cleanup writes `active_users_daily (day date,
+  family text, users int)`, PK (`day`, `family`), the distinct accounts of each Taipei day,
+  kept forever.
 - The backend computes every state; the page only draws it. The page shows a light's count of
   pending reviews from `GET /api/course-announcements/pending`, which it polls anyway.
 - Phase 1 lights with data today: push (`push_deliveries` sent against sent plus failed over
@@ -152,7 +213,7 @@ its written thresholds, plus a panel of Grafana links (servers, database, contai
 - The mock's "Today / All records / Degraded" switch (`?variant=`) exists only in mock mode, to show
   each state. The real endpoint takes no parameter.
 
-Thresholds, written on the page and evaluated by the backend:
+Thresholds, evaluated by the backend and written here, not on the page:
 
 | Light | Green | Amber | Red | Stale after |
 | --- | --- | --- | --- | --- |
@@ -188,16 +249,39 @@ row. Then the adoption chart and, phase 2, the minimum versions.
   day,
   minors: { "4.1": 812, ... } }] }`. "Active" is a signed-in request that Taipei day (Q66), read
   from the new `device_app_versions_daily` (see 4). `since` is the first recorded day; the chart
-  says "data since ..." and how many of the asked days exist.
-- `GET /api/app-versions/minimums` (new, phase 2) → `MinimumsResponse`: per channel (`apple`,
-  `play`, `fdroid`) the minimum, who set it and when, `newest_14d`, the versions active in 30 days,
-  and `refresh: { active_7d, refreshed_7d, threshold, ready, blocker }`; plus R9's
-  `missing_version: { sign_in, register, other }` over 7 days.
-- `POST /api/app-versions/minimums/{channel}/preview { minimum }` → `{ cut_off, versions }`: the
-  devices active in 30 days that would get the update prompt.
-- `PUT /api/app-versions/minimums/{channel} { minimum | null, reason }` → the channel. 422 without a
-  reason. 409 when `refresh.ready` is false (the message is the blocker), or when the minimum is
-  above `newest_14d`. Clearing a minimum (`null`) is always allowed. Audited (actor, action,
+  shows "Since <date>" and draws only the days that exist.
+Minimum versions (phase 2) is one table with a row per channel the backend lists: icon, name,
+current minimum (who set it and when on hover), the newest version seen in 14 days, a readiness bar
+and a select with Save. Every option of the select reads "version · blocked · share", for example
+"4.0.3 · 214 · 7.9%": the devices active in the last 30 days on a lower version, and their share of
+that channel's active devices; "None · 0 · 0.0%" clears the minimum. Options the gate would refuse
+are disabled. The readiness bar fills to the refreshed share with the 95% threshold marked, green
+once ready, with the counts in its tooltip ("3 / 8 · needs 95% or 4.2.0+"). Save asks for a reason
+in a confirm dialog.
+
+Channels are data, so a new one (Windows, web) needs no portal change: the backend adds it to the
+list, with its platforms (the first picks the icon) and its own counts.
+
+- `GET /api/app-versions/minimums` (new, phase 2) → `MinimumsResponse`:
+
+  ```ts
+  type MinimumsResponse = { channels: MinimumChannel[]; missing_version: { sign_in: number;
+  register: number; other: number } };
+  type MinimumChannel = {
+    id: string; name: string; platforms: string[];          // "apple", "Apple", ["ios", ...]
+    minimum: string | null; set_at: string | null; set_by: string | null;
+    newest_14d: string; active_30d: number;
+    options: { version: string; blocked: number }[];       // newest first, none above newest_14d
+    refresh: { active_7d: number; refreshed_7d: number; threshold: number; safe_from: string | null };
+  };
+  ```
+
+  `options` lists each version active in 30 days at or below `newest_14d`, with `blocked`, the
+  channel's devices active in 30 days below it. `missing_version` is R9's count over 7 days; the
+  page does not show it (Q15).
+- `PUT /api/app-versions/minimums/{id} { minimum | null, reason }` → the channel. 422 without a
+  reason. 409 when the minimum is not allowed (below), or above `newest_14d`. Clearing a minimum
+  (`null`) is always allowed. Audited (actor, action,
   channel); the reason is stored with the setting, as `min_version_history` (see 4).
 
 The gate (Q15, Q27, Q59, and Sam's agreement of 2026-11-30):
@@ -210,14 +294,14 @@ The gate (Q15, Q27, Q59, and Sam's agreement of 2026-11-30):
 - A stored version is current only if the app registers again after an update. iOS registers at
   every launch and the Mac registers passively at every launch. Android will register at the first
   start after an update, in both flavors, from the release that adds it (assumed 4.2.0).
-- So `refresh.ready` per channel: of the devices active in the last 7 days, the share whose stored
-  version was written by a register in those 7 days is at least `threshold` (95%). For Play,
-  `ready` is also false until the minimum asked for is at or above the first Android release that
-  registers after an update. The page shows the meter, the count ("N of M active devices · needs
-  95%") and the blocker, and disables Save while not ready.
+- So a minimum is allowed when the channel is ready, or when it is at or above `safe_from`, the
+  first release of that channel that registers again after an update (4.2.0 for Play and F-Droid,
+  null for Apple). Ready: of the devices active in the last 7 days, the share whose stored version
+  a register wrote in those 7 days (`refreshed_7d / active_7d`) is at least `threshold` (95%).
+  `src/pages/analytics/minimum.ts` holds the rule the page and the mock share; the backend applies
+  the same one.
 - A missing version (R9) is rejected only at sign-in and device register, and only after R9's
-  counts show how many arrive without one (Q15). The mock shows the counts; the switch is not in
-  the portal.
+  counts show how many arrive without one (Q15). The switch is not in the portal.
 
 ### 2.3 Activity, Push and Sync `/analytics/activity|push|sync`, phase 1; trends, phase 2 (Q4, Q13,
 Q17, R11, R12, R24)
@@ -441,7 +525,8 @@ target, reason code). A student or device target links to its page; a deleted ac
 
 ### 2.11 Pages moved unchanged, phase 1 (Q1, Q21)
 
-Each renders inside `PageFrame` with its `PageHeading` group set to its nav group.
+Each renders inside `PageFrame` with its `PageHeading`. Their explanatory lines (page descriptions,
+dialog hints, captions) are gone, per the owner's review.
 
 | Page | Route | Group | Change |
 | --- | --- | --- | --- |
@@ -538,6 +623,9 @@ Status (phase 2, marked) above today's Export and Restore cards, which move unch
 - Copies: off-site restic (append-only, every snapshot 3 years), R2 restic (30 days and the latest
   full file), weekly full file (Sunday 06:30, custom format, GPG, 156 kept), and today's daily R2
   backup, which runs beside the new path until a restore from restic passes (Q52).
+- The off-site repository is pruned by a maintainer by hand, monthly, from their own computer, and
+  its restic password never sits on the off-site machine or an unattended host (Q75); no job here
+  prunes it, so the status shows no prune for it.
 - Verification, recent runs (a failed run names its stage and error code), disk by part (Postgres,
   Prometheus, Loki, staging, images and system, reserve hatched), and retention rules (Q30, Q67)
   with the rows the last cleanup deleted.
@@ -573,7 +661,7 @@ first, as every sync change does).
   `CFBundleVersion` to both bodies. The backend adds `app_build` (string, at most 16) to the
   sign-in and register schemas and to `user_devices`.
 - Android sends "4.1.0" (Play) or "4.1.0-fdroid" (F-Droid) and will send `app_build` as the
-  VERSION_CODE text once the backend confirms the name (Q15, with Sam). Confirm `app_build`.
+  VERSION_CODE text; the name `app_build` is confirmed (Q59, with Sam).
 - iOS registers at every launch and the Mac passively at every launch, so their stored version is
   current. Android adds a register at the first start after an app update, in both flavors (Sam,
   2026-11-30). Until that release is the Play minimum, or the daily counts show F-Droid devices
@@ -693,6 +781,11 @@ One Alembic revision each, in this order; each ships with the backend change tha
    years; `retention_runs (rule_key, ran_at, deleted)`, kept 1 year. The retention rules stay
    constants in the cleanup job.
 
+10. **Students activity (phase 1, with the Overview).** `user_activity_5m (bucket timestamptz,
+    family text, user_id uuid)`, PK (`bucket`, `family`, `user_id`), kept 1 year (Q30), and
+    `active_users_daily (day date, family text, users int)`, PK (`day`, `family`), kept forever;
+    written as 2.1 says.
+
 R11, R12 and R24's daily aggregate tables (the phase 2 trend cards) come from
 `codex-portal-records-retention.md`; their shapes there stand.
 
@@ -706,11 +799,15 @@ R11, R12 and R24's daily aggregate tables (the phase 2 trend cards) come from
 - Deregister by `match`: the count is resolved in the transaction; a changed count is 409 and
   deregisters nothing; picked ids deregister only those.
 - Overview (2.1): every threshold edge, `no_data`, `stale`, `unknown`; the push light counts only
-  accepted and failed.
+  accepted and failed. Activity: an account active in two 5-minute buckets counts once in their
+  10-minute point; an account on two families counts once overall; repeated requests in one bucket
+  write one row; deleted accounts leave `total` from their deletion on; 422 for interval 20. Review
+  stats: rates from the decisions of the last 30 days only.
 - Versions (2.2): grouping by family and minor with F-Droid rows; `null` builds; Watch and Wear OS
   in their family; the daily table is written once per device per Taipei day; R9 counts per route.
-- Minimum versions: preview counts equal the devices the gate then refuses; 422 without a reason;
-  409 when not ready and when above `newest_14d`; the gate answers 410 `app_version_retired` on a
+- Minimum versions: an option's `blocked` equals the active devices the gate then refuses; a new
+  channel in the list needs no other change; 422 without a reason; 409 when the minimum is not
+  allowed (not ready and below `safe_from`) and when above `newest_14d`; the gate answers 410 `app_version_retired` on a
   signed-in route for a stored version below the channel's minimum, never on sign-in or register;
   an F-Droid version is judged by the F-Droid minimum only.
 - Review inbox (2.6): the inbox groups and counts (pending, removals, held, choices); batch approve
@@ -769,12 +866,6 @@ R11, R12 and R24's daily aggregate tables (the phase 2 trend cards) come from
 - **Q35.** The off-site machine's connection details come from the owner. Until then the Backup
   page shows off-site as Not set up, the weekly full files exist only as the latest one in R2, and
   `--keep-within 3y` has nowhere to keep them.
-- **Q59 with Sam.** Whether Sam agrees with the gate on signed-in requests is still open in
-  PORTAL-REQUIREMENTS.md; the coordinator reports he agreed on 2026-11-30 with the per-channel
-  minimums and the register after update. The requirements file is to record it.
-- **Q52 conflict.** Restores run only on the host, yet today's Restore card restores an uploaded
-  file over the live database from the portal. The mock keeps it unchanged; decide whether it goes,
-  stays for portal export files only, or waits for the G1 restore fix.
 - **Q51 fallback.** If two weeks of measured growth exceed the budget, the off-site copy changes
   from "every snapshot, 3 years" to "14 days all, 1 year daily, 3 years weekly".
 - **Q15.** When the missing-version rejection switches on, after R9's counts.
@@ -837,7 +928,8 @@ Made to complete the mock; each is a default to confirm, not a decision.
 - **Q66 "Active".** Defined as a signed-in request that Taipei day, which `device_active_days`
   records only from the Q42 change on; before it lands the adoption chart and "active" counts have
   no history, and Q14 says it cannot be rebuilt.
-- **Q52 vs today's Restore card**, above.
+- **Q52 vs today's Restore card.** Settled by Q72: host-only restores cover the restic, off-site and
+  R2 backups; the portal keeps restoring its own exports, with G1's safety checks.
 - **Q21 "delivered"** contradicts Q54's "never delivered"; the columns say Accepted.
 - **Q43 vs Q58.** Q43's button approves "the remaining undecided items"; Q58 narrows it to items
   passing the hard checks. The mock follows Q58 and shows the rest as "One at a time".
