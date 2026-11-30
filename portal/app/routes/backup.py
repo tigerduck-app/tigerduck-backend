@@ -15,9 +15,10 @@ A restore first dumps the live database into PRE_RESTORE_DIR (a named
 volume), with the dump's manifest beside it, so it can be restored the same
 way. Each restore is journaled in that volume: the database it replaces holds
 the audit log. Afterwards it puts back the audit rows the restored dump
-predates, in the transaction that writes its own audit row. The backend, as it
-starts, deletes again the accounts in the portal's deletion log and starts the
-retention purges (`server/auth/deletions.py`, `server/scheduler/runtime.py`).
+predates and deletes the accounts the deletion log names, in the transaction
+that writes its own audit row. The backend, as it starts, deletes them again
+and starts the retention purges (`server/auth/deletions.py`,
+`server/scheduler/runtime.py`).
 """
 from __future__ import annotations
 
@@ -52,6 +53,7 @@ from ..restore import (
     live_objects,
     reapply,
     reconcile_deletions,
+    replay_deletions,
     require_deletion_log,
     writers,
 )
@@ -597,6 +599,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                 try:
                     async with pool.acquire() as conn, conn.transaction():
                         rows = await reapply(conn, carried, exported_at)
+                        removed = await replay_deletions(conn)
                         await audit(
                             conn, request, "backup.import",
                             reason=body.reason,
@@ -606,12 +609,14 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                             pre_restore_dump=pre_restore.name,
                             carried_audit_rows=rows,
                             dropped=dropped,
+                            removed_accounts=len(removed),
                         )
                 except Exception as exc:
-                    logger.exception("restore finished but its audit rows were not put back")
+                    logger.exception("restore finished but its follow-up did not")
                     raise HTTPException(
                         500,
-                        f"Restored, but the audit log since the export was not put back: {exc}. "
+                        f"Restored, but the audit rows and deleted accounts were not "
+                        f"reapplied: {exc}. "
                         f"Keep the backend stopped and roll back to {pre_restore.name}.",
                     ) from None
             except BaseException as exc:
@@ -629,6 +634,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                 "id": restore_id,
                 "event": "restored",
                 "carried_audit_rows": rows,
+                "removed_accounts": removed,
                 "dropped": dropped,
             })
             try:

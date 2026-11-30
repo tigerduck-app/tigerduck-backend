@@ -5,7 +5,8 @@ outside that database.
 `calls` lists the tools run, `reconcile` for the deletion log brought up to
 date and `read audit` for the audit rows read just before the restore, `drop
 <names>` for the live tables it drops, `reapply` for the audit rows put back
-after it, and `audit:<action>` for the audit rows written. The database helpers are
+after it, `replay deletions` for the logged accounts deleted again, and
+`audit:<action>` for the audit rows written. The database helpers are
 faked here; server/tests/test_restore_safety.py runs their SQL.
 """
 from __future__ import annotations
@@ -142,6 +143,10 @@ class Harness:
                 raise RuntimeError("admin_audit_log is locked")
             return 1
 
+        async def replay_deletions(conn):
+            self.calls.append("replay deletions")
+            return ["6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1"]
+
         async def audit(conn, request, action, **detail):
             self.calls.append(f"audit:{action}")
             self.audit_detail = detail
@@ -153,6 +158,7 @@ class Harness:
         monkeypatch.setattr(backup, "reconcile_deletions", reconcile_deletions)
         monkeypatch.setattr(backup, "audit_since", audit_since)
         monkeypatch.setattr(backup, "reapply", reapply)
+        monkeypatch.setattr(backup, "replay_deletions", replay_deletions)
         monkeypatch.setattr(backup, "audit", audit)
 
         self.app = FastAPI()
@@ -286,8 +292,9 @@ async def test_restore_dumps_first_then_restores_reapplies_and_audits_once(
     assert r.status_code == 200, r.text
     assert h.calls == [
         "pg_dump", "reconcile", "read audit", "pg_restore", "expire", "reapply",
-        "audit:backup.import",
+        "replay deletions", "audit:backup.import",
     ]
+    assert h.audit_detail["removed_accounts"] == 1
     assert h.audit_detail["reason"] == "Roll back the bad deploy"
     assert h.audit_detail["carried_audit_rows"] == 1
     saved = h.dir / r.json()["pre_restore_dump"]
@@ -306,6 +313,7 @@ async def test_restore_dumps_first_then_restores_reapplies_and_audits_once(
     assert restored["event"] == "restored"
     assert restored["id"] == started["id"]
     assert restored["carried_audit_rows"] == 1
+    assert restored["removed_accounts"] == ["6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1"]
 
 
 async def test_a_restore_is_refused_while_a_writer_runs(h: Harness) -> None:
@@ -474,6 +482,7 @@ async def test_a_kept_pre_restore_dump_rolls_back_through_the_same_checks(
 
     assert rolled_back.status_code == 200, rolled_back.text
     assert h.restored[-1] == b"PGDMP live"
+    assert h.calls.count("replay deletions") == 2
     restores = (await h.get("/api/backup/restores")).json()["restores"]
     assert [r["source"] for r in restores] == [kept, "x.tar.gz"]
     assert [r["event"] for r in restores] == ["restored", "restored"]

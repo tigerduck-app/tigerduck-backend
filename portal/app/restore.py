@@ -223,3 +223,17 @@ async def journal_deletions(pool) -> None:
             await reconcile_deletions(conn)
     except Exception:
         logger.exception("account deletion log not reconciled")
+
+
+async def replay_deletions(conn) -> list[str]:
+    """Deletes, in the caller's transaction, every logged account the database
+    holds, the way Deregister does; returns their ids. After a restore, so no
+    portal page or export shows one; the backend does it again as it starts."""
+    # Here, not at the top: deregister imports this module.
+    from .routes.deregister import _delete_account
+
+    ids, _ = _logged()
+    present = await conn.fetch("SELECT id FROM users WHERE id = ANY($1::uuid[])", list(ids))
+    for row in present:
+        await _delete_account(conn, row["id"])
+    return sorted(str(row["id"]) for row in present)

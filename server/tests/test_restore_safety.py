@@ -12,6 +12,8 @@ import json
 import shutil
 import subprocess
 import sys
+import tarfile
+import types
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -495,3 +497,99 @@ async def test_a_line_that_names_no_account_is_skipped(tmp_path) -> None:
     )
 
     assert {str(u) for u in logged_deletions(log)} == {"6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1"}
+
+
+def _backup_routes(monkeypatch):
+    """portal/app/routes/backup.py, imported without python-multipart, which
+    only its upload route needs; these tests parse no form."""
+    stub = types.ModuleType("python_multipart")
+    stub.__version__ = "0.0.20"
+    monkeypatch.setitem(sys.modules, "python_multipart", stub)
+    from portal.app.routes import backup
+
+    return backup
+
+
+async def test_a_portal_restore_and_its_rollback_delete_the_logged_accounts_before_returning(
+    test_settings, db_session, monkeypatch, tmp_path, portal_deletions_log
+) -> None:
+    """A dump taken before a Deregister, restored through the portal and then
+    exported, with no backend start. Without pg_dump and pg_restore here, the
+    tools are faked: a restore puts back the rows the dump held, and an export
+    writes the ids of the students the database then holds."""
+    from portal.app.routes.deregister import DeregisterRequest, deregister_student
+
+    backup = _backup_routes(monkeypatch)
+    revision = "d07bc39dde6c"
+    async with _pool(test_settings) as pool:
+        user_id = await _student(pool, "B10000009")
+        async with pool.acquire() as conn:
+            dumped = {t: await _rows(conn, t, user_id) for t in ("users", "external_accounts")}
+            objects = sorted(await restore_db.live_objects(conn))
+        await deregister_student(DeregisterRequest(student_id="B10000009"), _REQUEST, pool=pool)
+
+        async def pg_dump(database_url, path):
+            students = await pool.fetch("SELECT id FROM users")
+            path.write_text(json.dumps(sorted(str(r["id"]) for r in students)))
+
+        async def pg_restore(database_url, dump):
+            async with pool.acquire() as conn:
+                for table, rows in dumped.items():
+                    await _put_back(conn, table, rows)
+
+        async def read_dump(database_url, dump, *args):
+            return "".join(f"1; 1259 1 {kind} public {name} x\n" for kind, name in objects)
+
+        async def dump_revision(database_url, dump):
+            return revision
+
+        async def no_writers(conn):
+            return []
+
+        monkeypatch.setattr(backup, "_pg_dump", pg_dump)
+        monkeypatch.setattr(backup, "_pg_restore", pg_restore)
+        monkeypatch.setattr(backup, "_read_dump", read_dump)
+        monkeypatch.setattr(backup, "_dump_revision", dump_revision)
+        monkeypatch.setattr(backup, "writers", no_writers)
+        monkeypatch.setattr(backup, "PRE_RESTORE_DIR", tmp_path / "pre-restore")
+        monkeypatch.setattr(
+            restore_db, "MIGRATIONS_DIR", REPO_ROOT / "server" / "migrations" / "versions"
+        )
+        request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(settings=test_settings, pool=pool)),
+            state=SimpleNamespace(actor="ops@example.com"),
+            url=SimpleNamespace(path="/api/backup/restore"),
+        )
+        slot = backup._new_slot()
+        (slot / "postgres.dump").write_bytes(b"taken before the deregister")
+        manifest = backup._manifest(test_settings.env, revision, "20261101T000000Z")
+        await backup._finish_stage(request, slot, "x.tar.gz", manifest)
+
+        async def accounts() -> int:
+            return await pool.fetchval(
+                "SELECT count(*) FROM external_accounts WHERE user_id = $1", user_id
+            ) + await pool.fetchval("SELECT count(*) FROM users WHERE id = $1", user_id)
+
+        restored = await backup.restore(
+            backup.RestoreRequest(id=slot.name, reason="Undo a bad deploy"), request
+        )
+        after_restore = await accounts()
+        export = await backup.export_bundle(request)
+        with tarfile.open(export.path, mode="r:gz") as tar:
+            (member,) = [m for m in tar.getmembers() if m.name.endswith("postgres.dump")]
+            exported = json.loads(tar.extractfile(member).read())
+        shutil.rmtree(Path(export.path).parent, ignore_errors=True)
+
+        kept = json.loads(restored.body)["pre_restore_dump"]
+        staged = await backup.stage_rollback(backup.RollbackRequest(dump=kept), request)
+        await backup.restore(
+            backup.RestoreRequest(id=json.loads(staged.body)["id"], reason="Undo the restore"),
+            request,
+        )
+        after_rollback = await accounts()
+
+    assert (after_restore, after_rollback) == (0, 0)
+    assert str(user_id) not in exported
+    journal = backup._restores()
+    assert [e["event"] for e in journal] == ["restored", "restored"]
+    assert [e["removed_accounts"] for e in journal] == [[str(user_id)], [str(user_id)]]
