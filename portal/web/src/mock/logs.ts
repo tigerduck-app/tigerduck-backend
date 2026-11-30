@@ -90,7 +90,7 @@ function query(q: LogQuery): LogResult {
     for (let m = last; m >= first; m--) {
       for (const l of minuteLines(m, subject).sort((a, b) => b.ts.localeCompare(a.ts))) {
         const ms = Date.parse(l.ts);
-        if (ms < from || ms > to) continue;
+        if ((q.after ? ms <= from : ms < from) || ms > to) continue;
         const text = `${l.event} ${l.kv.map(([k, v]) => `${k}=${v}`).join(" ")}`.toLowerCase();
         if (contains && !text.includes(contains)) continue;
         const lv = !q.levels.length || q.levels.includes(l.level);

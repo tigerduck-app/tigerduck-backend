@@ -58,6 +58,7 @@ function Form({ studentId, request, onClose }: { studentId: string; request: Req
   const missingCode = tried && !code;
   const missingReason = tried && !reason.trim();
   const submit = () => {
+    if (run.isPending || !shown) return;
     setTried(true);
     if (code && reason.trim()) run.mutate();
   };

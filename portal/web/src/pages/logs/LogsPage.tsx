@@ -87,13 +87,19 @@ export function LogsPage() {
 
   // Live mode appends what arrived since the newest line, newest first.
   const [fresh, setFresh] = useState<LokiLine[]>([]);
+  const [liveError, setLiveError] = useState<unknown>(null);
   useEffect(() => setFresh([]), [q.data]);
   useEffect(() => {
     if (!live || !q.data) return;
     const t = setInterval(async () => {
       const newest = fresh[0]?.ts ?? q.data.lines[0]?.ts ?? body.from;
-      const r = await api<LogResult>("/api/logs/query", { method: "POST", json: { ...body, to: new Date().toISOString(), after: newest } });
-      if (r.lines.length) setFresh((old) => [...r.lines, ...old].slice(0, LIMIT));
+      try {
+        const r = await api<LogResult>("/api/logs/query", { method: "POST", json: { ...body, to: new Date().toISOString(), after: newest } });
+        setLiveError(null);
+        if (r.lines.length) setFresh((old) => [...r.lines, ...old].slice(0, LIMIT));
+      } catch (e) {
+        setLiveError(e);
+      }
     }, POLL_MS);
     return () => clearInterval(t);
   });
@@ -181,6 +187,7 @@ export function LogsPage() {
       </form>
 
       {q.isError && <ErrorAlert onRetry={() => q.refetch()}>{errorText(q.error)}</ErrorAlert>}
+      {live && liveError !== null && <ErrorAlert>Live update failed: {errorText(liveError)}</ErrorAlert>}
       {q.data?.subject && !q.data.subject.found && <ErrorAlert>No {q.data.subject.kind} matches that text.</ErrorAlert>}
       <p aria-live="polite" className="text-[13px] text-ink-3">
         {q.isFetching && !q.data ? "Searching…" : q.data ? `${lines.length.toLocaleString("en-US")} lines${q.data.truncated ? `, the newest ${LIMIT.toLocaleString("en-US")} shown` : ""}${live ? " · live" : ""}` : ""}

@@ -25,8 +25,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 
-const SIDEBAR_COOKIE_NAME = "sidebar_state"
-const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7
+const SIDEBAR_COLLAPSED_KEY = "sidebar-collapsed"
 const SIDEBAR_WIDTH = 256
 const SIDEBAR_WIDTH_MIN = 200
 const SIDEBAR_WIDTH_MAX = 400
@@ -77,7 +76,14 @@ function SidebarProvider({
 
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
-  const [_open, _setOpen] = React.useState(defaultOpen)
+  const [_open, _setOpen] = React.useState(() => {
+    try {
+      const collapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY)
+      return collapsed === null ? defaultOpen : collapsed !== "true"
+    } catch {
+      return defaultOpen
+    }
+  })
   const open = openProp ?? _open
   const setOpen = React.useCallback(
     (value: boolean | ((value: boolean) => boolean)) => {
@@ -88,8 +94,11 @@ function SidebarProvider({
         _setOpen(openState)
       }
 
-      // This sets the cookie to keep the sidebar state.
-      document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(!openState))
+      } catch {
+        // Private windows may refuse storage; the sidebar still toggles.
+      }
     },
     [setOpenProp, open]
   )

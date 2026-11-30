@@ -69,9 +69,10 @@ export function listPage<R>(
     facets: Record<string, (r: R) => string>;
     match?: (r: R, q: string) => boolean;
   },
+  maxPerPage = 200,
 ) {
   const b = body ?? {};
-  const perPage = Math.min(200, Math.max(1, b.per_page ?? 50));
+  const perPage = Math.min(maxPerPage, Math.max(1, b.per_page ?? 50));
   const filters = b.filters ?? {};
   const q = (b.q ?? "").trim().toLowerCase();
   const passes = (r: R, except?: string) =>
@@ -102,5 +103,5 @@ export function listPage<R>(
 
 /** The rows a "select all matching" action reaches: every row the same filters and search keep. */
 export function listMatching<R>(rows: readonly R[], body: ListBody | null | undefined, opts: Parameters<typeof listPage<R>>[2]): R[] {
-  return listPage(rows, { ...body, page: 1, per_page: Number.MAX_SAFE_INTEGER }, opts).items;
+  return listPage(rows, { ...body, page: 1, per_page: Number.MAX_SAFE_INTEGER }, opts, Number.MAX_SAFE_INTEGER).items;
 }

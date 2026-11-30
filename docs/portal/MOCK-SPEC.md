@@ -19,8 +19,7 @@ CLI leaves).
 ```bash
 cd portal/web
 npm ci
-npm run dev:mock      # http://127.0.0.1:5180/, hash routes
-npm run build:mock    # dist-mock/index.html, one file that opens from a folder
+npm run dev:mock      # http://127.0.0.1:5180/
 ```
 
 - `vite --mode mock` makes `api()` (`src/lib/api.ts`) hand every call to `mockApi()`
