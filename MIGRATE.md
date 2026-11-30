@@ -51,17 +51,20 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   instead of recording pushes it never sends as sent. Development still
   records them. The backend's start log names the senders it uses
   (`apns.using_real_sender`, `fcm.using_real_sender`).
-- **The portal's Retry jobs lists the jobs it takes**, the first 20,000,
-  and retries only those still in the chosen scope, with a one-line reason.
-  It leaves out a job whose Moodle credential the sync worker would refuse,
-  keeps each job's last error until a run succeeds, spaces the jobs by the
-  sync worker's Moodle budget (12 seconds apart at the default
+- **The portal's Retry jobs lists the jobs it takes** in the chosen scope,
+  the first 20,000 with the failed ones newest failure first, and retries
+  only those still in that scope and not held by the sync worker, with a
+  one-line reason; a job the worker holds is counted as skipped. It leaves
+  out a job whose Moodle credential the sync worker would refuse, keeps
+  each job's last error until a run succeeds, spaces the jobs by the sync
+  worker's Moodle budget (12 seconds apart at the default
   `TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE` of 10, which the portal now reads
   too), a pending one no later than it was due, and writes one `sync.retry`
   audit row per job under one `operation_id`. The expire notice goes only
   to students whose disabled jobs the dialog listed, with one
-  `sync.expire_notice` row each. `POST /api/moodle/retry-all` and
-  `/retry-all-jobs` are replaced by `/api/moodle/retry`.
+  `sync.expire_notice` row each, and can be sent with no job to retry.
+  `POST /api/moodle/retry-all` and `/retry-all-jobs` are replaced by
+  `/api/moodle/retry`.
 - **Data inspection's Clear queue cancels only the pushes ticked** in the
   list the dialog opened with, Live Activity ends unticked by default, and
   takes a one-line reason. A push a tick is sending, or claiming to send, is

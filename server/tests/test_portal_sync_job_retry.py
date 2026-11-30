@@ -10,6 +10,7 @@ the only one with the server code and a database.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from datetime import UTC, datetime, timedelta
@@ -491,3 +492,33 @@ async def test_a_notice_goes_out_with_no_job_to_retry(db_session, make_job, port
     ) == waiting.user_id
     with pytest.raises(ValidationError):
         _ask("failed")
+
+
+async def test_a_job_the_sync_worker_holds_is_skipped_not_waited_for(
+    db_session, make_job, portal_pool, test_settings
+):
+    """tigerduck-backend#289: the worker can hold a job while it waits for a
+    sibling (`mark_credentials_invalid`), so a retry waiting on that job
+    could deadlock with it."""
+    held = await _failed_at(make_job, "k1", hours_ago=1)
+    free = await _failed_at(make_job, "k2", hours_ago=2)
+    waiting = await make_job("k3", status="disabled", credential="invalid")
+    db_session.add(UserDevice(user_id=waiting.user_id, client_device_id="iphone-1", platform="ios"))
+    await db_session.commit()
+
+    worker = await asyncpg.connect(_asyncpg_dsn(test_settings.database_url))
+    try:
+        async with worker.transaction():
+            await worker.execute(
+                "SELECT 1 FROM sync_jobs WHERE id = ANY($1::bigint[]) FOR UPDATE",
+                [held.id, waiting.id],
+            )
+            result = await asyncio.wait_for(
+                retry_jobs(_REQUEST, _ask("failed", held, free, notify=[waiting.id]), pool=portal_pool),
+                timeout=5,
+            )
+    finally:
+        await worker.close()
+
+    assert (result["retried"], result["skipped"], result["notified"]) == (1, 1, 0)
+    assert (await _reload(db_session, held)).status == "failed"

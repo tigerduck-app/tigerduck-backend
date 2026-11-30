@@ -168,26 +168,26 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
     `retry_spacing_seconds`, and a pending one no later than it was due.
     Each keeps its last error until a run succeeds; a failed one starts its
     attempts over, as run-now revives it. The expire notice goes to the
-    students of `notify_job_ids` still waiting to sign in."""
+    students of `notify_job_ids` still waiting to sign in. A job the sync
+    worker holds is skipped, not waited for: it may be marking a student's
+    jobs (`mark_credentials_invalid`) while holding one of them."""
     operation_id = str(uuid.uuid4())
     async with pool.acquire() as conn, conn.transaction():
-        # Both sets in one id order, so two retries cannot each hold a row
-        # the other waits for.
-        await conn.execute(
-            "SELECT 1 FROM sync_jobs WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE",
-            sorted(set(req.job_ids) | set(req.notify_job_ids)),
-        )
         waiting = await conn.fetch(
-            f"SELECT DISTINCT user_id {WAITING_TO_SIGN_IN} AND sj.id = ANY($1::bigint[])",
+            f"SELECT sj.user_id {WAITING_TO_SIGN_IN} AND sj.id = ANY($1::bigint[])"
+            " FOR UPDATE OF sj SKIP LOCKED",
             req.notify_job_ids,
         )
         retried = await conn.fetch(f"""
-            WITH picked AS (
-                SELECT sj.id, sj.user_id, sj.job_type, sj.status, sj.attempts,
-                       sj.last_error, row_number() OVER (ORDER BY sj.id) - 1 AS position
+            WITH locked AS (
+                SELECT sj.id, sj.user_id, sj.job_type, sj.status, sj.attempts, sj.last_error
                 FROM sync_jobs sj
                 WHERE sj.id = ANY($1::bigint[]) AND {_MOODLE_JOBS}
                   AND {SCOPES[req.scope]} AND {_CREDENTIAL_USABLE}
+                ORDER BY sj.id
+                FOR UPDATE OF sj SKIP LOCKED
+            ), picked AS (
+                SELECT *, row_number() OVER (ORDER BY id) - 1 AS position FROM locked
             )
             UPDATE sync_jobs s
             SET status = 'pending',
@@ -202,7 +202,7 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
             WHERE s.id = p.id
             RETURNING p.id, p.user_id, p.job_type, p.status, p.attempts, p.last_error
         """, req.job_ids, retry_spacing_seconds(request.app.state.settings))
-        notified = await _notify_expired(conn, [r["user_id"] for r in waiting])
+        notified = await _notify_expired(conn, list({r["user_id"] for r in waiting}))
         common = {"operation_id": operation_id, "reason": req.reason}
         await audit_each(conn, request, "sync.retry", [
             (job["user_id"], {
