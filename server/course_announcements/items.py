@@ -75,6 +75,7 @@ async def record_items(
     now: datetime,
     *,
     auto_apply: bool,
+    first_period_start: str,
 ) -> list[CourseAnnouncementItem]:
     """Store the items of `output`, the stored result of `extraction`, with
     their checks, and with `auto_apply` write its add items that may apply.
@@ -152,6 +153,7 @@ async def record_items(
                 payload=payload,
                 evidence=evidence,
                 announcement=context,
+                first_period_start=first_period_start,
                 editing=current and current.id,
             )
             checks["contradiction"] = contradiction(
@@ -225,6 +227,7 @@ async def record_items(
             items,
             needs_review=needs_review,
             term_days=term_days,
+            first_period_start=first_period_start,
             now=now,
         )
     return items

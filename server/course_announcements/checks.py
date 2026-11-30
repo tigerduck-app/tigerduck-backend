@@ -23,7 +23,6 @@ from sqlalchemy.types import Date, SmallInteger, Text
 
 from server.academic_calendar.models import CourseChange, SemesterTerm
 from server.academic_calendar.terms import TermDates
-from server.config import Settings
 from server.push.course_reminders import PERIOD_RANK
 
 ROOM_MAX = 128
@@ -82,11 +81,6 @@ ZH_WEEKDAYS = "一二三四五六日"
 # The letters NTUST's timetable writes before a period: M2 is Monday's second.
 _WEEKDAY_LETTERS = "MTWRFSU"
 _PERIODS = tuple(PERIOD_RANK)
-# No class starts or ends before the first period starts; an earlier time is
-# an evening one read on a 12-hour clock.
-_FIRST_PERIOD_START = Settings.model_fields["course_period_start_times"].get_default(
-    call_default_factory=True
-)["1"]
 _PERIOD_SPAN = re.compile(r"(10|[1-9A-D])\s*[-–~]\s*(10|[1-9A-D])")
 _WEEKDAY_CHARS = {char: n for n, char in enumerate(ZH_WEEKDAYS, start=1)} | {"天": 7}
 _ZH_WEEKDAY = re.compile(r"(?:週|周|星期|禮拜)([一二三四五六日天])|[（(]([一二三四五六日])[）)]")
@@ -350,12 +344,16 @@ async def check_change(
     payload: Mapping[str, Any],
     evidence: str,
     announcement: Announcement,
+    first_period_start: str,
     editing: int | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Each check of `payload` for `course_no`, by name, each with `ok`."""
+    """Each check of `payload` for `course_no`, by name, each with `ok`.
+    `first_period_start` is when the first period starts, "HH:mm"; no class
+    starts or ends earlier, so an earlier time is an evening one read on a
+    12-hour clock."""
     first, last = days_of(payload)
     periods = payload["periods"]
-    well_formed = _well_formed(payload, first, last)
+    well_formed = _well_formed(payload, first, last, first_period_start)
     found = (
         await session.execute(
             _VIOLATIONS,
@@ -455,7 +453,9 @@ def _weekdays(payload: Mapping[str, Any], first: date, last: date) -> set[int]:
     } - set(payload["excluded_weekdays"])
 
 
-def _well_formed(payload: Mapping[str, Any], first: date, last: date) -> bool:
+def _well_formed(
+    payload: Mapping[str, Any], first: date, last: date, first_period_start: str
+) -> bool:
     """Whether `course_changes` would take the payload as it stands."""
     if payload["mode"] == "day":
         days = first == last and not payload["excluded_weekdays"]
@@ -470,7 +470,7 @@ def _well_formed(payload: Mapping[str, Any], first: date, last: date) -> bool:
     )
     room = payload["room"]
     times = all(
-        payload[field] is None or payload[field] >= _FIRST_PERIOD_START
+        payload[field] is None or payload[field] >= first_period_start
         for field in ("start_time", "end_time")
     )
     return (

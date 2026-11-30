@@ -533,6 +533,44 @@ async def test_a_make_up_keeps_the_description_of_the_change_it_was_filed_as(
     }
 
 
+async def test_a_time_is_read_against_the_configured_first_period(announcement_course):
+    settings = announcement_course.settings
+    times = {**settings.course_period_start_times, "1": "07:10"}
+    announcement_course.settings = settings.model_copy(update={"course_period_start_times": times})
+    text = "11/19（四）提早到 07:30 上課"
+    await announcement_course.post(text=text, scores={"class_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            course_changes=[extracted_change(kind="start", start_time="07:30", evidence=text)],
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert item.checks["rules"] == {"ok": True, "codes": [], "change_ids": []}
+
+
+async def test_a_time_is_read_against_the_earliest_period_when_the_first_is_not_configured(
+    announcement_course,
+):
+    settings = announcement_course.settings
+    times = {p: t for p, t in settings.course_period_start_times.items() if p != "1"}
+    announcement_course.settings = settings.model_copy(update={"course_period_start_times": times})
+    text = "11/19（四）提早到 08:30 上課"
+    await announcement_course.post(text=text, scores={"class_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            course_changes=[extracted_change(kind="start", start_time="08:30", evidence=text)],
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert item.checks["rules"]["codes"] == ["format"]
+
+
 async def test_a_range_past_the_term_ends_on_its_last_day(announcement_course):
     text = "11/16 起到學期末改到 IB-302"
     await announcement_course.post(text=text, scores={"class_change": 0.98})

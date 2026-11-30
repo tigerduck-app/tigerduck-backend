@@ -54,6 +54,7 @@ async def apply_items(
     *,
     needs_review: bool,
     term_days: TermDates | None,
+    first_period_start: str,
     now: datetime,
 ) -> int:
     """Write the add items among `items`, one extraction's, if they may
@@ -76,7 +77,10 @@ async def apply_items(
     try:
         async with session.begin_nested():
             for item in adds:
-                await _write(session, announcement, context, item, term_days=term_days, now=now)
+                await _write(
+                    session, announcement, context, item,
+                    term_days=term_days, first_period_start=first_period_start, now=now,
+                )
     except _Held:
         return 0
     logger.info("course_announcements.applied", announcement_id=announcement.id, changes=len(adds))
@@ -90,6 +94,7 @@ async def _write(
     item: CourseAnnouncementItem,
     *,
     term_days: TermDates | None,
+    first_period_start: str,
     now: datetime,
 ) -> None:
     # Again, since an earlier item of the same extraction may now clash with it.
@@ -101,6 +106,7 @@ async def _write(
         payload=item.payload,
         evidence=item.evidence or "",
         announcement=context,
+        first_period_start=first_period_start,
     )
     if not passes(checks):
         raise _Held

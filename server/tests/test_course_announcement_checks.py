@@ -79,7 +79,8 @@ async def course(db_session):
 
 
 async def _check(
-    db_session, fact=None, *, announcement=None, course_no="CS1001301", payload=None, **kw
+    db_session, fact=None, *, announcement=None, course_no="CS1001301", payload=None,
+    first_period_start="08:10", **kw
 ):
     term_days = await lock_courses(db_session, "1151", [course_no])
     checks = await check_change(
@@ -90,6 +91,7 @@ async def _check(
         payload=payload or change_payload(fact or extracted_change()),
         evidence=(fact or extracted_change())["evidence"],
         announcement=announcement or _announcement(),
+        first_period_start=first_period_start,
         **kw,
     )
     await db_session.rollback()

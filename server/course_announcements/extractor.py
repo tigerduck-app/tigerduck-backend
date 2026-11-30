@@ -314,6 +314,9 @@ async def store_result(
             output,
             now,
             auto_apply=extractor.settings.course_announcements_auto_apply,
+            first_period_start=min(
+                extractor.settings.course_period_start_times.values(), default="00:00"
+            ),
         )
         term, codes = announcement.term_code, list(announcement.course_codes)
     # Apart, after the course locks are released: an operator's review locks
