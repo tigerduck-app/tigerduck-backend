@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
-import { Bell, BellOff, BookOpen, ChevronDown, ChevronUp, Users } from "lucide-react";
+import { Bell, BellOff, BookOpen, ChevronDown, ChevronUp, RefreshCw, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dot, ErrorAlert, FormDialog, Pill, Switch, fieldClass } from "@/components/page";
 import { AndroidPreview, IphonePreview, PushCard } from "@/components/push-preview";
 import { useEnv } from "@/hooks/use-env";
-import { api, errorText } from "@/lib/api";
+import { ApiError, api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import type {
   CustomPushAudience,
@@ -108,14 +108,17 @@ const inputClass = (invalid: boolean, mono = false) =>
 export function CustomPushDialog({
   listId: initialListId = "",
   pending,
+  unsettled,
   onClose,
   onSend,
 }: {
   /** The device list the composer starts targeting. */
   listId?: string;
   pending: boolean;
+  /** A send of the held audience failed without saying whether it went out. */
+  unsettled: boolean;
   onClose: () => void;
-  onSend: (request: CustomPushRequest) => void;
+  onSend: (request: CustomPushRequest) => Promise<unknown>;
 }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -129,6 +132,7 @@ export function CustomPushDialog({
   const [advanced, setAdvanced] = useState(false);
   const [touched, setTouched] = useState(false);
   const [reason, setReason] = useState("");
+  const [refreshed, setRefreshed] = useState(false);
   // Set while confirming: the audience the send goes to, and the filters it was held for.
   const [held, setHeld] = useState<{ audience: CustomPushAudience; request: CustomPushTargetFilter } | null>(null);
   const env = useEnv().data?.env;
@@ -181,10 +185,14 @@ export function CustomPushDialog({
     onSuccess: (audience, sent) => {
       // An audience held for filters changed since is not the one on screen.
       if (JSON.stringify(sent) !== requestKey.current) return;
-      setReason("");
       setHeld({ audience, request: sent });
     },
   });
+  const review = () => {
+    setReason("");
+    setRefreshed(false);
+    hold.mutate(request);
+  };
 
   const tileCount = (c: CustomPushTargetClass) => {
     const n = (classes.includes(c) ? sel : all)?.matched[c];
@@ -195,6 +203,15 @@ export function CustomPushDialog({
     const { audience, request: sent } = held;
     const heldTotal = audience.matched.total;
     const heldKind: Kind = sent.keeps_record ? "record" : "popup";
+    const send = () => {
+      setRefreshed(false);
+      onSend({ request_id: audience.request_id, title, body, force_ring: sound, reason }).catch((e) => {
+        // An expired audience is held again for the same filters, and confirmed anew.
+        if (e instanceof ApiError && e.status === 410) {
+          hold.mutate(sent, { onSuccess: () => setRefreshed(true) });
+        }
+      });
+    };
     const target = [
       listsQ.data?.find((l) => l.id === sent.list_id)?.name,
       audience.course && `${audience.course.code} ${audience.course.name}`,
@@ -219,14 +236,19 @@ export function CustomPushDialog({
         width={560}
         footer={
           <>
-            <Button variant="line" size="form" disabled={pending} onClick={() => setHeld(null)}>
+            <Button
+              variant="line"
+              size="form"
+              disabled={pending || unsettled || hold.isPending}
+              onClick={() => setHeld(null)}
+            >
               Back
             </Button>
             <Button
               variant="danger"
               size="form"
-              disabled={pending || !reason.trim()}
-              onClick={() => onSend({ request_id: audience.request_id, title, body, force_ring: sound, reason })}
+              disabled={pending || hold.isPending || !reason.trim()}
+              onClick={send}
             >
               Send to {fmt(heldTotal)}
             </Button>
@@ -256,6 +278,14 @@ export function CustomPushDialog({
             className={inputClass(false)}
           />
         </label>
+        {refreshed ? (
+          <span role="status" className="flex items-center gap-1.5 text-[13px] text-ink-2">
+            <RefreshCw aria-hidden="true" className="h-[15px] w-[15px]" />
+            Audience refreshed
+          </span>
+        ) : (
+          hold.isError && <ErrorAlert>{errorText(hold.error)}</ErrorAlert>
+        )}
       </FormDialog>
     );
   }
@@ -279,7 +309,7 @@ export function CustomPushDialog({
             variant="ink"
             size="form"
             aria-disabled={!valid || hold.isPending}
-            onClick={() => (!valid ? setTouched(true) : !hold.isPending && hold.mutate(request))}
+            onClick={() => (!valid ? setTouched(true) : !hold.isPending && review())}
             className={cn("max-[720px]:flex-1", (!valid || hold.isPending) && "bg-soft text-ink-3 hover:bg-soft")}
           >
             Review and send

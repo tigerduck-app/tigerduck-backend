@@ -384,6 +384,9 @@ export type CustomPushSendResponse = {
   queued: number;
 };
 
+/** Whether a held audience was sent to, with the send's answer if so. */
+export type CustomPushSendState = ({ sent: true } & CustomPushSendResponse) | { sent: false };
+
 export type CustomPushRecentItem = {
   id: string;
   kind: "record" | "popup";

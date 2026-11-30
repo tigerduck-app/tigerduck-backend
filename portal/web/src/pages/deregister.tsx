@@ -27,7 +27,8 @@ type Preview = Snapshot & {
   display_name: string | null;
   last_active: string | null;
 };
-type Report = Snapshot & { deleted: boolean; timestamp: string; user_id: string; receipt: string };
+/** Counts only: the devices it lists are the preview's. */
+type Report = Omit<Snapshot, "devices"> & { deleted: boolean; timestamp: string; receipt: string; devices: number };
 type Receipt = { at: string; receipt: string };
 
 function download(report: Report) {
@@ -47,7 +48,8 @@ const devicesLabel = (n: number) => `${n} ${n === 1 ? "device" : "devices"}`;
 
 export function DeregisterPage() {
   const [query, setQuery] = useState("");
-  const [missed, setMissed] = useState<{ q: string; receipts: Receipt[] } | null>(null);
+  const [missed, setMissed] = useState<string | null>(null);
+  const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
   const [studentId, setStudentId] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -67,7 +69,8 @@ export function DeregisterPage() {
     onSuccess: ({ students, deregistered }, q) => {
       if (asked.current !== q) return;
       asked.current = null;
-      if (students.length === 0) setMissed({ q, receipts: deregistered });
+      setReceipts(deregistered);
+      if (students.length === 0) setMissed(q);
       else if (students.length === 1) choose(students[0]);
       else setCandidates(students);
     },
@@ -109,6 +112,7 @@ export function DeregisterPage() {
     asked.current = null;
     setQuery("");
     setMissed(null);
+    setReceipts([]);
     setStudentId(null);
     setDone(null);
     lookup.reset();
@@ -144,7 +148,7 @@ export function DeregisterPage() {
           <div className="flex flex-col">
             <span className="font-semibold">Deregistered {done.report.student_id}</span>
             <span className="text-[13px] tabular-nums">
-              {stamp(done.report.timestamp)} · {fmt(rows)} rows · {devicesLabel(done.report.devices.length)}
+              {stamp(done.report.timestamp)} · {fmt(rows)} rows · {devicesLabel(done.report.devices)}
             </span>
           </div>
           <div className="ml-auto flex flex-wrap gap-2">
@@ -178,6 +182,7 @@ export function DeregisterPage() {
               e.preventDefault();
               if (!term) return;
               setMissed(null);
+              setReceipts([]);
               setStudentId(null);
               asked.current = term;
               lookup.mutate(term);
@@ -191,6 +196,7 @@ export function DeregisterPage() {
                   asked.current = null;
                   setQuery(e.target.value);
                   setMissed(null);
+                  setReceipts([]);
                 }}
                 maxLength={32}
                 placeholder="B99900000 or 王小明"
@@ -207,10 +213,10 @@ export function DeregisterPage() {
           {missed !== null && (
             <span id="find-err" role="alert" className="flex items-center gap-1.5 text-[13px] text-badge-danger-fg">
               <TriangleAlert className="h-[15px] w-[15px]" />
-              No student matches {missed.q}
+              No student matches {missed}
             </span>
           )}
-          {missed?.receipts.map((r) => (
+          {receipts.map((r) => (
             <span key={r.receipt} className="text-[13px] tabular-nums text-ink-2">
               Deregistered {stamp(r.at)} · receipt{" "}
               <span title={r.receipt} className="font-mono">
@@ -230,7 +236,7 @@ export function DeregisterPage() {
       )}
       {person && (
         <StudentCard
-          snapshot={done?.report ?? person}
+          snapshot={done ? { ...done.report, devices: done.person.devices } : person}
           name={person.display_name}
           lastActive={person.last_active}
           report={!!done}

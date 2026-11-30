@@ -56,7 +56,7 @@ const GROUPED = new Set(GROUPS.flatMap(([, tables]) => tables));
 export const fmt = (n: number) => n.toLocaleString("en-US");
 const count = (v: number | undefined) => v ?? 0;
 
-export function totalRows(s: Snapshot): number {
+export function totalRows(s: Pick<Snapshot, "deleted_counts">): number {
   return Object.values(s.deleted_counts).reduce<number>((sum, v) => sum + v, 0);
 }
 
