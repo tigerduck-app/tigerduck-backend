@@ -102,13 +102,14 @@ async def prune_device_history(
         (UserDevice, [UserDevice.deleted_at < devices]),
     )
     counts: dict[str, int] = {}
-    stopped_early = False
+    # One stopped by deadlocks leaves its rest to the next night, not the others'.
+    stopped_early: list[str] = []
     for model, where in purges:
-        counts[model.__tablename__], stopped_early = await delete_in_batches(
+        counts[model.__tablename__], stopped = await delete_in_batches(
             session_factory, model, *where
         )
-        if stopped_early:
-            break
+        if stopped:
+            stopped_early.append(model.__tablename__)
     logger.info(
         "auth.devices.retention.done",
         **counts,

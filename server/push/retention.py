@@ -17,7 +17,7 @@ from server.auth.models import (
     PushJob,
 )
 from server.config import Settings
-from server.db import PRUNE_BATCH_ROWS, delete_in_batches, session_scope
+from server.db import PRUNE_BATCH_ROWS, delete_in_batches, lift_timeouts, session_scope
 
 logger = structlog.get_logger(__name__)
 
@@ -71,6 +71,7 @@ async def release_held_keys(session_factory: async_sessionmaker[AsyncSession]) -
             .with_for_update(skip_locked=True)
         )
         async with session_scope(session_factory) as session:
+            await lift_timeouts(session)
             result = await session.execute(
                 update(PushJob)
                 .where(PushJob.id.in_(batch.scalar_subquery()))

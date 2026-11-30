@@ -59,7 +59,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   periods, room) and checks stay, as before; a term with no
   `semester_terms` row keeps its announcement text. A version not yet
   classified takes the new route `cleared` and is never classified; no
-  announcement whose text is gone is extracted again, and the portal's
+  announcement whose text is gone is extracted again, and an extraction
+  queued or running when it goes is stopped, and the portal's
   announcement list leaves the cleared versions out. A device's newest
   session stays while the session reauth scan reads it, 28 days past its
   end. A refresh token presented more than 7 days after it expired, and
@@ -103,7 +104,7 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   the table's rows by Taipei day with the days of the sessions still kept,
   creates `version_reporting_days`, lets `course_announcements.route` be
   `cleared`, and indexes `push_jobs`, `push_deliveries`,
-  `sync_log_entries` and `user_change_log` for the purges, the metrics, a
+  `sync_log_entries`, `user_change_log` and `bulletin_user_matches` for the purges, the metrics, a
   user's jobs, pending jobs and latest sync trigger, a deregister and the
   due-time wake, and every sync table's device column for a retired
   device's delete, without blocking writes. Do not deploy during a backup (the nightly one

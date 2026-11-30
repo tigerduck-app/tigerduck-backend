@@ -15,6 +15,7 @@ from server.auth.models import PushDelivery, PushJob, User
 from server.bulletins.jobs import retention_job
 from server.bulletins.models import Bulletin
 from server.config import Settings
+from server.course_announcements.extractor import _claim
 from server.course_announcements.ingest import classify_pending, queue_extractions
 from server.course_announcements.models import (
     CourseAnnouncement,
@@ -228,3 +229,29 @@ async def test_a_cleared_announcement_is_neither_classified_nor_extracted(
             raise AssertionError("sent a cleared announcement to the classifier")
 
     assert await classify_pending(factory, Unreachable()) == 0
+
+
+async def test_clearing_the_text_stops_its_queued_and_running_extractions(
+    db_session, prepared_engine
+) -> None:
+    today = datetime.now(SCHOOL_TZ).date()
+    db_session.add(SemesterTerm(code="1131", start_date=today - timedelta(days=500),
+                                end_date=today - timedelta(days=366)))
+    await db_session.flush()
+    # One live extraction per announcement.
+    db_session.add_all(_announcement(status, "1131") for status in ("queued", "running", "done"))
+    await db_session.flush()
+    db_session.add_all(
+        CourseAnnouncementExtraction(announcement_id=status, version=NOW, status=status)
+        for status in ("queued", "running", "done")
+    )
+    await db_session.commit()
+    factory = build_session_factory(prepared_engine)
+
+    await clear_announcement_text(factory, Settings())
+
+    statuses = (await db_session.execute(
+        select(CourseAnnouncementExtraction.status).order_by(CourseAnnouncementExtraction.id)
+    )).scalars().all()
+    assert statuses == ["superseded", "superseded", "done"]
+    assert await _claim(factory, datetime.now(UTC)) is None

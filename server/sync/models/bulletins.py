@@ -223,6 +223,8 @@ class BulletinUserMatch(Base):
             "pushed_at",
             postgresql_where=sa.text("pushed_at IS NULL"),
         ),
+        foreign_key_index("bulletin_user_matches", "subscription_id"),
+        foreign_key_index("bulletin_user_matches", "push_job_id"),
     )
 class BulletinUserMatchRun(Base):
     """Phase-4c cursor: one row once the user-level subscription matcher

@@ -311,17 +311,14 @@ async def test_a_deregister_during_the_first_refresh_of_a_day_waits_for_it(
         await session.execute(delete(DeviceActiveDay))
         student_id = await session.scalar(select(User.student_id))
         await session.commit()
+    preview_id = (await _preview(portal_pool, student_id))["preview_id"]
     record = service.record_active_day
     deregistering: list[asyncio.Task] = []
     waited_in: list[str] = []
 
     async def racing(session, device_id, at) -> None:
         deregistering.append(
-            asyncio.create_task(
-                deregister_student(
-                    DeregisterRequest(student_id=student_id), _REQUEST, pool=portal_pool
-                )
-            )
+            asyncio.create_task(_deregister_previewed(portal_pool, preview_id, student_id))
         )
         refresh_pid = await session.scalar(text("SELECT pg_backend_pid()"))
         waited_in.append(await _blocked_by(deregistering[0], factory, refresh_pid))

@@ -43,7 +43,7 @@ _INDEXES = {
     "idx_push_jobs_user": "push_jobs (user_id, created_at)",
     "idx_push_deliveries_user": "push_deliveries (user_id, created_at)",
 }
-# The device columns a retired device's delete sets null or cascades to
+# The columns a retired device's delete, or a purge, sets null or cascades to
 # (server.db.foreign_key_index).
 _DEVICE_KEYS = {
     "user_courses": ["updated_by_device_id"],
@@ -56,6 +56,8 @@ _DEVICE_KEYS = {
     "user_settings_documents": ["created_by_device_id", "updated_by_device_id"],
     "user_bulletin_subscriptions": ["device_id", "created_by_device_id", "updated_by_device_id"],
     "user_bulletin_states": ["read_device_id", "starred_device_id", "hidden_device_id"],
+    # Set null when a deleted device's subscription, or a purged job, goes.
+    "bulletin_user_matches": ["subscription_id", "push_job_id"],
 }
 _INDEXES |= {
     f"idx_{table}_{column}": f"{table} ({column}) WHERE {column} IS NOT NULL"

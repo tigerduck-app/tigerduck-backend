@@ -20,6 +20,7 @@ from server.course_announcements.models import (
     CourseAnnouncement,
     CourseAnnouncementExtraction,
     CourseAnnouncementItem,
+    ExtractionStatus,
 )
 from server.db import lift_timeouts, session_scope
 
@@ -66,6 +67,17 @@ async def clear_announcement_text(
                 ),
             )
         )
+        # One queued or running would write what it quotes back.
+        stopped = await session.execute(
+            update(CourseAnnouncementExtraction)
+            .where(
+                CourseAnnouncementExtraction.id.in_(extractions),
+                CourseAnnouncementExtraction.status.in_(
+                    (ExtractionStatus.queued.value, ExtractionStatus.running.value)
+                ),
+            )
+            .values(status=ExtractionStatus.superseded.value)
+        )
         outputs = await session.execute(
             update(CourseAnnouncementExtraction)
             .where(
@@ -90,6 +102,7 @@ async def clear_announcement_text(
     logger.info(
         "course_announcements.text_retention.done",
         cleared=cleared,
+        stopped=stopped.rowcount or 0,
         outputs=outputs.rowcount or 0,
         items=items.rowcount or 0,
         last_day=last_day.isoformat(),
