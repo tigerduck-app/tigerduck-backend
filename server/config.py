@@ -422,8 +422,9 @@ def get_settings() -> Settings:
 
 def require_readable_files(settings: Settings) -> None:
     """Fails startup on a configured file this process cannot read. A missing
-    key file turns its feature off, but one hidden by its permissions, as
-    after a change of the container's user, must not do that silently."""
+    key file turns its feature off (in development only for APNs and FCM,
+    `server/push/router.py`), but one hidden by its permissions, as after a
+    change of the container's user, must not do that silently."""
     files = {
         "TIGERDUCK_APNS_KEY_PATH": settings.apns_key_path,
         "TIGERDUCK_FCM_CREDENTIALS_PATH": settings.fcm_credentials_path,

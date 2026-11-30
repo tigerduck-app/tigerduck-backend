@@ -300,6 +300,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # so this one check covers every sender.
     require_fallback_bundle()
     require_readable_files(settings)
+    # Production refuses to start without APNs or FCM; before any database work.
+    router = build_router(settings)
 
     if settings.skip_llm_probe:
         logger.info("llm.skipped", base_url=settings.llm_base_url)
@@ -319,7 +321,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await ensure_current_document(pin_session, app.state.tls_pin_signer)
         await refresh_gauges(pin_session)
         await restore_host_gauges(pin_session)
-    router = build_router(settings)
     cipher = app.state.credential_cipher
     # The push pipeline's pre-send check, outside the sync worker's request
     # budget: a reminder due now cannot queue behind a sync backlog.
