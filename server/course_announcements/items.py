@@ -483,14 +483,14 @@ def _removal(
     held: Sequence[tuple[date, str]],
     statements: Sequence[Statement],
 ) -> str | None:
-    """Why `change` should be removed: the evidence of a day held as usual,
-    "" when the announcement no longer states it (`stated` is whether a fact
-    of the extraction is paired with it), None to keep it."""
+    """Why `change` should be removed: for a cancellation, the evidence of a
+    day held as usual; "" when the announcement no longer states it (`stated`
+    is whether a fact of the extraction is paired with it); None to keep it."""
     own = change.source_announcement_id == announcement.id
     payload = stored_payload(change)
 
     def held_on(day: date) -> bool:
-        return covers_day(payload, day)
+        return change.kind == "cancelled" and covers_day(payload, day)
 
     if own or source_posted_at < announcement.posted_at:
         for day, evidence in held:

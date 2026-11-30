@@ -543,7 +543,7 @@ def contradiction(
     statements: Iterable[Statement],
 ) -> dict[str, Any]:
     """The contradiction check: whether an announcement of the course posted
-    later holds a day of the change as usual, or states another change of
+    later holds a day of a cancellation as usual, or states another change of
     that kind for it (a room change or an online class for either), naming the
     latest that does."""
     by: Statement | None = None
@@ -555,7 +555,10 @@ def contradiction(
             or (by is not None and statement.posted_at <= by.posted_at)
         ):
             continue
-        if any(covers_day(payload, day) for day in statement.held) or any(
+        held = payload["kind"] == "cancelled" and any(
+            covers_day(payload, day) for day in statement.held
+        )
+        if held or any(
             _same_rule(other["kind"], payload["kind"])
             and same_class_time(other, payload)
             and any(other[field] != payload[field] for field in VALUE_FIELDS)

@@ -937,6 +937,42 @@ async def test_a_later_notice_held_as_usual_contradicts_a_pending_cancellation(
     assert await announcement_course.items(later) == []
 
 
+async def test_a_later_notice_held_as_usual_leaves_an_applied_room_change(announcement_course):
+    first = await announcement_course.post(text="11/19 改到 IB-302")
+    applied = await announcement_course.applied(
+        first, date(2026, 11, 19), kind="room", room="IB-302"
+    )
+
+    later = await announcement_course.post(
+        2, text="11/19 照常上課", posted=timedelta(days=1), scores={"class_change": 0.95}
+    )
+    await announcement_course.extract(HELD_19)
+
+    assert await announcement_course.items(later) == []
+    assert [c.id for c in await announcement_course.changes()] == [applied]
+
+
+async def test_a_later_notice_held_as_usual_does_not_contradict_a_pending_room_change(
+    announcement_course,
+):
+    text = "11/19 改到 IB-302"
+    await announcement_course.post(text=text, scores={"class_change": 0.98})
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            course_changes=[extracted_change(kind="room", room="IB-302", evidence=text)],
+        )
+    )
+
+    await announcement_course.post(
+        2, text="11/19 照常上課", posted=timedelta(days=1), scores={"class_change": 0.95}
+    )
+    await announcement_course.extract(HELD_19)
+
+    (item,) = await announcement_course.items()
+    assert item.checks["contradiction"] == {"ok": True, "announcement_id": None}
+
+
 async def test_a_group_only_later_post_contradicts_and_leaves_the_decision(
     announcement_course,
 ):
