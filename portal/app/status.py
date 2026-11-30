@@ -78,6 +78,14 @@ async def llm_health(
         }
 
 
+async def live_revision(conn) -> str | None:
+    """The schema revision Alembic stamped, or None before the first migration."""
+    try:
+        return await conn.fetchval("SELECT version_num FROM alembic_version")
+    except asyncpg.UndefinedTableError:
+        return None
+
+
 async def postgres_health(database_url: str, timeout_s: float = 3.0) -> dict[str, Any]:
     """Connect, count rows in a few core tables. Returns shape:
     {"reachable": bool, "alembic_head": str|None, "rows": {...}}.
@@ -106,8 +114,7 @@ async def postgres_health(database_url: str, timeout_s: float = 3.0) -> dict[str
 
         try:
             alembic_head = await asyncio.wait_for(
-                conn.fetchval("SELECT version_num FROM alembic_version LIMIT 1"),
-                timeout=timeout_s,
+                live_revision(conn), timeout=timeout_s
             )
         except asyncio.TimeoutError:
             alembic_head = None

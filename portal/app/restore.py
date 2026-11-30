@@ -52,13 +52,6 @@ def known_revisions() -> set[str]:
     return found
 
 
-async def live_revision(conn) -> str | None:
-    try:
-        return await conn.fetchval("SELECT version_num FROM alembic_version")
-    except asyncpg.UndefinedTableError:
-        return None
-
-
 async def writers(conn) -> list[str]:
     """What still writes to the database; a restore runs only when nothing does."""
     containers = {c["name"]: c["state"] for c in await docker_containers()}
@@ -85,9 +78,9 @@ async def audit_since(conn, since: datetime) -> list:
         return []
 
 
-async def reapply(conn, carried: list) -> tuple[int, int]:
+async def reapply(conn, carried: list) -> tuple[list, int]:
     """Puts back the carried audit rows the restored dump predates and deletes
-    again the accounts they deregistered. Returns (accounts, rows)."""
+    again the accounts they deregistered. Returns (accounts deleted, rows put back)."""
     newest = await conn.fetchval("SELECT max(ts) FROM admin_audit_log")
     missing = [tuple(r) for r in carried if newest is None or r["ts"] > newest]
     if missing:
@@ -97,9 +90,9 @@ async def reapply(conn, carried: list) -> tuple[int, int]:
         for r in carried
         if r["action"] == "user.deregister" and r["target_user_id"] is not None
     }
-    deleted = 0
+    deleted = []
     for user_id in sorted(deregistered):
         if await conn.fetchval("SELECT 1 FROM users WHERE id = $1", user_id):
             await _delete_account(conn, user_id)
-            deleted += 1
+            deleted.append(user_id)
     return deleted, len(missing)

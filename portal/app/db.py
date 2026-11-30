@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
 # Every portal connection names itself, so a restore can tell the other
-# sessions on the database apart (routes/backup.py).
+# sessions on the database apart (restore.py).
 APP_NAME = "tigerduck-portal"
 
 

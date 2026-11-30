@@ -2,10 +2,10 @@
 every writer stopped, after dumping the live database, and journals itself
 outside that database.
 
-`calls` lists the tools run, `reapply` for the deletions and audit rows put
-back after the restore, and `audit:<action>` for the audit rows written. The
-database helpers are faked here; server/tests/test_restore_safety.py runs
-their SQL.
+`calls` lists the tools run, `read audit` for the audit rows read just before
+the restore, `reapply` for the deletions and audit rows put back after it,
+and `audit:<action>` for the audit rows written. The database helpers are
+faked here; server/tests/test_restore_safety.py runs their SQL.
 """
 from __future__ import annotations
 
@@ -112,6 +112,7 @@ class Harness:
 
         async def audit_since(conn, since):
             self.since.append(since)
+            self.calls.append("read audit")
             return CARRIED
 
         async def reapply(conn, carried):
@@ -119,7 +120,7 @@ class Harness:
             self.calls.append("reapply")
             if self.reapply_fails:
                 raise RuntimeError("users is locked")
-            return 1, 1
+            return ["u-1"], 1
 
         async def audit(conn, request, action, **detail):
             self.calls.append(f"audit:{action}")
@@ -244,7 +245,9 @@ async def test_restore_dumps_first_then_restores_reapplies_and_audits_once(
     r = await h.restore(stage_id)
 
     assert r.status_code == 200, r.text
-    assert h.calls == ["pg_dump", "pg_restore", "expire", "reapply", "audit:backup.import"]
+    assert h.calls == [
+        "pg_dump", "read audit", "pg_restore", "expire", "reapply", "audit:backup.import",
+    ]
     assert h.audit_detail["reason"] == "Roll back the bad deploy"
     assert h.audit_detail["reapplied_accounts"] == 1
     saved = h.dir / r.json()["pre_restore_dump"]
@@ -260,9 +263,9 @@ async def test_restore_dumps_first_then_restores_reapplies_and_audits_once(
     assert started["actor"] == "ops@example.com"
     assert started["pre_restore_dump"] == saved.name
     assert started["revision_before"] == LIVE
-    assert started["deregistered"] == ["u-1"]
     assert restored["event"] == "restored"
     assert restored["id"] == started["id"]
+    assert restored["reapplied_accounts"] == ["u-1"]
 
 
 async def test_a_restore_is_refused_while_a_writer_runs(h: Harness) -> None:
@@ -297,7 +300,7 @@ async def test_a_failed_restore_names_the_pre_restore_dump(h: Harness) -> None:
     r = await h.restore(stage_id)
 
     assert r.status_code == 500
-    assert h.calls == ["pg_dump", "pg_restore"]
+    assert h.calls == ["pg_dump", "read audit", "pg_restore"]
     (saved,) = h.dumps()
     assert saved in r.json()["detail"]
     assert h.journal()[-1]["event"] == "failed"
@@ -312,7 +315,7 @@ async def test_a_restore_whose_reapply_fails_writes_no_audit_and_names_the_dump(
     r = await h.restore(stage_id)
 
     assert r.status_code == 500
-    assert h.calls == ["pg_dump", "pg_restore", "expire", "reapply"]
+    assert h.calls == ["pg_dump", "read audit", "pg_restore", "expire", "reapply"]
     (saved,) = h.dumps()
     assert saved in r.json()["detail"]
     assert "users is locked" in h.journal()[-1]["error"]

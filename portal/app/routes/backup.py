@@ -40,7 +40,8 @@ from starlette.background import BackgroundTask
 
 from ..audit import audit
 from ..db import APP_NAME, get_pool
-from ..restore import audit_since, known_revisions, live_revision, reapply, writers
+from ..restore import audit_since, known_revisions, reapply, writers
+from ..status import live_revision
 
 logger = logging.getLogger(__name__)
 
@@ -421,7 +422,6 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
         async with pool.acquire() as conn:
             await _require_no_writers(conn)
             before = await live_revision(conn)
-            carried = await audit_since(conn, _exported_at(manifest))
         pre_restore = await _pre_restore_dump(settings.database_url, settings.env, before)
         restore_id = secrets.token_hex(8)
         _journal({
@@ -435,20 +435,19 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
             "revision_after": manifest["alembic_revision"],
             "exported_at": manifest["exported_at"],
             "pre_restore_dump": pre_restore.name,
-            "deregistered": [
-                r["target_user_id"] for r in carried if r["action"] == "user.deregister"
-            ],
         })
         try:
-            # Again: a writer may have started during the dump.
+            # Again: a writer may have started during the dump. Read last, so
+            # nothing the portal audits meanwhile is lost.
             async with pool.acquire() as conn:
                 await _require_no_writers(conn)
+                carried = await audit_since(conn, _exported_at(manifest))
             await _pg_restore(settings.database_url, slot / "postgres.dump", pre_restore)
             # Their prepared statements name the tables the restore replaced.
             await pool.expire_connections()
             try:
                 async with pool.acquire() as conn, conn.transaction():
-                    accounts, rows = await reapply(conn, carried)
+                    deleted, rows = await reapply(conn, carried)
                     await audit(
                         conn, request, "backup.import",
                         reason=body.reason,
@@ -456,7 +455,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                         revision_before=before,
                         revision_after=manifest["alembic_revision"],
                         pre_restore_dump=pre_restore.name,
-                        reapplied_accounts=accounts,
+                        reapplied_accounts=len(deleted),
                         carried_audit_rows=rows,
                     )
             except Exception as exc:
@@ -473,7 +472,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
         _journal({
             "id": restore_id,
             "event": "restored",
-            "reapplied_accounts": accounts,
+            "reapplied_accounts": deleted,
             "carried_audit_rows": rows,
         })
         shutil.rmtree(slot, ignore_errors=True)
@@ -482,7 +481,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
             "ok": True,
             "imported_at": datetime.now(UTC).isoformat(),
             "pre_restore_dump": pre_restore.name,
-            "reapplied_accounts": accounts,
+            "reapplied_accounts": len(deleted),
         }
     )
 

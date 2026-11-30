@@ -22,6 +22,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from portal.app import db as portal_db  # noqa: E402
 from portal.app import restore as restore_db  # noqa: E402
+from portal.app.status import live_revision  # noqa: E402
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -128,11 +129,11 @@ async def test_reapply_puts_back_the_lost_audit_rows_and_deletes_their_accounts(
 
         users = {r["id"] for r in await conn.fetch("SELECT id FROM users")}
         rows = await conn.fetch("SELECT action, detail FROM admin_audit_log ORDER BY ts")
-        revision = await restore_db.live_revision(conn)
+        revision = await live_revision(conn)
     finally:
         await conn.close()
 
-    assert (first, again) == ((1, 2), (0, 0))
+    assert (first, again) == (([deregistered], 2), ([], 0))
     assert users == {kept}
     assert [r["action"] for r in rows] == ["backup.export", "user.deregister", "user.view"]
     assert json.loads(rows[1]["detail"]) == {"devices": 0}
