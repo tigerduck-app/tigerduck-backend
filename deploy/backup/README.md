@@ -19,7 +19,8 @@ has had no snapshot for 12 hours, as when `backup.env` lost its settings.
 | both, every run | | disk check: 20 GiB free on the host and in the database volume | |
 
 Kinds in `ops.backup_status`: `backup`, `drill`, `disk`, `snapshot_offsite`,
-`snapshot_r2`, `full`, `drill_full`, `drill_snapshot_offsite`,
+`snapshot_r2`, `deletions_offsite`, `deletions_r2` (the account deletion log
+stored beside that run's dump), `full`, `drill_full`, `drill_snapshot_offsite`,
 `drill_snapshot_r2`, `check_offsite`, `check_r2`, `r2_budget` (failed when
 R2's guard forgot a snapshot, below), `offsite_prune` (failed when the
 off-site repository's oldest snapshot is over 3 years and 40 days old), and
@@ -39,14 +40,16 @@ writes its first entry the volume holds no file, which is an empty log.
 restic cannot put a stream and a file in one snapshot, so the run reads the
 log once, after the dumps, so that it names every account they lack, and
 stores that copy in each repository. A run that finds no such volume or
-cannot read the log fails its snapshot parts, once the dumps' snapshots
+cannot read the log fails its `deletions_*` parts, once the dumps' snapshots
 are recorded and R2's 30-day prune has run.
 The log only grows, so before storing it the run checks that the copy still
 names every account each repository's latest deletion snapshot names, read
 as the backend reads them; a line a killed portal cut off names none. A
 copy that lacks one means a lost or recreated volume: that run, like one
 whose check cannot finish, stores the log in no repository and fails its
-snapshot parts, until the log is put back as "Restore" below says. After
+`deletions_*` parts, until the log is put back as "Restore" below says. A
+repository that cannot answer the check after its own snapshot failed that
+run is left out of it, so it holds back no other. After
 bringing back an account deregistered by mistake (`MIGRATE.md` 4.8.0), name
 it once to let it go from the log, and no other account:
 `TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=<user id> deploy/backup/tigerduck-backup.sh snapshot`.
@@ -253,15 +256,20 @@ gpg --decrypt tigerduck-<time>.dump.gpg |
 
 Before the backend starts, put the account deletion log back, so that it
 deletes again every account deleted after the backup. Take the newest
-`deletions` snapshot, whichever dump you restored, and keep every line the
-volume already holds: a deletion is never undone.
+`deletions` snapshot of each repository you can reach, whichever dump you
+restored, since a run may have stored the log in one and failed the other,
+and keep every line the volume already holds: a deletion is never undone.
 
 ```bash
 (
 set -e   # in a subshell: the first command that fails ends it
 f=/var/lib/tigerduck/deletions/deletions.jsonl
-deploy/backup/tigerduck-backup.sh restic offsite dump --tag deletions latest /deletions.jsonl \
-    > deletions.jsonl
+: > deletions.jsonl
+for target in offsite r2; do
+    deploy/backup/tigerduck-backup.sh restic "$target" dump --tag deletions latest /deletions.jsonl \
+        >> deletions.jsonl || echo "no deletion log from $target: check it is down, not lost"
+done
+test -s deletions.jsonl         # at least one repository answered
 docker compose up -d portal          # the database and the portal, not the backend
 docker exec tigerduck-portal sh -c "test ! -e $f || cat $f" >> deletions.jsonl
 sort -u deletions.jsonl > deletions.sorted
@@ -272,8 +280,9 @@ docker compose restart backend      # it replays the log as it starts
 )
 ```
 
-Only a missing log file is taken as empty. A command that fails ends the
-block before the volume's log is replaced and before the backend starts,
+Only a missing log file is taken as empty. A repository that cannot be
+read is named and skipped, and any other command that fails ends the block
+before the volume's log is replaced and before the backend starts,
 and leaves `deletions.jsonl` to check; the new log replaces the old one in
 one rename. `./start.sh` leaves a running backend as
 it is, hence the restart, and grants the monitor role again.

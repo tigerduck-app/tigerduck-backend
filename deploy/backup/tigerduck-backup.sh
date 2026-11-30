@@ -52,6 +52,8 @@ SNAPSHOT_FILE="tigerduck.sql"
 COMPOSE_PROJECT="tigerduck"
 DELETIONS_VOLUME="tigerduck_account_deletions"
 DELETIONS_FILE="deletions.jsonl"
+# A user id as the portal writes one: str() of a uuid.
+USER_ID='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 R2_RETENTION="30d"
 # R2's free tier holds 10 GB; R2's oldest snapshots give way before 9.
 R2_BUDGET_BYTES=9000000000
@@ -462,27 +464,29 @@ read_deletions() {
 }
 
 # deletion_ids FILE: the accounts the deletion log FILE names, one user id a
-# line as 32 lowercase hex digits, read as the backend reads them
-# (server/auth/deletions.py): a line that is no JSON object with a uuid
-# user_id, such as one a killed portal cut off, names none.
+# line as 32 lowercase hex digits. A line names one when it is a JSON object
+# whose user_id is a uuid as the portal writes one, which the backend reads
+# too (server/auth/deletions.py); a line a killed portal cut off names none.
 deletion_ids() {
     perl -MJSON::PP -e '
+        my $user_id = qr/\A(?:$ARGV[1])\z/;
         open my $log, "<", $ARGV[0] or die "$ARGV[0]: $!\n";
         while (my $line = <$log>) {
             my $doc = eval { JSON::PP->new->decode($line) };
             my $id = ref $doc eq "HASH" ? $doc->{user_id} : undef;
-            next unless defined $id && !ref $id;
-            (my $hex = lc $id) =~ s/\A(?:urn:)?(?:uuid:)?|[{}-]//g;
-            print "$hex\n" if $hex =~ /\A[0-9a-f]{32}\z/;
+            next unless defined $id && !ref $id && $id =~ $user_id;
+            (my $hex = lc $id) =~ tr/-//d;
+            print "$hex\n";
         }
-        close $log or die "$ARGV[0]: $!\n";' "$1"
+        close $log or die "$ARGV[0]: $!\n";' "$1" "${USER_ID}"
 }
 
 # deletion_log_kept TARGET: whether the run's copy of the deletion log still
-# names every account TARGET's latest deletion snapshot names. The portal
-# only appends to the log, so an account gone means a lost or recreated
-# volume, and storing the copy would make it the `latest` the restore
-# runbook puts back, without that account.
+# names every account TARGET's latest deletion snapshot names; 2 when it
+# does not, 1 when TARGET cannot tell. The portal only appends to the log,
+# so an account gone means a lost or recreated volume, and storing the copy
+# would make it the `latest` the restore runbook puts back, without that
+# account.
 deletion_log_kept() {
     local listed
     listed="$(restic_on "$1" snapshots --json --tag deletions --latest 1)" || return 1
@@ -495,7 +499,7 @@ deletion_log_kept() {
         >"${WORK}/deletions.lost" || [ "$?" -eq 1 ] || return 1
     if [ -s "${WORK}/deletions.lost" ]; then
         echo "tigerduck-backup: error: the account deletion log lacks $(grep -c '' "${WORK}/deletions.lost") accounts of the last one in $1; put it back from that snapshot (deploy/backup/README.md, Restore) before the next run" >&2
-        return 1
+        return 2
     fi
 }
 
@@ -503,24 +507,31 @@ deletion_log_kept() {
 # WORK/deletions.current, the copy every repository stores, and checked
 # against the latest of each. restic refuses an empty stream, so the copy
 # starts with a newline, as each portal write does; a volume with no log
-# yet is that alone. An account brought back on purpose (MIGRATE.md 4.8.0)
-# may go from the log once TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID names it.
+# yet is that alone. A repository whose snapshot failed this run and that
+# cannot be checked stores nothing, so it holds back no other. An account
+# brought back on purpose (MIGRATE.md 4.8.0) may go from the log once
+# TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID names it.
 read_deletion_log() {
-    local volume target brought_back
+    local volume target kept
     volume="$(deletions_volume)" || return 1
     { echo && read_deletions "${volume}"; } >"${WORK}/deletions.current" || return 1
     deletion_ids "${WORK}/deletions.current" >"${WORK}/deletions.current.ids" || return 1
     if [ -n "${TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID:-}" ]; then
-        brought_back="$(printf '{"user_id":"%s"}\n' "${TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID}" |
-            deletion_ids /dev/stdin)" || return 1
-        if [ -z "${brought_back}" ]; then
+        if [[ ! "${TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID}" =~ ^${USER_ID}$ ]]; then
             echo "tigerduck-backup: error: TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID is not a user id" >&2
             return 1
         fi
-        echo "${brought_back}" >>"${WORK}/deletions.current.ids"
+        printf '%s\n' "${TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID}" | tr 'A-F' 'a-f' | tr -d '-' \
+            >>"${WORK}/deletions.current.ids"
     fi
     for target in ${RESTIC_TARGETS}; do
-        deletion_log_kept "${target}" || return 1
+        deletion_log_kept "${target}" && continue
+        kept=$?
+        case "${kept} ${FAILED} " in
+            "1 "*" snapshot_${target} "*)
+                log "not comparing the account deletion log with ${target}'s, whose snapshot failed" ;;
+            *) return 1 ;;
+        esac
     done
 }
 
@@ -766,7 +777,7 @@ cmd_snapshot() {
     for target in ${RESTIC_TARGETS}; do
         case " ${FAILED} " in
             *" snapshot_${target} "*) ;;
-            *) part "snapshot_${target}" store_deletion_log "${target}" ;;
+            *) part "deletions_${target}" store_deletion_log "${target}" ;;
         esac
     done
     if [ -n "${MORNING}" ] && [ "$(date +%u)" = 7 ]; then

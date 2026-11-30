@@ -92,6 +92,7 @@ def test_each_repository_takes_a_plain_dump_with_its_secrets_off_argv(tmp_path):
     assert "INSERT INTO ops.backup_snapshots" in sql
     assert _outcomes(log) == {
         "disk": OK, "snapshot_offsite": OK, "snapshot_r2": OK, "r2_budget": OK, "snapshot": OK,
+        "deletions_offsite": OK, "deletions_r2": OK,
     }
     # An evening run: no pruning, full file, drill or check.
     for step in ("forget", "--format=custom", "dump latest", "check --read"):
@@ -104,7 +105,9 @@ def test_without_an_off_site_repository_r2_alone_takes_one(tmp_path):
     assert result.returncode == 0, result.stderr
     assert calls.count(SNAPSHOT) == 1
     assert "rest:" not in Path(f"{log}.env").read_text()
-    assert _outcomes(log) == {"disk": OK, "snapshot_r2": OK, "r2_budget": OK, "snapshot": OK}
+    assert _outcomes(log) == {
+        "disk": OK, "snapshot_r2": OK, "deletions_r2": OK, "r2_budget": OK, "snapshot": OK,
+    }
 
 
 
@@ -165,7 +168,7 @@ def test_a_failed_snapshot_leaves_the_other_repository_running(tmp_path):
     assert not Path(f"{log}.deletions-offsite").exists()
     assert _outcomes(log) == {
         "disk": OK, "snapshot_offsite": FAILED, "snapshot_r2": OK, "r2_budget": OK,
-        "snapshot": FAILED,
+        "deletions_r2": OK, "snapshot": FAILED,
     }
 
 
@@ -184,7 +187,7 @@ def test_without_the_deletion_volume_the_snapshot_fails(tmp_path):
     assert result.returncode == 1
     assert "no tigerduck_account_deletions volume" in result.stderr
     assert "--tag deletions" not in calls
-    assert _outcomes(log)["snapshot_r2"] == FAILED
+    assert _outcomes(log)["deletions_r2"] == FAILED
 
 
 def test_a_deletion_log_that_cannot_be_read_still_lets_r2_prune(tmp_path):
@@ -195,7 +198,7 @@ def test_a_deletion_log_that_cannot_be_read_still_lets_r2_prune(tmp_path):
     # The database snapshot is recorded, and R2 forgets past 30 days all the same.
     assert "-v target=r2 -v id=snapr2" in Path(f"{log}.sql").read_text()
     assert AGE_PRUNE in calls
-    assert _outcomes(log)["snapshot_r2"] == FAILED
+    assert _outcomes(log)["deletions_r2"] == FAILED
 
 
 def test_a_snapshot_restic_reports_no_summary_of_fails(tmp_path):
@@ -251,6 +254,7 @@ def test_sunday_morning_stores_the_full_file_and_restores_each_copy(tmp_path):
     assert "the off-site repository's oldest snapshot is from 2026-01-04T06:30:00.123+08:00" in result.stdout
     assert _outcomes(log) == {
         "disk": OK, "snapshot_offsite": OK, "snapshot_r2": OK, "full": OK,
+        "deletions_offsite": OK, "deletions_r2": OK,
         "drill_full": OK, "drill_snapshot_offsite": OK, "drill_snapshot_r2": OK,
         "drill-restic": OK, "offsite_prune": OK, "r2_budget": OK, "snapshot": OK,
     }
@@ -381,7 +385,7 @@ def test_under_20_gib_free_is_reported_and_the_snapshots_still_run(tmp_path, whe
     assert calls.count(SNAPSHOT) == 2
     assert _outcomes(log) == {
         "disk": FAILED, "snapshot_offsite": OK, "snapshot_r2": OK, "r2_budget": OK,
-        "snapshot": FAILED,
+        "deletions_offsite": OK, "deletions_r2": OK, "snapshot": FAILED,
     }
 
 
@@ -487,9 +491,10 @@ def test_an_account_brought_back_lets_no_other_line_go(tmp_path):
     assert OTHER_ID in previous.read_text()
 
 
-def test_an_account_brought_back_is_named_by_its_user_id(tmp_path):
+@pytest.mark.parametrize("value", [".*", f'{LOGGED_ID}"}}\n{{"user_id": "{OTHER_ID}'])
+def test_an_account_brought_back_is_named_by_one_user_id(tmp_path, value):
     result, calls, _ = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
-                                   TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=".*")
+                                   TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=value)
 
     assert result.returncode == 1
     assert "TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID is not a user id" in result.stderr
@@ -502,7 +507,7 @@ def test_a_failed_comparison_stores_no_deletion_log(tmp_path):
 
     assert result.returncode == 1
     assert DELETIONS not in calls
-    assert _outcomes(log)["snapshot_r2"] == FAILED
+    assert _outcomes(log)["deletions_r2"] == FAILED
 
 
 # One repository's log holds a deletion the other's missed, its store having
@@ -518,7 +523,7 @@ def test_a_log_one_repository_has_more_of_is_stored_in_none(tmp_path, target):
     assert result.returncode == 1
     assert f"the account deletion log lacks 1 accounts of the last one in {target}" in result.stderr
     assert DELETIONS not in calls
-    assert _outcomes(log)["snapshot_r2"] == FAILED
+    assert _outcomes(log)["deletions_r2"] == FAILED
     assert calls.count(READ_DELETIONS) == 1
 
 
@@ -547,7 +552,7 @@ def test_a_failed_listing_of_deletion_logs_stores_no_log(tmp_path):
 
     assert result.returncode == 1
     assert DELETIONS not in calls
-    assert _outcomes(log)["snapshot_r2"] == FAILED
+    assert _outcomes(log)["deletions_r2"] == FAILED
 
 
 @pytest.mark.parametrize("volume", ["missing", "lost"])
@@ -558,7 +563,7 @@ def test_a_deletion_log_that_lost_lines_is_not_snapshotted(tmp_path, volume):
     assert "the account deletion log lacks 1 accounts of the last one in r2" in result.stderr
     assert DELETIONS not in calls
     assert calls.count(SNAPSHOT) == 1
-    assert _outcomes(log)["snapshot_r2"] == FAILED
+    assert _outcomes(log)["deletions_r2"] == FAILED
 
 
 def test_a_line_a_killed_portal_cut_off_passes_the_drill(tmp_path):
@@ -602,3 +607,43 @@ def test_only_the_sunday_0630_run_stores_the_full_file(tmp_path, hour, minute, w
     assert result.returncode == 0, result.stderr
     assert ("--format=custom" in calls) is weekly
     assert (AGE_PRUNE in calls) is weekly
+
+
+# The backend skips a user id a hand edit damaged, so it names no account.
+def test_a_damaged_user_id_names_no_account(tmp_path):
+    (tmp_path / "calls.log.deletions-r2").write_text(f'\n{LOGGED_LINE}\n{{"user_id": "{OTHER_ID}"}}\n')
+    volume = tmp_path / "calls.log.deletions"
+    volume.mkdir()
+    damaged = OTHER_ID[:-4] + "}" + OTHER_ID[-4:]
+    (volume / "deletions.jsonl").write_text(f'\n{LOGGED_LINE}\n{{"user_id": "{damaged}"}}\n')
+
+    result, calls, _ = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="given")
+
+    assert result.returncode == 1
+    assert "the account deletion log lacks 1 accounts of the last one in r2" in result.stderr
+    assert DELETIONS not in calls
+
+
+def test_a_repository_that_is_down_holds_back_no_other(tmp_path):
+    result, calls, log = _snapshot(tmp_path, STUB_FAIL="offsite-down")
+
+    assert result.returncode == 1
+    assert "not comparing the account deletion log with offsite's" in result.stdout
+    assert calls.count(DELETIONS) == 1
+    outcomes = _outcomes(log)
+    assert (outcomes["snapshot_offsite"], outcomes["deletions_r2"]) == (FAILED, OK)
+
+
+# Its snapshot failed, but its last log still answers: an account it names
+# and the volume lost keeps the log out of every repository.
+def test_a_repository_whose_snapshot_failed_still_checks_the_log(tmp_path):
+    (tmp_path / "calls.log.deletions-offsite").write_text(
+        f'\n{LOGGED_LINE}\n{{"user_id": "{OTHER_ID}"}}\n'
+    )
+
+    result, calls, log = _snapshot(tmp_path, STUB_FAIL="snapshot-offsite")
+
+    assert result.returncode == 1
+    assert "the account deletion log lacks 1 accounts of the last one in offsite" in result.stderr
+    assert DELETIONS not in calls
+    assert _outcomes(log)["deletions_r2"] == FAILED

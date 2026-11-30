@@ -97,13 +97,14 @@ case "$*" in
         if [ "${STUB_FAIL:-}" != volume ]; then echo tigerduck_tigerduck_account_deletions; fi ;;
     # The deletion log, read in a container of its own: its last argument
     # runs against a folder standing in for the volume. The portal starts
-    # each write with a newline. STUB_DELETIONS=missing: no file yet.
+    # each write with a newline. STUB_DELETIONS=missing: no file yet, or
+    # given: the one the test wrote.
     *":/deletions:ro"*)
         if [ "${STUB_FAIL:-}" = deletions ]; then exit 1; fi
         dir="$STUB_LOG.deletions"
         mkdir -p "$dir"
         case "${STUB_DELETIONS:-}" in
-            missing) ;;
+            missing | given) ;;
             # Lost after the first read: a second read would find none.
             vanishing)
                 if [ ! -e "$dir/.read" ]; then
@@ -160,6 +161,8 @@ exec /usr/bin/grep "$@"
 echo "argv: $*" >> "$STUB_LOG"
 echo "restic env: $RESTIC_REPOSITORY password=$RESTIC_PASSWORD rest=${RESTIC_REST_USERNAME:-}:${RESTIC_REST_PASSWORD:-} aws=${AWS_ACCESS_KEY_ID:-}:${AWS_SECRET_ACCESS_KEY:-} region=${AWS_DEFAULT_REGION:-} cacert=${RESTIC_CACERT:-}" >> "$STUB_LOG.env"
 case "$RESTIC_REPOSITORY" in rest:*) target=offsite ;; *) target=r2 ;; esac
+# STUB_FAIL=offsite-down: the off-site repository answers nothing.
+if [ "${STUB_FAIL:-}" = offsite-down ] && [ "$target" = offsite ]; then exit 1; fi
 case "$1" in
     backup)
         if [ "${STUB_FAIL:-}" = "snapshot-$target" ]; then exit 1; fi
