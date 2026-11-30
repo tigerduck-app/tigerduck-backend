@@ -16,7 +16,8 @@ function inlineBuild(): Plugin {
       let source = String(html.source);
       for (const [name, file] of Object.entries(bundle)) {
         if (file.type === "chunk") {
-          const code = file.code.replaceAll("</script", "<\\/script");
+          // With code splitting off, Vite leaves its preload placeholder unfilled; no deps means none to preload.
+          const code = file.code.replaceAll("__VITE_PRELOAD__", "void 0").replaceAll("</script", "<\\/script");
           source = source.replace(
             new RegExp(`<script[^>]*src="\\./${name}"[^>]*></script>`),
             () => `<script type="module">${code}</script>`,
