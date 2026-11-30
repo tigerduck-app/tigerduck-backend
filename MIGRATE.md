@@ -32,6 +32,68 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.8.0
+
+- **Not before the privacy policy changes.** The published policy promises
+  server logs for 30 days and push records for 7; this release keeps both a
+  year. Deploy it only once the updated policy is live.
+- **History is kept a year.** Each window is a setting:
+
+  | What | Before | Now | Setting (`TIGERDUCK_` prefix) |
+  |---|---|---|---|
+  | Finished push jobs and their deliveries, from creation | 7 days after the last update | 365 days | `PUSH_JOB_RETENTION_DAYS` |
+  | Sync runs and the sync log | 30 days | 365 days | `SYNC_HISTORY_RETENTION_DAYS` |
+  | Bulletin user matches, from matching | forever | 365 days | `BULLETIN_MATCH_RETENTION_DAYS` |
+  | Device active days, by day | forever | 365 days | `DEVICE_ACTIVE_DAY_RETENTION_DAYS` |
+  | App version reports (new), by day | | 365 days | `VERSION_REPORT_RETENTION_DAYS` |
+  | Retired devices, from retirement | forever | 365 days | `RETIRED_DEVICE_RETENTION_DAYS` |
+  | Push tokens no longer active, from their last update | forever | 365 days | `PUSH_TOKEN_RETENTION_DAYS` |
+  | A course announcement's subject and text, from its term's last day | forever | 365 days | `ANNOUNCEMENT_TEXT_RETENTION_DAYS` |
+  | Portal audit log | 365 days | 1095 days | `ADMIN_AUDIT_RETENTION_DAYS` |
+  | Sessions, past expiry | 30 days | 7 days | `AUTH_SESSION_RETENTION_DAYS` |
+
+  Course changes, extractions and their items stay, as before; a term with
+  no `semester_terms` row keeps its announcement text. A device's newest
+  session stays while the session reauth scan reads it, 28 days past its
+  end. A refresh token presented more than 7 days after it expired gets
+  `401 invalid_refresh_token` rather than `401 refresh_token_expired`. Retired
+  devices and push tokens go by `delete_in_batches`; a deleted push token
+  leaves its deliveries' `token_hash`. Two jobs join the nightly ones:
+  `device_history_retention` at 03:30 and `announcement_text_retention` at
+  03:35 Taipei.
+- **Prometheus and Loki keep a year** (`docker-compose.yml`,
+  `monitoring/loki/loki.yml`), up from 30 days. Check the disk: both grow
+  for a year before they level off.
+- **Sign-in and device registration take `app_build`** beside
+  `app_version` in `device_info`: the build number (Android's versionCode,
+  Apple's CFBundleVersion), printable ASCII up to 32 characters, or 422.
+  It is stored in `user_devices.app_build` whenever `app_version` is, so a
+  version sent without a build leaves the build unknown.
+- **Days and app versions are kept as the backend sees the devices.** A
+  sign-in, a refresh, a device registration or a sync writes the device's
+  Taipei day to `device_active_days`, with the app version, build and
+  channel (`apple`, `android_play`, `android_fdroid` by the `-fdroid`
+  version suffix, `android` while the version is unknown, `other`) its
+  `user_devices` row holds, instead of the session prune keeping the day.
+  A sign-in and a registration also count, per Taipei day, endpoint and app
+  family (Apple, Android, other), whether the request left the app version
+  out, sent it blank or sent one (`version_reporting_days`). The Userbase
+  dashboard reads its history from `device_active_days` only, a year back.
+  `tigerduck_push_jobs` counts only unfinished jobs, pending or processing.
+- **Migration `985325bf4826`** adds `user_devices.app_build` and
+  `device_active_days.app_version`, `app_build` and `channel`, regroups
+  the table's rows by Taipei day with the days of the sessions still kept,
+  creates `version_reporting_days`, and indexes `push_jobs`,
+  `push_deliveries` and `sync_log_entries` for the purges and the metrics
+  without blocking writes. Do not deploy during the 04:30 backup or another
+  long transaction: the concurrent builds wait for it, and past the
+  10-second lock timeout the upgrade fails and restarts with the container.
+  Rollback: `docker compose exec backend alembic downgrade fefd80be557b`,
+  then check out 4.7.1 and run `./start.sh`. The downgrade drops the
+  indexes, the new columns and `version_reporting_days`; the days stay on
+  Taipei days, which 4.7.1 reads only for their times. Rows the purges
+  deleted stay deleted.
+
 ## Upgrading to 4.7.1
 
 - **A sign-in ends the device's older sessions (#48).** Signing in revokes
