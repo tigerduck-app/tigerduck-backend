@@ -5,7 +5,8 @@ An exam dated on a class day of a course is also an assessment of that day
 for the course (`exam_payload`); every exam stays information, which keeps
 its room, times and scope in view. A course change becomes an add item, or
 a replace item when the announcement already has an applied change of that
-kind on its day. An applied change of the announcement that the extraction
+kind on its day, and no item when the course already has the same change,
+whoever recorded it. An applied change of the announcement that the extraction
 no longer states, or whose day this or a later announcement of the course
 holds as usual, becomes a remove item. A code no student has class times
 for is listed as skipped. An item whose days have all passed in Taipei is
@@ -111,11 +112,15 @@ async def record_items(
             if await is_class_day(session, term, code, date.fromisoformat(exam["date"]))
         ]
         stated = facts + _unique((exam_payload(exam), exam["evidence"]) for exam in exams)
-        sourced = await _sourced_changes(session, term, code)
+        stored = await _course_changes(session, term, code)
+        sourced = [(change, posted_at) for change, posted_at in stored if posted_at is not None]
         own = [change for change, _ in sourced if change.source_announcement_id == announcement.id]
         replaced = _pair(own, [payload for payload, _ in stated])
         for (payload, evidence), current in zip(stated, replaced, strict=True):
             if current is not None and _same(stored_payload(current), payload):
+                continue
+            # A post restating a change another post or an operator recorded.
+            if current is None and any(_same(stored_payload(c), payload) for c, _ in stored):
                 continue
             edits_applied = edits_applied or current is not None
             checks = await check_change(
@@ -325,14 +330,16 @@ def _unique(
     return list(seen.values())
 
 
-async def _sourced_changes(
+async def _course_changes(
     session: AsyncSession, term: str, course_no: str
-) -> list[tuple[CourseChange, datetime]]:
-    """The course's changes taken from an announcement, each with that
-    announcement's post time."""
+) -> list[tuple[CourseChange, datetime | None]]:
+    """The course's changes, each with the post time of the announcement it
+    was taken from, None for one an operator entered."""
     rows = await session.execute(
         select(CourseChange, CourseAnnouncement.posted_at)
-        .join(CourseAnnouncement, CourseAnnouncement.id == CourseChange.source_announcement_id)
+        .outerjoin(
+            CourseAnnouncement, CourseAnnouncement.id == CourseChange.source_announcement_id
+        )
         .where(CourseChange.term_code == term, CourseChange.course_no == course_no)
         .order_by(CourseChange.id)
         # The portal deletes a change without the course lock; this keeps the

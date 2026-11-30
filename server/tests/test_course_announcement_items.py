@@ -441,6 +441,29 @@ async def test_an_unchanged_applied_change_needs_no_item(announcement_course):
     assert await announcement_course.items() == []
 
 
+@pytest.mark.parametrize("source", ["operator", "another-post"])
+async def test_a_reminder_of_an_exam_already_recorded_needs_no_item(announcement_course, source):
+    first = await announcement_course.post(text="11/16（一）期中考", scores=EXAM_INFO)
+    await announcement_course.applied(
+        first if source == "another-post" else None,
+        date(2026, 11, 16),
+        kind="assessment",
+        note_zh="期中考",
+        note_en="Midterm",
+    )
+    later = await announcement_course.post(
+        2, text="提醒：11/16（一）期中考", posted=timedelta(days=1), scores=EXAM_INFO
+    )
+
+    await announcement_course.extract(
+        extraction_answer(labels=["exam_info"], exams=[extracted_exam()])
+    )
+
+    assert [(i.kind, i.state) for i in await announcement_course.items(later)] == [
+        ("exam", "info"),
+    ]
+
+
 async def _extractions(course: AnnouncementCourse, key: str) -> list[str]:
     async with course.factory() as session:
         rows = await session.scalars(
