@@ -36,6 +36,12 @@ npm run build:mock    # dist-mock/index.html, one file that opens from a folder
   facets and search, facet counts under the other filters, sort, slice). The backend's list
   endpoints must answer the same way.
 
+The handoff zip (`_handoff/portal-mock.zip`) holds this file, `PORTAL-REQUIREMENTS.md`,
+`SPIKE-COMPARISON.md`, `portal-mock.html` (the static build: open it from the folder),
+`portal-redesign.patch` (`git diff origin/dev...mock/portal-redesign -- portal`), the copy list,
+and screenshots: `screens/pages/<page>-<width>-<theme>.png` for every page and
+`screens/interactions/` for the key flows.
+
 ## 1. Shared
 
 ### 1.1 Shell and navigation (Q12, Q55), phase 1
@@ -68,7 +74,8 @@ npm run build:mock    # dist-mock/index.html, one file that opens from a folder
   for the others:
 
   ```ts
-  type ListQuery = { page: number; per_page: number; sort: string; filters: Record<string, string[]>; q?: string };
+  type ListQuery = { page: number; per_page: number; sort: string; filters: Record<string,
+  string[]>; q?: string };
   type ListPage<R> = {
     items: R[]; total: number; page: number; per_page: number;
     // Each filter's values, counted under every other filter and the search.
@@ -92,9 +99,11 @@ npm run build:mock    # dist-mock/index.html, one file that opens from a folder
 
 ### 1.3 Framework clean-up before building (SPIKE-COMPARISON.md)
 
-- Remove the unused `zod`, `@tabler/icons-react`, `next-themes` (only `components/ui/sonner.tsx`,
-  which nothing imports) and `vaul` (only `components/ui/drawer.tsx`, unused). Keep `@dnd-kit/*`:
-  the Home page's icon list uses it.
+- Done in the mock: `zod`, `@tabler/icons-react`, `next-themes` and `vaul` are uninstalled, the
+  CLI's unused `sonner`, `drawer`, `breadcrumb`, `avatar` and `lib/utils` files are gone, and
+  `components.json` points `utils` at `lib/cn`. `@dnd-kit/*` stays for the Home icon list.
+- `card`, `section`, `dialog`, `badge` and `table` under `components/ui/` were already unused on
+  `origin/dev`; delete them or use them.
 - Add `tw-animate-css`; the sheet and dialog have no animation without it.
 - Settle on one Radix import style (the CLI's `radix-ui` beside the portal's `@radix-ui/react-*`)
   and one `cn` (the CLI's npm `cn` beside `src/lib/cn.ts`).
@@ -102,12 +111,20 @@ npm run build:mock    # dist-mock/index.html, one file that opens from a folder
   styles pass contrast without per-use overrides.
 - Never run the shadcn CLI over existing primitives: it overwrites them. Add missing shapes
   (`CardAction`, `SelectTrigger` `size`, `DropdownMenuItem` `variant`) to the portal's own files.
+- `SidebarInset` renders a `div`, not shadcn's `main`, so the page keeps one main landmark, and
+  the skip link comes before the sidebar. Keep both if the sidebar file is regenerated.
+- The production bundle is one 1.49 MB script (Vite warns over 500 kB). Load each page with
+  `React.lazy` by route; Recharts, dnd-kit and TanStack Virtual then load only where used.
 
 ### 1.4 Checks every page passed in the mock
 
 axe-core (wcag2a, wcag2aa, wcag21a, wcag21aa) clean in light and dark at 1440 and 375 px; no
 horizontal page scroll at 375 px; every control reachable by keyboard. Keep these as the release
-bar; there is no browser test runner in the portal today (see 5.3).
+bar; there is no browser test runner in the portal today (see 5.3). With axe's best-practice
+rules too, one finding remains, already on `origin/dev`: Moodle sync's student column header is
+empty while student ids are hidden (`empty-table-header`).
+
+Every visible string is listed for copy review in `_handoff/copy-review/portal-mock.md`.
 
 ## 2. Pages
 
@@ -128,9 +145,10 @@ its written thresholds, plus a panel of Grafana links (servers, database, contai
     failed, with `error`.
 - The backend computes every state; the page only draws it. The page shows a light's count of
   pending reviews from `GET /api/course-announcements/pending`, which it polls anyway.
-- Phase 1 lights with data today: push (`push_deliveries` sent against sent plus failed over 24 h,
-  labelled accepted by Apple or Google, never delivered), reviews, backup (today's R2 daily backup, until `backup_runs` exists) and
-  TLS. Backend and jobs, Moodle queue and school servers answer `no_data` until G9, G7 and R24.
+- Phase 1 lights with data today: push (`push_deliveries` sent against sent plus failed over
+  24 h, labelled accepted by Apple or Google, never delivered), reviews, backup (today's R2 daily
+  backup until `backup_runs` exists; see 6.3) and TLS. Backend and jobs, Moodle queue and school
+  servers answer `no_data` until G9, G7 and R24.
 - The mock's "Today / All records / Degraded" switch (`?variant=`) exists only in mock mode, to show
   each state. The real endpoint takes no parameter.
 
@@ -150,7 +168,8 @@ Tests: one case per threshold edge and per state; `no_data` while the source tab
 `stale` when the newest row is older than its limit; `unknown` when the source query raises; the
 push light counts only accepted and failed (never skipped or cancelled) and says "accepted".
 
-### 2.2 App versions `/analytics/versions`, phase 1; minimum versions, phase 2 (Q14-Q16, Q26, Q27, Q59, Q66)
+### 2.2 App versions `/analytics/versions`, phase 1; minimum versions, phase 2 (Q14-Q16, Q26, Q27,
+Q59, Q66)
 
 One card per app family (Apple: iOS, iPadOS, macOS, watchOS; Android: phones, Wear OS). A bar with
 one segment per minor release, shaded newest (darkest) to oldest; every segment at least 6 px wide
@@ -165,7 +184,8 @@ row. Then the adoption chart and, phase 2, the minimum versions.
   minor. A build of `null` is "unknown" (Q15).
 - `GET /api/analytics/app-versions/{family}/{version}` (new; replaces today's per-platform detail)
   → `VersionDetail`.
-- `GET /api/analytics/app-versions/daily?family=&days=7|30|90` (new) → `{ family, since, days: [{ day,
+- `GET /api/analytics/app-versions/daily?family=&days=7|30|90` (new) → `{ family, since, days: [{
+  day,
   minors: { "4.1": 812, ... } }] }`. "Active" is a signed-in request that Taipei day (Q66), read
   from the new `device_app_versions_daily` (see 4). `since` is the first recorded day; the chart
   says "data since ..." and how many of the asked days exist.
@@ -199,7 +219,8 @@ The gate (Q15, Q27, Q59, and Sam's agreement of 2026-11-30):
   counts show how many arrive without one (Q15). The mock shows the counts; the switch is not in
   the portal.
 
-### 2.3 Activity, Push and Sync `/analytics/activity|push|sync`, phase 1; trends, phase 2 (Q4, Q13, Q17, R11, R12, R24)
+### 2.3 Activity, Push and Sync `/analytics/activity|push|sync`, phase 1; trends, phase 2 (Q4, Q13,
+Q17, R11, R12, R24)
 
 Today's charts from `GET /api/users/stats`, split by page: Activity (students, active users, new
 students, devices, feature switches), Push (accepted in 24 h, by kind, per day), Sync (school
@@ -280,7 +301,8 @@ deletes in place.
     carries `item_id`, which the page shows on that row ("Nothing was approved. ...").
   - Success opens the next announcement in the inbox.
 - Reject (Q22): `POST /api/course-announcements/items/{id}/reject { reason_code, note,
-  handled_manually }`. The reasons and their labels are `_handoff/copy-review/portal-reject-reasons.md`.
+  handled_manually }`. The reasons and their labels are
+  `_handoff/copy-review/portal-reject-reasons.md`.
   `note` is optional, and required for `other` (422). Today's single `reason` string goes.
 - Edited by hand (Q24, Q64): re-extraction never overwrites a change a maintainer edited. The item
   shows "Edited by <name>" and both versions side by side: Keep edit, or Use re-extracted.
@@ -432,8 +454,9 @@ Each renders inside `PageFrame` with its `PageHeading` group set to its nav grou
 | Stack, TLS pins, Links, Deregister | `/stack`, `/tls-pins`, `/links`, `/deregister` | Operations | none |
 
 - "Announcement" now means a course announcement everywhere, hence Bulletins.
-- The Course changes weekday chip was white on `--chart-1`, an axe contrast failure already on
-  `origin/dev`; it now uses the info badge tokens.
+- Two axe failures already on `origin/dev` are fixed: the Course changes weekday chip (white on
+  `--chart-1`) uses the info badge tokens, and each month in the Semester dates dialog, a
+  `role="grid"` with no rows or cells, is a labelled group.
 
 A custom push records what became of it (Q21):
 
@@ -503,7 +526,8 @@ Platform limits: an alternate icon must be built into the signed app (`CFBundleA
 Android `<activity-alias>` resources), so the list chooses only among shipped icons and a new icon
 needs a release. macOS changes only the running Dock tile; watchOS cannot change it.
 
-### 2.13 Backup `/backup`: status phase 2, export and restore unchanged (R10, Q30, Q33, Q46, Q51-Q53, Q67, Q69)
+### 2.13 Backup `/backup`: status phase 2, export and restore unchanged (R10, Q30, Q33, Q46,
+Q51-Q53, Q67, Q69)
 
 Status (phase 2, marked) above today's Export and Restore cards, which move unchanged into
 `Transfer.tsx` (mock mode only adds a branch, since they call `fetch` directly).
@@ -800,7 +824,8 @@ Made to complete the mock; each is a default to confirm, not a decision.
   mock follows Q63.
 - **Q59 needs a fresh stored version.** The gate reads the version stored at the last register, but
   Android does not register again after an update today (Sam, 2026-11-30), so an updated Android
-  device keeps its old version and a minimum would prompt users who already updated. Hence Sam's register after
+  device keeps its old version and a minimum would prompt users who already updated. Hence Sam's
+  register after
   update and the refresh meter; until then the Play and F-Droid gates cannot be enabled safely.
 - **Q54's backup light today.** Phase 1 counts backup status among the lights with data today, but
   the only records are the host script's log (`deploy/backup/tigerduck-backup.sh`, run by launchd)
