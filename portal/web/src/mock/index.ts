@@ -5,6 +5,7 @@
 import { ApiError, type RequestInitJson } from "@/lib/api";
 import type { BackendVersion, EnvInfo, StatusPayload } from "@/types/api";
 import { academicRoutes } from "./academic";
+import { deviceRoutes } from "./devices";
 import { homeRoutes } from "./home";
 import { statusRoutes } from "./status";
 import { OPERATOR } from "./util";
@@ -41,7 +42,7 @@ const shellRoutes: Route[] = [
   ],
 ];
 
-const ROUTES: Route[] = [...shellRoutes, ...statusRoutes, ...academicRoutes, ...homeRoutes];
+const ROUTES: Route[] = [...shellRoutes, ...statusRoutes, ...deviceRoutes, ...academicRoutes, ...homeRoutes];
 
 export async function mockApi<T>(path: string, init: RequestInitJson = {}): Promise<T> {
   const url = new URL(path, "http://mock.invalid");
