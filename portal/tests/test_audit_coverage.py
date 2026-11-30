@@ -11,8 +11,13 @@ from pathlib import Path
 
 ROUTES = Path(__file__).resolve().parents[1] / "app" / "routes"
 WRITE_METHODS = {"post", "put", "patch", "delete"}
-# POSTs that only read.
-READ_ONLY_WRITES = {("custom_push.py", "preview")}
+# POSTs that change nothing in the database. Staging a restore keeps a file in
+# the portal's volume; the restore itself writes the audit row.
+READ_ONLY_WRITES = {
+    ("backup.py", "stage_rollback"),
+    ("backup.py", "stage_upload"),
+    ("custom_push.py", "preview"),
+}
 # Writes the backend's admin listener records in admin_audit_log itself, in
 # the change's transaction, with the operator `forward_to_backend` names in
 # X-Admin-Actor.
@@ -57,6 +62,7 @@ OTHER_READS = {
     ("announcement.py", "get_bulletin"),
     ("announcement.py", "list_bulletins"),
     ("announcement.py", "taxonomy"),
+    ("backup.py", "list_restores"),
     ("course_announcements.py", "pending_count"),
     ("course_changes.py", "list_changes"),
     ("course_changes.py", "list_courses"),

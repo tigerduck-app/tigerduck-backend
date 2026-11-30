@@ -17,6 +17,8 @@ from typing import Any
 import asyncpg
 import httpx
 
+from .db import APP_NAME
+
 
 DOCKER_SOCK = "/var/run/docker.sock"
 
@@ -94,7 +96,11 @@ async def postgres_health(database_url: str, timeout_s: float = 3.0) -> dict[str
     conn: asyncpg.Connection | None = None
     try:
         try:
-            conn = await asyncpg.connect(asyncpg_url, timeout=timeout_s)
+            conn = await asyncpg.connect(
+                asyncpg_url,
+                timeout=timeout_s,
+                server_settings={"application_name": APP_NAME},
+            )
         except (asyncio.TimeoutError, OSError, asyncpg.PostgresError) as exc:
             return {"reachable": False, "detail": f"{type(exc).__name__}: {exc}"}
 

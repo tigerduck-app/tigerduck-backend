@@ -1,13 +1,21 @@
-"""Backup export / import.
+"""Backup export and restore.
 
-Export streams a freshly-built .tar.gz to the browser. Import accepts
-either an export bundle or a bare pg_dump file (for migrating from a
-pre-portal install). Importing does NOT restart the backend container —
-the portal keeps a read-only docker socket on purpose; the user is told
-to run `./stop.sh && ./start.sh` once the restore finishes.
+Export streams a freshly built .tar.gz: the dump and a manifest naming the
+environment and schema revision it came from. Restore takes two steps.
+Staging unpacks a portal export, or links a kept pre-restore dump, and checks
+its manifest: the same environment and an Alembic revision the backend's
+migrations hold, so `alembic upgrade head` can start from it. The restore then
+runs only while nothing else writes: the backend container (with its scheduler
+and workers) stopped and no other database session open. The portal never
+stops or starts the backend itself; the operator does, from the host.
 
-Before restoring, import dumps the live database into PRE_RESTORE_DIR (a
-named volume) and refuses to restore if that dump fails.
+A restore first dumps the live database into PRE_RESTORE_DIR (a named
+volume), with the dump's manifest beside it, so it can be restored the same
+way. Each restore is journaled in that volume: the database it replaces holds
+the audit log. Afterwards it puts back the audit rows the restored dump
+predates and deletes again the accounts they deregistered, in the transaction
+that writes its own audit row; the backend runs the retention purges as it
+starts (`server/scheduler/runtime.py`).
 """
 from __future__ import annotations
 
@@ -15,30 +23,49 @@ import asyncio
 import json
 import logging
 import os
+import re
+import secrets
 import shutil
 import tarfile
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, StringConstraints
 from starlette.background import BackgroundTask
 
 from ..audit import audit
-from ..db import get_pool
+from ..db import APP_NAME, get_pool
+from ..restore import audit_since, known_revisions, live_revision, reapply, writers
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/backup")
 
-BUNDLE_VERSION = 1
+# 2 adds alembic_revision.
+BUNDLE_VERSION = 2
+STAMP = "%Y%m%dT%H%M%SZ"
 
 PRE_RESTORE_DIR = Path("/var/lib/tigerduck-portal/pre-restore")
 PRE_RESTORE_KEEP = 5
 # One restore at a time: two would race on the live database and the pruning.
 _RESTORE_LOCK = asyncio.Lock()
+
+
+class RestoreRequest(BaseModel):
+    id: str
+    reason: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\r\n]+$"),
+    ]
+
+
+class RollbackRequest(BaseModel):
+    dump: str
 
 
 def _pg_env(database_url: str) -> tuple[list[str], dict[str, str]]:
@@ -59,7 +86,7 @@ def _pg_env(database_url: str) -> tuple[list[str], dict[str, str]]:
         "-U", parsed.username or "tigerduck",
         "-d", (parsed.path or "/tigerduck").lstrip("/"),
     ]
-    env = {**os.environ, "PGPASSWORD": parsed.password or ""}
+    env = {**os.environ, "PGPASSWORD": parsed.password or "", "PGAPPNAME": APP_NAME}
     return args, env
 
 
@@ -80,22 +107,69 @@ async def _pg_dump(database_url: str, out_path: Path) -> None:
         )
 
 
-async def _pre_restore_dump(database_url: str) -> Path:
-    """Dump the live database before a restore replaces it."""
-    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+def _manifest(env: str, revision: str | None, stamp: str) -> dict:
+    return {
+        "version": BUNDLE_VERSION,
+        "exported_at": stamp,
+        "backend_env": env,
+        "alembic_revision": revision,
+    }
+
+
+def _exported_at(manifest: dict) -> datetime:
+    try:
+        return datetime.strptime(manifest["exported_at"], STAMP).replace(tzinfo=UTC)
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(400, "The manifest has no valid export time") from None
+
+
+def _check_manifest(manifest: object, env: str) -> None:
+    if not isinstance(manifest, dict):
+        raise HTTPException(400, "manifest.json is not an object")
+    version = manifest.get("version")
+    if not isinstance(version, int):
+        raise HTTPException(400, "The manifest has no bundle version")
+    if version > BUNDLE_VERSION:
+        raise HTTPException(
+            400,
+            f"bundle version {version} is newer than this portal "
+            f"(supports up to {BUNDLE_VERSION}). Upgrade the portal first.",
+        )
+    source_env = manifest.get("backend_env")
+    if source_env != env:
+        raise HTTPException(400, f"The export is from {source_env}; this portal runs {env}")
+    revision = manifest.get("alembic_revision")
+    if not isinstance(revision, str) or not revision:
+        raise HTTPException(400, "The manifest names no schema revision. Export it again.")
+    if revision not in known_revisions():
+        raise HTTPException(400, f"Schema revision {revision} is not in this backend's migrations")
+    _exported_at(manifest)
+
+
+async def _require_no_writers(conn) -> None:
+    blockers = await writers(conn)
+    if blockers:
+        raise HTTPException(409, f"Writers still running. {'; '.join(blockers)}")
+
+
+async def _pre_restore_dump(database_url: str, env: str, revision: str | None) -> Path:
+    """Dump the live database, with its manifest, before a restore replaces it."""
+    stamp = datetime.now(UTC).strftime(STAMP)
     path: Path | None = None
     try:
         PRE_RESTORE_DIR.mkdir(parents=True, exist_ok=True)
         # A new file of its own, mode 600: it holds every account's data.
         fd, name = tempfile.mkstemp(
-            prefix=f"pre-restore-{ts}-", suffix=".dump", dir=PRE_RESTORE_DIR
+            prefix=f"pre-restore-{stamp}-", suffix=".dump", dir=PRE_RESTORE_DIR
         )
         os.close(fd)
         path = Path(name)
         await _pg_dump(database_url, path)
+        path.with_suffix(".json").write_text(json.dumps(_manifest(env, revision, stamp)))
     except (HTTPException, OSError) as exc:
         if path is not None:
             path.unlink(missing_ok=True)
+            path.with_suffix(".json").unlink(missing_ok=True)
         reason = exc.detail if isinstance(exc, HTTPException) else str(exc)
         raise HTTPException(
             500, f"pre-restore backup failed, nothing was restored: {reason}"
@@ -105,13 +179,11 @@ async def _pre_restore_dump(database_url: str) -> Path:
     older = sorted(p for p in PRE_RESTORE_DIR.glob("pre-restore-*.dump") if p != path)
     for old in older[: max(len(older) - PRE_RESTORE_KEEP + 1, 0)]:
         old.unlink(missing_ok=True)
+        old.with_suffix(".json").unlink(missing_ok=True)
     return path
 
 
-async def _restore(database_url: str, dump_path: Path) -> Path:
-    """Restore `dump_path` over the live database after dumping it first;
-    returns the pre-restore dump."""
-    pre_restore = await _pre_restore_dump(database_url)
+async def _pg_restore(database_url: str, dump_path: Path, pre_restore: Path) -> None:
     pg_args, pg_env = _pg_env(database_url)
     # Positional file path (not stdin) keeps the dump out of
     # Python memory and gives pg_restore clearer error output
@@ -119,8 +191,7 @@ async def _restore(database_url: str, dump_path: Path) -> Path:
     proc = await asyncio.create_subprocess_exec(
         # --single-transaction makes the restore all-or-nothing: a
         # failure part-way rolls back instead of leaving the live
-        # schema half dropped. Writers should still be stopped first
-        # (see the module docstring).
+        # schema half dropped.
         "pg_restore", *pg_args, "--clean", "--if-exists", "--no-owner",
         "--single-transaction",
         str(dump_path),
@@ -138,7 +209,100 @@ async def _restore(database_url: str, dump_path: Path) -> Path:
             f"pg_restore failed; the database before it is in "
             f"{pre_restore.name}: {stderr.decode(errors='replace')[:500]}",
         )
-    return pre_restore
+
+
+def _journal_path() -> Path:
+    return PRE_RESTORE_DIR / "journal.jsonl"
+
+
+def _journal(entry: dict) -> None:
+    PRE_RESTORE_DIR.mkdir(parents=True, exist_ok=True)
+    # Mode 600: it names operators and accounts.
+    fd = os.open(_journal_path(), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a") as fh:
+        fh.write(json.dumps({**entry, "at": datetime.now(UTC).isoformat()}, default=str) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _restores(limit: int = 10) -> list[dict]:
+    try:
+        lines = _journal_path().read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    merged: dict[str, dict] = {}
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            # The last line of a portal killed mid-write.
+            continue
+        merged.setdefault(entry["id"], {}).update(entry)
+    newest = list(merged.values())[::-1][:limit]
+    for entry in newest:
+        dump = PRE_RESTORE_DIR / entry.get("pre_restore_dump", "")
+        entry["pre_restore_kept"] = dump.is_file() and dump.with_suffix(".json").is_file()
+    return newest
+
+
+def _staged_root() -> Path:
+    return PRE_RESTORE_DIR / "staged"
+
+
+def _new_slot() -> Path:
+    """A fresh staging folder; staging again drops whatever was staged before."""
+    shutil.rmtree(_staged_root(), ignore_errors=True)
+    slot = _staged_root() / secrets.token_hex(16)
+    slot.mkdir(parents=True, mode=0o700)
+    return slot
+
+
+def _write_stage(slot: Path, source: str, manifest: dict) -> dict:
+    stage = {"source": source, "manifest": manifest}
+    (slot / "stage.json").write_text(json.dumps(stage))
+    return stage
+
+
+def _read_stage(stage_id: str) -> tuple[Path, dict]:
+    slot = _staged_root() / stage_id
+    if not re.fullmatch(r"[0-9a-f]{32}", stage_id) or not (slot / "stage.json").is_file():
+        raise HTTPException(404, "Nothing is staged under this id. Choose the file again.")
+    return slot, json.loads((slot / "stage.json").read_text())
+
+
+def _unpack(archive: Path, into: Path) -> Path:
+    """The export's folder inside the archive."""
+    try:
+        with tarfile.open(archive, mode="r:gz") as tar:
+            tar.extractall(into, filter="data")
+    except (tarfile.TarError, EOFError) as exc:
+        raise HTTPException(400, f"could not read .tar.gz: {exc}") from None
+    # Sorted so the choice is deterministic, and macOS Archive Utility's
+    # __MACOSX/ folder is ignored.
+    roots = sorted(p for p in into.iterdir() if p.is_dir() and p.name != "__MACOSX")
+    content = next((r for r in roots if (r / "postgres.dump").exists()), roots[0] if roots else None)
+    if content is None:
+        raise HTTPException(400, "tar contains no directory")
+    return content
+
+
+async def _preview(request: Request, slot: Path, stage: dict) -> dict:
+    settings = request.app.state.settings
+    manifest = stage["manifest"]
+    async with get_pool(request).acquire() as conn:
+        before = await live_revision(conn)
+        blockers = await writers(conn)
+    return {
+        "id": slot.name,
+        "source": stage["source"],
+        "before": {"env": settings.env, "revision": before},
+        "after": {
+            "env": manifest["backend_env"],
+            "revision": manifest["alembic_revision"],
+            "exported_at": _exported_at(manifest).isoformat(),
+        },
+        "blockers": blockers,
+    }
 
 
 @router.post("/export")
@@ -148,8 +312,8 @@ async def export_bundle(request: Request) -> FileResponse:
     memory bounded by an OS pipe buffer rather than the dump size.
     """
     settings = request.app.state.settings
-    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    bundle_name = f"tigerduck-export-{ts}"
+    stamp = datetime.now(UTC).strftime(STAMP)
+    bundle_name = f"tigerduck-export-{stamp}"
 
     # mkdtemp (not TemporaryDirectory) so the directory outlives this
     # function — FileResponse streams from disk after we return.
@@ -159,13 +323,10 @@ async def export_bundle(request: Request) -> FileResponse:
         staging = workdir / bundle_name
         staging.mkdir()
 
+        async with get_pool(request).acquire() as conn:
+            revision = await live_revision(conn)
         await _pg_dump(settings.database_url, staging / "postgres.dump")
-
-        manifest = {
-            "version": BUNDLE_VERSION,
-            "exported_at": ts,
-            "backend_env": settings.env,
-        }
+        manifest = _manifest(settings.env, revision, stamp)
         (staging / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
         tar_path = workdir / f"{bundle_name}.tar.gz"
@@ -185,85 +346,148 @@ async def export_bundle(request: Request) -> FileResponse:
     )
 
 
-@router.post("/import")
-async def import_bundle(request: Request, file: UploadFile) -> JSONResponse:
-    """Accept either a portal-export .tar.gz or a bare pg_dump file.
+@router.post("/stage")
+async def stage_upload(request: Request, file: UploadFile) -> JSONResponse:
+    """Unpack a portal export and check its manifest; restores nothing."""
+    settings = request.app.state.settings
+    source = file.filename or ""
+    if not source.lower().endswith((".tar.gz", ".tgz")):
+        raise HTTPException(400, "Choose a portal export (.tar.gz). A bare dump has no manifest.")
+    if _RESTORE_LOCK.locked():
+        raise HTTPException(409, "another restore is running")
+    async with _RESTORE_LOCK:
+        slot = _new_slot()
+        archive = slot / "upload.tar.gz"
+        try:
+            # Streamed to disk so a multi-GB dump doesn't have to fit in the heap.
+            with archive.open("wb") as fh:
+                shutil.copyfileobj(file.file, fh)
+            if archive.stat().st_size == 0:
+                raise HTTPException(400, "empty upload")
+            content = _unpack(archive, slot / "unpacked")
+            try:
+                manifest = json.loads((content / "manifest.json").read_text())
+            except FileNotFoundError:
+                raise HTTPException(400, "The export has no manifest.json") from None
+            except ValueError:
+                raise HTTPException(400, "manifest.json is not valid JSON") from None
+            _check_manifest(manifest, settings.env)
+            if not (content / "postgres.dump").is_file():
+                raise HTTPException(400, "no postgres.dump in upload")
+            (content / "postgres.dump").rename(slot / "postgres.dump")
+            stage = _write_stage(slot, source, manifest)
+        except BaseException:
+            shutil.rmtree(slot, ignore_errors=True)
+            raise
+        archive.unlink(missing_ok=True)
+        shutil.rmtree(slot / "unpacked", ignore_errors=True)
+    return JSONResponse(await _preview(request, slot, stage))
 
-    Returns JSON instead of a redirect — the SPA shows the success
-    banner itself. Backend container is left untouched; the response
-    asks the user to restart it from the host.
+
+@router.post("/stage-rollback")
+async def stage_rollback(body: RollbackRequest, request: Request) -> JSONResponse:
+    """Stage a kept pre-restore dump, to restore what a restore replaced."""
+    settings = request.app.state.settings
+    kept = {p.name: p for p in PRE_RESTORE_DIR.glob("pre-restore-*.dump")}
+    dump = kept.get(body.dump)
+    if dump is None or not dump.with_suffix(".json").is_file():
+        raise HTTPException(404, "This pre-restore dump is no longer kept")
+    manifest = json.loads(dump.with_suffix(".json").read_text())
+    _check_manifest(manifest, settings.env)
+    if _RESTORE_LOCK.locked():
+        raise HTTPException(409, "another restore is running")
+    async with _RESTORE_LOCK:
+        slot = _new_slot()
+        # A hard link: pruning the kept dump cannot take the staged copy with it.
+        os.link(dump, slot / "postgres.dump")
+        stage = _write_stage(slot, dump.name, manifest)
+    return JSONResponse(await _preview(request, slot, stage))
+
+
+@router.post("/restore")
+async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
+    """Restore what is staged under `id` over the live database.
+
+    The backend is left stopped; the response asks the operator to start it.
     """
     settings = request.app.state.settings
-    is_tar = bool(
-        file.filename and file.filename.lower().endswith((".tar.gz", ".tgz"))
-    )
-
-    with tempfile.TemporaryDirectory(prefix="tigerduck-import-") as tmp:
-        tmpdir = Path(tmp)
-
-        # Stream chunks to disk so a multi-GB dump doesn't have to fit
-        # in the portal container's heap.
-        upload_path = tmpdir / ("upload.tar.gz" if is_tar else "postgres.dump")
-        with upload_path.open("wb") as fh:
-            shutil.copyfileobj(file.file, fh)
-
-        if upload_path.stat().st_size == 0:
-            raise HTTPException(400, "empty upload")
-
-        if is_tar:
+    pool = get_pool(request)
+    if _RESTORE_LOCK.locked():
+        raise HTTPException(409, "another restore is running")
+    async with _RESTORE_LOCK:
+        slot, stage = _read_stage(body.id)
+        manifest = stage["manifest"]
+        _check_manifest(manifest, settings.env)
+        async with pool.acquire() as conn:
+            await _require_no_writers(conn)
+            before = await live_revision(conn)
+            carried = await audit_since(conn, _exported_at(manifest))
+        pre_restore = await _pre_restore_dump(settings.database_url, settings.env, before)
+        restore_id = secrets.token_hex(8)
+        _journal({
+            "id": restore_id,
+            "event": "started",
+            "actor": request.state.actor,
+            "reason": body.reason,
+            "source": stage["source"],
+            "env": settings.env,
+            "revision_before": before,
+            "revision_after": manifest["alembic_revision"],
+            "exported_at": manifest["exported_at"],
+            "pre_restore_dump": pre_restore.name,
+            "deregistered": [
+                r["target_user_id"] for r in carried if r["action"] == "user.deregister"
+            ],
+        })
+        try:
+            # Again: a writer may have started during the dump.
+            async with pool.acquire() as conn:
+                await _require_no_writers(conn)
+            await _pg_restore(settings.database_url, slot / "postgres.dump", pre_restore)
+            # Their prepared statements name the tables the restore replaced.
+            await pool.expire_connections()
             try:
-                with tarfile.open(upload_path, mode="r:gz") as tar:
-                    tar.extractall(tmpdir, filter="data")
-            except (tarfile.TarError, EOFError) as exc:
-                raise HTTPException(400, f"could not read .tar.gz: {exc}") from None
-
-            # Sort + filter so root choice is deterministic (iterdir
-            # order is FS-dependent) and macOS Archive Utility's
-            # __MACOSX/ ghost dir is ignored.
-            roots = sorted(
-                p for p in tmpdir.iterdir()
-                if p.is_dir() and p.name != "__MACOSX"
-            )
-            content = next(
-                (r for r in roots if (r / "postgres.dump").exists()),
-                roots[0] if roots else None,
-            )
-            if content is None:
-                raise HTTPException(400, "tar contains no directory")
-
-            manifest_path = content / "manifest.json"
-            if manifest_path.exists():
-                manifest = json.loads(manifest_path.read_text())
-                if manifest.get("version", 0) > BUNDLE_VERSION:
-                    raise HTTPException(
-                        400,
-                        f"bundle version {manifest['version']} is newer than this portal "
-                        f"(supports up to {BUNDLE_VERSION}). Upgrade the portal first.",
+                async with pool.acquire() as conn, conn.transaction():
+                    accounts, rows = await reapply(conn, carried)
+                    await audit(
+                        conn, request, "backup.import",
+                        reason=body.reason,
+                        source=stage["source"],
+                        revision_before=before,
+                        revision_after=manifest["alembic_revision"],
+                        pre_restore_dump=pre_restore.name,
+                        reapplied_accounts=accounts,
+                        carried_audit_rows=rows,
                     )
-
-            pg_dump_path = content / "postgres.dump"
-        else:
-            pg_dump_path = upload_path
-
-        if not pg_dump_path.exists():
-            raise HTTPException(400, "no postgres.dump in upload")
-
-        if _RESTORE_LOCK.locked():
-            raise HTTPException(409, "another restore is running")
-        async with _RESTORE_LOCK:
-            pre_restore = await _restore(settings.database_url, pg_dump_path)
-
-    # Written after the restore, which replaces admin_audit_log with the dump's copy.
-    try:
-        async with get_pool(request).acquire() as conn:
-            await audit(conn, request, "backup.import")
-    except Exception:
-        # The database is already restored; answering 500 would tell the operator it was not.
-        logger.exception("restore finished but its audit row was not written")
+            except Exception as exc:
+                logger.exception("restore finished but its deletions were not reapplied")
+                raise HTTPException(
+                    500,
+                    f"Restored, but deleted accounts were not deleted again: {exc}. "
+                    f"Keep the backend stopped and roll back to {pre_restore.name}.",
+                ) from None
+        except Exception as exc:
+            error = exc.detail if isinstance(exc, HTTPException) else repr(exc)
+            _journal({"id": restore_id, "event": "failed", "error": error})
+            raise
+        _journal({
+            "id": restore_id,
+            "event": "restored",
+            "reapplied_accounts": accounts,
+            "carried_audit_rows": rows,
+        })
+        shutil.rmtree(slot, ignore_errors=True)
     return JSONResponse(
         {
             "ok": True,
             "imported_at": datetime.now(UTC).isoformat(),
             "pre_restore_dump": pre_restore.name,
+            "reapplied_accounts": accounts,
         }
     )
+
+
+@router.get("/restores")
+async def list_restores() -> JSONResponse:
+    """The journal's latest restores, newest first."""
+    return JSONResponse({"restores": _restores()})

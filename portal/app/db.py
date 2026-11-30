@@ -21,6 +21,10 @@ from fastapi import Request
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
+# Every portal connection names itself, so a restore can tell the other
+# sessions on the database apart (routes/backup.py).
+APP_NAME = "tigerduck-portal"
+
 
 def _asyncpg_dsn(database_url: str) -> str:
     """asyncpg wants the bare `postgresql://` scheme, not the SQLAlchemy
@@ -46,6 +50,7 @@ async def open_pool(app: "FastAPI") -> None:
         # Statements are simple and the schema is stable; a modest timeout
         # keeps a wedged query from pinning a connection forever.
         command_timeout=15.0,
+        server_settings={"application_name": APP_NAME},
     )
 
 

@@ -128,14 +128,18 @@ services:
     volumes:
       # Read-only docker socket lets the status page talk to the engine
       # API (HTTP-over-UDS) for `containers/{name}/json` + `logs`. NO
-      # write ops (start/stop/restart) per the design: the import flow
-      # asks the user to restart manually.
+      # write ops (start/stop/restart) per the design: a restore checks
+      # that the operator stopped the backend, and asks them to restart.
       - /var/run/docker.sock:/var/run/docker.sock:ro
       # Mirror the backend's secrets mount RO so the status page can
       # report "is the .p8 / fcm.json on disk?" without exposing contents.
       - ./server/secrets:/backend-secrets:ro
-      # The dump the Restore button takes of the live database first.
+      # The dump the Restore button takes of the live database first, and
+      # the journal of every restore, which the restore cannot replace.
       - tigerduck_portal_pre_restore:/var/lib/tigerduck-portal/pre-restore
+      # The schema revisions the backend can migrate from: Restore refuses
+      # an export at any other.
+      - ./server/migrations/versions:/backend-migrations:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:40010/ready', timeout=3).status == 200 else 1)"]
       interval: 30s
