@@ -49,17 +49,49 @@ class AdminAuditLog(Base):
     )
 
 
+class AdminPreview(Base):
+    """What an operator was shown before an action that cannot be taken back:
+    the action runs only on it, before `expires_at`, and once. The portal's
+    deregister writes it with raw SQL (`portal/app/routes/deregister.py`);
+    keep the model in sync with `c4e1a7b9d2f6_admin_previews.py`."""
+
+    __tablename__ = "admin_previews"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    # The admin_audit_log action it previews, such as `user.deregister`.
+    action: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # What the action runs on, as the preview resolved it.
+    subject: Mapped[dict] = mapped_column(JSONB)
+    # Set by the action, in its transaction; a repeat of it answers this.
+    result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
+
+# A preview outlives its expiry this long, for a repeat of its action.
+PREVIEW_KEPT = timedelta(days=1)
+
+
 async def prune_admin_audit_log(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
 ) -> int:
-    cutoff = datetime.now(timezone.utc) - timedelta(
-        days=settings.admin_audit_retention_days
-    )
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=settings.admin_audit_retention_days)
     async with session_factory() as session:
         await lift_timeouts(session)
         result = await session.execute(
             delete(AdminAuditLog).where(AdminAuditLog.ts < cutoff)
+        )
+        await session.execute(
+            delete(AdminPreview).where(AdminPreview.expires_at < now - PREVIEW_KEPT)
         )
         await session.commit()
     deleted = result.rowcount or 0
