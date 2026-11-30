@@ -253,13 +253,16 @@ async def _pre_restore_dump(database_url: str, env: str, revision: str | None) -
         raise HTTPException(
             500, f"pre-restore backup failed, nothing was restored: {reason}"
         ) from None
-    # Names sort by time; the new dump stays whatever its name, so a clock
-    # that moved back cannot prune the copy this restore depends on.
-    older = sorted(p for p in PRE_RESTORE_DIR.glob("pre-restore-*.dump") if p != path)
+    return path
+
+
+def _prune(kept: Path) -> None:
+    """Keeps `kept` and the newest others, PRE_RESTORE_KEEP in all. Names sort by
+    time; `kept` stays whatever its name, in case the clock moved back."""
+    older = sorted(p for p in PRE_RESTORE_DIR.glob("pre-restore-*.dump") if p != kept)
     for old in older[: max(len(older) - PRE_RESTORE_KEEP + 1, 0)]:
         old.unlink(missing_ok=True)
         old.with_suffix(".json").unlink(missing_ok=True)
-    return path
 
 
 async def _pg_restore(database_url: str, dump_path: Path) -> None:
@@ -583,6 +586,8 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
             "event": "restored",
             "carried_audit_rows": rows,
         })
+        # Only now: a failed attempt costs no older rollback point.
+        _prune(pre_restore)
         shutil.rmtree(slot, ignore_errors=True)
     return JSONResponse(
         {

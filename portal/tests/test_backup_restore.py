@@ -386,6 +386,19 @@ async def test_only_the_newest_pre_restore_dumps_are_kept(h: Harness) -> None:
     assert not (h.dir / "pre-restore-20260102T000000Z.json").exists()
 
 
+async def test_a_failed_restore_prunes_no_older_dump(h: Harness) -> None:
+    h.dir.mkdir()
+    for day in range(1, backup.PRE_RESTORE_KEEP + 1):
+        (h.dir / f"pre-restore-2026010{day}T000000Z.dump").write_bytes(b"old")
+    before = h.dumps()
+    h.pg_restore_ok = False
+
+    r = await h.restore(await _staged(h))
+
+    assert r.status_code == 500
+    assert h.dumps() == before
+
+
 async def test_the_new_pre_restore_dump_is_kept_when_its_name_sorts_first(
     h: Harness,
 ) -> None:
