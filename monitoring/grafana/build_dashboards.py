@@ -732,7 +732,8 @@ L.add(stat("Stuck processing", PG, [sql(f"SELECT count(*) AS \"stuck\" FROM push
            desc="Jobs claimed longer ago than the worker's stale-lock limit (TIGERDUCK_PUSH_JOB_STALE_LOCK_MINUTES, read from the backend) and never finished."), 4, 4)
 L.add(stat("Failed in range", PG, [sql(f"SELECT count(*) AS \"failed\" FROM push_jobs WHERE status IN ('failed', 'partial_failed') AND $__timeFilter(updated_at) AND {CH}")],
            thresholds=steps(("orange", 1), ("red", 20))), 4, 4)
-L.add(stat("Sent in range", PG, [sql(f"SELECT count(*) AS \"sent\" FROM push_jobs WHERE status = 'sent' AND $__timeFilter(sent_at) AND {CH}")]), 4, 4)
+# A sent job's updated_at is never before its sent_at, and idx_push_jobs_finished holds it.
+L.add(stat("Sent in range", PG, [sql(f"SELECT count(*) AS \"sent\" FROM push_jobs WHERE status = 'sent' AND $__timeFilter(sent_at) AND updated_at >= $__timeFrom() AND {CH}")]), 4, 4)
 
 L.row("Over time")
 L.add(series("Job outcomes per hour", PG, [sql(f"""
@@ -773,20 +774,25 @@ SELECT channel AS "channel",
        count(*) FILTER (WHERE status = 'partial_failed') AS "partial failed",
        count(*) FILTER (WHERE status = 'failed') AS "failed",
        count(*) FILTER (WHERE status = 'cancelled') AS "cancelled"
-FROM push_jobs
+FROM (
+    SELECT channel, status FROM push_jobs WHERE status = 'pending' OR status = 'processing'
+    UNION ALL
+    SELECT channel, status FROM push_jobs
+    WHERE status IN ('sent', 'partial_failed', 'failed', 'cancelled') AND $__timeFilter(updated_at)
+) AS j
 WHERE {CH}
 GROUP BY channel
 ORDER BY channel
-""")], desc="Every job currently in the table." + RETENTION), 12, 7)
+""")], desc="Jobs yet to finish, and the jobs that finished in the time range." + RETENTION), 12, 7)
 L.add(table("Jobs by scenario", PG, [sql(f"""
 SELECT channel AS "channel", scenario AS "scenario", count(*) AS "jobs",
        count(*) FILTER (WHERE status IN ('failed', 'partial_failed')) AS "failed",
        max(updated_at) AS "last activity"
 FROM push_jobs
-WHERE {CH}
+WHERE status IN ('sent', 'partial_failed', 'failed', 'cancelled') AND $__timeFilter(updated_at) AND {CH}
 GROUP BY 1, 2
 ORDER BY 3 DESC
-""")], from_now=["last activity"]), 12, 7)
+""")], from_now=["last activity"], desc="Jobs that finished in the time range."), 12, 7)
 L.add(table("Delivery failures", PG, [sql("""
 SELECT provider AS "provider", token_kind AS "token", COALESCE(failure_code, '-') AS "code",
        count(*) AS "count", max(updated_at) AS "last seen"

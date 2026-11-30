@@ -525,7 +525,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "tigerduck-db"
           },
-          "rawSql": "SELECT count(*) AS \"sent\" FROM push_jobs WHERE status = 'sent' AND $__timeFilter(sent_at) AND channel IN (${channel:sqlstring})",
+          "rawSql": "SELECT count(*) AS \"sent\" FROM push_jobs WHERE status = 'sent' AND $__timeFilter(sent_at) AND updated_at >= $__timeFrom() AND channel IN (${channel:sqlstring})",
           "format": "table",
           "rawQuery": true,
           "editorMode": "code"
@@ -2605,7 +2605,7 @@
     {
       "type": "table",
       "title": "Jobs by channel",
-      "description": "Every job currently in the table. Finished jobs (and their deliveries) are pruned after push_job_retention_days, 365 by default.",
+      "description": "Jobs yet to finish, and the jobs that finished in the time range. Finished jobs (and their deliveries) are pruned after push_job_retention_days, 365 by default.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "tigerduck-db"
@@ -2617,7 +2617,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "tigerduck-db"
           },
-          "rawSql": "SELECT channel AS \"channel\",\n       count(*) FILTER (WHERE status = 'pending') AS \"pending\",\n       count(*) FILTER (WHERE status = 'processing') AS \"processing\",\n       count(*) FILTER (WHERE status = 'sent') AS \"sent\",\n       count(*) FILTER (WHERE status = 'partial_failed') AS \"partial failed\",\n       count(*) FILTER (WHERE status = 'failed') AS \"failed\",\n       count(*) FILTER (WHERE status = 'cancelled') AS \"cancelled\"\nFROM push_jobs\nWHERE channel IN (${channel:sqlstring})\nGROUP BY channel\nORDER BY channel",
+          "rawSql": "SELECT channel AS \"channel\",\n       count(*) FILTER (WHERE status = 'pending') AS \"pending\",\n       count(*) FILTER (WHERE status = 'processing') AS \"processing\",\n       count(*) FILTER (WHERE status = 'sent') AS \"sent\",\n       count(*) FILTER (WHERE status = 'partial_failed') AS \"partial failed\",\n       count(*) FILTER (WHERE status = 'failed') AS \"failed\",\n       count(*) FILTER (WHERE status = 'cancelled') AS \"cancelled\"\nFROM (\n    SELECT channel, status FROM push_jobs WHERE status = 'pending' OR status = 'processing'\n    UNION ALL\n    SELECT channel, status FROM push_jobs\n    WHERE status IN ('sent', 'partial_failed', 'failed', 'cancelled') AND $__timeFilter(updated_at)\n) AS j\nWHERE channel IN (${channel:sqlstring})\nGROUP BY channel\nORDER BY channel",
           "format": "table",
           "rawQuery": true,
           "editorMode": "code"
@@ -2653,7 +2653,7 @@
     {
       "type": "table",
       "title": "Jobs by scenario",
-      "description": "",
+      "description": "Jobs that finished in the time range.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "tigerduck-db"
@@ -2665,7 +2665,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "tigerduck-db"
           },
-          "rawSql": "SELECT channel AS \"channel\", scenario AS \"scenario\", count(*) AS \"jobs\",\n       count(*) FILTER (WHERE status IN ('failed', 'partial_failed')) AS \"failed\",\n       max(updated_at) AS \"last activity\"\nFROM push_jobs\nWHERE channel IN (${channel:sqlstring})\nGROUP BY 1, 2\nORDER BY 3 DESC",
+          "rawSql": "SELECT channel AS \"channel\", scenario AS \"scenario\", count(*) AS \"jobs\",\n       count(*) FILTER (WHERE status IN ('failed', 'partial_failed')) AS \"failed\",\n       max(updated_at) AS \"last activity\"\nFROM push_jobs\nWHERE status IN ('sent', 'partial_failed', 'failed', 'cancelled') AND $__timeFilter(updated_at) AND channel IN (${channel:sqlstring})\nGROUP BY 1, 2\nORDER BY 3 DESC",
           "format": "table",
           "rawQuery": true,
           "editorMode": "code"

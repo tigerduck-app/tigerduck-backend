@@ -92,6 +92,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   out, sent it blank or sent one (`version_reporting_days`). The Userbase
   dashboard reads its history from `device_active_days` only, a year back.
   `tigerduck_push_jobs` counts only unfinished jobs, pending or processing.
+  The Push dashboard's Jobs by channel and Jobs by scenario tables count
+  the jobs that finished in the time range instead of every job kept.
 - **Migration `985325bf4826`** adds `user_devices.app_build` and
   `device_active_days.app_version`, `app_build` and `channel`, regroups
   the table's rows by Taipei day with the days of the sessions still kept,
