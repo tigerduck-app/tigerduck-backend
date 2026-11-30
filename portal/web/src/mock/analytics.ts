@@ -3,13 +3,12 @@
 // and the minimum versions per channel.
 
 import { addDays, todayIso } from "@/lib/academic";
-import { compareVersions, minorOf } from "@/lib/version";
+import { compareVersions, familyOf, minorOf } from "@/lib/version";
 import type { AppFamily, Channel, MinimumPreview, MinimumsResponse, VersionDetail, VersionsDaily, VersionsResponse } from "@/pages/analytics/types";
 import type { FeatureKey } from "@/types/api";
 import { allDevices, type Device } from "./people";
 import { fail, hash, OPERATOR, seeded, type Route } from "./util";
 
-const familyOf = (platform: string): AppFamily => (platform === "android" || platform === "wearos" ? "android" : "apple");
 const signedIn = () => allDevices().filter((d) => d.user_uuid);
 
 function groupCount<T>(items: readonly T[], key: (t: T) => string): Map<string, T[]> {

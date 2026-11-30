@@ -407,35 +407,3 @@ export type LinkTestResult = {
   ok: boolean;
   detail: string;
 };
-
-/** One greeting the app's Home tab may show. New. Times are Taipei's "HH:MM". */
-export type Greeting = {
-  id: number;
-  enabled: boolean;
-  /** `end` before `start` runs past midnight; equal means the whole day. */
-  start: string;
-  end: string;
-  /** ISO weekdays, 1 (Monday) to 7 (Sunday); empty for every day. */
-  weekdays: number[];
-  /** Among the greetings that match a moment, each shows in proportion to its weight. */
-  weight: number;
-  text_zh: string;
-  text_en: string;
-  updated_at: string;
-  updated_by: string;
-};
-
-export type AppFamily = "apple" | "android";
-
-/** GET /api/app-home: the greetings and default icon the apps read. New. */
-export type AppHome = {
-  greetings: Greeting[];
-  /** Asset names, first choice first; a device shows the first one its build ships. */
-  icon_order: string[];
-  /** Each app version signed-in devices run, with the icons it reports shipping. */
-  versions: { family: AppFamily; app_version: string; devices: number; icons: string[] }[];
-  /** The first release of each app that reads these settings. */
-  min_versions: Record<AppFamily, string>;
-  updated_at: string;
-  updated_by: string;
-};

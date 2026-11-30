@@ -1,6 +1,7 @@
 import type { FeatureKey } from "@/types/api";
 
-export type AppFamily = "apple" | "android";
+export type { AppFamily } from "@/lib/version";
+import type { AppFamily } from "@/lib/version";
 
 /** GET /api/analytics/app-versions: signed-in devices by the version stored for each (Q16, Q26). New. */
 export type VersionsResponse = {
