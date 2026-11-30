@@ -37,18 +37,18 @@ It is read in a container of its own, with no network and the volume
 read-only, so a stopped backend or portal does not stop it; until the portal
 writes its first entry the volume holds no file, which is an empty log.
 restic cannot put a stream and a file in one snapshot, so the run reads the
-log once, before the dumps, and stores that copy in each repository after
-its dump. A run that finds no such volume or cannot read the log fails its
-snapshot parts, once the dumps' snapshots are recorded and R2's 30-day
-prune has run.
+log once, after the dumps, so that it names every account they lack, and
+stores that copy in each repository. A run that finds no such volume or
+cannot read the log fails its snapshot parts, once the dumps' snapshots
+are recorded and R2's 30-day prune has run.
 The log only grows, so before storing it the run checks that the copy still
-holds every account line of each repository's latest deletion snapshot; a
-line a killed portal cut off may go. A copy that lacks one means a lost or
-recreated volume: that run, like one whose check cannot finish, stores the
-log in no repository and fails its snapshot parts, until the log is put
-back as "Restore" below says. After bringing back an account deregistered by
-mistake (`MIGRATE.md` 4.8.0), name it once to let its lines go, and only
-its lines:
+names every account each repository's latest deletion snapshot names, read
+as the backend reads them; a line a killed portal cut off names none. A
+copy that lacks one means a lost or recreated volume: that run, like one
+whose check cannot finish, stores the log in no repository and fails its
+snapshot parts, until the log is put back as "Restore" below says. After
+bringing back an account deregistered by mistake (`MIGRATE.md` 4.8.0), name
+it once to let it go from the log, and no other account:
 `TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=<user id> deploy/backup/tigerduck-backup.sh snapshot`.
 
 A run that the Mac slept through starts when it wakes, and the Sunday parts

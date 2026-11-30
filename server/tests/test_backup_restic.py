@@ -64,9 +64,11 @@ def test_each_repository_takes_a_plain_dump_with_its_secrets_off_argv(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert calls.count(SNAPSHOT) == 2
-    # The deletion log, after the dump of the same repository.
+    # The deletion log, read once after every dump, so it names each account
+    # a dump lacks, then stored in each repository.
     assert calls.count(DELETIONS) == 2
-    assert calls.index(SNAPSHOT) < calls.index(DELETIONS)
+    assert calls.count(READ_DELETIONS) == 1
+    assert calls.rindex(SNAPSHOT) < calls.index(READ_DELETIONS) < calls.index(DELETIONS)
     env = Path(f"{log}.env").read_text()
     assert env.count("restic stdin: PLAIN") == 2
     assert env.count(LOG_LINE) == 2
@@ -152,10 +154,13 @@ def test_a_missing_restic_password_is_named(tmp_path):
 
 
 def test_a_failed_snapshot_leaves_the_other_repository_running(tmp_path):
-    result, _, log = _snapshot(tmp_path, STUB_FAIL="snapshot-offsite")
+    result, calls, log = _snapshot(tmp_path, STUB_FAIL="snapshot-offsite")
 
     assert result.returncode == 1
     assert "failed: snapshot_offsite" in result.stderr
+    # The deletion log goes only where its dump went.
+    assert calls.count(DELETIONS) == 1
+    assert not Path(f"{log}.deletions-offsite").exists()
     assert _outcomes(log) == {
         "disk": OK, "snapshot_offsite": FAILED, "snapshot_r2": OK, "r2_budget": OK,
         "snapshot": FAILED,
@@ -454,11 +459,11 @@ def test_the_deletion_log_stored_is_the_one_read_and_compared(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert calls.count(READ_DELETIONS) == 1
-    assert Path(f"{log}.deletions-r2").read_text().count('{"user_id":"u1"}') == 1
+    assert Path(f"{log}.deletions-r2").read_text() == f"\n\n{LOGGED_LINE}\n{LOG_LINE}\n"
 
 
 def test_an_account_brought_back_lets_its_lines_go(tmp_path):
-    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
+    result, _, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
                                    TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=LOGGED_ID)
 
     assert result.returncode == 0, result.stderr
@@ -471,17 +476,17 @@ def test_an_account_brought_back_lets_no_other_line_go(tmp_path):
     previous = tmp_path / "calls.log.deletions-r2"
     previous.write_text(f'\n{{"user_id": "{LOGGED_ID}"}}\n{{"user_id": "{OTHER_ID}"}}\n')
 
-    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
+    result, calls, _ = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
                                    TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=LOGGED_ID)
 
     assert result.returncode == 1
-    assert "the account deletion log lacks 1 lines of the last one in r2" in result.stderr
+    assert "the account deletion log lacks 1 accounts of the last one in r2" in result.stderr
     assert DELETIONS not in calls
     assert OTHER_ID in previous.read_text()
 
 
 def test_an_account_brought_back_is_named_by_its_user_id(tmp_path):
-    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
+    result, calls, _ = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
                                    TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=".*")
 
     assert result.returncode == 1
@@ -498,27 +503,41 @@ def test_a_failed_comparison_stores_no_deletion_log(tmp_path):
     assert _outcomes(log)["snapshot_r2"] == FAILED
 
 
-# The off-site log holds a deletion R2's missed, its store having failed;
-# the volume, recreated since, has R2's lines alone. No repository takes it.
-def test_a_log_one_repository_has_more_of_is_stored_in_none(tmp_path):
-    (tmp_path / "calls.log.deletions-offsite").write_text(
+# One repository's log holds a deletion the other's missed, its store having
+# failed; the volume, recreated since, has the other's alone. Neither takes it.
+@pytest.mark.parametrize("target", ["offsite", "r2"])
+def test_a_log_one_repository_has_more_of_is_stored_in_none(tmp_path, target):
+    (tmp_path / f"calls.log.deletions-{target}").write_text(
         f'\n{LOGGED_LINE}\n{{"user_id": "{OTHER_ID}"}}\n'
     )
 
     result, calls, log = _snapshot(tmp_path)
 
     assert result.returncode == 1
-    assert "the account deletion log lacks 1 lines of the last one in offsite" in result.stderr
+    assert f"the account deletion log lacks 1 accounts of the last one in {target}" in result.stderr
     assert DELETIONS not in calls
     assert _outcomes(log)["snapshot_r2"] == FAILED
     assert calls.count(READ_DELETIONS) == 1
 
 
 def test_a_line_a_killed_portal_cut_off_may_go(tmp_path):
-    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_FAIL="torn")
+    result, calls, _ = _snapshot(tmp_path, host=R2_ONLY, STUB_FAIL="torn")
 
     assert result.returncode == 0, result.stderr
     assert DELETIONS in calls
+
+
+# The backend also reads a line with spaces, a CRLF or capitals in it.
+def test_an_account_is_compared_as_the_backend_reads_it(tmp_path):
+    (tmp_path / "calls.log.deletions-r2").write_text(
+        f'\n{LOGGED_LINE}\n {{"user_id" : "{OTHER_ID.upper()}"}}  \r\n'
+    )
+
+    result, calls, _ = _snapshot(tmp_path, host=R2_ONLY)
+
+    assert result.returncode == 1
+    assert "the account deletion log lacks 1 accounts of the last one in r2" in result.stderr
+    assert DELETIONS not in calls
 
 
 def test_a_failed_listing_of_deletion_logs_stores_no_log(tmp_path):
@@ -534,7 +553,7 @@ def test_a_deletion_log_that_lost_lines_is_not_snapshotted(tmp_path, volume):
     result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS=volume)
 
     assert result.returncode == 1
-    assert "the account deletion log lacks 1 lines of the last one in r2" in result.stderr
+    assert "the account deletion log lacks 1 accounts of the last one in r2" in result.stderr
     assert DELETIONS not in calls
     assert calls.count(SNAPSHOT) == 1
     assert _outcomes(log)["snapshot_r2"] == FAILED
