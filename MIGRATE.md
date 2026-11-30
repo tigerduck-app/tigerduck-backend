@@ -51,25 +51,34 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   instead of recording pushes it never sends as sent. Development still
   records them. The backend's start log names the senders it uses
   (`apns.using_real_sender`, `fcm.using_real_sender`).
-- **The portal's Retry jobs lists the jobs it takes** and retries only
-  those still in the chosen scope, with a one-line reason. It leaves out a
-  job whose Moodle credential the sync worker would refuse, keeps each job's
-  last error until a run succeeds, starts the jobs 15 seconds apart (a
-  pending one no later than it was due) and writes one `sync.retry` audit
-  row per job (and one `sync.expire_notice` per student notified) under
-  one `operation_id`. `POST
-  /api/moodle/retry-all` and `/retry-all-jobs` are replaced by
-  `/api/moodle/retry`.
+- **The portal's Retry jobs lists the jobs it takes**, the first 20,000,
+  and retries only those still in the chosen scope, with a one-line reason.
+  It leaves out a job whose Moodle credential the sync worker would refuse,
+  keeps each job's last error until a run succeeds, spaces the jobs by the
+  sync worker's Moodle budget (12 seconds apart at the default
+  `TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE` of 10, which the portal now reads
+  too), a pending one no later than it was due, and writes one `sync.retry`
+  audit row per job under one `operation_id`. The expire notice goes only
+  to students whose disabled jobs the dialog listed, with one
+  `sync.expire_notice` row each. `POST /api/moodle/retry-all` and
+  `/retry-all-jobs` are replaced by `/api/moodle/retry`.
 - **Data inspection's Clear queue cancels only the pushes ticked** in the
   list the dialog opened with, Live Activity ends unticked by default, and
-  takes a one-line reason. A push a tick is sending is left alone and
-  counted as already sending. Its `push.clear` audit row lists each
-  cancelled push. **Run push tick** is now audited by the backend: a
-  `push.tick` row before the tick starts and a `push.tick_result` row with
-  its outcome when it ends, under one `operation_id`.
-- **No migration and no `.env` change.** `logout` is an existing revoked
-  reason. Rollback: check out 4.7.0 and run `./start.sh`; sessions
-  already ended stay ended.
+  takes a one-line reason. A push a tick is sending, or claiming to send, is
+  left alone and counted apart; an id that is not one of the student's
+  pushes counts as not found. Its `push.clear` audit row, written even when
+  nothing is cancelled, lists each cancelled push. **Run push tick** is now
+  audited by the backend: a `push.tick` row before the tick starts and a
+  `push.tick_result` row with its outcome when it ends, under one
+  `operation_id`; a tick shutdown stops waiting for is recorded as
+  `interrupted`.
+- **No migration.** `logout` is an existing revoked reason. Before
+  deploying, check that `.env` sets `TIGERDUCK_APNS_KEY_ID`,
+  `TIGERDUCK_APNS_TEAM_ID`, `TIGERDUCK_APNS_KEY_PATH`,
+  `TIGERDUCK_FCM_PROJECT_ID` and `TIGERDUCK_FCM_CREDENTIALS_PATH`, and that
+  the APNs key and the FCM service account they name are in
+  `./server/secrets`. Rollback: check out 4.7.0 and run `./start.sh`;
+  sessions already ended stay ended.
 
 ## Upgrading to 4.7.0
 
