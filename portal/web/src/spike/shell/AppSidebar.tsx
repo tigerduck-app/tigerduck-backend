@@ -1,0 +1,110 @@
+import { NavLink, useLocation } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { ChartNoAxesCombined, ExternalLink } from "lucide-react";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuBadge,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarRail,
+  useSidebar,
+} from "@/components/ui/sidebar";
+import { api } from "@/lib/api";
+import { GRAFANA_URL, NAV, navItemOf, type NavItem } from "./nav";
+
+/** The Course announcements badge; the review screen invalidates this key after each decision. */
+export const PENDING_KEY = ["course-announcements", "pending"];
+
+export function usePendingCount() {
+  return useQuery({
+    queryKey: PENDING_KEY,
+    queryFn: () => api<{ pending: number }>("/api/course-announcements/pending"),
+    refetchInterval: 60_000,
+  }).data?.pending;
+}
+
+export function AppSidebar() {
+  return (
+    <Sidebar collapsible="icon">
+      {/* The shadcn sidebar renders plain divs, so the landmark is added here. */}
+      <nav aria-label="Portal" className="flex min-h-0 flex-1 flex-col">
+        <SidebarHeader>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton size="lg" asChild>
+                <NavLink to="/">
+                  <span
+                    aria-hidden="true"
+                    className="flex aspect-square size-8 items-center justify-center rounded-lg bg-brand text-sm font-bold text-side"
+                  >
+                    T
+                  </span>
+                  <span className="flex flex-col leading-tight">
+                    <span className="font-semibold">TigerDuck</span>
+                    <span className="text-xs text-muted-foreground">Backend portal</span>
+                  </span>
+                </NavLink>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarHeader>
+        <SidebarContent>
+          {NAV.map((group) => (
+            <SidebarGroup key={group.label ?? "top"}>
+              {group.label && <SidebarGroupLabel className="text-sidebar-foreground">{group.label}</SidebarGroupLabel>}
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {group.items.map((item) => (
+                    <NavEntry key={item.to} item={item} />
+                  ))}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          ))}
+        </SidebarContent>
+        <SidebarFooter>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton asChild tooltip="Grafana">
+                <a href={GRAFANA_URL} target="_blank" rel="noreferrer">
+                  <ChartNoAxesCombined />
+                  <span>Grafana</span>
+                  <ExternalLink className="ml-auto opacity-60" aria-label="opens in a new tab" />
+                </a>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarFooter>
+      </nav>
+      <SidebarRail />
+    </Sidebar>
+  );
+}
+
+function NavEntry({ item }: { item: NavItem }) {
+  const { pathname } = useLocation();
+  const { isMobile, setOpenMobile } = useSidebar();
+  const pending = usePendingCount();
+  const active = navItemOf(pathname)?.to === item.to;
+  const count = item.pendingBadge ? pending : undefined;
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton asChild isActive={active} tooltip={item.title}>
+        {/* The drawer stays open on navigation unless closed here. */}
+        <NavLink to={item.to} end={item.to === "/"} onClick={() => isMobile && setOpenMobile(false)}>
+          <item.icon />
+          <span>{item.title}</span>
+          {count ? <span className="sr-only">, {count} pending</span> : null}
+        </NavLink>
+      </SidebarMenuButton>
+      {count ? <SidebarMenuBadge aria-hidden="true">{count}</SidebarMenuBadge> : null}
+    </SidebarMenuItem>
+  );
+}
