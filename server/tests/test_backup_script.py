@@ -104,6 +104,14 @@ case "$*" in
         mkdir -p "$dir"
         case "${STUB_DELETIONS:-}" in
             missing) ;;
+            # Lost after the first read: a second read would find none.
+            vanishing)
+                if [ ! -e "$dir/.read" ]; then
+                    printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id":"u1"}\\n' > "$dir/deletions.jsonl"
+                    touch "$dir/.read"
+                else
+                    rm -f "$dir/deletions.jsonl"
+                fi ;;
             # Without the entry the repository's last deletion log holds.
             lost) printf '\\n{"user_id":"u1"}\\n' > "$dir/deletions.jsonl" ;;
             *) printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id":"u1"}\\n' > "$dir/deletions.jsonl" ;;
@@ -150,9 +158,13 @@ case "$1" in
     backup)
         if [ "${STUB_FAIL:-}" = "snapshot-$target" ]; then exit 1; fi
         case "$*" in *"--tag database"*) database=1 ;; *) database="" ;; esac
-        while [ "$1" != -- ]; do shift; done
-        shift
-        "$@" > "$STUB_LOG.stream" || exit 1
+        case " $* " in
+            *" --stdin "*) cat > "$STUB_LOG.stream" ;;
+            *)
+                while [ "$1" != -- ]; do shift; done
+                shift
+                "$@" > "$STUB_LOG.stream" || exit 1 ;;
+        esac
         # As restic 0.20 does, an empty stream is refused.
         if [ ! -s "$STUB_LOG.stream" ]; then
             echo "error: failed to save: no data read" >&2
@@ -172,6 +184,7 @@ case "$1" in
         # STUB_PREVIOUS_DELETIONS=none: no deletion log stored yet.
         case "$*" in
             *"--tag deletions --latest 1"*)
+                if [ "${STUB_FAIL:-}" = deletions-list ]; then exit 1; fi
                 if [ "${STUB_PREVIOUS_DELETIONS:-}" = none ] && [ ! -e "$STUB_LOG.deletions-$target" ]; then echo '[]'; exit 0; fi ;;
         esac
         forgot=$(grep -c -- "--keep-last" "$STUB_LOG" || true)

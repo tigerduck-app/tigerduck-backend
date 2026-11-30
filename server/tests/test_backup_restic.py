@@ -30,11 +30,11 @@ SNAPSHOT = (
     " docker exec tigerduck-db pg_dump -U tigerduck -d tigerduck"
     " --format=plain --no-owner --no-privileges"
 )
-DELETIONS = (
-    "backup --quiet --host tigerduck --tag deletions --stdin-filename deletions.jsonl"
-    " --stdin-from-command -- docker run --rm --network none"
-    " -v tigerduck_tigerduck_account_deletions:/deletions:ro --entrypoint sh postgres:17-alpine"
-    " -c echo; test ! -e /deletions/deletions.jsonl || cat /deletions/deletions.jsonl"
+DELETIONS = "backup --quiet --host tigerduck --tag deletions --stdin --stdin-filename deletions.jsonl"
+READ_DELETIONS = (
+    "run --rm --network none -v tigerduck_tigerduck_account_deletions:/deletions:ro"
+    " --entrypoint sh postgres:17-alpine"
+    " -c test ! -e /deletions/deletions.jsonl || cat /deletions/deletions.jsonl"
 )
 FORGET_OLDEST = "forget --tag database --tag deletions --group-by tags --keep-last"
 PRUNE = "--prune --max-unused 0"
@@ -445,13 +445,39 @@ def test_an_empty_deletion_log_snapshotted_passes_the_drill(tmp_path):
 
 # The log only grows: one missing a line of the last snapshot's is a lost or
 # recreated volume, which must not become the latest the runbook restores.
+def test_the_deletion_log_stored_is_the_one_read_and_compared(tmp_path):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="vanishing")
+
+    assert result.returncode == 0, result.stderr
+    assert calls.count(READ_DELETIONS) == 1
+    assert Path(f"{log}.deletions-r2").read_text().count('{"user_id":"u1"}') == 1
+
+
+def test_a_shorter_deletion_log_is_stored_once_asked(tmp_path):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="lost",
+                                   TIGERDUCK_BACKUP_ACCEPT_SHORTER_DELETION_LOG="1")
+
+    assert result.returncode == 0, result.stderr
+    assert "without comparing it to the last one" in result.stdout
+    assert "6f1c1a52" not in Path(f"{log}.deletions-r2").read_text()
+    assert _outcomes(log)["snapshot_r2"] == OK
+
+
+def test_a_failed_listing_of_deletion_logs_stores_no_log(tmp_path):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_FAIL="deletions-list")
+
+    assert result.returncode == 1
+    assert DELETIONS not in calls
+    assert _outcomes(log)["snapshot_r2"] == FAILED
+
+
 @pytest.mark.parametrize("volume", ["missing", "lost"])
 def test_a_deletion_log_that_lost_lines_is_not_snapshotted(tmp_path, volume):
     result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS=volume)
 
     assert result.returncode == 1
     assert "the account deletion log lacks 1 lines of the last one in r2" in result.stderr
-    assert "--tag deletions --stdin-filename" not in calls
+    assert DELETIONS not in calls
     assert calls.count(SNAPSHOT) == 1
     assert _outcomes(log)["snapshot_r2"] == FAILED
 

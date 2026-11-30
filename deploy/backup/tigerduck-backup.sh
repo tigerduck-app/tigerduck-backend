@@ -467,20 +467,27 @@ read_deletions() {
         -c "test ! -e /deletions/${DELETIONS_FILE} || cat /deletions/${DELETIONS_FILE}"
 }
 
-# deletion_log_kept TARGET VOLUME: whether the log still holds every line of
-# TARGET's latest deletion snapshot. The portal only appends to it, so a line
-# gone means a lost or recreated volume, and its snapshot would become the
-# `latest` the restore runbook puts back, without those accounts.
+# deletion_log_kept TARGET LOG: whether LOG, the file this run read, still
+# holds every line of TARGET's latest deletion snapshot. The portal only
+# appends to the log, so a line gone means a lost or recreated volume, and
+# storing it would make it the `latest` the restore runbook puts back,
+# without those accounts. After removing a line on purpose (MIGRATE.md, an
+# account deregistered by mistake), TIGERDUCK_BACKUP_ACCEPT_SHORTER_DELETION_LOG=1
+# stores the shorter log once.
 deletion_log_kept() {
-    local previous current lost
-    [ -n "$(restic_on "$1" snapshots --json --tag deletions --latest 1 | tr -d '[:space:][]')" ] ||
+    local listed lost
+    if [ "${TIGERDUCK_BACKUP_ACCEPT_SHORTER_DELETION_LOG:-}" = 1 ]; then
+        log "storing the account deletion log in $1 without comparing it to the last one"
         return 0
-    previous="$(restic_on "$1" dump --tag deletions latest "/${DELETIONS_FILE}")" || return 1
-    current="$(read_deletions "$2")" || return 1
-    lost="$(printf '%s\n' "${previous}" | grep -v '^[[:space:]]*$' |
-        grep -cvxF -f <(printf '%s\n' "${current}") || true)"
+    fi
+    listed="$(restic_on "$1" snapshots --json --tag deletions --latest 1)" || return 1
+    [ -n "$(printf '%s' "${listed}" | tr -d '[:space:][]')" ] || return 0
+    restic_on "$1" dump --tag deletions latest "/${DELETIONS_FILE}" >"${WORK}/deletions.previous" ||
+        return 1
+    lost="$(grep -v '^[[:space:]]*$' "${WORK}/deletions.previous" | grep -cvxF -f "$2" || true)"
+    rm -f "${WORK}/deletions.previous"
     if [ "${lost}" -gt 0 ]; then
-        echo "tigerduck-backup: error: the account deletion log lacks ${lost} lines of the last one in $1; put it back from that snapshot (deploy/backup/README.md) before the next run" >&2
+        echo "tigerduck-backup: error: the account deletion log lacks ${lost} lines of the last one in $1; put it back from that snapshot (deploy/backup/README.md, Restore) before the next run" >&2
         return 1
     fi
 }
@@ -504,13 +511,14 @@ snapshot_to() {
     added="$(json_field data_added "${summary}")"
     stored="$(json_field data_added_packed "${summary}")"
     log "snapshot ${id} in ${target}: added to the repository ${added} bytes (${stored} stored)"
-    if volume="$(deletions_volume)" && deletion_log_kept "${target}" "${volume}"; then
-        # restic refuses an empty stream, so the log starts with a newline,
-        # as each portal write does; a volume with no log yet is that alone.
+    # Read once: the copy compared with the last snapshot is the one stored.
+    # restic refuses an empty stream, so the copy starts with a newline, as
+    # each portal write does; a volume with no log yet is that alone.
+    if volume="$(deletions_volume)" &&
+        { echo && read_deletions "${volume}"; } >"${WORK}/deletions.current" &&
+        deletion_log_kept "${target}" "${WORK}/deletions.current"; then
         restic_on "${target}" backup --quiet --host tigerduck --tag deletions \
-            --stdin-filename "${DELETIONS_FILE}" --stdin-from-command -- \
-            docker run --rm --network none -v "${volume}:/deletions:ro" --entrypoint sh \
-            "${DRILL_IMAGE}" -c "echo; test ! -e /deletions/${DELETIONS_FILE} || cat /deletions/${DELETIONS_FILE}" ||
+            --stdin --stdin-filename "${DELETIONS_FILE}" <"${WORK}/deletions.current" ||
             logged=""
     else
         logged=""
