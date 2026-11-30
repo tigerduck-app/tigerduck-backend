@@ -34,6 +34,7 @@ RULES = """# 課程公告抽取規則
 - 每個受影響的日期一筆，`mode` 為 `day`，`end_date` 等於 `start_date`。原文明寫一段連續期間（「12/1 到 12/15 停課」）才用 `range`。`excluded_weekdays` 除非原文寫明，一律空陣列。
 - `periods`：原文寫了節次才填（NTUST 節次字串，如 "3"、"A"），否則 null。沒寫的欄位一律 null。
 - 補課不放這裡，放 `makeup_classes`。照常上課不放這裡，放 `held_as_usual`。
+- 只適用部分學生的變動（某些組別、公告列出的其中一個課號或班別、TA 課或習題課、實習分組、隔週上課）不放這裡，`certain` 設 false。
 
 ## held_as_usual：照常上課的日期
 

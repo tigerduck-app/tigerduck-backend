@@ -68,6 +68,12 @@ async def test_the_rules_hold_no_mask_and_ask_for_the_days_held_as_usual():
     assert "held_as_usual" in SCHEMA["required"]
 
 
+async def test_the_rules_leave_out_a_change_for_only_some_students_as_uncertain():
+    (rule,) = [line for line in RULES.splitlines() if "只適用部分學生" in line]
+    assert all(word in rule for word in ("組別", "課號", "TA", "隔週", "不放這裡"))
+    assert "`certain` 設 false" in rule
+
+
 async def test_a_room_change_keeps_its_room_and_periods():
     room = _change(
         kind="room", room="IB-302", periods=["3", "4"], evidence="11/19 第 3、4 節改到 IB-302"
