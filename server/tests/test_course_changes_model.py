@@ -63,6 +63,8 @@ async def _term(db_session) -> None:
         {"kind": "online"},
         {"kind": "online", "note_zh": "同步視訊", "note_en": "Video call"},
         {"kind": "online", "note_zh": "同步視訊"},
+        {"kind": "cancelled", "note_zh": "錄影授課", "note_en": "Recorded lecture"},
+        {"kind": "cancelled", "note_zh": "錄影授課"},
         {
             "mode": "range",
             "end_date": date(2027, 1, 4),
@@ -120,7 +122,9 @@ async def test_a_change_of_each_kind_is_stored(db_session, fields) -> None:
         {"kind": "online", "end_time": "11:00"},
         {"kind": "online", "note_en": "Video call"},
         {"kind": "online", "note_zh": " "},
-        {"kind": "cancelled", "note_zh": "停課"},
+        {"kind": "cancelled", "note_en": "Recorded lecture"},
+        {"kind": "cancelled", "note_zh": " "},
+        {"kind": "cancelled", "note_zh": "錄影授課", "note_en": " "},
     ],
 )
 async def test_a_change_the_rules_rule_out_is_refused(db_session, fields) -> None:

@@ -176,7 +176,8 @@ class CourseChange(Base):
     # "HH:mm", Asia/Taipei.
     start_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
     end_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
-    # A note's text, an assessment's name, or an online class's description.
+    # A note's text, an assessment's name, or an online or cancelled class's
+    # optional description.
     note_zh: Mapped[str | None] = mapped_column(Text, nullable=True)
     # None falls back to note_zh; an assessment always has one.
     note_en: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -232,7 +233,7 @@ class CourseChange(Base):
             name="chk_course_change_end",
         ),
         CheckConstraint(
-            "(kind IN ('assessment', 'online', 'note') OR note_zh IS NULL)"
+            "(kind IN ('cancelled', 'assessment', 'online', 'note') OR note_zh IS NULL)"
             " AND (kind NOT IN ('assessment', 'note') OR note_zh IS NOT NULL)"
             " AND (kind <> 'assessment' OR note_en IS NOT NULL)"
             " AND (note_en IS NULL OR note_zh IS NOT NULL)"
