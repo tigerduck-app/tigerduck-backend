@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from .access import build_verifier, require_access
 from .config import Settings
 from .db import close_pool, open_pool
+from .restore import journal_deletions
 from .routes import (
     academic_calendar,
     announcement,
@@ -62,6 +63,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.access_verifier = build_verifier(app.state.settings)
     # Operator routes read/write postgres directly over tigerduck-db.
     await open_pool(app)
+    if app.state.pool is not None:
+        await journal_deletions(app.state.pool)
     try:
         yield
     finally:
@@ -76,6 +79,8 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+# The last one added runs first, so the restore gate answers only after Access.
+app.middleware("http")(backup.hold_requests_during_restore)
 app.middleware("http")(require_access)
 
 # Legacy static assets (favicon, logo) — kept at /static so deep links

@@ -156,13 +156,92 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `push.tick_result` row with its outcome when it ends, under one
   `operation_id`; a tick shutdown stops waiting for is recorded as
   `interrupted`.
-- **No migration.** `logout` is an existing revoked reason. Before
-  deploying, check that `.env` sets `TIGERDUCK_APNS_KEY_ID`,
-  `TIGERDUCK_APNS_TEAM_ID`, `TIGERDUCK_APNS_KEY_PATH`,
-  `TIGERDUCK_FCM_PROJECT_ID` and `TIGERDUCK_FCM_CREDENTIALS_PATH`, and that
-  the APNs key and the FCM service account they name are in
-  `./server/secrets`. Rollback: check out 4.7.0 and run `./start.sh`;
-  sessions already ended stay ended.
+- **The portal's Restore takes only an export of this environment, with
+  the backend stopped.** An export's manifest now names the schema revision
+  its dump holds (bundle version 2). Restore refuses a bare dump, an export
+  from another environment, one without a revision (every export taken
+  before this release), one whose dump is at another revision than its
+  manifest, and one at a revision `server/migrations/versions` does not hold
+  (the portal mounts that folder read-only, so `./start.sh` once). It also
+  refuses while `tigerduck-internal` runs or another database session is
+  open or a portal request is mid-transaction, and every other portal
+  request, Export included, answers 503 while a restore runs: `docker stop
+  tigerduck-internal`, restore, then `./stop.sh && ./start.sh`. The
+  writer check sees one moment: a portal request already waiting on a
+  push or Moodle when the restore starts can still write after it, and
+  so can a backend started during it, so restore with no other portal
+  work running and the backend left stopped until the restore answers.
+  Until the restart the portal runs this release's code on the restored
+  schema, so a page that needs a table the dump lacks fails. An older
+  export or an R2 backup goes back by hand, as "Restore from R2 by hand"
+  under 3.4.0 shows, without these checks, and so does a pre-restore dump
+  kept by an earlier release: it has no manifest, so the portal neither
+  offers nor prunes it; delete it by hand once it is not needed.
+- **An export from before a migration restores.** The live tables and views
+  the dump lacks are dropped first, as the preview lists under "Dropped
+  tables", and the backend's `alembic upgrade` makes them again from the
+  dump's revision; the pre-restore dump keeps their rows.
+- **Restores are journaled and can be rolled back.** Each pre-restore dump
+  keeps its manifest beside it, and `journal.jsonl` in the
+  `tigerduck_portal_pre_restore` volume records every restore: operator,
+  reason, file, schema revisions, dropped tables, pre-restore dump and
+  outcome. The Backup page lists them, each with a Roll back that restores
+  its kept dump the same way. After `pg_restore` the portal puts back the
+  audit rows the dump lacks, in the transaction that writes the restore's
+  own audit row, with a 300 s limit per statement, and tries that
+  transaction twice. When both tries fail, or the portal stops
+  mid-restore, only a rollback is accepted next, and until one succeeds
+  every other portal request but the Backup page's list answers 503,
+  after a portal restart too. The page offers the dump taken before the
+  first restore that did not finish; a rollback that fails keeps the hold
+  and that offer. If that rollback is refused because its revision is
+  gone from `server/migrations/versions` (the code moved back past it),
+  check out the release that has it, or restore that dump by hand with
+  `pg_restore --clean --if-exists --single-transaction` and then add
+  `{"id": "<restore id>", "event": "restored"}` as a line of
+  `journal.jsonl`. A restore that finished but could not write that line
+  says so and gives the line to add before the portal restarts. While
+  `journal.jsonl` cannot be read, every portal request answers 503 with
+  the reason.
+- **Deleted accounts stay deleted after a restore on this host.** Once a
+  Deregister commits, the portal appends the account's id and the time to
+  `deletions.jsonl` in the new `tigerduck_account_deletions` volume, and
+  the Deregister refuses to start without the volume or when it cannot
+  write there. As it starts, and
+  after each Deregister and before each restore, the portal also appends
+  every account a `user.deregister` audit row names and the log lacks, so
+  a line lost to a crash comes back; the first start reaches back as far as
+  the audit log keeps rows, 365 days. A portal restore or rollback deletes
+  every account the log names before it reopens the portal, the way
+  Deregister does, and journals their ids. The backend mounts the volume
+  read-only and, as it starts, deletes them again, one at a time, so no
+  restore on this host, the portal's or one by hand, can bring a
+  deregistered account back; outside development it does not start
+  without the volume, and it does not start while a logged account fails
+  to delete, after deleting the others, so the container restarts and
+  tries again. To bring back an account deregistered by mistake:
+  stop the portal and the backend, delete its line from `deletions.jsonl`,
+  restore by hand a dump taken before the Deregister, then `./start.sh`.
+  The log lives in a volume on this host. A rebuilt host replays it only
+  once the log itself is restored from the host backup that keeps it
+  beside each database dump, as the restore section of
+  `deploy/backup/README.md` says; from a database backup alone, an
+  account deregistered after that dump comes back, since the restored
+  audit log does not name it.
+- **The backend starts the retention purges as it starts,** in the
+  background beside its scheduler, so the expired rows a restored dump
+  brings back go without holding the port closed. A purge that fails logs
+  `retention.startup_failed` and waits for its nightly run. The health
+  check's start period is now 300 s, for deleting many logged accounts.
+- **No migration;** `./start.sh` creates the `tigerduck_account_deletions`
+  volume. `logout` is an existing revoked reason. Before deploying, check
+  that `.env` sets `TIGERDUCK_APNS_KEY_ID`, `TIGERDUCK_APNS_TEAM_ID`,
+  `TIGERDUCK_APNS_KEY_PATH`, `TIGERDUCK_FCM_PROJECT_ID` and
+  `TIGERDUCK_FCM_CREDENTIALS_PATH`, and that the APNs key and the FCM
+  service account they name are in `./server/secrets`. Rollback: check out
+  4.7.0 and run `./start.sh`; sessions already ended stay ended, and the
+  volume stays unused. Exports taken on this release carry bundle version
+  2, which the 4.7.0 portal refuses.
 
 ## Upgrading to 4.7.0
 
@@ -1138,8 +1217,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   deploy/backup/tigerduck-backup.sh fetch tigerduck-20261101T203000Z.dump.gpg
   ```
 
-  That writes `tigerduck-<UTC>.dump`, a plain `pg_dump` file. Restore it
-  with the portal's Restore button, or with the backend stopped:
+  That writes `tigerduck-<UTC>.dump`, a plain `pg_dump` file. The portal's
+  Restore takes only its own exports, so restore it with the backend stopped:
 
   ```bash
   docker compose stop backend

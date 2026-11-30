@@ -127,6 +127,16 @@ def _alembic(database_url: str, *args: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
+@pytest.fixture
+def portal_deletions_log(tmp_path, monkeypatch) -> Path:
+    """Where the portal records the accounts it deletes, for a test that deletes one."""
+    from portal.app import restore
+
+    path = tmp_path / "deletions.jsonl"
+    monkeypatch.setattr(restore, "DELETIONS_LOG", path)
+    return path
+
+
 @pytest.fixture(scope="session")
 def test_settings() -> Settings:
     # Override DB to the same dev Postgres, but drop+recreate schema per session.

@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 from ..audit import audit
 from ..db import get_pool, transaction_retrying_deadlocks
 from ..operator_text import Reason
+from ..restore import journal_deletions, require_deletion_log
 from ..student_ids import deregister_reference, student_id_key
 
 router = APIRouter(prefix="/api/deregister")
@@ -206,6 +207,7 @@ async def deregister_student(
     key = _reference_key(request)
     if key is None:
         return _error("reference_key_missing", 503, "deregister key not set")
+    require_deletion_log()
     reference = deregister_reference(key, body.student_id)
     async with pool.acquire() as conn:
         async def attempt() -> JSONResponse | dict:
@@ -236,6 +238,7 @@ async def deregister_student(
             # The pool's command_timeout ended a statement; the transaction rolled back.
             logger.exception("deregister timed out")
             return _error("timed_out", 504, "timed out, nothing deleted")
+    await journal_deletions(pool)
     return outcome if isinstance(outcome, JSONResponse) else JSONResponse(content=outcome)
 
 
