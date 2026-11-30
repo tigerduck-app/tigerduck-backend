@@ -56,13 +56,18 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   only those still in that scope and not held by the sync worker, with a
   one-line reason; a job the worker holds is counted as skipped. It leaves
   out a job whose Moodle credential the sync worker would refuse, keeps
-  each job's last error until a run succeeds, spaces the jobs by the sync
-  worker's Moodle budget (12 seconds apart at the default
-  `TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE` of 10, which the portal now reads
-  too), a pending one no later than it was due, and writes one `sync.retry`
-  audit row per job under one `operation_id`. The expire notice goes only
-  to students whose disabled jobs the dialog listed, with one
-  `sync.expire_notice` row each, and can be sent with no job to retry.
+  each job's last error until a run succeeds, starts the jobs in the order
+  listed, spaced by the sync worker's Moodle budget (12 seconds apart at the
+  default `TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE` of 10, which the portal
+  now reads too), a pending one no later than it was due, and writes one
+  `sync.retry` audit row per job under one `operation_id`, plus one without
+  a student holding the reason and the skipped ids when it skips any or
+  changes nothing. The expire notice goes only to students whose disabled
+  jobs the dialog listed and who have not had it for their current
+  credential, with one `sync.expire_notice` row each, and can be sent with
+  no job to retry. A reason refuses bidi controls and stray tag characters
+  and one that shows nothing; the dialogs check it by the same rule
+  (`portal/app/operator_text.json`).
   `POST /api/moodle/retry-all` and `/retry-all-jobs` are replaced by
   `/api/moodle/retry`.
 - **Data inspection's Clear queue cancels only the pushes ticked** in the
