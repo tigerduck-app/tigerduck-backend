@@ -367,3 +367,14 @@ this one wins.
   announcement, so they are cleared together with its text, 1 year after the term ends. The items'
   structured fields (date, periods, room, kind) stay forever.
 - **Q74.** The privacy policy states that sync activity records are kept 1 year.
+- **Q75.** The off-site restic repository is pruned by a maintainer by hand, monthly, from their own
+  computer. The restic password never lives on the off-site machine or on any host that runs
+  unattended jobs.
+- **Overview layout (2026-11-30).** The Overview is a bento grid. It has no Grafana or Infrastructure
+  section, and the cards fill the page. Card sizes follow importance:
+  - The largest card is user activity: total users as a line and active users per interval as bars,
+    with 10, 15, 30 or 60 minute intervals. This needs a new record of active users per 5-minute
+    bucket.
+  - A small course announcement card shows what is left to review, what was reviewed, and the
+    approve and reject rates. It turns yellow while anything waits.
+  - The other lights are sized by weight.
