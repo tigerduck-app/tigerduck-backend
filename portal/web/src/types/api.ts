@@ -158,23 +158,6 @@ export type UserStats = {
 
 export type FeatureKey = keyof UserStats["devices"]["features"];
 
-/** GET /api/users/stats/versions/{family}/{version}: one app version's signed-in devices. New. */
-export type VersionDetail = {
-  family: "apple" | "android";
-  version: string;
-  devices: number;
-  /** Signed-in devices on every version of the family. */
-  family_devices: number;
-  platforms: { platform: string; devices: number }[];
-  /** Needs `user_devices.app_build`. */
-  builds: { build: string | null; devices: number }[];
-  os_versions: { platform: string; os_version: string | null; devices: number }[];
-  models: { model: string | null; devices: number }[];
-  features: Record<FeatureKey, number>;
-  /** Devices by `last_seen_at`: within a day, a week, a month, or longer ago. */
-  last_seen: { day: number; week: number; month: number; older: number };
-};
-
 export type UserRow = {
   id: string;
   student_id: string | null;
