@@ -44,7 +44,11 @@ from server.auth.models import (  # noqa: E402
     UserDevice,
 )
 from server.config import Settings  # noqa: E402
-from server.syncjobs.credentials import CredentialInvalid, load_credential  # noqa: E402
+from server.syncjobs.credentials import (  # noqa: E402
+    CredentialInvalid,
+    load_credential,
+    moodle_token_of,
+)
 from server.syncjobs.models import SyncJob  # noqa: E402
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -460,8 +464,9 @@ async def test_the_spacing_follows_the_sync_workers_moodle_budget(monkeypatch):
 async def test_the_preview_leaves_out_what_the_executor_refuses(
     db_session, make_job, portal_pool, test_settings, status, stored
 ):
-    """The portal's SQL and the executor's `load_credential` must agree on
-    which credential a job can run with."""
+    """The portal's SQL and the executor's start of a run (`_start_run`:
+    `load_credential`, then `moodle_token_of`) must agree on which credential
+    a job can run with."""
     job = await make_job("g1", status="failed", credential=status if stored else None)
     if not stored:
         await portal_pool.execute(
@@ -472,16 +477,47 @@ async def test_the_preview_leaves_out_what_the_executor_refuses(
         f"SELECT {_CREDENTIAL_USABLE} FROM sync_jobs sj WHERE sj.id = $1", job.id
     )
 
+    assert usable is await _runs(db_session, test_settings, job)
+
+
+async def test_a_credential_without_a_token_is_the_one_the_preview_cannot_see(
+    db_session, store_moodle_token, portal_pool, test_settings
+):
+    """The token sits inside the encrypted credential, which the portal holds
+    no key to read. Every writer stores one since token-only credentials
+    (af076ee) and the app sends a fresh one at each launch, so only an older
+    credential lacks it; the worker disables its job at the first run and
+    asks the student to sign in."""
+    user = User(student_id="g2")
+    db_session.add(user)
+    await db_session.flush()
+    account = await store_moodle_token(user.id, token="")
+    job = SyncJob(
+        user_id=user.id, external_account_id=account.id, job_type="moodle_assignments",
+        status="failed", run_after=datetime.now(UTC),
+    )
+    db_session.add(job)
+    await db_session.commit()
+
+    usable = await portal_pool.fetchval(
+        f"SELECT {_CREDENTIAL_USABLE} FROM sync_jobs sj WHERE sj.id = $1", job.id
+    )
+
+    assert (usable, await _runs(db_session, test_settings, job)) == (True, False)
+
+
+async def _runs(db_session, test_settings, job: SyncJob) -> bool:
+    """Whether the worker starts a run of `job` (`_start_run` in
+    server/syncjobs/executor.py)."""
     try:
-        await load_credential(
+        _, _, blob = await load_credential(
             db_session, CredentialCipher.from_settings(test_settings),
             external_account_id=job.external_account_id,
         )
-        runs = True
+        moodle_token_of(blob)
     except CredentialInvalid:
-        runs = False
-
-    assert usable is runs
+        return False
+    return True
 
 
 async def test_a_notice_goes_out_with_no_job_to_retry(db_session, make_job, portal_pool):
