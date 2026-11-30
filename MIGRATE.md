@@ -46,42 +46,57 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   share a device id and an account now end each other's session at every
   sign-in.
 - **The portal's Restore takes only an export of this environment, with
-  the backend stopped.** An export's manifest now names its schema revision
-  (bundle version 2). Restore refuses a bare dump, an export from another
-  environment, one without a revision (every export taken before this
-  release), one at a revision `server/migrations/versions` does not hold
-  (the portal mounts that folder read-only, so `./start.sh` once), and one
-  whose tables differ from the database's: `pg_restore --clean` would leave
-  a table the dump lacks, and the pre-restore dump could not restore over
-  one only the dump has. It also refuses while `tigerduck-internal` runs or
-  another database session is open, and other portal writes answer 503
-  while a restore runs: `docker stop tigerduck-internal`, restore, then
-  `./stop.sh && ./start.sh`. An older export or an R2 backup goes back by
-  hand, as "Restore from R2 by hand" under 3.4.0 shows, without these
-  checks.
+  the backend stopped.** An export's manifest now names the schema revision
+  its dump holds (bundle version 2). Restore refuses a bare dump, an export
+  from another environment, one without a revision (every export taken
+  before this release), one whose dump is at another revision than its
+  manifest, and one at a revision `server/migrations/versions` does not hold
+  (the portal mounts that folder read-only, so `./start.sh` once). It also
+  refuses while `tigerduck-internal` runs or another database session is
+  open or a portal request is mid-transaction, and every other portal
+  request answers 503 while a restore runs: `docker stop
+  tigerduck-internal`, restore, then `./stop.sh && ./start.sh`. An older
+  export or an R2 backup goes back by hand, as "Restore from R2 by hand"
+  under 3.4.0 shows, without these checks.
+- **An export from before a migration restores.** The live tables and views
+  the dump lacks are dropped first, as the preview lists under "Dropped
+  tables", and the backend's `alembic upgrade` makes them again from the
+  dump's revision; the pre-restore dump keeps their rows.
 - **Restores are journaled and can be rolled back.** Each pre-restore dump
   keeps its manifest beside it, and `journal.jsonl` in the
   `tigerduck_portal_pre_restore` volume records every restore: operator,
-  reason, file, schema revisions, pre-restore dump and outcome. The Backup
-  page lists them, each with a Roll back that restores its kept dump the
-  same way. After `pg_restore` the portal puts back the audit rows written
-  since the export, in the transaction that writes the restore's own audit
-  row. When that step fails, or the portal stops mid-restore, only a
-  rollback to that restore's dump is accepted next.
-- **Deleted accounts stay deleted after any restore.** The portal's
-  Deregister appends the account's id and the time to `deletions.jsonl` in
-  the new `tigerduck_account_deletions` volume before it commits, and fails
-  without it. The backend mounts it read-only and, as it starts, deletes
-  every account it names, so a restored dump or R2 backup cannot bring one
-  back; outside development it does not start without the volume. The
-  portal starts the log with the deregistrations in the audit log, and a
-  Deregister that fails after recording is completed at the next start.
-  The log stays on this host: a rebuilt host restored from R2 starts it
-  again from the restored audit log.
-- **The backend runs the retention purges as it starts,** before its
-  scheduler and workers, so the expired rows a restored dump brings back
-  are gone before any job runs. A purge that fails logs
-  `retention.startup_failed` and waits for its nightly run.
+  reason, file, schema revisions, dropped tables, pre-restore dump and
+  outcome. The Backup page lists them, each with a Roll back that restores
+  its kept dump the same way. After `pg_restore` the portal puts back the
+  audit rows the dump lacks, in the transaction that writes the restore's
+  own audit row. When that step fails, or the portal stops mid-restore,
+  only a rollback to that restore's dump is accepted next. If that rollback
+  is refused because its revision is gone from `server/migrations/versions`
+  (the code moved back past it), check out the release that has it, or
+  restore that dump by hand with `pg_restore --clean --if-exists
+  --single-transaction` and then add `{"id": "<restore id>", "event":
+  "restored"}` as a line of `journal.jsonl`.
+- **Deleted accounts stay deleted after any restore.** Once a Deregister
+  commits, the portal appends the account's id and the time to
+  `deletions.jsonl` in the new `tigerduck_account_deletions` volume, and
+  the Deregister refuses to start without the volume. As it starts, and
+  after each Deregister and before each restore, the portal also appends
+  every account a `user.deregister` audit row names and the log lacks, so
+  a line lost to a crash comes back; the first start reaches back as far as
+  the audit log keeps rows, 365 days. The backend mounts the volume
+  read-only and, as it starts, deletes every account the log names, one at
+  a time, so no restore, the portal's or one by hand, can bring a
+  deregistered account back; outside development it does not start without
+  the volume. To bring back an account deregistered by mistake: stop the
+  portal and the backend, delete its line from `deletions.jsonl`, restore by
+  hand a dump taken before the Deregister, then `./start.sh`. The log stays
+  on this host: a rebuilt host restored from R2 starts it again from the
+  restored audit log.
+- **The backend starts the retention purges as it starts,** in the
+  background beside its scheduler, so the expired rows a restored dump
+  brings back go without holding the port closed. A purge that fails logs
+  `retention.startup_failed` and waits for its nightly run. The health
+  check's start period is now 300 s, for deleting many logged accounts.
 - **No migration and no `.env` change;** `./start.sh` creates the volume.
   `logout` is an existing revoked reason. Rollback: check out 4.7.0 and run
   `./start.sh`; sessions already ended stay ended, and the volume stays

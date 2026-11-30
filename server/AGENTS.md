@@ -218,14 +218,13 @@ into the backend container via `docker-compose.yml`.
   handler may hold a transaction open across a call to Moodle, APNs or
   FCM; commit first.
 - A retention purge goes in `RETENTION_PURGES` (`scheduler/runtime.py`):
-  the backend runs each nightly and once as it starts, before the
-  scheduler, so rows a portal restore brings back are purged before any
-  writer sees them.
-- An account is deleted only through `_delete_account`
-  (`portal/app/routes/deregister.py`), which records it with
-  `record_deletion` before its transaction commits; the backend deletes the
-  recorded accounts again as it starts (`auth/deletions.py`), before the
-  retention purges.
+  the backend runs each nightly and once in the background as it starts,
+  so rows a restore brings back are purged.
+- An account is deleted only through the portal's Deregister, whose
+  `user.deregister` audit row `reconcile_deletions` (`portal/app/restore.py`)
+  copies to the deletion log once it commits; the backend deletes the
+  logged accounts again as it starts (`auth/deletions.py`), before its
+  scheduler. A new way to delete an account writes that audit row too.
 - asyncpg refuses a statement with more than 32,767 bind parameters. A
   filter on ids gathered across users goes through `in_array` (`db.py`),
   one array parameter, rather than `in_()`, which binds one per value, and
