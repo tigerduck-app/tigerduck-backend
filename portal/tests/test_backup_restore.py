@@ -2,9 +2,10 @@
 every writer stopped, after dumping the live database, and journals itself
 outside that database.
 
-`calls` lists the tools run, `read audit` for the audit rows read just before
-the restore, `reapply` for the audit rows put back after it,
-and `audit:<action>` for the audit rows written. The database helpers are
+`calls` lists the tools run, `reconcile` for the deletion log brought up to
+date and `read audit` for the audit rows read just before the restore, `drop
+<names>` for the live tables it drops, `reapply` for the audit rows put back
+after it, and `audit:<action>` for the audit rows written. The database helpers are
 faked here; server/tests/test_restore_safety.py runs their SQL.
 """
 from __future__ import annotations
@@ -91,12 +92,14 @@ class Harness:
         self.pg_restore_ok = True
         self.reapply_fails = False
         self.pg_restore_dies = False
+        self.pg_restore_error = b"bad archive"
         # One list of blockers per writer check, the last repeating.
         self.blockers: list[list[str]] = [[]]
         self.restored: list[bytes] = []
         self.since: list[datetime] = []
-        self.live_tables = {"admin_audit_log", "users"}
-        self.dump_tables = ["admin_audit_log", "users"]
+        self.live_objects = {("TABLE", "admin_audit_log"), ("TABLE", "users")}
+        self.dump_objects = {("TABLE", "admin_audit_log"), ("TABLE", "users")}
+        self.dump_revision = OLDER
         self.dump_readable = True
         self.dir = tmp_path / "pre-restore"
         migrations = tmp_path / "migrations"
@@ -107,6 +110,8 @@ class Harness:
             )
         monkeypatch.setattr(backup, "PRE_RESTORE_DIR", self.dir)
         monkeypatch.setattr(restore_db, "MIGRATIONS_DIR", migrations)
+        (tmp_path / "deletions").mkdir()
+        monkeypatch.setattr(restore_db, "DELETIONS_LOG", tmp_path / "deletions" / "deletions.jsonl")
         monkeypatch.setattr(backup.asyncio, "create_subprocess_exec", self._tool)
 
         async def writers(conn):
@@ -115,15 +120,22 @@ class Harness:
         async def live_revision(conn):
             return LIVE
 
-        async def live_tables(conn):
-            return self.live_tables
+        async def live_objects(conn):
+            return self.live_objects
+
+        async def drop_objects(conn, objects):
+            self.calls.append("drop " + ",".join(sorted(name for _, name in objects)))
+
+        async def reconcile_deletions(conn):
+            self.calls.append("reconcile")
+            return 0
 
         async def audit_since(conn, since):
             self.since.append(since)
             self.calls.append("read audit")
             return CARRIED
 
-        async def reapply(conn, carried):
+        async def reapply(conn, carried, exported_at):
             assert carried == CARRIED
             self.calls.append("reapply")
             if self.reapply_fails:
@@ -136,7 +148,9 @@ class Harness:
 
         monkeypatch.setattr(backup, "writers", writers)
         monkeypatch.setattr(backup, "live_revision", live_revision)
-        monkeypatch.setattr(backup, "live_tables", live_tables)
+        monkeypatch.setattr(backup, "live_objects", live_objects)
+        monkeypatch.setattr(backup, "drop_objects", drop_objects)
+        monkeypatch.setattr(backup, "reconcile_deletions", reconcile_deletions)
         monkeypatch.setattr(backup, "audit_since", audit_since)
         monkeypatch.setattr(backup, "reapply", reapply)
         monkeypatch.setattr(backup, "audit", audit)
@@ -155,13 +169,19 @@ class Harness:
             return await call_next(request)
 
     async def _tool(self, program, *args, **kwargs):
-        if args[0] == "--list":
+        if args[0] in ("--list", "--data-only"):
             if not self.dump_readable:
                 return _Proc(1, b"input file does not appear to be a valid archive")
-            toc = "".join(
-                f"{i}; 1259 {i} TABLE public {t} tigerduck\n" for i, t in enumerate(self.dump_tables)
-            )
-            return _Proc(0, stdout=f";\n; Archive created\n{toc}".encode())
+            if args[0] == "--list":
+                toc = "".join(
+                    f"{i}; 1259 {i} {kind} public {name} tigerduck\n"
+                    for i, (kind, name) in enumerate(sorted(self.dump_objects))
+                )
+                return _Proc(0, stdout=f";\n; Archive created\n{toc}".encode())
+            live = Path(args[-1]).read_bytes() == b"PGDMP live"
+            rev = LIVE if live else self.dump_revision
+            data = f"COPY public.alembic_version (version_num) FROM stdin;\n{rev}\n\\.\n"
+            return _Proc(0, stdout=data.encode())
         self.calls.append(program)
         if program == "pg_dump":
             if not self.pg_dump_ok:
@@ -171,7 +191,7 @@ class Harness:
         self.restored.append(Path(args[-1]).read_bytes())
         if self.pg_restore_dies:
             raise OSError("pg_restore was killed")
-        return _Proc(0) if self.pg_restore_ok else _Proc(1, b"bad archive")
+        return _Proc(0) if self.pg_restore_ok else _Proc(1, self.pg_restore_error)
 
     async def post(self, path: str, **kwargs) -> httpx.Response:
         transport = httpx.ASGITransport(app=self.app, raise_app_exceptions=False)
@@ -221,6 +241,7 @@ async def test_staging_shows_the_change_and_restores_nothing(h: Harness) -> None
         "revision": OLDER,
         "exported_at": "2026-11-01T00:00:00+00:00",
     }
+    assert body["dropped"] == []
     assert body["blockers"] == []
     assert h.calls == []
 
@@ -264,7 +285,8 @@ async def test_restore_dumps_first_then_restores_reapplies_and_audits_once(
 
     assert r.status_code == 200, r.text
     assert h.calls == [
-        "pg_dump", "read audit", "pg_restore", "expire", "reapply", "audit:backup.import",
+        "pg_dump", "reconcile", "read audit", "pg_restore", "expire", "reapply",
+        "audit:backup.import",
     ]
     assert h.audit_detail["reason"] == "Roll back the bad deploy"
     assert h.audit_detail["carried_audit_rows"] == 1
@@ -321,7 +343,7 @@ async def test_a_failed_pg_restore_changes_nothing_and_keeps_no_new_dump(h: Harn
 
     assert r.status_code == 500
     assert "nothing was restored" in r.json()["detail"]
-    assert h.calls == ["pg_dump", "read audit", "pg_restore"]
+    assert h.calls == ["pg_dump", "reconcile", "read audit", "pg_restore"]
     assert h.dumps() == []
     assert h.journal()[-1]["database_changed"] is False
     assert (await h.stage()).status_code == 200
@@ -336,7 +358,7 @@ async def test_a_restore_whose_reapply_fails_writes_no_audit_and_names_the_dump(
     r = await h.restore(stage_id)
 
     assert r.status_code == 500
-    assert h.calls == ["pg_dump", "read audit", "pg_restore", "expire", "reapply"]
+    assert h.calls == ["pg_dump", "reconcile", "read audit", "pg_restore", "expire", "reapply"]
     (saved,) = h.dumps()
     assert saved in r.json()["detail"]
     assert "admin_audit_log is locked" in h.journal()[-1]["error"]
@@ -390,6 +412,7 @@ async def test_a_failed_restore_prunes_no_older_dump(h: Harness) -> None:
     h.dir.mkdir()
     for day in range(1, backup.PRE_RESTORE_KEEP + 1):
         (h.dir / f"pre-restore-2026010{day}T000000Z.dump").write_bytes(b"old")
+        (h.dir / f"pre-restore-2026010{day}T000000Z.json").write_text("{}")
     before = h.dumps()
     h.pg_restore_ok = False
 
@@ -405,6 +428,7 @@ async def test_the_new_pre_restore_dump_is_kept_when_its_name_sorts_first(
     h.dir.mkdir()
     for day in range(1, 7):
         (h.dir / f"pre-restore-2099010{day}T000000Z.dump").write_bytes(b"old")
+        (h.dir / f"pre-restore-2099010{day}T000000Z.json").write_text("{}")
 
     r = await h.restore(await _staged(h))
 
@@ -418,8 +442,8 @@ async def test_the_new_pre_restore_dump_is_kept_when_its_name_sorts_first(
 async def test_dumps_taken_in_the_same_second_get_files_of_their_own(h: Harness) -> None:
     url = "postgresql+asyncpg://tigerduck:pw@tigerduck-db:5432/tigerduck"
 
-    first = await backup._pre_restore_dump(url, "production", LIVE)
-    second = await backup._pre_restore_dump(url, "production", LIVE)
+    first = await backup._pre_restore_dump(url, "production")
+    second = await backup._pre_restore_dump(url, "production")
 
     assert first != second
     assert first.read_bytes() == second.read_bytes() == b"PGDMP live"
@@ -514,19 +538,162 @@ async def test_writers_are_the_backend_container_and_other_sessions(
     assert await restore_db.writers(_WriterConn(sessions)) == blockers
 
 
-@pytest.mark.parametrize(
-    "live", [{"admin_audit_log", "users", "course_changes"}, {"admin_audit_log"}]
-)
-async def test_an_export_whose_tables_differ_is_refused(h: Harness, live: set[str]) -> None:
-    """pg_restore --clean would leave a table the dump lacks for alembic to trip
-    on, and a table only the dump has would stop its pre-restore dump restoring."""
-    h.live_tables = live
+async def test_live_tables_an_older_export_lacks_are_dropped_before_pg_restore(
+    h: Harness,
+) -> None:
+    """An export from before a migration added them: `alembic upgrade` from the
+    export's revision makes them again, and the pre-restore dump keeps them."""
+    h.live_objects |= {("TABLE", "course_changes"), ("VIEW", "term_courses")}
+
+    staged = await h.stage()
+    r = await h.restore(staged.json()["id"])
+
+    assert staged.json()["dropped"] == ["course_changes", "term_courses"]
+    assert r.status_code == 200, r.text
+    assert h.calls[:4] == [
+        "pg_dump", "reconcile", "read audit", "drop course_changes,term_courses",
+    ]
+    assert h.calls[4] == "pg_restore"
+    assert h.audit_detail["dropped"] == ["course_changes", "term_courses"]
+    assert h.journal()[-1]["dropped"] == ["course_changes", "term_courses"]
+
+
+async def test_tables_only_the_export_has_are_restored_and_nothing_is_dropped(
+    h: Harness,
+) -> None:
+    """A pre-restore dump rolled back after a later migration dropped a table."""
+    h.dump_objects |= {("TABLE", "retired_table")}
+
+    staged = await h.stage()
+    r = await h.restore(staged.json()["id"])
+
+    assert staged.json()["dropped"] == []
+    assert r.status_code == 200, r.text
+    assert not any(c.startswith("drop") for c in h.calls)
+
+
+async def test_a_pg_restore_that_fails_after_a_drop_leaves_only_the_rollback(
+    h: Harness,
+) -> None:
+    h.live_objects |= {("TABLE", "course_changes")}
+    h.pg_restore_ok = False
+
+    r = await h.restore(await _staged(h))
+
+    assert r.status_code == 500
+    (kept,) = h.dumps()
+    assert "course_changes" in r.json()["detail"] and kept in r.json()["detail"]
+    assert h.journal()[-1]["database_changed"] is True
+    assert (await h.stage()).status_code == 409
+
+
+async def test_a_dump_without_the_audit_log_is_refused(h: Harness) -> None:
+    h.dump_objects = {("TABLE", "users")}
 
     r = await h.stage()
 
     assert r.status_code == 400
-    assert ("course_changes" if "course_changes" in live else "extra: users") in r.json()["detail"]
-    assert not any((h.dir / "staged").iterdir())
+    assert "admin_audit_log" in r.json()["detail"]
+
+
+async def test_a_dump_at_another_revision_than_its_manifest_is_refused(h: Harness) -> None:
+    h.dump_revision = LIVE
+
+    r = await h.stage()
+
+    assert r.status_code == 400
+    assert LIVE in r.json()["detail"] and OLDER in r.json()["detail"]
+
+
+async def test_a_rollback_refused_for_its_revision_says_so(h: Harness) -> None:
+    """After the code moved to migrations that no longer hold the dump's revision."""
+    kept = (await h.restore(await _staged(h))).json()["pre_restore_dump"]
+    (restore_db.MIGRATIONS_DIR / f"{LIVE}_x.py").unlink()
+
+    r = await h.post("/api/backup/stage-rollback", json={"dump": kept})
+    restores = (await h.get("/api/backup/restores")).json()["restores"]
+
+    assert r.status_code == 409
+    assert "cannot be restored" in r.json()["detail"] and LIVE in r.json()["detail"]
+    assert restores[0]["rollback"] is False
+
+
+async def test_pg_restore_errors_reach_no_one_with_their_row(h: Harness) -> None:
+    h.pg_restore_ok = False
+    h.pg_restore_error = (
+        b"pg_restore: error: could not execute query: ERROR:  duplicate key value\n"
+        b"DETAIL:  Key (student_id)=(B10000001) already exists.\n"
+    )
+
+    r = await h.restore(await _staged(h))
+
+    assert r.status_code == 500
+    assert "duplicate key" in r.json()["detail"]
+    assert "B10000001" not in r.json()["detail"]
+    assert "B10000001" not in (h.dir / "journal.jsonl").read_text()
+
+
+async def test_a_restore_whose_pruning_fails_still_succeeds(h: Harness, monkeypatch) -> None:
+    def broken(kept):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(backup, "_prune", broken)
+
+    r = await h.restore(await _staged(h))
+
+    assert r.status_code == 200, r.text
+
+
+async def test_a_dump_without_a_manifest_is_never_pruned(h: Harness) -> None:
+    h.dir.mkdir()
+    for day in range(1, 7):
+        (h.dir / f"pre-restore-2026010{day}T000000Z.dump").write_bytes(b"old")
+
+    r = await h.restore(await _staged(h))
+
+    assert r.status_code == 200
+    assert len(h.dumps()) == 7
+
+
+# What pg_restore 17 printed for a dump of a table, a view and a function.
+REAL_TOC = """;
+; Archive created at 2026-11-30 13:53:26 UTC
+;     dbname: toc_probe
+;     Format: CUSTOM
+;
+; Selected TOC Entries:
+;
+220; 1255 23363403 FUNCTION public f() postgres
+218; 1259 23363394 TABLE public alembic_version postgres
+217; 1259 23363387 TABLE public users postgres
+219; 1259 23363399 VIEW public term_courses postgres
+3467; 0 23363394 TABLE DATA public alembic_version postgres
+3466; 0 23363387 TABLE DATA public users postgres
+3319; 2606 23363398 CONSTRAINT public alembic_version alembic_version_pkey postgres
+"""
+REAL_DATA = """SET row_security = off;
+
+--
+-- Data for Name: alembic_version; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.alembic_version (version_num) FROM stdin;
+d07bc39dde6c
+\\.
+
+
+--
+-- PostgreSQL database dump complete
+--
+"""
+
+
+def test_real_pg_restore_output_parses() -> None:
+    assert restore_db.dump_objects(REAL_TOC) == {
+        ("TABLE", "alembic_version"), ("TABLE", "users"), ("VIEW", "term_courses"),
+    }
+    assert restore_db.dump_revision(REAL_DATA) == "d07bc39dde6c"
+    assert restore_db.dump_revision("") is None
 
 
 async def test_a_dump_pg_restore_cannot_read_is_refused(h: Harness) -> None:
@@ -572,7 +739,7 @@ async def test_after_a_restore_whose_follow_up_failed_only_its_rollback_runs(
 async def test_a_restore_cut_off_after_it_started_requires_its_rollback(
     h: Harness,
 ) -> None:
-    dump = await backup._pre_restore_dump("postgresql://u:p@db/tigerduck", "production", LIVE)
+    dump = await backup._pre_restore_dump("postgresql://u:p@db/tigerduck", "production")
     backup._journal({"id": "cut", "event": "started", "pre_restore_dump": dump.name})
 
     refused = await h.stage()
@@ -604,34 +771,39 @@ async def test_a_line_a_killed_portal_left_unfinished_costs_only_itself(
     assert [e["event"] for e in restores] == ["restored"]
 
 
-async def test_other_portal_writes_wait_while_a_restore_runs() -> None:
-    app = FastAPI()
-    app.middleware("http")(backup.hold_writes_during_restore)
+async def test_the_portal_holds_its_requests_while_a_restore_runs_after_access(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """On the portal app itself: staging holds nothing, a restore holds every
+    request but the Backup page's, and only after the Access check."""
+    from app.main import app as portal
 
-    @app.post("/api/deregister")
-    async def write():
-        return {"ok": True}
+    settings = Settings.model_construct(env="development", database_url="")
+    monkeypatch.setattr(portal.state, "settings", settings, raising=False)
+    monkeypatch.setattr(portal.state, "access_verifier", None, raising=False)
+    monkeypatch.setattr(backup, "PRE_RESTORE_DIR", tmp_path)
 
-    @app.get("/api/status")
-    async def read():
-        return {"ok": True}
+    def held(r: httpx.Response) -> bool:
+        return r.status_code == 503 and r.json() == {"detail": "A restore is running"}
 
-    @app.post("/api/backup/restore")
-    async def restore():
-        return {"ok": True}
-
-    transport = httpx.ASGITransport(app=app)
+    transport = httpx.ASGITransport(app=portal)
     async with httpx.AsyncClient(transport=transport, base_url="http://portal") as client:
         async with backup._RESTORE_LOCK:
-            held = [
-                (await client.post("/api/deregister")).status_code,
-                (await client.get("/api/status")).status_code,
-                (await client.post("/api/backup/restore")).status_code,
-            ]
-        after = (await client.post("/api/deregister")).status_code
+            staging = await client.post("/api/deregister", json={"student_id": "B1"})
+        backup._RESTORING.set()
+        try:
+            write = await client.post("/api/deregister", json={"student_id": "B1"})
+            read = await client.get("/api/deregister/lookup?q=B1")
+            backup_page = await client.get("/api/backup/restores")
+            monkeypatch.setattr(settings, "env", "production")
+            unauthenticated = await client.get("/api/deregister/lookup?q=B1")
+        finally:
+            backup._RESTORING.clear()
 
-    assert held == [503, 200, 200]
-    assert after == 200
+    assert not held(staging)
+    assert held(write) and held(read)
+    assert backup_page.status_code == 200
+    assert unauthenticated.status_code == 403
 
 
 async def test_a_restore_cut_off_inside_pg_restore_counts_as_changed(h: Harness) -> None:
@@ -646,3 +818,37 @@ async def test_a_restore_cut_off_inside_pg_restore_counts_as_changed(h: Harness)
     refused = await h.stage()
     assert refused.status_code == 409
     assert kept in refused.json()["detail"]
+
+
+async def test_the_portal_starts_when_its_deletion_log_cannot_be_brought_up_to_date(
+    monkeypatch, caplog
+) -> None:
+    from app import main
+
+    class Unreachable:
+        def acquire(self):
+            raise OSError("database unreachable")
+
+    async def open_pool(app):
+        app.state.pool = Unreachable()
+
+    async def close_pool(app):
+        pass
+
+    monkeypatch.setattr(main, "open_pool", open_pool)
+    monkeypatch.setattr(main, "close_pool", close_pool)
+
+    async with main.lifespan(FastAPI()):
+        pass
+
+    assert "account deletion log not reconciled" in caplog.text
+
+
+async def test_a_restore_needs_the_deletion_log(h: Harness) -> None:
+    stage_id = await _staged(h)
+    restore_db.DELETIONS_LOG.parent.rmdir()
+
+    r = await h.restore(stage_id)
+
+    assert r.status_code == 503
+    assert h.calls == []

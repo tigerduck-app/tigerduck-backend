@@ -7,15 +7,20 @@ that finishes a restore's cleanup.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import shutil
+import subprocess
 import sys
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import asyncpg
 import pytest
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -27,13 +32,52 @@ from portal.app.status import live_revision  # noqa: E402
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
+_REQUEST = SimpleNamespace(
+    state=SimpleNamespace(actor="ops@example.com"), url=SimpleNamespace(path="/api/x")
+)
 
-async def test_the_retention_purges_run_at_startup_before_the_scheduler(
-    test_settings, db_session, monkeypatch
-) -> None:
-    """A restored dump brings back rows the nightly purges had removed."""
+
+@asynccontextmanager
+async def _pool(test_settings):
+    pool = await asyncpg.create_pool(portal_db._asyncpg_dsn(test_settings.database_url))
+    try:
+        yield pool
+    finally:
+        await pool.close()
+
+
+@asynccontextmanager
+async def _backend(test_settings, monkeypatch, deletions_log: Path):
+    """The backend's startup, recording whether its scheduler had started when
+    the deletion replay ran and when the purges were started."""
     from server import main
 
+    app = main.create_app(
+        test_settings.model_copy(
+            update={"skip_llm_probe": True, "account_deletions_log": deletions_log}
+        )
+    )
+    app.state.scheduler_at = {}
+    replay, purges = main.replay_account_deletions, main.run_retention_purges
+
+    async def replay_recorded(*args):
+        app.state.scheduler_at["replay"] = getattr(app.state, "scheduler", None)
+        return await replay(*args)
+
+    def purges_recorded(*args):
+        app.state.scheduler_at["purges"] = getattr(app.state, "scheduler", None)
+        return purges(*args)
+
+    monkeypatch.setattr(main, "replay_account_deletions", replay_recorded)
+    monkeypatch.setattr(main, "run_retention_purges", purges_recorded)
+    async with main.lifespan(app):
+        yield app
+
+
+async def test_the_retention_purges_start_before_the_scheduler_without_holding_startup(
+    test_settings, db_session, monkeypatch, tmp_path
+) -> None:
+    """A restored dump brings back rows the nightly purges had removed."""
     await db_session.execute(
         text(
             "INSERT INTO admin_audit_log (ts, actor, action)"
@@ -41,21 +85,30 @@ async def test_the_retention_purges_run_at_startup_before_the_scheduler(
         )
     )
     await db_session.commit()
-    app = main.create_app(test_settings.model_copy(update={"skip_llm_probe": True}))
-    purge = main.run_retention_purges
-    scheduler_at_purge = []
 
-    async def recorded(*args):
-        scheduler_at_purge.append(getattr(app.state, "scheduler", None))
-        await purge(*args)
-
-    monkeypatch.setattr(main, "run_retention_purges", recorded)
-
-    async with main.lifespan(app):
+    async with _backend(test_settings, monkeypatch, tmp_path / "deletions.jsonl") as app:
+        await app.state.retention_purges
         remaining = await db_session.scalar(text("SELECT count(*) FROM admin_audit_log"))
 
     assert remaining == 0
-    assert scheduler_at_purge == [None]
+    assert app.state.scheduler_at == {"replay": None, "purges": None}
+
+
+async def test_a_purge_that_never_ends_holds_no_startup(
+    test_settings, db_session, monkeypatch, tmp_path
+) -> None:
+    from server.scheduler import runtime
+
+    async def endless(session_factory, settings):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime, "RETENTION_PURGES", (("endless", endless),))
+
+    async def start() -> bool:
+        async with _backend(test_settings, monkeypatch, tmp_path / "deletions.jsonl") as app:
+            return not app.state.retention_purges.done()
+
+    assert await asyncio.wait_for(start(), timeout=60)
 
 
 def _sessions(blockers: list[str]) -> int:
@@ -63,7 +116,7 @@ def _sessions(blockers: list[str]) -> int:
     return next((int(b.removeprefix(prefix)) for b in blockers if b.startswith(prefix)), 0)
 
 
-async def test_a_restore_counts_every_other_session_but_the_portals(
+async def test_a_restore_counts_every_session_but_the_portals_idle_ones(
     test_settings, db_session, monkeypatch
 ) -> None:
     async def no_containers():
@@ -73,60 +126,60 @@ async def test_a_restore_counts_every_other_session_but_the_portals(
     portal = SimpleNamespace(state=SimpleNamespace(settings=test_settings))
     await portal_db.open_pool(portal)
     dsn = portal_db._asyncpg_dsn(test_settings.database_url)
+    named = {"application_name": portal_db.APP_NAME}
     try:
         async with portal.state.pool.acquire() as conn:
             # The suite's own sessions on this database.
             base = _sessions(await restore_db.writers(conn))
-            other_portal = await asyncpg.connect(
-                dsn, server_settings={"application_name": portal_db.APP_NAME}
-            )
+            idle_portal = await asyncpg.connect(dsn, server_settings=named)
+            busy_portal = await asyncpg.connect(dsn, server_settings=named)
             writer = await asyncpg.connect(dsn)
             try:
-                during = _sessions(await restore_db.writers(conn))
+                idle = _sessions(await restore_db.writers(conn))
+                # A deregister in flight on another portal connection.
+                deregister = busy_portal.transaction()
+                await deregister.start()
+                await busy_portal.execute("SELECT 1")
+                in_flight = _sessions(await restore_db.writers(conn))
+                await deregister.rollback()
             finally:
                 await writer.close()
-                await other_portal.close()
+                await busy_portal.close()
+                await idle_portal.close()
             after = _sessions(await restore_db.writers(conn))
     finally:
         await portal.state.pool.close()
 
-    assert (during, after) == (base + 1, base)
+    assert (idle, in_flight, after) == (base + 1, base + 2, base)
 
 
-async def test_reapply_puts_back_the_audit_rows_the_restored_dump_lacks(
+async def test_reapply_puts_back_by_content_the_audit_rows_the_restored_dump_lacks(
     test_settings, db_session
 ) -> None:
+    exported_at = datetime.now(UTC) - timedelta(hours=1)
+    insert = (
+        "INSERT INTO admin_audit_log (ts, actor, action, target_user_id, detail)"
+        " VALUES ($1, 'ops', $2, $3, $4::jsonb)"
+    )
+    user_id = uuid.uuid4()
     conn = await asyncpg.connect(portal_db._asyncpg_dsn(test_settings.database_url))
     try:
-        kept = await conn.fetchval(
-            "INSERT INTO users (student_id) VALUES ('B10000001') RETURNING id"
-        )
-        deregistered = await conn.fetchval(
-            "INSERT INTO users (student_id) VALUES ('B10000002') RETURNING id"
-        )
+        await conn.execute(insert, exported_at - timedelta(hours=3), "backup.export", None, "{}")
+        # Started before the export, committed after it: not in the export.
         await conn.execute(
-            "INSERT INTO admin_audit_log (ts, actor, action)"
-            " VALUES (now() - interval '2 hours', 'ops', 'backup.export')"
+            insert, exported_at - timedelta(minutes=10), "user.deregister", user_id,
+            '{"devices": 0}',
         )
-        exported_at = datetime.now(UTC) - timedelta(hours=1)
-        await conn.execute(
-            "INSERT INTO admin_audit_log (ts, actor, action, target_user_id, detail)"
-            " VALUES (now() - interval '30 minutes', 'ops', 'user.deregister', $1,"
-            " '{\"devices\": 0}')",
-            deregistered,
-        )
-        await conn.execute(
-            "INSERT INTO admin_audit_log (ts, actor, action, target_user_id)"
-            " VALUES (now() - interval '10 minutes', 'ops', 'user.view', $1)",
-            kept,
-        )
+        await conn.execute(insert, exported_at + timedelta(minutes=30), "user.view", user_id, "{}")
         carried = await restore_db.audit_since(conn, exported_at)
         # Restoring the export brings back its audit log.
-        await conn.execute("DELETE FROM admin_audit_log WHERE ts > $1", exported_at)
+        await conn.execute(
+            "DELETE FROM admin_audit_log WHERE ts > $1", exported_at - timedelta(hours=2)
+        )
 
         async with conn.transaction():
-            first = await restore_db.reapply(conn, carried)
-        again = await restore_db.reapply(conn, carried)
+            first = await restore_db.reapply(conn, carried, exported_at)
+        again = await restore_db.reapply(conn, carried, exported_at)
 
         rows = await conn.fetch("SELECT action, detail FROM admin_audit_log ORDER BY ts")
         revision = await live_revision(conn)
@@ -171,14 +224,50 @@ async def test_a_purge_that_fails_at_startup_leaves_the_others_to_run(
     assert ran == ["fine"]
 
 
-async def test_live_tables_are_alembics(test_settings, db_session) -> None:
+async def test_the_live_tables_and_views_a_dump_lacks_are_dropped(
+    test_settings, db_session
+) -> None:
     conn = await asyncpg.connect(portal_db._asyncpg_dsn(test_settings.database_url))
     try:
-        tables = await restore_db.live_tables(conn)
+        await conn.execute("CREATE TABLE added_later (id int)")
+        await conn.execute("CREATE VIEW added_view AS SELECT id FROM users")
+        before = await restore_db.live_objects(conn)
+        await restore_db.drop_objects(
+            conn, {("TABLE", "added_later"), ("VIEW", "added_view")}
+        )
+        after = await restore_db.live_objects(conn)
     finally:
         await conn.close()
 
-    assert {"users", "admin_audit_log", "external_accounts"} <= tables
+    assert {("TABLE", "users"), ("TABLE", "added_later"), ("VIEW", "added_view")} <= before
+    assert before - after == {("TABLE", "added_later"), ("VIEW", "added_view")}
+
+
+@pytest.mark.skipif(
+    not (shutil.which("pg_dump") and shutil.which("pg_restore")),
+    reason="needs pg_dump and pg_restore",
+)
+async def test_real_pg_restore_output_names_the_dumps_tables(
+    test_settings, db_session, tmp_path
+) -> None:
+    dsn = portal_db._asyncpg_dsn(test_settings.database_url)
+    dump = tmp_path / "suite.dump"
+    made = subprocess.run(
+        ["pg_dump", "--format=custom", "--no-owner", f"--file={dump}", dsn],
+        capture_output=True, text=True,
+    )
+    if made.returncode != 0 and "version mismatch" in made.stderr:
+        pytest.skip(made.stderr.strip())
+    assert made.returncode == 0, made.stderr
+    toc = subprocess.run(["pg_restore", "--list", str(dump)], capture_output=True, text=True)
+    data = subprocess.run(
+        ["pg_restore", "--data-only", "--table=alembic_version", "--file=-", str(dump)],
+        capture_output=True, text=True,
+    )
+
+    assert {("TABLE", "users"), ("TABLE", "admin_audit_log")} <= restore_db.dump_objects(toc.stdout)
+    # The suite builds its schema without Alembic.
+    assert restore_db.dump_revision(data.stdout) is None
 
 
 async def _rows(conn, table: str, user_id) -> list:
@@ -193,32 +282,39 @@ async def _put_back(conn, table: str, rows: list) -> None:
         await conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({values})", *row.values())
 
 
+async def _student(pool, student_id: str):
+    async with pool.acquire() as conn:
+        user_id = await conn.fetchval(
+            "INSERT INTO users (student_id) VALUES ($1) RETURNING id", student_id
+        )
+        await conn.execute(
+            "INSERT INTO external_accounts (user_id, provider, external_user_id)"
+            " VALUES ($1, 'ntust_sso', $2)",
+            user_id, student_id,
+        )
+    return user_id
+
+
+def _logged(log: Path) -> list[dict]:
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines() if line]
+
+
 async def test_an_account_deleted_after_a_dump_is_deleted_again_before_writers_start(
     test_settings, db_session, monkeypatch, portal_deletions_log
 ) -> None:
     """Deleted with the portal, then brought back by restoring a dump taken
     before the deletion: the backend deletes it again before its scheduler."""
     from portal.app.routes.deregister import DeregisterRequest, deregister_student
-    from server import main
 
-    pool = await asyncpg.create_pool(portal_db._asyncpg_dsn(test_settings.database_url))
-    try:
+    async with _pool(test_settings) as pool:
+        user_id = await _student(pool, "B10000003")
         async with pool.acquire() as conn:
-            user_id = await conn.fetchval(
-                "INSERT INTO users (student_id) VALUES ('B10000003') RETURNING id"
-            )
-            await conn.execute(
-                "INSERT INTO external_accounts (user_id, provider, external_user_id)"
-                " VALUES ($1, 'ntust_sso', 'B10000003')",
-                user_id,
-            )
             dumped = {t: await _rows(conn, t, user_id) for t in ("users", "external_accounts")}
 
-        request = SimpleNamespace(
-            state=SimpleNamespace(actor="ops@example.com"), url=SimpleNamespace(path="/api/x")
-        )
         deleted = await deregister_student(
-            DeregisterRequest(student_id="B10000003"), request, pool=pool
+            DeregisterRequest(student_id="B10000003"), _REQUEST, pool=pool
         )
         assert deleted.status_code == 200
 
@@ -226,80 +322,176 @@ async def test_an_account_deleted_after_a_dump_is_deleted_again_before_writers_s
             for table, rows in dumped.items():
                 await _put_back(conn, table, rows)
 
-        app = main.create_app(
-            test_settings.model_copy(
-                update={"skip_llm_probe": True, "account_deletions_log": portal_deletions_log}
-            )
-        )
-        replay = main.replay_account_deletions
-        scheduler_at_replay = []
-
-        async def recorded(*args):
-            scheduler_at_replay.append(getattr(app.state, "scheduler", None))
-            return await replay(*args)
-
-        monkeypatch.setattr(main, "replay_account_deletions", recorded)
-        async with main.lifespan(app):
+        async with _backend(test_settings, monkeypatch, portal_deletions_log) as app:
             left = await pool.fetchval(
                 "SELECT count(*) FROM external_accounts WHERE user_id = $1", user_id
             ) + await pool.fetchval("SELECT count(*) FROM users WHERE id = $1", user_id)
-    finally:
-        await pool.close()
 
     assert left == 0
-    assert scheduler_at_replay == [None]
-    (record,) = [json.loads(line) for line in portal_deletions_log.read_text().splitlines() if line]
+    assert app.state.scheduler_at["replay"] is None
+    (record,) = _logged(portal_deletions_log)
     assert set(record) == {"user_id", "at"}
     assert record["user_id"] == str(user_id)
     assert portal_deletions_log.stat().st_mode & 0o777 == 0o644
 
 
-async def test_the_backend_does_not_start_without_the_deletion_log_volume(
+async def test_a_deregister_that_rolls_back_leaves_no_line_and_the_account_stays(
+    test_settings, db_session, monkeypatch, portal_deletions_log
+) -> None:
+    from portal.app.routes import deregister as route
+
+    async def failing_audit(*args, **kwargs):
+        raise RuntimeError("admin_audit_log is locked")
+
+    monkeypatch.setattr(route, "audit", failing_audit)
+    async with _pool(test_settings) as pool:
+        user_id = await _student(pool, "B10000004")
+        with pytest.raises(RuntimeError):
+            await route.deregister_student(
+                route.DeregisterRequest(student_id="B10000004"), _REQUEST, pool=pool
+            )
+        async with _backend(test_settings, monkeypatch, portal_deletions_log):
+            left = await pool.fetchval("SELECT count(*) FROM users WHERE id = $1", user_id)
+
+    assert _logged(portal_deletions_log) == []
+    assert left == 1
+
+
+async def test_a_committed_deregister_whose_line_was_not_written_is_journaled_at_the_next_start(
+    test_settings, db_session, monkeypatch, portal_deletions_log
+) -> None:
+    from portal.app.routes.deregister import DeregisterRequest, deregister_student
+
+    append = restore_db.append_lines
+
+    def disk_full(*args, **kwargs):
+        raise OSError("No space left on device")
+
+    async with _pool(test_settings) as pool:
+        user_id = await _student(pool, "B10000005")
+        monkeypatch.setattr(restore_db, "append_lines", disk_full)
+        deleted = await deregister_student(
+            DeregisterRequest(student_id="B10000005"), _REQUEST, pool=pool
+        )
+        unjournaled = _logged(portal_deletions_log)
+        monkeypatch.setattr(restore_db, "append_lines", append)
+        # What the portal runs as it starts.
+        await restore_db.journal_deletions(pool)
+
+    assert deleted.status_code == 200
+    assert unjournaled == []
+    assert [r["user_id"] for r in _logged(portal_deletions_log)] == [str(user_id)]
+
+
+async def test_a_deregister_without_the_deletion_log_deletes_nothing(
+    test_settings, db_session, monkeypatch, tmp_path
+) -> None:
+    from portal.app.routes.deregister import DeregisterRequest, deregister_student
+
+    monkeypatch.setattr(restore_db, "DELETIONS_LOG", tmp_path / "gone" / "deletions.jsonl")
+    async with _pool(test_settings) as pool:
+        user_id = await _student(pool, "B10000006")
+        with pytest.raises(HTTPException) as refused:
+            await deregister_student(
+                DeregisterRequest(student_id="B10000006"), _REQUEST, pool=pool
+            )
+        left = await pool.fetchval("SELECT count(*) FROM users WHERE id = $1", user_id)
+
+    assert refused.value.status_code == 503
+    assert left == 1
+
+
+async def test_the_log_takes_every_deregistration_it_lacks_from_the_audit_log(
+    test_settings, db_session, portal_deletions_log
+) -> None:
+    """From before the log existed, or committed out of order after a later one."""
+    earlier, late, newest = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    insert = (
+        "INSERT INTO admin_audit_log (ts, actor, action, target_user_id)"
+        " VALUES (now() - $1::interval, 'ops', $2, $3)"
+    )
+    async with _pool(test_settings) as pool:
+        await pool.execute(insert, timedelta(days=40), "user.deregister", earlier)
+        await pool.execute(insert, timedelta(days=30), "user.view", uuid.uuid4())
+        async with pool.acquire() as conn:
+            first = await restore_db.reconcile_deletions(conn)
+            again = await restore_db.reconcile_deletions(conn)
+            await pool.execute(insert, timedelta(minutes=5), "user.deregister", newest)
+            await restore_db.reconcile_deletions(conn)
+            # Its transaction started before the newest line's and committed after.
+            await pool.execute(insert, timedelta(minutes=20), "user.deregister", late)
+            out_of_order = await restore_db.reconcile_deletions(conn)
+
+    assert (first, again, out_of_order) == (1, 0, 1)
+    assert [r["user_id"] for r in _logged(portal_deletions_log)] == [
+        str(earlier), str(newest), str(late),
+    ]
+
+
+async def test_the_backend_does_not_start_in_production_without_the_deletion_log(
     test_settings, tmp_path
 ) -> None:
-    from server.auth.deletions import replay_account_deletions
+    from server import main
 
-    settings = test_settings.model_copy(
-        update={"env": "production", "account_deletions_log": tmp_path / "gone" / "d.jsonl"}
+    app = FastAPI()
+    app.state.settings = test_settings.model_copy(
+        update={
+            "env": "production",
+            "skip_llm_probe": True,
+            "account_deletions_log": tmp_path / "gone" / "deletions.jsonl",
+        }
     )
 
     with pytest.raises(RuntimeError, match="not mounted"):
-        await replay_account_deletions(None, settings)
+        async with main.lifespan(app):
+            pass
 
 
-def test_a_line_the_portal_died_writing_names_no_account(tmp_path) -> None:
+async def test_a_logged_account_that_fails_to_delete_leaves_the_others(
+    test_settings, db_session, monkeypatch, tmp_path
+) -> None:
+    from server.auth import deletions
+    from server.db import build_engine, build_session_factory
+
+    async with _pool(test_settings) as pool:
+        stuck = await _student(pool, "B10000007")
+        gone = await _student(pool, "B10000008")
+    log = tmp_path / "deletions.jsonl"
+    log.write_text("".join(json.dumps({"user_id": str(u)}) + "\n" for u in (stuck, gone)))
+    lock = deletions.lock_accounts
+    timeouts = []
+
+    async def lock_or_fail(session, *user_ids):
+        if stuck in user_ids:
+            raise RuntimeError("canceling statement due to lock timeout")
+        timeouts.append((await session.execute(text("SHOW statement_timeout"))).scalar())
+        await lock(session, *user_ids)
+
+    monkeypatch.setattr(deletions, "lock_accounts", lock_or_fail)
+    engine = build_engine(test_settings)
+    try:
+        deleted = await deletions.replay_account_deletions(
+            build_session_factory(engine),
+            test_settings.model_copy(update={"account_deletions_log": log}),
+        )
+    finally:
+        await engine.dispose()
+    async with _pool(test_settings) as pool:
+        left = {r["id"] for r in await pool.fetch("SELECT id FROM users")}
+
+    assert deleted == 1
+    assert stuck in left and gone not in left
+    assert timeouts == ["0"]
+
+
+async def test_a_line_that_names_no_account_is_skipped(tmp_path) -> None:
     from server.auth.deletions import logged_deletions
 
     log = tmp_path / "deletions.jsonl"
     log.write_text(
         '\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\n'
+        '{"at": "edited by hand"}\n'
         '\n{"user_id": "0b'
     )
 
     assert {str(u) for u in logged_deletions(log)} == {"6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1"}
-
-
-async def test_the_log_starts_with_the_deregistrations_the_audit_log_holds(
-    test_settings, db_session, portal_deletions_log
-) -> None:
-    """Deletions from before the log existed; a restore must not bring them back."""
-    earlier = uuid.uuid4()
-    conn = await asyncpg.connect(portal_db._asyncpg_dsn(test_settings.database_url))
-    try:
-        await conn.execute(
-            "INSERT INTO admin_audit_log (ts, actor, action, target_user_id) VALUES"
-            " (now() - interval '40 days', 'ops', 'user.deregister', $1),"
-            " (now() - interval '30 days', 'ops', 'user.view', $2)",
-            earlier,
-            uuid.uuid4(),
-        )
-        first = await restore_db.seed_deletions(conn)
-        again = await restore_db.seed_deletions(conn)
-    finally:
-        await conn.close()
-
-    from server.auth.deletions import logged_deletions
-
-    assert (first, again) == (1, 0)
-    assert logged_deletions(portal_deletions_log) == {earlier}
-    assert portal_deletions_log.stat().st_mode & 0o777 == 0o644

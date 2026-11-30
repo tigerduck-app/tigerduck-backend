@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from ..audit import audit
 from ..db import get_pool
-from ..restore import record_deletion
+from ..restore import journal_deletions, require_deletion_log
 from ..student_ids import student_id_key
 
 router = APIRouter(prefix="/api/deregister")
@@ -128,6 +128,7 @@ async def deregister_student(
         return JSONResponse(
             content={"error": "student_id_required"}, status_code=400
         )
+    require_deletion_log()
 
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -155,6 +156,7 @@ async def deregister_student(
                 logger.warning("deregister aborted as a deadlock, attempt %d", attempt)
                 # Jittered, so the transaction it lost to can finish first.
                 await asyncio.sleep(random.uniform(0.1, 0.5))
+    await journal_deletions(pool)
 
     report = {
         "deleted": True,
@@ -187,7 +189,6 @@ async def _delete_account(conn, user_id) -> tuple[list[dict], dict]:
     )
     await conn.execute("DELETE FROM external_accounts WHERE user_id = $1", user_id)
     await conn.execute("DELETE FROM users WHERE id = $1", user_id)
-    record_deletion(user_id)
     return snapshot
 
 

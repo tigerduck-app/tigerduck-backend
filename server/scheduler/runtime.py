@@ -60,9 +60,9 @@ RETENTION_PURGES = (
 async def run_retention_purges(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings
 ) -> None:
-    """Every purge once. A restored dump brings back the rows they removed,
-    so the backend runs them as it starts, before any writer of its own. One
-    that fails is logged and left to its nightly run, as the scheduler does."""
+    """Every purge once. A restored dump brings back the rows they removed, so
+    the backend starts them as it starts, in the background. One that fails
+    is logged and left to its nightly run, as the scheduler does."""
     for job_id, purge in RETENTION_PURGES:
         try:
             await purge(session_factory, settings)

@@ -9,9 +9,12 @@ suite can run this SQL on the real schema (server/tests/test_restore_safety.py).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
-from datetime import UTC, datetime
+import uuid
+from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import asyncpg
@@ -20,6 +23,8 @@ from fastapi import HTTPException
 from .db import APP_NAME
 from .status import docker_containers
 
+logger = logging.getLogger(__name__)
+
 # server/migrations/versions, mounted read-only (docker-compose.yml).
 MIGRATIONS_DIR = Path("/backend-migrations")
 BACKEND_CONTAINER = "tigerduck-internal"
@@ -27,14 +32,24 @@ BACKEND_CONTAINER = "tigerduck-internal"
 DELETIONS_LOG = Path("/var/lib/tigerduck/deletions/deletions.jsonl")
 # Docker's states for a container that runs no process.
 _STOPPED = {"absent", "created", "exited", "dead"}
+# A transaction's ts is its start: how long before a moment one that commits
+# after it may have started.
+_COMMIT_MARGIN = timedelta(hours=1)
 
 _REVISION = re.compile(r"""^revision(?:\s*:\s*str)?\s*=\s*['"]([^'"]+)['"]""", re.M)
+# A table or view in `pg_restore --list` output.
+_TOC_OBJECT = re.compile(r"^\d+; \d+ \d+ (TABLE|VIEW) public (\S+) ", re.M)
+_COPY_REVISION = re.compile(
+    r"^COPY public\.alembic_version \(version_num\) FROM stdin;\n([^\n]+)\n\\\.$", re.M
+)
 
-# The read-only monitor role (monitoring/postgres/monitor-role.sh) cannot write.
+# The portal's idle connections write nothing; the read-only monitor role
+# (monitoring/postgres/monitor-role.sh) cannot write.
 _OTHER_SESSIONS = """
 SELECT count(*) FROM pg_stat_activity
 WHERE datname = current_database() AND backend_type = 'client backend'
-  AND pid <> pg_backend_pid() AND application_name <> $1
+  AND pid <> pg_backend_pid()
+  AND NOT (application_name = $1 AND state = 'idle')
   AND usename <> 'tigerduck_monitor'
 """
 
@@ -57,12 +72,34 @@ def known_revisions() -> set[str]:
     return found
 
 
-async def live_tables(conn) -> set[str]:
-    """Alembic's tables. `pg_restore --clean` drops only what the dump holds, so
-    a table the dump lacks would stay behind for `alembic upgrade` to trip on."""
-    return {r["tablename"] for r in await conn.fetch(
-        "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
-    )}
+def dump_objects(toc: str) -> set[tuple[str, str]]:
+    """The public tables and views in `pg_restore --list` output."""
+    return set(_TOC_OBJECT.findall(toc))
+
+
+def dump_revision(data: str) -> str | None:
+    """The revision in `pg_restore --data-only --table=alembic_version` output."""
+    match = _COPY_REVISION.search(data)
+    return match.group(1) if match else None
+
+
+async def live_objects(conn) -> set[tuple[str, str]]:
+    """The public tables and views, named as `dump_objects` names them."""
+    rows = await conn.fetch(
+        "SELECT 'TABLE' AS kind, tablename AS name FROM pg_tables WHERE schemaname = 'public'"
+        " UNION ALL SELECT 'VIEW', viewname FROM pg_views WHERE schemaname = 'public'"
+    )
+    return {(r["kind"], r["name"]) for r in rows}
+
+
+async def drop_objects(conn, objects: set[tuple[str, str]]) -> None:
+    """Drops live tables and views a dump lacks. `pg_restore --clean` drops only
+    what the dump holds: the rest would block its drops or the `alembic upgrade`
+    that recreates them from the dump's revision."""
+    async with conn.transaction():
+        for kind, name in sorted(objects, key=lambda o: o[0] != "VIEW"):
+            quoted = name.replace('"', '""')
+            await conn.execute(f'DROP {kind} IF EXISTS public."{quoted}" CASCADE')
 
 
 async def writers(conn) -> list[str]:
@@ -81,63 +118,108 @@ async def writers(conn) -> list[str]:
     return blockers
 
 
-async def audit_since(conn, since: datetime) -> list:
-    """Audit rows written after the export, which the restore would lose."""
+async def audit_since(conn, exported_at: datetime) -> list:
+    """The audit rows a restore of an export from `exported_at` could lose."""
     try:
         return await conn.fetch(
-            f"SELECT {_AUDIT_COLUMNS} FROM admin_audit_log WHERE ts > $1 ORDER BY ts", since
+            f"SELECT {_AUDIT_COLUMNS} FROM admin_audit_log WHERE ts > $1 ORDER BY ts",
+            exported_at - _COMMIT_MARGIN,
         )
     except asyncpg.UndefinedTableError:
         return []
 
 
-async def reapply(conn, carried: list) -> int:
-    """Puts back the carried audit rows the restored dump predates; returns how many."""
-    newest = await conn.fetchval("SELECT max(ts) FROM admin_audit_log")
-    missing = [tuple(r) for r in carried if newest is None or r["ts"] > newest]
+async def reapply(conn, carried: list, exported_at: datetime) -> int:
+    """Puts back the carried audit rows the restored dump lacks, matched by
+    content rather than ts; returns how many."""
+    restored = Counter(tuple(r) for r in await audit_since(conn, exported_at))
+    missing = []
+    for row in map(tuple, carried):
+        if restored[row]:
+            restored[row] -= 1
+        else:
+            missing.append(row)
     if missing:
         await conn.executemany(_INSERT_AUDIT, missing)
     return len(missing)
 
 
-def append_line(path: Path, entry: dict, mode: int) -> None:
-    """Appends `entry` with the time as one JSON line, on disk before it returns."""
+def append_lines(path: Path, entries: list[dict], mode: int) -> None:
+    """Appends each entry as one JSON line, on disk before it returns."""
+    created = not path.exists()
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, mode)
     with os.fdopen(fd, "a") as fh:
         # The newline first ends a line a killed portal left unfinished.
-        line = json.dumps({**entry, "at": datetime.now(UTC).isoformat()}, default=str)
-        fh.write(f"\n{line}\n")
+        fh.write("\n" + "".join(json.dumps(e, default=str) + "\n" for e in entries))
         fh.flush()
         os.fsync(fh.fileno())
+    if created:
+        folder = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
 
 
-def record_deletion(user_id) -> None:
-    """Records a deleted account before its transaction commits, so none goes
-    unrecorded: one whose deletion then fails is deleted on the backend's next
-    start. Raises when the volume is missing, which fails the deletion. Mode
-    644: the backend runs as another user."""
-    append_line(DELETIONS_LOG, {"user_id": str(user_id)}, 0o644)
+def require_deletion_log() -> None:
+    """Before an account is deleted: without the log, a restore would bring it back."""
+    if not DELETIONS_LOG.parent.is_dir():
+        raise HTTPException(503, "The account deletion log is not mounted")
 
 
-async def seed_deletions(conn) -> int:
-    """Starts the log, once, with the deletions the audit log recorded before it
-    existed; returns how many. Runs before the portal serves, so no deletion
-    appends meanwhile."""
-    if DELETIONS_LOG.exists() or not DELETIONS_LOG.parent.is_dir():
-        return 0
+def _logged() -> tuple[set[str], datetime | None]:
+    """The ids the log names, and its newest time."""
+    ids: set[str] = set()
+    newest = None
+    try:
+        lines = DELETIONS_LOG.read_text().splitlines()
+    except FileNotFoundError:
+        return ids, newest
+    for line in lines:
+        try:
+            entry = json.loads(line)
+            ids.add(str(uuid.UUID(entry["user_id"])))
+            at = datetime.fromisoformat(entry["at"])
+            if at.tzinfo is not None:
+                newest = at if newest is None else max(newest, at)
+        except (ValueError, TypeError, KeyError):
+            # Blank, cut off or edited by hand: a cut-off one is written again.
+            continue
+    return ids, newest
+
+
+async def reconcile_deletions(conn) -> int:
+    """Appends each account a `user.deregister` audit row names and the log
+    lacks, so the log holds every committed deletion; returns how many. Lines
+    are 644: the backend runs as another user."""
+    ids, newest = _logged()
     try:
         rows = await conn.fetch(
             "SELECT target_user_id, ts FROM admin_audit_log"
-            " WHERE action = 'user.deregister' AND target_user_id IS NOT NULL ORDER BY ts"
+            " WHERE action = 'user.deregister' AND target_user_id IS NOT NULL"
+            " AND ($1::timestamptz IS NULL OR ts > $1) ORDER BY ts",
+            newest and newest - _COMMIT_MARGIN,
         )
     except asyncpg.UndefinedTableError:
         # A new install the backend has not migrated yet has deleted no one.
         return 0
-    seed = DELETIONS_LOG.with_suffix(".seed")
-    seed.write_text("".join(
-        json.dumps({"user_id": str(r["target_user_id"]), "at": r["ts"].isoformat()}) + "\n"
+    missing = {
+        str(r["target_user_id"]): r["ts"].isoformat()
         for r in rows
-    ))
-    seed.chmod(0o644)
-    os.replace(seed, DELETIONS_LOG)
-    return len(rows)
+        if str(r["target_user_id"]) not in ids
+    }
+    if missing:
+        append_lines(
+            DELETIONS_LOG, [{"user_id": u, "at": at} for u, at in missing.items()], 0o644
+        )
+    return len(missing)
+
+
+async def journal_deletions(pool) -> None:
+    """`reconcile_deletions`, logging a failure: the next portal start,
+    deregister or restore tries again."""
+    try:
+        async with pool.acquire() as conn:
+            await reconcile_deletions(conn)
+    except Exception:
+        logger.exception("account deletion log not reconciled")

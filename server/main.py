@@ -288,7 +288,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     jobs_engine = build_engine(settings)
     jobs_session_factory = build_session_factory(jobs_engine)
     await replay_account_deletions(jobs_session_factory, settings)
-    await run_retention_purges(jobs_session_factory, settings)
+    # Not awaited, so a slow purge cannot hold the port closed; started before
+    # the scheduler, which runs each purge again nightly.
+    retention_purges = asyncio.create_task(run_retention_purges(jobs_session_factory, settings))
     async with session_scope(session_factory) as seed_session:
         await ensure_default_policies(seed_session)
     app.state.tls_pin_signer = load_signer(settings.tls_pin_signing_key_path)
@@ -355,6 +357,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # keeps working without a downstream change.
     app.state.sender = router.apple
     app.state.scheduler = scheduler
+    app.state.retention_purges = retention_purges
     app.state.settings = settings
 
     # Started once everything above is up, so the metrics endpoint comes up
@@ -376,6 +379,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         scheduler.shutdown(wait=False)
+        retention_purges.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await retention_purges
         await stop_admin_server(admin_server)
         await _finish_running_ticks(_SHUTDOWN_TICK_WAIT_SECONDS)
         # shutdown() blocks until the server thread's poll loop notices,

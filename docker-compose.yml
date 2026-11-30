@@ -98,13 +98,14 @@ services:
     # explicit entry is harmless).
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # The start period covers the LLM probe and migrations.
+    # The start period covers the LLM probe, migrations and deleting again the
+    # accounts in the deletion log after a restore, one at a time.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:40000/ready', timeout=3).status == 200 else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 120s
+      start_period: 300s
 
   portal:
     build: ./portal
