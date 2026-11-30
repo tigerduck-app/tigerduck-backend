@@ -18,6 +18,12 @@ export type Light = {
   needs: string | null;
   last_state: "ok" | "warn" | "bad" | null;
   error: string | null;
+  /**
+   * The series behind the light, oldest first, for a sparkline; null where there is none.
+   * push: accepted per hour, 24 h. school: success % per hour, 24 h. moodle_queue: oldest
+   * pending minutes per hour, 24 h. reviews: waiting at the end of each day, 14 days.
+   */
+  history: { at: string; value: number }[] | null;
 };
 
 export type Overview = { generated_at: string; lights: Light[] };

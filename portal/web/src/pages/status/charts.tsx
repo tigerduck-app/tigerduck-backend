@@ -4,10 +4,10 @@ import * as React from "react";
 import { cn } from "@/lib/cn";
 import { num } from "./format";
 
-export function Spark({ values }: { values: number[] }) {
+export function Spark({ values, className }: { values: number[]; className?: string }) {
   const max = Math.max(1, ...values);
   return (
-    <div aria-hidden="true" className="mt-1.5 flex h-7 items-end gap-0.5">
+    <div aria-hidden="true" className={cn("mt-1.5 flex h-7 items-end gap-0.5", className)}>
       {values.map((v, i) => (
         <span
           key={i}

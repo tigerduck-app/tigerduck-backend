@@ -1,63 +1,23 @@
 // Overview: "is everything OK" (Q2) as seven status lights (Q39), each with
-// written thresholds and the states a light can be in when its data is
-// missing, old or failed to load (Q54). Infrastructure stays in Grafana (Q13).
+// the states a light can be in when its data is missing, old or failed to
+// load (Q54). Infrastructure stays in Grafana (Q13). The mock offers four
+// layouts of the same lights; the owner keeps one.
 
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
-import { ChevronRight, ExternalLink } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import { ExternalLink } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { ErrorAlert, PageHeading, Panel, Pill, type Tone } from "@/components/page";
+import { ErrorAlert, PageHeading, Panel } from "@/components/page";
 import { api, errorText } from "@/lib/api";
-import { ago } from "@/lib/format";
-import { cn } from "@/lib/cn";
 import { usePendingCount } from "@/shell/AppSidebar";
 import { GRAFANA_URL } from "@/shell/nav";
 import { PageFrame } from "@/shell/Page";
-import type { Light, LightKey, LightState, Overview } from "./types";
+import { isAlert } from "./lights";
+import { LAYOUTS, OverviewLayout, type Layout } from "./layouts";
+import type { Overview } from "./types";
 
-type Def = { title: string; to: string };
-
-const LIGHTS: Record<LightKey, Def> = {
-  backend: {
-    title: "Backend and jobs",
-    to: "/stack",
-  },
-  moodle_queue: {
-    title: "Moodle sync queue",
-    to: "/moodle",
-  },
-  push: {
-    title: "Push, last 24 h",
-    to: "/analytics/push",
-  },
-  school: {
-    title: "School servers",
-    to: "/analytics/sync",
-  },
-  reviews: {
-    title: "Announcements to review",
-    to: "/course-announcements",
-  },
-  backup: {
-    title: "Last backup",
-    to: "/backup",
-  },
-  tls: {
-    title: "TLS pin expiry",
-    to: "/tls-pins",
-  },
-};
-
-const STATE: Record<LightState, { word: string; tone: Tone; dot: string }> = {
-  ok: { word: "OK", tone: "success", dot: "bg-dot-ok" },
-  warn: { word: "Attention", tone: "warning", dot: "bg-dot-warn" },
-  bad: { word: "Problem", tone: "danger", dot: "bg-dot-bad" },
-  no_data: { word: "No data", tone: "neutral", dot: "bg-dot-off" },
-  stale: { word: "Stale", tone: "neutral", dot: "border-2 border-dot-off bg-transparent" },
-  unknown: { word: "Unknown", tone: "neutral", dot: "border-2 border-dashed border-dot-off bg-transparent" },
-};
+const MOCK = import.meta.env.MODE === "mock";
 
 const VARIANTS = [
   ["today", "Today"],
@@ -66,15 +26,24 @@ const VARIANTS = [
 ] as const;
 
 export function OverviewPage() {
-  const [variant, setVariant] = useState<string>("today");
+  const [params, setParams] = useSearchParams();
+  const pick = (key: string, value: string, fallback: string) =>
+    setParams((old) => {
+      const p = new URLSearchParams(old);
+      if (value === fallback) p.delete(key);
+      else p.set(key, value);
+      return p;
+    }, { replace: true });
+  const layout: Layout = LAYOUTS.find((l) => l === params.get("layout")) ?? "a";
+  const variant = VARIANTS.find(([v]) => v === params.get("variant"))?.[0] ?? "today";
   const overview = useQuery({
     queryKey: ["overview", variant],
-    queryFn: () => api<Overview>(`/api/overview${import.meta.env.MODE === "mock" ? `?variant=${variant}` : ""}`),
+    queryFn: () => api<Overview>(`/api/overview${MOCK ? `?variant=${variant}` : ""}`),
     refetchInterval: 60_000,
   });
   const pending = usePendingCount();
   const lights = overview.data?.lights.map((l) => (l.key === "reviews" && pending !== undefined && variant === "today" ? { ...l, value: String(pending) } : l));
-  const attention = lights?.filter((l) => l.state === "warn" || l.state === "bad").length ?? 0;
+  const attention = lights?.filter(isAlert).length ?? 0;
   const missing = lights?.filter((l) => l.state === "no_data" || l.state === "stale" || l.state === "unknown").length ?? 0;
 
   return (
@@ -82,14 +51,23 @@ export function OverviewPage() {
       <PageHeading
         title="Overview"
         actions={
-          import.meta.env.MODE === "mock" && (
-            <ToggleGroup type="single" variant="outline" size="sm" value={variant} onValueChange={(v) => v && setVariant(v)} aria-label="Mock data">
-              {VARIANTS.map(([v, label]) => (
-                <ToggleGroupItem key={v} value={v}>
-                  {label}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
+          MOCK && (
+            <div className="flex flex-wrap gap-2">
+              <ToggleGroup type="single" variant="outline" size="sm" value={layout} onValueChange={(v) => v && pick("layout", v, "a")} aria-label="Layout">
+                {LAYOUTS.map((l) => (
+                  <ToggleGroupItem key={l} value={l} className="w-9">
+                    {l.toUpperCase()}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+              <ToggleGroup type="single" variant="outline" size="sm" value={variant} onValueChange={(v) => v && pick("variant", v, "today")} aria-label="Mock data">
+                {VARIANTS.map(([v, label]) => (
+                  <ToggleGroupItem key={v} value={v}>
+                    {label}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </div>
           )
         }
       />
@@ -101,20 +79,8 @@ export function OverviewPage() {
         </p>
       )}
       {overview.isError && <ErrorAlert onRetry={() => overview.refetch()}>{errorText(overview.error)}</ErrorAlert>}
-      <ul aria-label="Status lights" className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-4">
-        {lights
-          ? lights.map((l) => (
-              <li key={l.key}>
-                <LightCard light={l} />
-              </li>
-            ))
-          : Array.from({ length: 7 }, (_, i) => (
-              <li key={i}>
-                <Skeleton className="h-[188px] rounded-[14px]" />
-              </li>
-            ))}
-      </ul>
-      <Panel title="Infrastructure">
+      {lights ? <OverviewLayout layout={layout} lights={lights} /> : <Skeleton className="h-[320px] rounded-[14px]" />}
+      <Panel title="Grafana">
         <div className="flex flex-wrap gap-2 px-6 py-4 phone:px-4">
           {[
             ["Servers", "d/node"],
@@ -136,45 +102,5 @@ export function OverviewPage() {
         </div>
       </Panel>
     </PageFrame>
-  );
-}
-
-function LightCard({ light }: { light: Light }) {
-  const def = LIGHTS[light.key];
-  const s = STATE[light.state];
-  const quiet = light.state === "no_data" || light.state === "unknown";
-  return (
-    <article
-      className={cn(
-        "relative flex h-full flex-col gap-2 rounded-[14px] border border-line bg-surface px-5 pt-4 pb-3 transition-colors hover:bg-row-hover",
-        light.state === "bad" && "border-dot-bad/50",
-      )}
-    >
-      <header className="flex items-center gap-2">
-        <span aria-hidden="true" className={cn("size-2.5 shrink-0 rounded-full", s.dot)} />
-        <h2 className="flex-1 text-[13px] font-medium text-ink-2">
-          <Link to={def.to} className="after:absolute after:inset-0 after:rounded-[14px] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-link">
-            {def.title}
-          </Link>
-        </h2>
-        <ChevronRight aria-hidden="true" className="size-4 text-ink-3" />
-      </header>
-      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-        <p className={cn("text-[28px] leading-tight font-semibold tabular-nums", quiet && "text-[20px] text-ink-3", light.state === "stale" && "text-ink-3")}>
-          {light.value ?? s.word}
-        </p>
-        {light.value !== null && <Pill tone={s.tone}>{s.word}</Pill>}
-      </div>
-      <p className="min-h-[2.6em] text-[13px] text-ink-2">
-        {light.state === "no_data" ? `Needs ${light.needs}` : light.state === "unknown" ? light.error : light.detail}
-      </p>
-      <p className="text-xs text-ink-3">
-        {light.state === "stale" && light.as_of
-          ? `As of ${ago(light.as_of)}, then ${STATE[light.last_state ?? "ok"].word}`
-          : light.as_of
-            ? `Measured ${ago(light.as_of)}`
-            : " "}
-      </p>
-    </article>
   );
 }
