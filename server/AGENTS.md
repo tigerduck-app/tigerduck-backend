@@ -289,12 +289,13 @@ into the backend container via `docker-compose.yml`.
   `admin_previews` (`admin_audit.py`), within 10 minutes and once; a
   repeat of a custom push answers the first send. A custom push counts and
   holds only the signed-in devices `deliverable` (`push/pipeline.py`)
-  lets the pipeline send to, and a recorded push's bulletin names the
-  anonymous devices held (`device_ids`), which the bulletin dispatcher
-  keeps to. A deregister's preview counts every table `ON DELETE CASCADE`
-  reaches from `users` and fails when a count does; its audit row keeps
-  an HMAC of the student id under `TIGERDUCK_PORTAL_DEREGISTER_KEY`, never
-  the id.
+  lets the pipeline send to, and sends to those of them that still match
+  (`TargetFilter.among`); a recorded push's bulletin names the anonymous
+  devices held (`device_ids`), which the bulletin dispatcher keeps to. A deregister's preview counts every table `ON DELETE CASCADE`
+  reaches from `users` and fails when a count does, or when a cascade
+  runs in a cycle; its audit row keeps an HMAC of the student id under
+  `TIGERDUCK_PORTAL_DEREGISTER_KEY`, never the id, and its reason may not
+  name the id.
 - The `course` and `assignment` channels deliver to iPhone and iPad only
   (`APPLE_HANDHELD_PLATFORMS`); Android posts its own class reminders.
   The reminder scans file nothing for a user with no such device and

@@ -487,18 +487,23 @@ async def test_the_preview_lists_every_table_the_deletion_empties(db_session, po
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def refusing_table(portal_pool):
-    """A table whose reference to an account refuses the account's deletion."""
-    await portal_pool.execute(
-        "CREATE TABLE refuses_deletion (user_id uuid REFERENCES users ON DELETE RESTRICT)"
-    )
-    yield
-    await portal_pool.execute("DROP TABLE IF EXISTS refuses_deletion")
+async def extra_table(portal_pool):
+    """Creates tables beside the schema, `(name, columns)`, dropped after the test."""
+    made = []
+
+    async def create(name: str, columns: str) -> None:
+        await portal_pool.execute(f"CREATE TABLE {name} ({columns})")
+        made.append(name)
+
+    yield create
+    for name in reversed(made):
+        await portal_pool.execute(f"DROP TABLE IF EXISTS {name}")
 
 
 async def test_a_deletion_the_database_would_refuse_fails_the_preview(
-    db_session, portal_pool, refusing_table
+    db_session, portal_pool, extra_table
 ):
+    await extra_table("refuses_deletion", "user_id uuid REFERENCES users ON DELETE RESTRICT")
     user = await _old_rows(db_session)
     await portal_pool.execute("INSERT INTO refuses_deletion VALUES ($1)", user.id)
 
@@ -518,6 +523,77 @@ async def test_a_count_that_fails_fails_the_preview(db_session, portal_pool, mon
 
     assert (response.status_code, json.loads(response.body)["error"]) == (500, "count_failed")
     assert await portal_pool.fetchval("SELECT count(*) FROM admin_previews") == 0
+
+
+async def test_a_cascade_in_a_cycle_fails_the_preview(db_session, portal_pool, extra_table):
+    """A row reached through another row of its own table was left out of
+    the count, though the deletion cascades to it."""
+    await extra_table(
+        "cascades_in_a_cycle",
+        "id uuid PRIMARY KEY, user_id uuid REFERENCES users ON DELETE CASCADE,"
+        " parent_id uuid REFERENCES cascades_in_a_cycle ON DELETE CASCADE",
+    )
+    await _old_rows(db_session)
+
+    response = await preview_student(PreviewRequest(student_id="b1"), _REQUEST, pool=portal_pool)
+
+    assert (response.status_code, json.loads(response.body)["error"]) == (500, "count_failed")
+
+
+async def test_a_row_kept_with_its_cascade_column_null_counts_as_unlinked(
+    db_session, portal_pool, extra_table
+):
+    """`NOT (owner_id IN ...)` is null for a null owner, so the row the
+    deletion only unlinks was left out of the unlinked rows."""
+    await extra_table(
+        "half_linked",
+        "owner_id uuid REFERENCES users ON DELETE CASCADE,"
+        " seen_by uuid REFERENCES users ON DELETE SET NULL",
+    )
+    user = await _old_rows(db_session)
+    await portal_pool.execute("INSERT INTO half_linked VALUES (NULL, $1)", user.id)
+
+    preview = await _preview(portal_pool)
+
+    assert preview["detached_counts"] == {"half_linked.seen_by": 1}
+
+
+async def test_a_count_that_fails_during_the_deregister_deletes_nothing(
+    db_session, portal_pool, extra_table
+):
+    """A reference that refused the deletion after the preview ended as a
+    bare server error."""
+    await extra_table("refuses_deletion", "user_id uuid REFERENCES users ON DELETE RESTRICT")
+    user = await _old_rows(db_session)
+    preview = await _preview(portal_pool)
+    await portal_pool.execute("INSERT INTO refuses_deletion VALUES ($1)", user.id)
+
+    response = await _deregister_previewed(portal_pool, preview["preview_id"])
+
+    assert (response.status_code, json.loads(response.body)["error"]) == (500, "count_failed")
+    assert await portal_pool.fetchval("SELECT count(*) FROM users") == 1
+
+
+async def test_a_deregister_of_an_account_deleted_meanwhile_deletes_nothing(
+    db_session, portal_pool, prepared_engine
+):
+    """Two previews of one student confirmed at once: the second waited for
+    the first, then deleted nothing and still answered with a receipt."""
+    user = await _old_rows(db_session)
+    second = (await _preview(portal_pool))["preview_id"]
+    factory = build_session_factory(prepared_engine)
+
+    async with portal_pool.acquire() as first, first.transaction():
+        await first.execute("DELETE FROM users WHERE id = $1", user.id)
+        racing = asyncio.create_task(_deregister_previewed(portal_pool, second))
+        await _blocked_by(racing, factory, await first.fetchval("SELECT pg_backend_pid()"))
+    response = await racing
+
+    assert (response.status_code, json.loads(response.body)["error"]) == (404, "user_not_found")
+    assert await portal_pool.fetchval(
+        "SELECT count(*) FROM admin_audit_log WHERE action = 'user.deregister'"
+    ) == 0
+    assert await portal_pool.fetchval("SELECT result FROM admin_previews") is None
 
 
 async def test_a_deregister_runs_only_on_a_fresh_preview_of_the_typed_student(
@@ -553,10 +629,18 @@ async def test_a_deregister_runs_only_on_a_fresh_preview_of_the_typed_student(
     assert await portal_pool.fetchval("SELECT student_id FROM users") == "B2"
 
 
-def test_a_deregister_takes_a_one_line_reason() -> None:
-    for reason in ("", "  ", "two\nlines"):
-        with pytest.raises(ValidationError):
-            DeregisterRequest(preview_id=uuid.uuid4(), student_id="b1", reason=reason)
+@pytest.mark.parametrize(
+    "reason", ["", "  ", "two\nlines", "two lines", "nul\x00", "B1 asked by mail", "b1 asked"]
+)
+def test_a_deregister_takes_a_one_line_reason_without_the_student_id(reason) -> None:
+    with pytest.raises(ValidationError):
+        DeregisterRequest(preview_id=uuid.uuid4(), student_id="b1", reason=reason)
+
+
+def test_a_reason_may_hold_a_wide_space() -> None:
+    body = DeregisterRequest(preview_id=uuid.uuid4(), student_id="b1", reason="本人　要求")
+
+    assert body.reason == "本人　要求"
 
 
 async def test_the_audit_keeps_a_reference_and_a_receipt_in_place_of_the_student_id(

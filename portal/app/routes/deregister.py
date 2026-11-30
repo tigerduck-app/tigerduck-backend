@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import random
+import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -20,7 +21,7 @@ import asyncpg
 from asyncpg.exceptions import DeadlockDetectedError
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..audit import audit
 from ..db import get_pool
@@ -45,9 +46,18 @@ class DeregisterRequest(BaseModel):
     @field_validator("reason")
     @classmethod
     def _one_line(cls, v: str) -> str:
-        if not v.strip() or not v.isprintable():
+        v = v.strip()
+        if not v or any(unicodedata.category(c)[0] == "C" or c in "\u2028\u2029" for c in v):
             raise ValueError("reason must be one line")
-        return v.strip()
+        return v
+
+    @model_validator(mode="after")
+    def _reason_keeps_the_id_out(self) -> DeregisterRequest:
+        # The audit row keeps the reason as typed, and never the student id.
+        key = student_id_key(self.student_id)
+        if key and key in self.reason.upper():
+            raise ValueError("reason names the student id")
+        return self
 
 
 class PreviewRequest(BaseModel):
@@ -220,6 +230,9 @@ async def deregister_student(
                 logger.warning("deregister aborted as a deadlock, attempt %d", attempt)
                 # Jittered, so the transaction it lost to can finish first.
                 await asyncio.sleep(random.uniform(0.1, 0.5))
+            except CountFailed:
+                logger.exception("deregister could not count the deletion")
+                return _error("count_failed", 500, "could not count every row")
     return outcome if isinstance(outcome, JSONResponse) else JSONResponse(content=outcome)
 
 
@@ -248,7 +261,10 @@ async def _deregister(conn, body: DeregisterRequest) -> JSONResponse | dict:
     if row["student_id"] != student_id_key(body.student_id):
         return _error("student_id_mismatch", 409, "student id does not match the preview")
 
-    device_list, counts, detached = await _delete_account(conn, user_id)
+    deleted = await _delete_account(conn, user_id)
+    if deleted is None:
+        return _error("user_not_found", 404)
+    device_list, counts, detached = deleted
     receipt = str(body.preview_id)
     timestamp = datetime.now(UTC).isoformat()
     await conn.execute(
@@ -269,15 +285,17 @@ async def _deregister(conn, body: DeregisterRequest) -> JSONResponse | dict:
     }
 
 
-async def _delete_account(conn, user_id) -> tuple[list[dict], dict, dict]:
-    """Delete the account and return `_snapshot` of what went."""
+async def _delete_account(conn, user_id) -> tuple[list[dict], dict, dict] | None:
+    """Delete the account and return `_snapshot` of what went, or None when
+    another deregister deleted it first."""
     # The order sign-in takes (`lock_accounts`), then the account the retention
     # purges lock (`delete_in_batches`), before any row of either: see server/AGENTS.md.
     await conn.execute(
         "SELECT 1 FROM external_accounts WHERE user_id = $1 ORDER BY id FOR UPDATE",
         user_id,
     )
-    await conn.execute("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", user_id)
+    if await conn.fetchval("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", user_id) is None:
+        return None
     snapshot = await _snapshot(conn, user_id)
     await conn.execute(
         """DELETE FROM external_account_credentials
@@ -291,8 +309,9 @@ async def _delete_account(conn, user_id) -> tuple[list[dict], dict, dict]:
     return snapshot
 
 
-# Every single-column foreign key, with its ON DELETE action: c cascade,
-# n set null, d set default, a no action, r restrict.
+# Every foreign key, by its first column and its column count, with its
+# ON DELETE action: c cascade, n set null, d set default, a no action,
+# r restrict.
 _FOREIGN_KEYS = """
 SELECT c.conrelid::regclass::text AS child, quote_ident(ca.attname) AS child_column,
        c.confrelid::regclass::text AS parent, quote_ident(pa.attname) AS parent_column,
@@ -328,13 +347,14 @@ async def _impact(conn, user_id) -> tuple[dict, dict]:
     def where(table: str, path: tuple[str, ...] = ()) -> str:
         if table == "users":
             return "id = $1"
-        # A cascade back into the path deletes nothing more than the path does.
-        parts = [
-            f"{fk['child_column']} IN (SELECT {fk['parent_column']} FROM {fk['parent']}"
-            f" WHERE {where(fk['parent'], (*path, table))})"
-            for fk in cascades[table]
-            if fk["parent"] not in (*path, table)
-        ]
+        parts = []
+        for fk in cascades[table]:
+            if fk["parent"] in (*path, table):
+                raise CountFailed(f"{table} cascades in a cycle through {fk['parent']}")
+            parts.append(
+                f"{fk['child_column']} IN (SELECT {fk['parent_column']} FROM {fk['parent']}"
+                f" WHERE {where(fk['parent'], (*path, table))})"
+            )
         return " OR ".join(f"({p})" for p in parts) or "false"
 
     deleted = {
@@ -345,7 +365,10 @@ async def _impact(conn, user_id) -> tuple[dict, dict]:
     for fk in fks:
         if fk["parent"] not in cascades or fk["on_delete"] == "c":
             continue
-        kept = f"NOT ({where(fk['child'])})" if fk["child"] in cascades else "true"
+        if fk["columns"] != 1:
+            raise CountFailed(f"{fk['child']} references {fk['parent']} by several columns")
+        # A row with a null cascade column is kept, and `IN` gives null for it.
+        kept = f"({where(fk['child'])}) IS NOT TRUE" if fk["child"] in cascades else "true"
         n = await conn.fetchval(
             f"SELECT count(*) FROM {fk['child']} WHERE {kept} AND {fk['child_column']} IN"
             f" (SELECT {fk['parent_column']} FROM {fk['parent']} WHERE {where(fk['parent'])})",
