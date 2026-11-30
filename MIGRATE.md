@@ -32,6 +32,48 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.8.0
+
+- **Deregister and custom push run on a stored preview.** `admin_previews`
+  (migration `c4e1a7b9d2f6`) keeps what the operator was shown, and the
+  action runs only on it, within 10 minutes and once; the nightly audit
+  purge drops a preview a day after it expires. The backend runs the
+  migration as it starts, and the portal does not wait for the backend:
+  until the migration has run, the new portal's deregister answers 500.
+- **Deregister.** `POST /api/deregister/preview` counts every table the
+  account's deletion cascades to and the rows it only unlinks, and fails
+  when a count fails. `POST /api/deregister` takes `preview_id`,
+  `student_id` and a one-line `reason` that does not name the student id.
+  A repeat on a used preview answers with the first report when it names
+  the same student id, and 409 otherwise. The report counts the devices
+  and lists none of them, and the preview keeps only the counts once used.
+  The lookup lists a student id's earlier receipts also when an account
+  holds that id again.
+- **Custom push.** The backend's admin listener (`/admin/custom-push`) now
+  counts, holds and sends, by the push pipeline's own rule: a device with
+  only an expired token or a Mac no longer counts.
+  `POST /api/custom-push/audiences` holds the audience, and the send names
+  it by the `request_id` it returns, with a one-line `reason`; a push to
+  one student or device takes no reason naming that student's id.
+  Sending the same id again answers the first send, or 409 when the
+  title, body, sound or reason differ, and
+  `GET /api/custom-push/{request_id}` says whether it was sent. The send
+  goes to the devices held that still take pushes, and a recorded push to
+  the anonymous devices held, not to those registered since; the bulletin
+  row names its audience, not the devices.
+- **New `.env` key `TIGERDUCK_PORTAL_DEREGISTER_KEY`.** A deregister's
+  audit row keeps an HMAC of the student id under it and lists what was
+  deleted; the Deregister page's lookup finds that receipt by the id.
+  The lookup is now `POST /api/deregister/lookup` with `q` in its body,
+  so no student id or name reaches a URL or an access log.
+  `./start.sh` generates the key into `.env` when it is missing. Keep it:
+  a new key no longer finds earlier receipts. A production portal without
+  it refuses to deregister.
+- Rollback: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`,
+  which drops `admin_previews`, then check out 4.7.1 and run `./start.sh`.
+  The key stays in `.env`, unread.
+
 ## Upgrading to 4.7.1
 
 - **A sign-in ends the device's older sessions (#48).** Signing in revokes
@@ -47,39 +89,6 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   sign-in.
 - **The sign-in change needs no migration.** `logout` is an existing
   revoked reason; sessions already ended stay ended after a rollback.
-- **Deregister and custom push run on a stored preview.** `admin_previews`
-  (migration `c4e1a7b9d2f6`) keeps what the operator was shown, and the
-  action runs only on it, within 10 minutes and once; the nightly audit
-  purge drops a preview a day after it expires. The backend runs the
-  migration as it starts, and the portal does not wait for the backend:
-  until the migration has run, the new portal's deregister answers 500.
-- **Deregister.** `POST /api/deregister/preview` counts every table the
-  account's deletion cascades to and the rows it only unlinks, and fails
-  when a count fails. `POST /api/deregister` takes `preview_id`,
-  `student_id` and a one-line `reason` that does not name the student id.
-  A repeat on a used preview answers with the first report when it names
-  the same student id, and 409 otherwise.
-- **Custom push.** The backend's admin listener (`/admin/custom-push`) now
-  counts, holds and sends, by the push pipeline's own rule: a device with
-  only an expired token or a Mac no longer counts.
-  `POST /api/custom-push/audiences` holds the audience, and the send names
-  it by the `request_id` it returns, with a one-line `reason` that names no
-  student the push reaches. Sending the same id again answers the first
-  send, or 409 when the title, body, sound or reason differ. The send goes
-  to the devices held that still take pushes, and a recorded push to the
-  anonymous devices held, not to those registered since.
-- **New `.env` key `TIGERDUCK_PORTAL_DEREGISTER_KEY`.** A deregister's
-  audit row keeps an HMAC of the student id under it and lists what was
-  deleted; the Deregister page's lookup finds that receipt by the id.
-  The lookup is now `POST /api/deregister/lookup` with `q` in its body,
-  so no student id or name reaches a URL or an access log.
-  `./start.sh` generates the key into `.env` when it is missing. Keep it:
-  a new key no longer finds earlier receipts. A production portal without
-  it refuses to deregister.
-- Rollback: stop the backend, run
-  `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`,
-  which drops `admin_previews`, then check out 4.7.0 and run `./start.sh`.
-  The key stays in `.env`, unread.
 
 ## Upgrading to 4.7.0
 
