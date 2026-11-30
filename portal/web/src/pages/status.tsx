@@ -16,11 +16,9 @@ import { ColumnChart, Spark } from "./status/charts";
 import { ACCOUNT, num } from "./status/format";
 import { Card } from "./status/Card";
 import { UsersPanel } from "./status/UsersPanel";
+import { Versions } from "./status/Versions";
 
 const RANGES = [7, 30, 90];
-const VERSION_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6"];
-const OLDER = "Older";
-const OLDER_COLOR = "#9AA0A8";
 const FEATURES: [keyof UserStats["devices"]["features"], string][] = [
   ["class_reminders", "Class reminders"],
   ["bulletin_push", "Bulletin pushes"],
@@ -251,92 +249,6 @@ function Overview({ stats }: { stats: UserStats }) {
         </Card>
       </div>
     </>
-  );
-}
-
-function compareVersions(a: string, b: string): number {
-  const x = a.split(".");
-  const y = b.split(".");
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (Number(x[i]) || 0) - (Number(y[i]) || 0);
-    if (d) return d;
-  }
-  return a.localeCompare(b);
-}
-
-// Each platform's three newest versions; the rest, and devices that never
-// reported one, count as Older.
-function Versions({ versions }: { versions: UserStats["devices"]["versions"] }) {
-  const [hover, setHover] = React.useState<string | null>(null);
-  const rows = [...new Set(versions.map((v) => v.platform))].map((platform) => {
-    const own = versions.filter((v) => v.platform === platform && v.app_version);
-    const kept = own.sort((a, b) => compareVersions(b.app_version, a.app_version)).slice(0, 3);
-    const total = versions.filter((v) => v.platform === platform).reduce((s, v) => s + v.devices, 0);
-    const older = total - kept.reduce((s, v) => s + v.devices, 0);
-    const segs = kept.map((v) => ({ version: v.app_version, devices: v.devices }));
-    return { platform, total, segs: older ? [...segs, { version: OLDER, devices: older }] : segs };
-  });
-  rows.sort((a, b) => b.total - a.total);
-  const legend = [...new Set(rows.flatMap((r) => r.segs.map((s) => s.version)).filter((v) => v !== OLDER))]
-    .sort((a, b) => compareVersions(b, a))
-    .slice(0, VERSION_COLORS.length);
-  const hasOlder = rows.some((r) => r.segs.some((s) => s.version === OLDER));
-  const color = (v: string) => (v === OLDER ? OLDER_COLOR : VERSION_COLORS[legend.indexOf(v)] ?? OLDER_COLOR);
-  const max = Math.max(1, ...rows.map((r) => r.total));
-  let tip = "";
-
-  return (
-    <Card
-      title="Signed-in devices by app version"
-      className="flex-[1_1_520px] phone:hidden"
-      aside={
-        <div className="flex flex-wrap gap-x-3.5 gap-y-1.5 text-xs text-ink-2">
-          {[...legend, ...(hasOlder ? [OLDER] : [])].map((v) => (
-            <span key={v} className="flex items-center gap-1.5">
-              <span aria-hidden="true" className="size-3 rounded-[3px]" style={{ background: color(v) }} />
-              {v}
-            </span>
-          ))}
-        </div>
-      }
-    >
-      <div className="flex flex-col gap-3.5">
-        {rows.map((r) => (
-          <div key={r.platform} className="flex items-center gap-3">
-            <span className="w-[72px] shrink-0 text-[13px] font-medium">{platformLabel(r.platform)}</span>
-            <div className="relative flex h-[26px] min-w-0 flex-1 gap-0.5">
-              {r.segs.map((s, i) => {
-                const key = `${r.platform} ${s.version}`;
-                const pct = Math.round((s.devices / r.total) * 100);
-                const width = (s.devices / max) * 100;
-                if (hover === key) tip = `${platformLabel(r.platform)} ${s.version}: ${num(s.devices)} devices (${pct}%)`;
-                return (
-                  <span
-                    key={s.version}
-                    title={`${platformLabel(r.platform)} ${s.version}: ${s.devices}`}
-                    onMouseEnter={() => setHover(key)}
-                    onMouseLeave={() => setHover(null)}
-                    className={cn(
-                      "flex h-full shrink-0 items-center justify-center overflow-hidden text-[11px] font-semibold text-white",
-                      i === 0 && "rounded-l-[4px]",
-                      i === r.segs.length - 1 && "rounded-r-[4px]",
-                      hover === key && "shadow-[inset_0_0_0_2px_#15171A]",
-                    )}
-                    style={{ width: `calc(${width.toFixed(2)}% - 2px)`, background: color(s.version) }}
-                  >
-                    {width > 7 ? `${pct}%` : ""}
-                  </span>
-                );
-              })}
-            </div>
-            <span className="w-[52px] shrink-0 text-right text-[13px] tabular-nums text-ink-2">{num(r.total)}</span>
-          </div>
-        ))}
-        {tip && (
-          <div className="self-start rounded-lg bg-[#15171A] px-2.5 py-1.5 text-xs font-semibold text-white">{tip}</div>
-        )}
-      </div>
-    </Card>
   );
 }
 
