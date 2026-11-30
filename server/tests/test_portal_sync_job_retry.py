@@ -217,7 +217,7 @@ async def test_a_retry_keeps_each_jobs_last_error(db_session, make_job, portal_p
 async def test_a_retry_paces_its_jobs(db_session, make_job, portal_pool):
     """Started together, a large batch fills the worker's Moodle budget
     and every job due after it waits behind the whole batch."""
-    jobs = [await make_job(f"c{i}", status="failed", attempts=3) for i in range(3)]
+    jobs = [await _failed_at(make_job, f"c{i}", hours_ago=i + 1) for i in range(3)]
     before = datetime.now(UTC)
 
     await retry_jobs(_REQUEST, _ask("failed", *jobs), pool=portal_pool)
@@ -522,6 +522,21 @@ async def test_a_job_the_sync_worker_holds_is_skipped_not_waited_for(
 
     assert (result["retried"], result["skipped"], result["notified"]) == (1, 1, 0)
     assert (await _reload(db_session, held)).status == "failed"
+
+
+async def test_a_retry_starts_the_newest_failure_first(db_session, make_job, portal_pool):
+    """In the preview's order, not by job id: an older failure with a lower
+    id waits behind the newest."""
+    older = await _failed_at(make_job, "o1", hours_ago=9)
+    newest = await _failed_at(make_job, "o2", hours_ago=1)
+
+    await retry_jobs(_REQUEST, _ask("failed", older, newest), pool=portal_pool)
+
+    starts = {
+        name: (await _reload(db_session, job)).run_after
+        for name, job in {"older": older, "newest": newest}.items()
+    }
+    assert starts["older"] - starts["newest"] == timedelta(seconds=SPACING)
 
 
 async def test_the_next_preview_reaches_students_the_notice_has_not(

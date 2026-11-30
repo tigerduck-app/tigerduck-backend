@@ -197,14 +197,17 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
         )
         retried = await conn.fetch(f"""
             WITH locked AS (
-                SELECT sj.id, sj.user_id, sj.job_type, sj.status, sj.attempts, sj.last_error
+                SELECT sj.id, sj.user_id, sj.job_type, sj.status, sj.attempts, sj.last_error,
+                       sj.last_failure_at, sj.run_after
                 FROM sync_jobs sj
                 WHERE sj.id = ANY($1::bigint[]) AND {_MOODLE_JOBS}
                   AND {SCOPES[req.scope]} AND {_CREDENTIAL_USABLE}
                 ORDER BY sj.id
                 FOR UPDATE OF sj SKIP LOCKED
             ), picked AS (
-                SELECT *, row_number() OVER (ORDER BY id) - 1 AS position FROM locked
+                -- Started in the order the preview listed them.
+                SELECT *, row_number() OVER (ORDER BY {_MOST_NEEDED_FIRST}) - 1 AS position
+                FROM locked sj
             )
             UPDATE sync_jobs s
             SET status = 'pending',
