@@ -3,16 +3,19 @@ read, the audience it counts and holds, and the send to that audience."""
 
 from __future__ import annotations
 
+import asyncio
+import uuid
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 
 from server.academic_calendar.models import SemesterTerm
 from server.academic_calendar.terms import current_term_code
 from server.admin_audit import AdminAuditLog, AdminPreview
 from server.auth.models import DevicePushToken, PushDelivery, PushJob, User, UserDevice
 from server.bulletins.models import Bulletin
+from server.db import build_session_factory
 from server.models import CustomPushSend, DeviceRegistration
 from server.push.job_payloads import (
     build_apns_for_job,
@@ -210,6 +213,21 @@ async def _count(session, model) -> int:
     return await session.scalar(select(func.count()).select_from(model))
 
 
+async def _waiting_on_locks(factory, count: int) -> None:
+    async with asyncio.timeout(10), factory() as session:
+        while True:
+            waiting = await session.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity"
+                    " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            )
+            await session.rollback()
+            if waiting >= count:
+                return
+            await asyncio.sleep(0.01)
+
+
 async def test_a_send_reports_and_stores_every_device_it_reaches(admin_client, db_session):
     """The toast after a send and the Devices reached tile, which sums each
     send's total, count the anonymous devices a recorded push's audience
@@ -324,9 +342,13 @@ async def test_sending_a_request_again_answers_the_first_send(admin_client, db_s
     held = await _hold(admin_client, target_classes=["iphone"], keeps_record=True)
 
     first = await _send(admin_client, held["request_id"])
-    again = await _send(admin_client, held["request_id"], title="Edited")
+    again = await _send(admin_client, held["request_id"], reason="  Typhoon ")
+    changed = await _send(admin_client, held["request_id"], title="Edited", reason="Other")
 
     assert first.status_code == again.status_code == 200
+    assert (changed.status_code, changed.json()["detail"]) == (
+        409, "already sent with a different title, reason"
+    )
     assert again.json() == first.json() == {
         "request_id": held["request_id"],
         "kind": "record",
@@ -337,6 +359,43 @@ async def test_sending_a_request_again_answers_the_first_send(admin_client, db_s
     assert await _count(db_session, Bulletin) == 1
     assert await _count(db_session, CustomPushSend) == 1
     assert await _count(db_session, AdminAuditLog) == 1
+
+
+async def test_two_sends_of_one_request_at_once_send_it_once(
+    admin_client, db_session, prepared_engine
+):
+    await _recipients(db_session)
+    held = await _hold(admin_client, target_classes=["iphone"], keeps_record=True)
+    factory = build_session_factory(prepared_engine)
+
+    async with factory() as holder:
+        await holder.execute(
+            select(AdminPreview)
+            .where(AdminPreview.id == uuid.UUID(held["request_id"]))
+            .with_for_update()
+        )
+        sends = [asyncio.create_task(_send(admin_client, held["request_id"])) for _ in range(2)]
+        await _waiting_on_locks(factory, 2)
+        await holder.rollback()
+    first, second = await asyncio.gather(*sends)
+
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    assert await _count(db_session, PushJob) == 1
+    assert await _count(db_session, Bulletin) == 1
+    assert await _count(db_session, CustomPushSend) == 1
+    assert await _count(db_session, AdminAuditLog) == 1
+
+
+async def test_a_send_to_one_student_refuses_a_reason_naming_them(admin_client, db_session):
+    await _device(db_session, "B11015001")
+    await db_session.commit()
+    held = await _hold(admin_client, target_classes=["iphone"], user_id="b11015001")
+
+    resp = await _send(admin_client, held["request_id"], reason="Asked by b11015001")
+
+    assert (resp.status_code, resp.json()["detail"]) == (422, "reason names the student id")
+    assert await _count(db_session, PushJob) == 0
 
 
 async def test_an_audience_held_too_long_sends_nothing(admin_client, db_session):

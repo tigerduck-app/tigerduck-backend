@@ -18,13 +18,13 @@ from itertools import batched
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.academic_calendar.terms import current_term_code
 from server.admin_audit import AdminAuditLog, AdminPreview
-from server.auth.models import PushJob
+from server.auth.models import PushJob, User
 from server.bulletins.models import Bulletin
 from server.db import INSERT_CHUNK_ROWS, SessionDep
 from server.models import CustomPushSend
@@ -154,6 +154,11 @@ def _counts(audience: dict) -> dict:
     return {key: audience[key] for key in ("matched", "anonymous", "term", "course")}
 
 
+def _answer(result: dict) -> dict:
+    """A send's stored result without the message it keeps for a repeat."""
+    return {key: value for key, value in result.items() if key != "message"}
+
+
 @admin_router.post("/preview")
 async def preview(req: AudienceRequest, session: SessionDep) -> dict:
     """The counts `hold_audience` would hold now; holds nothing."""
@@ -201,17 +206,32 @@ async def hold_audience(req: AudienceRequest, session: SessionDep) -> dict:
 
 @admin_router.post("")
 async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict:
-    """Queue the push to the held audience, or answer the first send of it."""
+    """Queue the push to the held audience, or answer the first send of it
+    when the same message is sent again."""
     held = await session.get(AdminPreview, req.request_id, with_for_update=True)
     if held is None or held.action != ACTION:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audience not found")
+    message = req.model_dump(exclude={"request_id"})
     if held.result is not None:
-        return held.result
+        changed = [k for k, v in message.items() if held.result["message"][k] != v]
+        if changed:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"already sent with a different {', '.join(changed)}",
+            )
+        return _answer(held.result)
     now = datetime.now(UTC)
     if held.expires_at <= now:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="audience expired")
 
     audience = held.subject
+    if audience["by_user"] and audience["devices"]:
+        # The audit row keeps the reason, and never a student id.
+        student_id = await session.scalar(
+            select(User.student_id).where(User.id == uuid.UUID(audience["devices"][0][1]))
+        )
+        if student_id and student_id in req.reason.upper():
+            raise HTTPException(status_code=422, detail="reason names the student id")
     request_id = held.id.hex
     kind = "record" if audience["keeps_record"] else "popup"
     # The audience held, less the devices that stopped taking pushes since,
@@ -320,5 +340,11 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
             },
         )
     )
-    held.result = {"request_id": request_id, "kind": kind, "matched": matched, "queued": queued}
-    return held.result
+    held.result = {
+        "request_id": request_id,
+        "kind": kind,
+        "matched": matched,
+        "queued": queued,
+        "message": message,
+    }
+    return _answer(held.result)
