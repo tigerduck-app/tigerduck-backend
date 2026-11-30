@@ -46,6 +46,8 @@ const ASSESSMENT_PRESETS: [string, string][] = [
   ["期末簡報", "Final presentation"],
 ];
 const NOTE_PRESETS: [string, string][] = [["補課", "Make-up class"]];
+// The note server/course_announcements/checks.py gives an extracted recorded lecture (RECORDED_LECTURE).
+const CANCELLED_PRESETS: [string, string][] = [["錄影授課", "Recorded lecture"]];
 const NO_HOLIDAYS: ReadonlyMap<string, string> = new Map();
 const HHMM = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 const mins = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
@@ -162,7 +164,8 @@ export function ChangeDialog({
     setMonth(toIso(Date.UTC(y, m - 1 + n, 1)).slice(0, 7));
   };
 
-  const needsChinese = kind === "note" || kind === "assessment" || (kind === "online" && noteEn.trim() !== "");
+  const optionalNote = kind === "online" || kind === "cancelled";
+  const needsChinese = kind === "note" || kind === "assessment" || (optionalNote && noteEn.trim() !== "");
   const valid =
     kind !== null &&
     hasDates &&
@@ -378,7 +381,7 @@ export function ChangeDialog({
               {regStart && <TimeAxis regular={[regStart, regEnd]} changed={[startNew, endNew]} />}
             </div>
           )}
-          {(kind === "assessment" || kind === "online" || kind === "note") && (
+          {(optionalNote || kind === "assessment" || kind === "note") && (
             <div className="flex flex-col gap-2.5">
               {kind === "online" ? (
                 <span className="text-xs font-medium text-ink-3">Description</span>
@@ -388,7 +391,12 @@ export function ChangeDialog({
                   aria-label={kind === "assessment" ? "Common assessments" : "Common notes"}
                   className="flex flex-wrap gap-1.5"
                 >
-                  {(kind === "assessment" ? ASSESSMENT_PRESETS : NOTE_PRESETS).map(([zh, en]) => (
+                  {(kind === "assessment"
+                    ? ASSESSMENT_PRESETS
+                    : kind === "cancelled"
+                      ? CANCELLED_PRESETS
+                      : NOTE_PRESETS
+                  ).map(([zh, en]) => (
                     <button
                       key={zh}
                       type="button"
@@ -406,7 +414,7 @@ export function ChangeDialog({
               <div className="flex flex-wrap gap-3">
                 <label className="flex flex-[1_1_180px] flex-col gap-1.5 text-[13px] font-medium">
                   <span>
-                    Chinese {kind === "online" && <span className="font-normal text-ink-3">optional</span>}
+                    Chinese {optionalNote && <span className="font-normal text-ink-3">optional</span>}
                   </span>
                   <input value={noteZh} onChange={(e) => setNoteZh(e.target.value)} className={cn(fieldClass, "px-3 font-normal")} />
                 </label>
@@ -678,7 +686,7 @@ function Preview({
                 </span>
               </>
             )}
-            {(kind === "note" || kind === "assessment" || kind === "online") && note && (
+            {(kind === "note" || kind === "assessment" || kind === "online" || cancelled) && note && (
               <span className={cn("rounded-full px-2 py-0.5 text-xs font-semibold", KIND[kind].soft, KIND[kind].text)}>{note}</span>
             )}
             {cancelled && (

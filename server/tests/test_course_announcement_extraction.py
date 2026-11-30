@@ -103,7 +103,8 @@ async def test_the_rules_choose_an_exams_kind_even_when_it_is_not_named():
 
 async def test_the_rules_take_a_recorded_lecture_for_a_cancelled_class():
     (rule,) = [line for line in RULES.splitlines() if line.startswith("- `cancelled`")]
-    assert "錄影授課" in rule and "是 `cancelled`，不是 `online`" in rule
+    assert "錄影授課" in rule and "也是 `cancelled`，不是 `online`" in rule
+    assert "`note_zh` 填「錄影授課」" in rule
     assert "非同步都算" not in rule
 
 

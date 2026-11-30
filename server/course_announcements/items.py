@@ -147,6 +147,12 @@ async def record_items(
         own = [change for change, _ in sourced if change.source_announcement_id == announcement.id]
         replaced = _pair(own, [payload for payload, _ in stated])
         for (payload, evidence), current in zip(stated, replaced, strict=True):
+            if current is None and payload["kind"] == "cancelled" and payload["note_zh"]:
+                # A recorded lecture another post or an operator has as a cancellation.
+                current = next((c for c, _ in others if _states(stored_payload(c), payload)), None)
+            if current is not None and payload["kind"] == "cancelled" and payload["note_zh"] is None:
+                # A cancellation stated without a note keeps the one stored.
+                payload = {**payload, "note_zh": current.note_zh, "note_en": current.note_en}
             if current is not None and _same(stored_payload(current), payload):
                 continue
             # A post restating a change another post or an operator recorded.
@@ -200,8 +206,8 @@ async def record_items(
                 source_posted_at,
                 announcement=announcement,
                 code=code,
-                stated=change in replaced or any(_same(payload, p) for p, _ in stated),
-                stated_before=any(_same(payload, p) for p in earlier),
+                stated=change in replaced or any(_states(payload, p) for p, _ in stated),
+                stated_before=any(_states(payload, p) for p in earlier),
                 held=held,
                 statements=statements,
             )
@@ -524,7 +530,20 @@ def _pair(
 
 
 def _same(stored: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
-    return all(stored[field] == payload[field] for field in payload if field not in _UNSTATED)
+    """Whether `payload` restates `stored`. A cancellation stated without a
+    note restates one with a note."""
+    unstated = _UNSTATED
+    if payload["kind"] == "cancelled" and payload["note_zh"] is None:
+        unstated = (*_UNSTATED, "note_zh")
+    return all(stored[field] == payload[field] for field in payload if field not in unstated)
+
+
+def _states(stored: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
+    """Whether `payload` still states `stored`: a cancellation with or
+    without a note states one with or without it."""
+    if payload["kind"] == "cancelled":
+        payload = {**payload, "note_zh": None}
+    return _same(stored, payload)
 
 
 def _removal(
@@ -557,7 +576,7 @@ def _removal(
         restated = any(
             statement.announcement_id != announcement.id
             and code in statement.course_codes
-            and any(_same(payload, other) for other in statement.changes)
+            and any(_states(payload, other) for other in statement.changes)
             for statement in statements
         )
         return None if restated else ""

@@ -170,7 +170,12 @@ export function detailOf(change: Change, course: Course | undefined): Detail {
   const detail = { old: "", next: "", note: "", periods: periods.length ? periodsText(periods) : "" };
   switch (change.kind) {
     case "cancelled":
-      return { ...detail, old: [span?.join("–"), room].filter(Boolean).join(" "), next: "No class" };
+      return {
+        ...detail,
+        old: [span?.join("–"), room].filter(Boolean).join(" "),
+        next: "No class",
+        note: noteText(change.note_zh, change.note_en),
+      };
     case "room":
       return { ...detail, old: room, next: change.room ?? "" };
     case "start":

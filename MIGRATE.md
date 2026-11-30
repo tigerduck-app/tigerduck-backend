@@ -72,10 +72,20 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `./start.sh` generates the key into `.env` when it is missing. Keep it:
   a new key no longer finds earlier receipts. A production portal without
   it refuses to deregister.
+- **A cancelled class may carry a note (#288).** A `cancelled` course change
+  takes an optional `note_zh` / `note_en`, as an online class does; a
+  recorded lecture is a cancellation with 錄影授課 / Recorded lecture,
+  which the extraction now writes. `GET /calendar/course-changes` sends the
+  note to every client, and released apps ignore it. The portal's change
+  dialog shows the note fields for a cancellation, with the preset 錄影授課,
+  and the change list shows the note. Migration `03d951d0be92`, after
+  `c4e1a7b9d2f6`, replaces the `chk_course_change_note` check so a
+  cancelled change may hold a note; every other kind keeps its rule and no
+  row changes.
 - Rollback: stop the backend, run
   `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`,
-  which drops `admin_previews`, then check out 4.7.1 and run `./start.sh`.
-  The key stays in `.env`, unread.
+  which drops the notes of cancelled changes and `admin_previews`, then
+  check out 4.7.1 and run `./start.sh`. The key stays in `.env`, unread.
 
 ## Upgrading to 4.7.1
 
