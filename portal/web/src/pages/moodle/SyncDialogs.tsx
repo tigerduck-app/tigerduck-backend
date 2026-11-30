@@ -90,7 +90,7 @@ export function SuspendDialog({
 
 type Scope = "failed" | "all";
 
-export type RetryBody = { scope: Scope; job_ids: number[]; reason: string; notify: boolean };
+export type RetryBody = { scope: Scope; job_ids: number[]; reason: string; notify_job_ids: number[] };
 
 export function RetryDialog({
   counts,
@@ -142,7 +142,8 @@ export function RetryDialog({
   };
   const jobs = listed(scope);
   const leftOut = preview?.invalid_credentials[scope] ?? 0;
-  const users = counts.waiting_to_sign_in;
+  const total = preview?.total[scope] ?? 0;
+  const users = preview?.notify_students ?? counts.waiting_to_sign_in;
   const ready = !!preview && jobs.length > 0 && reason.trim() !== "";
   return (
     <FormDialog
@@ -167,7 +168,14 @@ export function RetryDialog({
             variant="ink"
             size="form"
             disabled={pending || !ready}
-            onClick={() => onConfirm({ scope, job_ids: jobs.map((j) => j.id), reason: reason.trim(), notify })}
+            onClick={() =>
+              onConfirm({
+                scope,
+                job_ids: jobs.map((j) => j.id),
+                reason: reason.trim(),
+                notify_job_ids: notify ? (preview?.notify_job_ids ?? []) : [],
+              })
+            }
           >
             Retry {jobs.length.toLocaleString("en-US")} jobs
           </Button>
@@ -237,6 +245,12 @@ export function RetryDialog({
             </li>
           ))}
         </ul>
+      )}
+      {total > jobs.length && (
+        <span className="flex items-center gap-2 text-[13px] text-ink-3">
+          <Info className="h-4 w-4 shrink-0" />
+          First {jobs.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")} listed
+        </span>
       )}
       {leftOut > 0 && (
         <span className="flex items-center gap-2 text-[13px] text-ink-3">

@@ -2,6 +2,7 @@
 confirmed from a preview."""
 
 from __future__ import annotations
+import math
 import uuid
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Request
@@ -22,18 +23,25 @@ SCOPES = {
               "OR (sj.status = 'pending' AND sj.last_error IS NOT NULL))",
     "all": "sj.status IN ('pending', 'disabled', 'failed')",
 }
-# The executor refuses any other credential before calling Moodle, disables
-# the job again and asks the student to sign in (syncjobs/credentials.py).
+# The credentials `load_credential` (server/syncjobs/credentials.py) refuses
+# before any Moodle call, disabling the job again and asking the student to
+# sign in; test_portal_sync_job_retry.py holds the two to one rule.
 _CREDENTIAL_USABLE = """EXISTS (
     SELECT 1 FROM external_accounts ea
     JOIN external_account_credentials c ON c.external_account_id = ea.id
     WHERE ea.id = sj.external_account_id AND ea.credential_status = 'active'
 )"""
-# The sync worker sends Moodle 10 requests a minute (sync_job_requests_per_minute
-# in server/config.py), several per job; jobs due later run between these.
-RETRY_SPACING_SECONDS = 15
+# Every job asks Moodle for at least the student's site info and courses
+# (`fetch_courses` in server/syncjobs/moodle_client.py).
+_MOODLE_REQUESTS_PER_JOB = 2
 # Bounds the rows one retry locks and audits.
 _RETRY_MAX_JOBS = 20_000
+
+
+def retry_spacing_seconds(settings) -> int:
+    """Seconds between two retried jobs: the least the sync worker's Moodle
+    budget lets one job take."""
+    return math.ceil(60 * _MOODLE_REQUESTS_PER_JOB / settings.sync_job_requests_per_minute)
 
 
 class RetryRequest(BaseModel):
@@ -42,7 +50,10 @@ class RetryRequest(BaseModel):
         min_length=1, max_length=_RETRY_MAX_JOBS
     )
     reason: Reason
-    notify: bool = False
+    # The preview's `notify_job_ids`: their students get the expire notice.
+    notify_job_ids: list[Annotated[int, Field(ge=1, le=BIGINT_MAX)]] = Field(
+        default_factory=list, max_length=_RETRY_MAX_JOBS
+    )
 
 
 # The jobs of users waiting for a sign-in (a disabled job): only they get the
@@ -58,14 +69,6 @@ WAITING_TO_SIGN_IN = """
             AND d.cloud_sync_enabled AND d.platform IN ('ios', 'ipados')
       )
 """
-
-
-async def _waiting_to_sign_in(conn) -> list:
-    """Those users, locked until the notification is queued."""
-    rows = await conn.fetch(
-        f"SELECT user_id {WAITING_TO_SIGN_IN} ORDER BY sj.id FOR UPDATE OF sj"
-    )
-    return list({r["user_id"] for r in rows})
 
 
 async def _notify_expired(conn, user_ids: list) -> list:
@@ -95,20 +98,35 @@ async def _notify_expired(conn, user_ids: list) -> list:
 
 @router.get("/retry-preview")
 async def retry_preview(request: Request, pool=Depends(get_pool)):
-    """Every job a retry may take, with the narrowest scope that takes it,
-    and per scope the jobs left out for their credential."""
+    """The first `_RETRY_MAX_JOBS` jobs a retry may take, with the narrowest
+    scope that takes each; per scope how many there are and how many are
+    left out for their credential; and the jobs whose students the expire
+    notice goes to."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(f"""
             SELECT sj.id, u.student_id, sj.job_type, sj.status, sj.attempts,
-                   sj.last_error, {SCOPES['failed']} AS failed,
-                   {_CREDENTIAL_USABLE} AS usable
+                   sj.last_error, {SCOPES['failed']} AS failed
             FROM sync_jobs sj
             JOIN users u ON u.id = sj.user_id
-            WHERE {_MOODLE_JOBS} AND {SCOPES['all']}
+            WHERE {_MOODLE_JOBS} AND {SCOPES['all']} AND {_CREDENTIAL_USABLE}
             ORDER BY sj.id
+            LIMIT $1
+        """, _RETRY_MAX_JOBS)
+        counts = await conn.fetchrow(f"""
+            SELECT count(*) FILTER (WHERE usable AND failed) AS total_failed,
+                   count(*) FILTER (WHERE usable) AS total_all,
+                   count(*) FILTER (WHERE NOT usable AND failed) AS invalid_failed,
+                   count(*) FILTER (WHERE NOT usable) AS invalid_all
+            FROM (
+                SELECT {_CREDENTIAL_USABLE} AS usable, {SCOPES['failed']} AS failed
+                FROM sync_jobs sj
+                WHERE {_MOODLE_JOBS} AND {SCOPES['all']}
+            ) AS jobs
         """)
+        waiting = await conn.fetch(
+            f"SELECT sj.id, sj.user_id {WAITING_TO_SIGN_IN} ORDER BY sj.id LIMIT $1", _RETRY_MAX_JOBS
+        )
         await audit(conn, request, "user.list", count=len(rows))
-    left_out = [r for r in rows if not r["usable"]]
     return {
         "jobs": [
             {
@@ -121,35 +139,44 @@ async def retry_preview(request: Request, pool=Depends(get_pool)):
                 "scope": "failed" if r["failed"] else "all",
             }
             for r in rows
-            if r["usable"]
         ],
+        "total": {"failed": counts["total_failed"], "all": counts["total_all"]},
         "invalid_credentials": {
-            "failed": sum(1 for r in left_out if r["failed"]),
-            "all": len(left_out),
+            "failed": counts["invalid_failed"],
+            "all": counts["invalid_all"],
         },
-        "spacing_seconds": RETRY_SPACING_SECONDS,
+        "spacing_seconds": retry_spacing_seconds(request.app.state.settings),
+        "notify_job_ids": [r["id"] for r in waiting],
+        "notify_students": len({r["user_id"] for r in waiting}),
     }
 
 
 @router.post("/retry")
 async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)):
     """Runs again the listed jobs still in the scope, one every
-    RETRY_SPACING_SECONDS, and a pending one no later than it was due. Each
-    keeps its last error until a run succeeds; a failed one starts its
-    attempts over, as run-now revives it."""
+    `retry_spacing_seconds`, and a pending one no later than it was due.
+    Each keeps its last error until a run succeeds; a failed one starts its
+    attempts over, as run-now revives it. The expire notice goes to the
+    students of `notify_job_ids` still waiting to sign in."""
     operation_id = str(uuid.uuid4())
     async with pool.acquire() as conn, conn.transaction():
-        waiting = await _waiting_to_sign_in(conn) if req.notify else []
+        # Both sets in one id order, so two retries cannot each hold a row
+        # the other waits for.
+        await conn.execute(
+            "SELECT 1 FROM sync_jobs WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE",
+            sorted(set(req.job_ids) | set(req.notify_job_ids)),
+        )
+        waiting = await conn.fetch(
+            f"SELECT DISTINCT user_id {WAITING_TO_SIGN_IN} AND sj.id = ANY($1::bigint[])",
+            req.notify_job_ids,
+        )
         retried = await conn.fetch(f"""
-            WITH locked AS (
-                SELECT sj.id, sj.user_id, sj.job_type, sj.status, sj.attempts, sj.last_error
+            WITH picked AS (
+                SELECT sj.id, sj.user_id, sj.job_type, sj.status, sj.attempts,
+                       sj.last_error, row_number() OVER (ORDER BY sj.id) - 1 AS position
                 FROM sync_jobs sj
                 WHERE sj.id = ANY($1::bigint[]) AND {_MOODLE_JOBS}
                   AND {SCOPES[req.scope]} AND {_CREDENTIAL_USABLE}
-                ORDER BY sj.id
-                FOR UPDATE OF sj
-            ), picked AS (
-                SELECT *, row_number() OVER (ORDER BY id) - 1 AS position FROM locked
             )
             UPDATE sync_jobs s
             SET status = 'pending',
@@ -163,8 +190,8 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
             FROM picked p
             WHERE s.id = p.id
             RETURNING p.id, p.user_id, p.job_type, p.status, p.attempts, p.last_error
-        """, req.job_ids, RETRY_SPACING_SECONDS)
-        notified = await _notify_expired(conn, waiting)
+        """, req.job_ids, retry_spacing_seconds(request.app.state.settings))
+        notified = await _notify_expired(conn, [r["user_id"] for r in waiting])
         common = {"operation_id": operation_id, "reason": req.reason}
         await audit_each(conn, request, "sync.retry", [
             (job["user_id"], {

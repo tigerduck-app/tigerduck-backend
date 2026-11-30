@@ -66,10 +66,16 @@ export type RetryJob = {
 };
 
 export type RetryPreview = {
+  /** The first 20,000 jobs a retry may take. */
   jobs: RetryJob[];
+  /** Per scope, every job a retry may take. */
+  total: { failed: number; all: number };
   /** Per scope, the jobs left out because the executor would refuse their credential. */
   invalid_credentials: { failed: number; all: number };
   spacing_seconds: number;
+  /** The jobs whose students the expire notice goes to, and how many students. */
+  notify_job_ids: number[];
+  notify_students: number;
 };
 
 export type StudentMatch = {

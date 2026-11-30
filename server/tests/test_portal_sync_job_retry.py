@@ -23,23 +23,37 @@ from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from portal.app.config import Settings as PortalSettings  # noqa: E402
 from portal.app.db import _asyncpg_dsn  # noqa: E402
+from portal.app.routes.moodle import jobs as jobs_module  # noqa: E402
 from portal.app.routes.moodle.jobs import (  # noqa: E402
-    RETRY_SPACING_SECONDS,
+    _CREDENTIAL_USABLE,
     RetryRequest,
     list_moodle_jobs,
     retry_jobs,
     retry_preview,
+    retry_spacing_seconds,
 )
-from server.auth.models import ExternalAccount, User, UserDevice  # noqa: E402
+from server.auth.crypto import CredentialCipher  # noqa: E402
+from server.auth.models import (  # noqa: E402
+    CredentialStatus,
+    ExternalAccount,
+    User,
+    UserDevice,
+)
+from server.config import Settings  # noqa: E402
+from server.syncjobs.credentials import CredentialInvalid, load_credential  # noqa: E402
 from server.syncjobs.models import SyncJob  # noqa: E402
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 _LATER = timedelta(hours=8)
+_PORTAL_SETTINGS = PortalSettings.model_construct(sync_job_requests_per_minute=10)
+SPACING = retry_spacing_seconds(_PORTAL_SETTINGS)
 _REQUEST = SimpleNamespace(
     state=SimpleNamespace(actor="ops@example.com"),
     url=SimpleNamespace(path="/api/moodle/retry-preview"),
+    app=SimpleNamespace(state=SimpleNamespace(settings=_PORTAL_SETTINGS)),
 )
 
 
@@ -121,12 +135,12 @@ async def _requeued(db_session, jobs: dict[str, SyncJob]) -> set[str]:
     }
 
 
-def _ask(scope: str, *jobs: SyncJob, notify: bool = False) -> RetryRequest:
+def _ask(scope: str, *jobs: SyncJob, notify: list[int] = ()) -> RetryRequest:
     return RetryRequest(
         scope=scope,
         job_ids=[job.id for job in jobs],
         reason="Moodle is back after the outage",
-        notify=notify,
+        notify_job_ids=list(notify),
     )
 
 
@@ -146,7 +160,8 @@ async def test_the_preview_lists_what_each_scope_takes_and_leaves_out(
         jobs["healthy"].id: "all",
     }
     assert preview["invalid_credentials"] == {"failed": 2, "all": 2}
-    assert preview["spacing_seconds"] == RETRY_SPACING_SECONDS
+    assert preview["total"] == {"failed": 2, "all": 3}
+    assert preview["spacing_seconds"] == SPACING
     first = next(job for job in preview["jobs"] if job["id"] == jobs["failed"].id)
     assert (first["student_id"], first["attempts"], first["last_error"]) == (
         "b1", 3, "sync_failed:RuntimeError",
@@ -206,7 +221,7 @@ async def test_a_retry_paces_its_jobs(db_session, make_job, portal_pool):
     starts = [(await _reload(db_session, job)).run_after for job in jobs]
     assert starts[0] - before < timedelta(seconds=5)
     assert [later - earlier for earlier, later in zip(starts, starts[1:])] == [
-        timedelta(seconds=RETRY_SPACING_SECONDS)
+        timedelta(seconds=SPACING)
     ] * 2
 
 
@@ -261,8 +276,12 @@ async def test_the_expire_notification_goes_only_to_a_student_waiting_to_sign_in
     )
     await db_session.commit()
 
+    preview = await retry_preview(_REQUEST, pool=portal_pool)
+    assert (preview["notify_job_ids"], preview["notify_students"]) == ([jobs["disabled"].id], 1)
+
     result = await retry_jobs(
-        _REQUEST, _ask("failed", jobs["failed"], notify=True), pool=portal_pool
+        _REQUEST, _ask("failed", jobs["failed"], notify=preview["notify_job_ids"]),
+        pool=portal_pool,
     )
 
     assert result["notified"] == 1
@@ -293,13 +312,13 @@ async def test_a_later_credential_that_expires_is_notified_again(
     account = await db_session.get(ExternalAccount, job.external_account_id)
     account.last_auth_success_at = datetime.now(UTC) - timedelta(days=2)
     await db_session.commit()
-    await retry_jobs(_REQUEST, _ask("failed", job, notify=True), pool=portal_pool)
+    await retry_jobs(_REQUEST, _ask("failed", job, notify=[job.id]), pool=portal_pool)
     await portal_pool.execute("UPDATE push_jobs SET status = 'sent'")
 
     # The student signs in again, and that token expires in turn.
     account.last_auth_success_at = datetime.now(UTC) - timedelta(days=1)
     await db_session.commit()
-    result = await retry_jobs(_REQUEST, _ask("failed", job, notify=True), pool=portal_pool)
+    result = await retry_jobs(_REQUEST, _ask("failed", job, notify=[job.id]), pool=portal_pool)
 
     assert result["notified"] == 1
     assert await portal_pool.fetchval("SELECT count(*) FROM push_jobs") == 2
@@ -327,8 +346,8 @@ async def test_the_job_list_is_under_the_key_the_jobs_table_reads(
 
 
 async def test_a_retry_never_moves_a_pending_job_later(db_session, make_job, portal_pool):
-    """Retry all paces jobs from now; a job already due, or a run-now one,
-    keeps its earlier start."""
+    """A retry of all jobs paces them from now; a job already due, or a
+    run-now one, keeps its earlier start."""
     paced = [await make_job(f"d{i}", status="failed", attempts=3) for i in range(3)]
     due = await make_job("d9", status="pending", run_after=datetime.now(UTC) - timedelta(minutes=1))
     before = (await _reload(db_session, due)).run_after
@@ -336,3 +355,84 @@ async def test_a_retry_never_moves_a_pending_job_later(db_session, make_job, por
     await retry_jobs(_REQUEST, _ask("all", *paced, due), pool=portal_pool)
 
     assert (await _reload(db_session, due)).run_after == before
+
+
+async def test_the_notice_reaches_only_the_students_the_preview_listed(
+    db_session, make_job, portal_pool
+):
+    """A student who started waiting to sign in after the preview was not
+    shown to the operator, so gets no notice."""
+    retried = await make_job("e0", status="failed", attempts=3)
+    listed = await make_job("e1", status="disabled", credential="invalid")
+    later = await make_job("e2", status="disabled", credential="invalid")
+    for job in (listed, later):
+        db_session.add(
+            UserDevice(user_id=job.user_id, client_device_id=f"iphone-{job.id}", platform="ios")
+        )
+    await db_session.commit()
+
+    result = await retry_jobs(
+        _REQUEST, _ask("failed", retried, notify=[listed.id]), pool=portal_pool
+    )
+
+    assert result["notified"] == 1
+    assert await portal_pool.fetchval("SELECT user_id FROM push_jobs") == listed.user_id
+
+
+async def test_the_preview_lists_as_many_jobs_as_a_retry_takes(
+    make_job, portal_pool, monkeypatch
+):
+    monkeypatch.setattr(jobs_module, "_RETRY_MAX_JOBS", 2)
+    jobs = [await make_job(f"f{i}", status="failed", attempts=3) for i in range(3)]
+
+    preview = await retry_preview(_REQUEST, pool=portal_pool)
+
+    assert [job["id"] for job in preview["jobs"]] == [jobs[0].id, jobs[1].id]
+    assert preview["total"] == {"failed": 3, "all": 3}
+
+
+async def test_the_spacing_follows_the_sync_workers_moodle_budget(monkeypatch):
+    """Both read the one variable of the shared .env, so a change of the
+    worker's budget paces a retry with it."""
+    monkeypatch.setenv("TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE", "20")
+
+    backend = Settings(_env_file=None, env="development")
+    portal = PortalSettings.from_env()
+
+    assert portal.sync_job_requests_per_minute == backend.sync_job_requests_per_minute
+    assert retry_spacing_seconds(portal) == SPACING / 2
+    assert (
+        PortalSettings.model_fields["sync_job_requests_per_minute"].default
+        == Settings.model_fields["sync_job_requests_per_minute"].default
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "stored"),
+    [*((status.value, True) for status in CredentialStatus), ("active", False)],
+)
+async def test_the_preview_leaves_out_what_the_executor_refuses(
+    db_session, make_job, portal_pool, test_settings, status, stored
+):
+    """The portal's SQL and the executor's `load_credential` must agree on
+    which credential a job can run with."""
+    job = await make_job("g1", status="failed", credential=status if stored else None)
+    if not stored:
+        await portal_pool.execute(
+            "UPDATE external_accounts SET credential_status = $1 WHERE id = $2",
+            status, job.external_account_id,
+        )
+    usable = await portal_pool.fetchval(
+        f"SELECT {_CREDENTIAL_USABLE} FROM sync_jobs sj WHERE sj.id = $1", job.id
+    )
+
+    try:
+        await load_credential(
+            db_session, CredentialCipher.from_settings(test_settings),
+            external_account_id=job.external_account_id,
+        )
+        runs = True
+    except CredentialInvalid:
+        runs = False
+
+    assert usable is runs
