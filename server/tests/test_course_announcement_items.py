@@ -180,6 +180,29 @@ async def test_a_postponed_exam_holds_the_post_and_names_the_applied_old_date(
     assert [c.id for c in await announcement_course.changes()] == [old]
 
 
+async def test_an_exam_moved_to_a_day_without_class_still_names_the_applied_old_date(
+    announcement_course,
+):
+    old = await announcement_course.applied(
+        None, date(2026, 11, 16), kind="assessment", note_zh="期中考", note_en="Midterm exam"
+    )
+    text = "期中考延到 11/21（六）"
+    await announcement_course.post(text=text, scores={"exam_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["exam_change"], exams=[extracted_exam(date="2026-11-21", evidence=text)]
+        ),
+        auto_apply=True,
+    )
+
+    item, exam = await announcement_course.items()
+    assert (item.kind, item.action, item.state) == ("course_change", "add", "pending")
+    assert item.checks["other_date"] == {"ok": False, "change_ids": [old]}
+    assert (exam.kind, exam.state) == ("exam", "info")
+    assert [c.id for c in await announcement_course.changes()] == [old]
+
+
 async def test_a_quiz_on_another_date_is_another_quiz(announcement_course):
     await announcement_course.applied(
         None, date(2026, 11, 16), kind="assessment", note_zh="小考", note_en="Quiz"
@@ -564,6 +587,37 @@ async def test_a_change_on_an_off_day_the_post_may_have_wrong_stays_a_change_to_
     (item,) = await announcement_course.items()
     assert (item.kind, item.action, item.state) == ("course_change", "add", "pending")
     assert not item.passes_checks
+
+
+async def test_a_make_up_stated_in_parts_is_one_class_and_another_meeting_stays_apart(
+    announcement_course,
+):
+    room = "11/21（六）補課改到 IB-302"
+    start = "11/21（六）補課 09:10 開始"
+    other = "11/21（六）第 6 節另在 TR-411 補課"
+    await announcement_course.post(text=f"{room}，{start}。{other}", scores={"class_change": 0.98})
+    day = {"start_date": "2026-11-21", "end_date": "2026-11-21"}
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            course_changes=[
+                extracted_change(kind="room", room="IB-302", evidence=room, **day),
+                extracted_change(kind="start", start_time="09:10", evidence=start, **day),
+                extracted_change(kind="room", room="TR-411", periods=["6"], evidence=other, **day),
+            ],
+        )
+    )
+
+    items = await announcement_course.items()
+    assert [(i.kind, i.state) for i in items] == [("makeup", "info")] * 2
+    assert [i.payload for i in items] == [
+        {"date": "2026-11-21", "start_time": "09:10", "end_time": None, "periods": None,
+         "room": "IB-302"},
+        {"date": "2026-11-21", "start_time": None, "end_time": None, "periods": ["6"],
+         "room": "TR-411"},
+    ]
+    assert items[0].evidence == room
 
 
 async def test_a_make_up_naming_the_class_it_replaces_is_make_up_information(
