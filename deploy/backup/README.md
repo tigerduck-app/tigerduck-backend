@@ -243,21 +243,25 @@ deletes again every account deleted after the backup. Take the newest
 volume already holds: a deletion is never undone.
 
 ```bash
+(
+set -e   # in a subshell: the first command that fails ends it
+f=/var/lib/tigerduck/deletions/deletions.jsonl
 deploy/backup/tigerduck-backup.sh restic offsite dump --tag deletions latest /deletions.jsonl \
-    > deletions.jsonl &&
-docker compose up -d portal &&       # the database and the portal, not the backend
-docker exec tigerduck-portal sh -c 'f=/var/lib/tigerduck/deletions/deletions.jsonl;
-    test ! -e "$f" || cat "$f"' >> deletions.jsonl &&
-sort -u deletions.jsonl |
-    docker exec -i tigerduck-portal sh -c 'cat > /var/lib/tigerduck/deletions/deletions.jsonl' &&
-rm deletions.jsonl &&
-./start.sh &&
+    > deletions.jsonl
+docker compose up -d portal          # the database and the portal, not the backend
+docker exec tigerduck-portal sh -c "test ! -e $f || cat $f" >> deletions.jsonl
+sort -u deletions.jsonl > deletions.sorted
+docker exec -i tigerduck-portal sh -c "cat > $f.new && mv $f.new $f" < deletions.sorted
+rm deletions.jsonl deletions.sorted
+./start.sh
 docker compose restart backend      # it replays the log as it starts
+)
 ```
 
-Only a missing log file is taken as empty; a step that fails stops the
-chain, before the volume is overwritten and before the backend starts, and
-leaves `deletions.jsonl` to check. `./start.sh` leaves a running backend as
+Only a missing log file is taken as empty. A command that fails ends the
+block before the volume's log is replaced and before the backend starts,
+and leaves `deletions.jsonl` to check; the new log replaces the old one in
+one rename. `./start.sh` leaves a running backend as
 it is, hence the restart, and grants the monitor role again.
 
 ## Retiring the nightly dump
