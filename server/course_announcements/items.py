@@ -28,6 +28,7 @@ from server.academic_calendar.models import CourseChange
 from server.academic_calendar.terms import SCHOOL_TZ, TermDates
 from server.course_announcements.apply import apply_items
 from server.course_announcements.checks import (
+    EXAM_NAMES,
     Announcement,
     Statement,
     change_payload,
@@ -116,7 +117,8 @@ async def record_items(
     makeups = _info(output["makeup_classes"])
     # Whether the adds wait for an operator: the extraction asks to replace or
     # remove an applied change, counting a removal another announcement's
-    # pending item already asks for, or files a make-up class as a change.
+    # pending item already asks for, files a make-up class as a change, or
+    # moves an exam applied on another day.
     needs_review = False
     for code in codes:
         weekdays = await meeting_weekdays(session, term, code)
@@ -168,6 +170,9 @@ async def record_items(
                     (exam for exam in exams if exam_payload(exam) == payload),
                     (change for change, _ in facts),
                 )
+                earlier = _other_dates(payload, stored, current)
+                checks["other_date"] = {"ok": not earlier, "change_ids": earlier}
+                needs_review = needs_review or bool(earlier)
             items.append(
                 _item(
                     extraction,
@@ -385,6 +390,27 @@ def _off_day(payload: Mapping[str, Any], evidence: str, weekdays: frozenset[int]
         and weekday not in weekdays
         and (not stated or weekday in stated)
     )
+
+
+def _other_dates(
+    payload: Mapping[str, Any],
+    stored: Iterable[tuple[CourseChange, datetime | None]],
+    current: CourseChange | None,
+) -> list[int]:
+    """The course's assessments of the same name on other days, which a
+    postponed exam leaves for an operator to remove; a quiz's name is no
+    sign, since a course holds many."""
+    if payload["note_zh"] == EXAM_NAMES["quiz"][0]:
+        return []
+    day = days_of(payload)[0]
+    return [
+        change.id
+        for change, _ in stored
+        if change is not current
+        and change.kind == "assessment"
+        and change.note_zh == payload["note_zh"]
+        and not covers_day(stored_payload(change), day)
+    ]
 
 
 def _makeup(payload: Mapping[str, Any]) -> dict[str, Any]:

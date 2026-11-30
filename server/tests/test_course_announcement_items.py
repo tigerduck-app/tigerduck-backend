@@ -154,7 +154,48 @@ async def test_a_midterm_announced_for_a_class_day_is_a_pending_assessment(
     }
     assert item.evidence == "11/16（一）期中考"
     assert item.checks["exam_details"] == {"ok": True}
+    assert item.checks["other_date"] == {"ok": True, "change_ids": []}
     assert item.passes_checks
+
+
+async def test_a_postponed_exam_holds_the_post_and_names_the_applied_old_date(
+    announcement_course,
+):
+    old = await announcement_course.applied(
+        None, date(2026, 11, 16), kind="assessment", note_zh="期中考", note_en="Midterm exam"
+    )
+    text = "期中考延到 11/23（一）"
+    await announcement_course.post(text=text, scores={"exam_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["exam_change"], exams=[extracted_exam(date="2026-11-23", evidence=text)]
+        ),
+        auto_apply=True,
+    )
+
+    item, _exam = await announcement_course.items()
+    assert (item.action, item.state, item.payload["start_date"]) == ("add", "pending", "2026-11-23")
+    assert item.checks["other_date"] == {"ok": False, "change_ids": [old]}
+    assert [c.id for c in await announcement_course.changes()] == [old]
+
+
+async def test_a_quiz_on_another_date_is_another_quiz(announcement_course):
+    await announcement_course.applied(
+        None, date(2026, 11, 16), kind="assessment", note_zh="小考", note_en="Quiz"
+    )
+    text = "11/23（一）小考"
+    await announcement_course.post(text=text, scores=EXAM_INFO)
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["exam_info"],
+            exams=[extracted_exam(kind="quiz", date="2026-11-23", evidence=text)],
+        )
+    )
+
+    item, _exam = await announcement_course.items()
+    assert item.checks["other_date"] == {"ok": True, "change_ids": []}
 
 
 @pytest.mark.parametrize(

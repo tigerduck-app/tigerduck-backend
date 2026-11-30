@@ -14,7 +14,8 @@ export type ItemState =
   | "info" | "skipped" | "edited" | "removed";
 export type Action = "add" | "replace" | "remove";
 /** Each check by name. `rules` lists the rules the change breaks and the
- * changes it clashes with; `contradiction` names the announcement that
+ * changes it clashes with; `other_date` the exam of the same name on another
+ * day; `contradiction` names the announcement that
  * contradicts the item. */
 export type Checks = Record<
   string,
@@ -176,6 +177,7 @@ const CHECKS: [string, string, string][] = [
   ["contradiction", "Not contradicted", "Contradicted"],
   ["exam_details", "Exam room and time extracted", "Exam room or time"],
   ["timetable", "Differs from timetable", "Same as timetable"],
+  ["other_date", "No other date", "On another date"],
 ];
 
 export type Check = {
@@ -185,7 +187,7 @@ export type Check = {
   ok: boolean;
   /** The announcement that contradicts the item. */
   by: string | null;
-  /** The change the item clashes with. */
+  /** The change the item clashes with, or the exam of the same name on another day. */
   clash: number | null;
 };
 
@@ -203,7 +205,7 @@ export function checksOf(checks: Checks | null): Check[] {
     return {
       code,
       label: known.get(code)?.label ?? code,
-      failed: clash !== null ? "Existing change" : (known.get(code)?.failed ?? code),
+      failed: clash !== null && code === "rules" ? "Existing change" : (known.get(code)?.failed ?? code),
       ok: v.ok === true,
       by: v.announcement_id ?? null,
       clash,
@@ -244,6 +246,7 @@ export function checkNote(
     case "labels":
       return [labels.join(", "), KIND[change.kind]?.label.toLowerCase()].filter(Boolean).join(" · ");
     case "rules":
+    case "other_date":
       return clashing ? `${KIND[clashing.kind].label} · ${dateText(clashing)}` : "";
     default:
       return "";

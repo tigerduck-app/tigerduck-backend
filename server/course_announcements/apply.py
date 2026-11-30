@@ -59,9 +59,10 @@ async def apply_items(
 ) -> int:
     """Write the add items among `items`, one extraction's, if they may
     apply: not when `needs_review`, the extraction asking to replace or
-    remove an applied change, whether or not an item of its own does, or
-    filing a make-up class as a change. The caller holds the lock of every course code they name. Returns how many
-    were written."""
+    remove an applied change (whether or not an item of its own does),
+    filing a make-up class as a change, or moving an exam applied on
+    another day. The caller holds the lock of every course code they name.
+    Returns how many were written."""
     adds = [
         item
         for item in items
