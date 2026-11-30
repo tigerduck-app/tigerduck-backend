@@ -320,3 +320,44 @@ async def test_shutdown_records_a_tick_it_stops_waiting_for_as_interrupted(
     [_, (_, action, result)] = await _audit_rows(client)
     assert (action, result["error"]) == ("push.tick_result", "interrupted")
     release.set()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_result_row_that_cannot_be_written_is_logged_as_such(
+    admin_client, worker, monkeypatch
+):
+    """The tick itself ended well; a log naming it failed would mislead."""
+    record = main_module._audit_tick
+
+    async def audit_tick(session_factory, actor, action, detail):
+        if action == "push.tick_result":
+            raise RuntimeError("database went away")
+        await record(session_factory, actor, action, detail)
+
+    async def tick(_worker):
+        return 0
+
+    monkeypatch.setattr(pipeline_module, "run_push_tick", tick)
+    monkeypatch.setattr(main_module, "_audit_tick", audit_tick)
+    monkeypatch.setattr(main_module, "_running_ticks", set())
+    monkeypatch.setattr(main_module, "_tick_recorders", {})
+    monkeypatch.setattr(main_module, "_joinable_tick", None)
+
+    log = _Log()
+    monkeypatch.setattr(main_module, "logger", log)
+
+    await admin_client.post("/push-tick", headers={"X-Admin-Actor": "ops@example.com"})
+    await _settle()
+
+    errors = [event for level, event in log.events if level == "error"]
+    assert errors == ["push.tick_result_failed"]
+
+
+class _Log:
+    """Records each call of a structlog logger by level and event."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str]] = []
+
+    def __getattr__(self, level: str):
+        return lambda event, *_, **__: self.events.append((level, event))

@@ -98,9 +98,14 @@ _tick_recorders: dict[asyncio.Task, asyncio.Task] = {}
 
 def _forget_tick(task: asyncio.Task) -> None:
     _running_ticks.discard(task)
-    _tick_recorders.pop(task, None)
     if not task.cancelled() and task.exception() is not None:
         logger.error("push.force_tick_failed", exc_info=task.exception())
+
+
+def _forget_recorder(task: asyncio.Task) -> None:
+    _tick_recorders.pop(task, None)
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("push.tick_result_failed", exc_info=task.exception())
 
 
 # A forced tick running longer than this is taken for hung: calls stop
@@ -587,7 +592,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 _record_tick_result(app.state.session_factory, task, actor, operation_id)
             )
             _tick_recorders[recorder] = task
-            recorder.add_done_callback(_forget_tick)
+            recorder.add_done_callback(_forget_recorder)
         try:
             processed = await asyncio.wait_for(
                 asyncio.shield(task), timeout=_PUSH_TICK_WAIT_SECONDS
