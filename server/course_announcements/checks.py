@@ -10,7 +10,8 @@ takes `lock_courses` first, in the transaction that writes.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+import unicodedata
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -149,6 +150,60 @@ def exam_details(
 
 def _strip(value: str | None) -> str | None:
     return value.strip() if isinstance(value, str) else value
+
+
+# The code before a timetable room's first hyphen: TR of TR-313, E1 of E1-137.
+# The apps upload the rooms, so a code is held to a letter and up to 3 more.
+_BUILDINGS = text(
+    """
+SELECT DISTINCT upper(split_part(room, '-', 1))
+FROM term_courses
+CROSS JOIN LATERAL (
+    SELECT classroom
+    UNION ALL
+    SELECT value FROM jsonb_each_text(
+        CASE jsonb_typeof(classroom_map) WHEN 'object' THEN classroom_map ELSE '{}' END
+    )
+) AS r(room)
+WHERE semester = :term AND room ~ '^[A-Za-z][A-Za-z0-9]{0,3}-'
+"""
+)
+_ROOM_FACTS = ("course_changes", "makeup_classes", "exams")
+
+
+async def room_buildings(session: AsyncSession, term: str) -> frozenset[str]:
+    """The building codes of the term's timetable rooms."""
+    return frozenset(await session.scalars(_BUILDINGS, {"term": term}))
+
+
+def normalize_room(room: str | None, buildings: Collection[str]) -> str | None:
+    """`room` written as the timetable writes rooms when it starts with one of
+    `buildings`: TR-313 for TR313, TR 313, Tr313, ＴＲ３１３, 研揚大樓TR313
+    or Lab TR-313. The number starts with a digit unless a hyphen leads it
+    (HHC-D507). Anything else is only stripped."""
+    if not isinstance(room, str) or not buildings:
+        return _strip(room)
+    codes = "|".join(re.escape(code) for code in sorted(buildings, key=len, reverse=True))
+    found = re.fullmatch(
+        rf"(?:[^\x00-\x7f\s]+|lab\b)?\s*({codes})(?:\s*[-–—]\s*|\s*(?=[0-9]))"
+        r"([0-9a-z]+(?:-[0-9a-z]+)*)",
+        unicodedata.normalize("NFKC", room).strip(),
+        re.IGNORECASE,
+    )
+    if found is None or not any(char.isdigit() for char in found[2]):
+        return room.strip()
+    return f"{found[1]}-{found[2]}".upper()
+
+
+def normalize_rooms(output: Mapping[str, Any], buildings: Collection[str]) -> dict[str, Any]:
+    """An extraction with the room of every fact normalized (`normalize_room`)."""
+    return {
+        **output,
+        **{
+            key: [{**fact, "room": normalize_room(fact["room"], buildings)} for fact in output[key]]
+            for key in _ROOM_FACTS
+        },
+    }
 
 
 def stored_payload(change: CourseChange) -> dict[str, Any]:
@@ -371,22 +426,25 @@ WHERE a.term_code = :term AND a.course_codes && :codes
 
 
 async def course_statements(
-    session: AsyncSession, term: str, course_nos: Iterable[str]
+    session: AsyncSession, term: str, course_nos: Iterable[str], buildings: Collection[str]
 ) -> list[Statement]:
     """The statements of every announcement of the term that names one of
-    `course_nos`."""
+    `course_nos`, their rooms normalized as an item's are."""
     rows = await session.execute(_STATEMENTS, {"term": term, "codes": sorted(set(course_nos))})
-    return [
-        Statement(
-            announcement_id=row.id,
-            posted_at=row.posted_at,
-            course_codes=frozenset(row.course_codes),
-            changes=tuple(change_payload(fact) for fact in row.raw_output["course_changes"])
-            + tuple(exam_payload(exam) for exam in row.raw_output["exams"] if exam["date"]),
-            held=tuple(date.fromisoformat(h["date"]) for h in row.raw_output["held_as_usual"]),
+    statements = []
+    for row in rows:
+        output = normalize_rooms(row.raw_output, buildings)
+        statements.append(
+            Statement(
+                announcement_id=row.id,
+                posted_at=row.posted_at,
+                course_codes=frozenset(row.course_codes),
+                changes=tuple(change_payload(fact) for fact in output["course_changes"])
+                + tuple(exam_payload(exam) for exam in output["exams"] if exam["date"]),
+                held=tuple(date.fromisoformat(h["date"]) for h in output["held_as_usual"]),
+            )
         )
-        for row in rows
-    ]
+    return statements
 
 
 def _same_rule(one: str, other: str) -> bool:

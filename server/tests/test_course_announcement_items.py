@@ -197,6 +197,84 @@ async def test_an_exam_whose_room_and_start_are_extracted_changes_applies(announ
     ]
 
 
+async def test_rooms_are_stored_as_the_timetable_writes_them(announcement_course):
+    text = "11/16（一）期中考改至 EE503"
+    await announcement_course.post(text=text, scores={"exam_info": 0.98, "class_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["exam_info", "class_change"],
+            exams=[extracted_exam(room="ee 503", evidence=text)],
+            course_changes=[
+                extracted_change(kind="room", room="EE503", start_date="2026-11-16",
+                                 end_date="2026-11-16", evidence=text)
+            ],
+        )
+    )
+
+    items = await announcement_course.items()
+    assert [(i.kind, i.payload.get("kind"), i.payload["room"]) for i in items] == [
+        ("course_change", "room", "EE-503"),
+        ("course_change", "assessment", None),
+        ("exam", "midterm", "EE-503"),
+    ]
+    assert items[1].checks["exam_details"] == {"ok": True}
+
+
+async def test_a_later_post_writing_the_room_without_its_hyphen_does_not_contradict(
+    announcement_course,
+):
+    def room(value: str, evidence: str) -> dict:
+        return extraction_answer(
+            labels=["class_change"],
+            course_changes=[extracted_change(kind="room", room=value, evidence=evidence)],
+        )
+
+    await announcement_course.post(text="11/19 改到 EE-503", scores={"class_change": 0.98})
+    await announcement_course.post(
+        2, text="提醒：11/19 改到 EE503", posted=timedelta(days=1), scores={"class_change": 0.98}
+    )
+    # The later post goes to the LLM first.
+    await announcement_course.extract(room("EE503", "11/19 改到 EE503"))
+    await announcement_course.extract(room("EE-503", "11/19 改到 EE-503"))
+
+    (item,) = await announcement_course.items()
+    assert item.checks["contradiction"] == {"ok": True, "announcement_id": None}
+
+
+async def test_a_pending_item_holding_its_room_as_extracted_is_not_contradicted_by_it(
+    announcement_course,
+):
+    def room(evidence: str) -> dict:
+        return extraction_answer(
+            labels=["class_change"],
+            course_changes=[extracted_change(kind="room", room="IB302", evidence=evidence)],
+        )
+
+    await announcement_course.post(text="11/19 改到 IB302", scores={"class_change": 0.98})
+    # IB is no building of the term's timetable yet, so the item keeps IB302.
+    await announcement_course.extract(room("11/19 改到 IB302"))
+    async with announcement_course.factory() as session:
+        user = await session.scalar(select(User))
+        session.add(
+            UserCourse(
+                user_id=user.id, semester="1151", course_key="client:1151:CS1001302",
+                course_no="CS1001302", course_name="資料結構", schedule_json={"2": ["3"]},
+                classroom="IB-101",
+            )
+        )
+        await session.commit()
+    await announcement_course.post(
+        2, text="提醒：11/19 改到 IB302", posted=timedelta(days=1), scores={"class_change": 0.98}
+    )
+
+    await announcement_course.extract(room("11/19 改到 IB302"))
+
+    (item,) = await announcement_course.items()
+    assert item.payload["room"] == "IB302"
+    assert item.checks["contradiction"] == {"ok": True, "announcement_id": None}
+
+
 @pytest.mark.parametrize(
     ("kind", "contradicted"), [("quiz", True), ("midterm", False)], ids=["another", "the-same"]
 )

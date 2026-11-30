@@ -20,7 +20,9 @@ from server.course_announcements.checks import (
     exam_payload,
     has_schedule,
     lock_courses,
+    normalize_room,
     passes,
+    room_buildings,
     stated_weekdays,
 )
 from server.sync.models import UserCourse
@@ -312,6 +314,72 @@ async def test_a_post_visible_from_its_post_time_passes(db_session, course):
 async def test_a_course_without_class_times_has_no_schedule(db_session, course):
     assert await has_schedule(db_session, "1151", "CS1001301")
     assert not await has_schedule(db_session, "1151", "CS1001302")
+
+
+BUILDINGS = frozenset({"AU", "E1", "E2", "EE", "HHC", "IB", "MA", "RB", "T4", "TR"})
+
+
+@pytest.mark.parametrize(
+    ("room", "normalized"),
+    [
+        ("EE503", "EE-503"),
+        ("IB601-2", "IB-601-2"),
+        ("TR 609", "TR-609"),
+        ("Tr310-2", "TR-310-2"),
+        ("管院大樓MA405", "MA-405"),
+        ("ＩＢ１０１", "IB-101"),
+        ("Lab E1-137", "E1-137"),
+        ("T4 405", "T4-405"),
+        ("IB–601", "IB-601"),
+        ("E1137", "E1-137"),
+        (" E1-137 ", "E1-137"),
+        ("HHC-D507", "HHC-D507"),
+        ("華夏校區", "華夏校區"),
+        ("TR-313、TR-314", "TR-313、TR-314"),
+        ("H103", "H103"),
+        ("TRA", "TRA"),
+        ("HHCD507", "HHCD507"),
+        ("RB B1", "RB B1"),
+        (None, None),
+    ],
+)
+async def test_a_room_is_written_as_the_timetable_writes_rooms(room, normalized):
+    assert normalize_room(room, BUILDINGS) == normalized
+
+
+async def test_empty_or_long_text_is_only_stripped():
+    long = ("TR" + " " * 5000 + "!", "管" + "\u0085" * 5000 + "!", "TR" + "-1" * 5000 + "-")
+    for room in ("", " ", *long):
+        assert normalize_room(room, BUILDINGS) == room.strip()
+
+
+async def test_building_codes_come_from_the_terms_timetable_rooms(db_session, course):
+    user = await db_session.scalar(select(User))
+    db_session.add_all(
+        [
+            UserCourse(
+                user_id=user.id, semester="1151", course_key="client:1151:EE1001301",
+                course_no="EE1001301", course_name="電路學", classroom="TR-313",
+                classroom_map={
+                    "2-3": "e1-137", "2-4": "華夏校區", "2-5": "T4 405", "2-6": "ABCDE-1",
+                },
+            ),
+            UserCourse(
+                user_id=user.id, semester="1142", course_key="client:1142:EE1001301",
+                course_no="EE1001301", course_name="電路學", classroom="IB-101",
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    assert await room_buildings(db_session, "1151") == {"TR", "E1"}
+    assert normalize_room("e1137", await room_buildings(db_session, "1151")) == "E1-137"
+    assert normalize_room("EE503", frozenset()) == "EE503"
+
+
+async def test_a_code_that_starts_a_longer_one_does_not_split_it():
+    assert normalize_room("EE-503", {"E"}) == "EE-503"
+    assert normalize_room("RB-101", {"R"}) == "RB-101"
 
 
 def _statement(n: int, posted: datetime, *, held=(), changes=(), codes=("CS1001301",)):

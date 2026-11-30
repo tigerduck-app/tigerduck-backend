@@ -521,13 +521,14 @@ def extraction_answer(**fields) -> dict:
 
 class AnnouncementCourse:
     """Announcements of CS1001301 in term 1151 (2026-09-14 to 2027-01-08),
-    which a student takes on Mondays, periods 3-4, and Thursdays, 6-7: stored
-    and classified as a poll does, and extracted by the extraction job with
-    a scripted LLM. `now` is the job's clock; the first post is Friday
-    2026-11-13, 17:00 in Taipei."""
+    which a student takes on Mondays, periods 3-4 in EE-201, and Thursdays,
+    6-7 in EE-202: stored and classified as a poll does, and extracted by the
+    extraction job with a scripted LLM. `now` is the job's clock; the first
+    post is Friday 2026-11-13, 17:00 in Taipei."""
 
     POSTED = datetime(2026, 11, 13, 9, 0, tzinfo=UTC)
     MEETS = {"1": ["3", "4"], "4": ["6", "7"]}
+    ROOMS = {"1-3": "EE-201", "1-4": "EE-201", "4-6": "EE-202", "4-7": "EE-202"}
 
     def __init__(self, factory: async_sessionmaker[AsyncSession], settings: Settings) -> None:
         self.factory = factory
@@ -550,6 +551,7 @@ class AnnouncementCourse:
                     course_no="CS1001301",
                     course_name="資料結構",
                     schedule_json=self.MEETS,
+                    classroom_map=self.ROOMS,
                 )
             )
             await session.commit()

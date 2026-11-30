@@ -39,7 +39,10 @@ from server.course_announcements.checks import (
     has_schedule,
     is_class_day,
     lock_courses,
+    normalize_room,
+    normalize_rooms,
     passes,
+    room_buildings,
     same_class_time,
     stored_payload,
 )
@@ -74,7 +77,9 @@ async def record_items(
     term = announcement.term_code
     codes = sorted(set(announcement.course_codes))
     term_days = await lock_courses(session, term, codes)
-    statements = await course_statements(session, term, codes)
+    buildings = await room_buildings(session, term)
+    statements = await course_statements(session, term, codes, buildings)
+    output = normalize_rooms(output, buildings)
     facts = _unique((change_payload(fact), fact["evidence"]) for fact in output["course_changes"])
     dated = [exam for exam in output["exams"] if exam["date"]]
     held = [(date.fromisoformat(h["date"]), h["evidence"]) for h in output["held_as_usual"]]
@@ -243,9 +248,19 @@ async def refresh_contradictions(
     ).all()
     if not rows:
         return
-    statements = await course_statements(session, term, codes)
+    buildings = await room_buildings(session, term)
+    statements = await course_statements(session, term, codes, buildings)
     for item, announcement_id, posted_at in rows:
-        mark = _mark(item, announcement_id, posted_at, statements)
+        # The room as statements read it; an item of an earlier extraction
+        # holds it as extracted.
+        payload = {**item.payload, "room": normalize_room(item.payload["room"], buildings)}
+        mark = contradiction(
+            course_no=item.course_no,
+            payload=payload,
+            announcement_id=announcement_id,
+            posted_at=posted_at,
+            statements=statements,
+        )
         checks = dict(item.checks or {})
         if checks.get("contradiction") != mark:
             checks["contradiction"] = mark
@@ -277,21 +292,6 @@ async def mark_past_items(
             .values(state=ItemState.past.value)
         )
     return result.rowcount or 0
-
-
-def _mark(
-    item: CourseAnnouncementItem,
-    announcement_id: str,
-    posted_at: datetime,
-    statements: Sequence[Statement],
-) -> dict[str, Any]:
-    return contradiction(
-        course_no=item.course_no,
-        payload=item.payload,
-        announcement_id=announcement_id,
-        posted_at=posted_at,
-        statements=statements,
-    )
 
 
 def _item(
