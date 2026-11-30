@@ -54,7 +54,10 @@ case "$4" in
             */restic) bytes=$(( bytes - ${STUB_R2_OUTSIDE:-0} )) ;;
             */full) bytes=${STUB_R2_FULL:-0} ;;
         esac
-        printf '{"count":7,"bytes":%s,"sizeless":0}\\n' "$bytes" ;;
+        case "${STUB_SIZE_FORMAT:-}" in
+            spaced) printf '{\\n  "count": 7,\\n  "bytes": %s ,\\n  "sizeless": 0\\n}\\n' "$bytes" ;;
+            *) printf '{"count":7,"bytes":%s,"sizeless":0}\\n' "$bytes" ;;
+        esac ;;
 esac
 """,
     # Logs argv, the passphrase from fd 3 and what --symmetric read on

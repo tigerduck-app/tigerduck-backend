@@ -363,9 +363,10 @@ restic_on() {
     esac
 }
 
-# json_field FIELD LINE: a string or number in a line of JSON.
+# json_field FIELD JSON: a string or number without spaces, from compact or
+# indented JSON.
 json_field() {
-    printf '%s\n' "$2" | sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\).*/\1/p"
+    printf '%s\n' "$2" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\{0,1\}\([^\",}[:space:]]*\).*/\1/p"
 }
 
 # r2_usage [PATH]: "<objects> <bytes>" under PATH, by default the whole

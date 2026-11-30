@@ -99,6 +99,14 @@ def test_without_an_off_site_repository_r2_alone_takes_one(tmp_path):
     assert _outcomes(log) == {"disk": OK, "snapshot_r2": OK, "r2_budget": OK, "snapshot": OK}
 
 
+
+def test_r2_reads_a_size_answer_spread_over_lines_with_spaces(tmp_path):
+    result, _, log = _snapshot(tmp_path, host=R2_ONLY, STUB_SIZE_FORMAT="spaced")
+
+    assert result.returncode == 0, result.stderr
+    assert "R2 holds 7 objects, 1000 bytes" in result.stdout
+    assert _outcomes(log) == {"disk": OK, "snapshot_r2": OK, "r2_budget": OK, "snapshot": OK}
+
 @pytest.mark.skipif(
     any(Path(d, "restic").exists() for d in ("/opt/homebrew/bin", "/usr/local/bin")),
     reason="the script also looks for restic in Homebrew's folders, where it is installed",
