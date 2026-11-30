@@ -393,6 +393,12 @@ r2_database_snapshots() {
 # one database snapshot, and forgets nothing when the rest of the bucket
 # alone does not fit. A forget is recorded as a failed r2_budget: the morning
 # prune leaves nothing much past 30 days, so the guard cuts into them.
+over_budget() {
+    : >"${WORK}/r2_budget_failed"
+    record last_failure_at r2_budget || true
+    die "$@"
+}
+
 keep_r2_within_budget() {
     local usage bytes outside count previous=""
     : >"${WORK}/r2_budget_checked"
@@ -403,20 +409,20 @@ keep_r2_within_budget() {
         usage="$(r2_usage "${BUCKET}/${RESTIC_PREFIX}")"
         outside=$((bytes - ${usage#* }))
         [ $((outside + $1)) -le "${R2_BUDGET_BYTES}" ] ||
-            die "R2 holds ${outside} bytes outside the restic repository; with $1 more that is over the budget of ${R2_BUDGET_BYTES}"
+            over_budget "R2 holds ${outside} bytes outside the restic repository; with $1 more that is over the budget of ${R2_BUDGET_BYTES}"
         count="$(r2_database_snapshots)"
         [ "${count}" -gt 1 ] ||
-            die "R2 holds ${bytes} bytes with ${count} database snapshot left, over the budget of ${R2_BUDGET_BYTES}"
+            over_budget "R2 holds ${bytes} bytes with ${count} database snapshot left, over the budget of ${R2_BUDGET_BYTES}"
         [ -z "${previous}" ] || [ "${count}" -lt "${previous}" ] ||
-            die "forgetting R2's oldest database snapshot left ${count}"
+            over_budget "forgetting R2's oldest database snapshot left ${count}"
         previous="${count}"
         log "R2 holds ${bytes} bytes: forgetting its oldest database snapshot and deletion log"
-        : >"${WORK}/r2_budget_forgot"
+        : >"${WORK}/r2_budget_failed"
         record last_failure_at r2_budget || true
         # Grouped by tag, so each tag keeps its newest count - 1.
         restic_on r2 forget --tag database --tag deletions --group-by tags \
             --keep-last $((count - 1)) ${PRUNE} >/dev/null ||
-            die "forgetting R2's oldest snapshot failed"
+            over_budget "forgetting R2's oldest snapshot failed"
     done
 }
 
@@ -560,9 +566,10 @@ drill_snapshot() {
     deletions="$(grep -c '"user_id"' "${WORK}/${DELETIONS_FILE}" || true)"
     lines="$(grep -c . "${WORK}/${DELETIONS_FILE}" || true)"
     rm -f "${WORK}/${DELETIONS_FILE}"
-    [ "${lines}" -eq "${deletions}" ] ||
-        die "the latest deletion log in $1 has $((lines - deletions)) lines that name no account"
-    log "the latest deletion log in $1 names ${deletions} accounts"
+    # A line a killed portal cut off stays; the portal and the backend skip it.
+    [ "${lines}" -eq 0 ] || [ "${deletions}" -gt 0 ] ||
+        die "the latest deletion log in $1 names no account in its ${lines} lines"
+    log "the latest deletion log in $1 names ${deletions} accounts, $((lines - deletions)) lines none"
 }
 
 # A maintainer prunes the off-site repository by hand each month
@@ -571,7 +578,7 @@ drill_snapshot() {
 # and 40 days means a prune was missed.
 check_offsite_age() {
     local oldest overdue
-    oldest="$(restic_on offsite snapshots --json | { grep -o '"time":"[^"]*"' || true; } | head -n 1)" ||
+    oldest="$(restic_on offsite snapshots --json | { grep -o '"time":"[^"]*"' || true; } | sort | head -n 1)" ||
         die "listing the off-site snapshots failed"
     oldest="${oldest#\"time\":\"}"
     oldest="${oldest%\"}"
@@ -751,7 +758,7 @@ main() {
         check) check_all ;;
         restic) restic_on "$@" ;;
     esac
-    if [ -e "${WORK}/r2_budget_checked" ] && [ ! -e "${WORK}/r2_budget_forgot" ]; then
+    if [ -e "${WORK}/r2_budget_checked" ] && [ ! -e "${WORK}/r2_budget_failed" ]; then
         record last_success_at r2_budget || true
     fi
     [ -z "${FAILED}" ] || die "failed:${FAILED}"

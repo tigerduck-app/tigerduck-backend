@@ -333,6 +333,7 @@ def test_r2_over_budget_with_one_database_snapshot_left_fails(tmp_path):
     assert calls.count(SNAPSHOT) == 1
     outcomes = _outcomes(log)
     assert (outcomes["snapshot_offsite"], outcomes["snapshot_r2"]) == (OK, FAILED)
+    assert outcomes["r2_budget"] == FAILED
 
 
 def test_r2_forgets_nothing_when_the_rest_of_the_bucket_is_over_budget(tmp_path):
@@ -342,7 +343,7 @@ def test_r2_forgets_nothing_when_the_rest_of_the_bucket_is_over_budget(tmp_path)
     assert result.returncode == 1
     assert "9500000000 bytes outside the restic repository" in result.stderr
     assert "forget" not in calls
-    assert _outcomes(log)["snapshot_r2"] == FAILED
+    assert (_outcomes(log)["snapshot_r2"], _outcomes(log)["r2_budget"]) == (FAILED, FAILED)
 
 
 @pytest.mark.parametrize("where", ["STUB_HOST_FREE_KB", "STUB_DB_FREE_KB"])
@@ -410,12 +411,20 @@ def test_a_drill_after_this_runs_snapshot_failed_fails(tmp_path):
     assert outcomes["drill-restic"] == FAILED
 
 
-def test_a_deletion_log_with_lines_that_name_no_account_fails_its_drill(tmp_path):
+def test_a_deletion_log_that_names_no_account_fails_its_drill(tmp_path):
     result, _, log = _snapshot(tmp_path, "drill-restic", STUB_FAIL="garbled")
 
     assert result.returncode == 1
-    assert "the latest deletion log in r2 has 1 lines that name no account" in result.stderr
+    assert "the latest deletion log in r2 names no account in its 1 lines" in result.stderr
     assert _outcomes(log)["drill_snapshot_r2"] == FAILED
+
+
+def test_a_line_a_killed_portal_cut_off_passes_the_drill(tmp_path):
+    result, _, log = _snapshot(tmp_path, "drill-restic", STUB_FAIL="torn")
+
+    assert result.returncode == 0, result.stderr
+    assert "the latest deletion log in r2 names 1 accounts, 1 lines none" in result.stdout
+    assert _outcomes(log)["drill_snapshot_r2"] == OK
 
 
 def test_the_off_site_certificate_authority_reaches_restic_for_that_target_only(tmp_path):

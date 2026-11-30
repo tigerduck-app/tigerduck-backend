@@ -244,19 +244,20 @@ volume already holds: a deletion is never undone.
 
 ```bash
 deploy/backup/tigerduck-backup.sh restic offsite dump --tag deletions latest /deletions.jsonl \
-    > deletions.jsonl
-docker compose up -d portal          # the database and the portal, not the backend
+    > deletions.jsonl &&
+docker compose up -d portal &&       # the database and the portal, not the backend
 docker exec tigerduck-portal sh -c 'f=/var/lib/tigerduck/deletions/deletions.jsonl;
-    test ! -e "$f" || cat "$f"' >> deletions.jsonl
+    test ! -e "$f" || cat "$f"' >> deletions.jsonl &&
 sort -u deletions.jsonl |
-    docker exec -i tigerduck-portal sh -c 'cat > /var/lib/tigerduck/deletions/deletions.jsonl'
+    docker exec -i tigerduck-portal sh -c 'cat > /var/lib/tigerduck/deletions/deletions.jsonl' &&
 rm deletions.jsonl
 ./start.sh
 docker compose restart backend      # it replays the log as it starts
 ```
 
-Only a missing log file is taken as empty; a read that fails stops there,
-before the volume is overwritten. `./start.sh` leaves a running backend as
+Only a missing log file is taken as empty; a step that fails stops the
+chain, before the volume is overwritten, and leaves `deletions.jsonl` to
+check. `./start.sh` leaves a running backend as
 it is, hence the restart, and grants the monitor role again.
 
 ## Retiring the nightly dump
