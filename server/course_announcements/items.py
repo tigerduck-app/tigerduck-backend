@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from sqlalchemy import Date, cast, func, select, update
@@ -78,7 +78,7 @@ async def record_items(
     now: datetime,
     *,
     auto_apply: bool,
-    first_period_start: str,
+    first_period_start: time,
 ) -> list[CourseAnnouncementItem]:
     """Store the items of `output`, the stored result of `extraction`, with
     their checks, and with `auto_apply` write its add items that may apply.

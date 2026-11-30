@@ -3,7 +3,7 @@ one. Every announcement and answer here is invented."""
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 import pytest_asyncio
@@ -81,7 +81,7 @@ async def course(db_session):
 
 async def _check(
     db_session, fact=None, *, announcement=None, course_no="CS1001301", payload=None,
-    first_period_start="08:10", **kw
+    first_period_start=time(8, 10), **kw
 ):
     term_days = await lock_courses(db_session, "1151", [course_no])
     checks = await check_change(
@@ -267,18 +267,21 @@ async def test_the_timetable_check_reads_its_rooms_in_any_case_and_falls_back_to
 
 
 @pytest.mark.parametrize(
-    ("kind", "time", "ok"),
+    ("kind", "value", "ok"),
     [
         ("start", "07:00", False),
-        ("start", "08:09", False),
-        ("start", "08:10", True),
+        ("start", "07:39", False),
+        ("start", "07:40", True),
+        ("start", "08:00", True),
         ("start", "19:00", True),
-        ("end", "07:50", False),
+        ("end", "07:30", False),
         ("end", "15:00", True),
     ],
 )
-async def test_a_time_before_the_first_period_breaks_the_rules(db_session, course, kind, time, ok):
-    fact = extracted_change(kind=kind, **{f"{kind}_time": time})
+async def test_a_time_over_half_an_hour_before_the_first_period_breaks_the_rules(
+    db_session, course, kind, value, ok
+):
+    fact = extracted_change(kind=kind, **{f"{kind}_time": value})
 
     checks = await _check(db_session, fact)
 

@@ -13,7 +13,7 @@ import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from sqlalchemy import bindparam, select, text
@@ -75,6 +75,8 @@ _MEETING_WEEKDAYS = text(
     " AS m WHERE t.semester = :term AND t.course_no = :course"
 )
 _NOT_CLASS_DAY = {"no_meetings", "no_class_day", "holiday"}
+# How much earlier than the first period a class may be moved to start.
+_EARLY_START = timedelta(minutes=30)
 
 # Monday to Sunday.
 ZH_WEEKDAYS = "一二三四五六日"
@@ -368,13 +370,13 @@ async def check_change(
     payload: Mapping[str, Any],
     evidence: str,
     announcement: Announcement,
-    first_period_start: str,
+    first_period_start: time,
     editing: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each check of `payload` for `course_no`, by name, each with `ok`.
-    `first_period_start` is when the first period starts, "HH:mm"; no class
-    starts or ends earlier, so an earlier time is an evening one read on a
-    12-hour clock."""
+    `first_period_start` is when the first period starts; no class starts or
+    ends more than `_EARLY_START` earlier, so an earlier time is an evening
+    one read on a 12-hour clock."""
     first, last = days_of(payload)
     periods = payload["periods"]
     well_formed = _well_formed(payload, first, last, first_period_start)
@@ -481,7 +483,7 @@ def _weekdays(payload: Mapping[str, Any], first: date, last: date) -> set[int]:
 
 
 def _well_formed(
-    payload: Mapping[str, Any], first: date, last: date, first_period_start: str
+    payload: Mapping[str, Any], first: date, last: date, first_period_start: time
 ) -> bool:
     """Whether `course_changes` would take the payload as it stands."""
     if payload["mode"] == "day":
@@ -496,8 +498,10 @@ def _well_formed(
         if kind not in _OPTIONAL_FIELDS or payload[field] is not None
     )
     room = payload["room"]
+    earliest = datetime.combine(first, first_period_start) - _EARLY_START
     times = all(
-        payload[field] is None or payload[field] >= first_period_start
+        payload[field] is None
+        or datetime.combine(first, time.fromisoformat(payload[field])) >= earliest
         for field in ("start_time", "end_time")
     )
     return (

@@ -785,6 +785,32 @@ async def test_a_time_is_read_against_the_earliest_period_when_the_first_is_not_
     assert item.checks["rules"]["codes"] == ["format"]
 
 
+@pytest.mark.parametrize(
+    ("times", "start"),
+    [({}, "08:00"), ({"1": "8:10"}, "08:30")],
+    ids=["early-start", "no-leading-zero"],
+)
+async def test_a_class_may_start_up_to_half_an_hour_before_the_first_period(
+    announcement_course, times, start
+):
+    settings = announcement_course.settings
+    announcement_course.settings = settings.model_copy(
+        update={"course_period_start_times": {**settings.course_period_start_times, **times}}
+    )
+    text = f"11/19（四）提早到 {start} 上課"
+    await announcement_course.post(text=text, scores={"class_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            course_changes=[extracted_change(kind="start", start_time=start, evidence=text)],
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert item.checks["rules"] == {"ok": True, "codes": [], "change_ids": []}
+
+
 async def test_a_range_past_the_term_ends_on_its_last_day(announcement_course):
     text = "11/16 起到學期末改到 IB-302"
     await announcement_course.post(text=text, scores={"class_change": 0.98})
