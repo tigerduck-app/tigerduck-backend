@@ -5,10 +5,11 @@ listener (`server/routes/custom_push.py`), which counts by the push
 pipeline's own rule, writes the push jobs and records the send in
 admin_audit_log; the portal names the operator in `X-Admin-Actor`. A send
 runs only on an audience held a few minutes before, and sending the same
-request id again answers the first send.
+request id again answers the first send, as asking for its state does.
 """
 from __future__ import annotations
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Request
@@ -72,3 +73,8 @@ async def recent(pool=Depends(get_pool), limit: int = 30) -> JSONResponse:
             for r in rows
         ]
     )
+
+
+@router.get("/{request_id}")
+async def send_state(request: Request, request_id: uuid.UUID) -> JSONResponse:
+    return await forward_to_backend(request, "GET", f"/admin/custom-push/{request_id.hex}")

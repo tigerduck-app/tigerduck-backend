@@ -60,6 +60,7 @@ OTHER_READS = {
     ("course_changes.py", "list_changes"),
     ("course_changes.py", "list_courses"),
     ("custom_push.py", "recent"),
+    ("custom_push.py", "send_state"),
     ("device_lists.py", "get_list"),
     ("device_lists.py", "list_lists"),
     ("links.py", "list_links"),
