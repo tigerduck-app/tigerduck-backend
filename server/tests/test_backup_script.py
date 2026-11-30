@@ -1,4 +1,4 @@
-"""deploy/backup/tigerduck-backup.sh, run against stub rclone, gpg and docker.
+"""deploy/backup/tigerduck-backup.sh, run against stub rclone, gpg, docker, restic and df.
 
 No test reaches R2, a database or Docker: the stubs on PATH log how they
 were called, and STUB_FAIL makes one step fail. What matters is that the
@@ -43,6 +43,10 @@ case "$4" in
         case "$5" in tigerduck_r2:*) echo encrypted > "$6" ;; esac
         case "$6" in tigerduck_r2:*) if [ "${STUB_FAIL:-}" = upload ]; then exit 1; fi ;; esac ;;
     delete) if [ "${STUB_FAIL:-}" = prune ]; then exit 1; fi ;;
+    # The bucket shrinks by 1 GB for each snapshot restic forgot.
+    size)
+        forgot=$(grep -c "forget --keep-last" "$STUB_LOG" || true)
+        printf '{"count":7,"bytes":%s,"sizeless":0}\\n' $(( ${STUB_R2_BYTES:-1000} - forgot * 1000000000 )) ;;
 esac
 """,
     # Logs argv, the passphrase from fd 3 and what --symmetric read on
@@ -71,6 +75,10 @@ esac
 echo "argv: $*" >> "$STUB_LOG"
 case "$*" in
     "ps -aq"*) echo orphan123 ;;
+    *"df -Pk"*) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nvol 0 0 %s 0%% /data\\n' "${STUB_DB_FREE_KB:-104857600}" ;;
+    *pg_dump*--format=plain*)
+        if [ "${STUB_FAIL:-}" = pg_dump ]; then exit 1; fi
+        echo PLAIN ;;
     *pg_dump*) echo PGDMP ;;
     *pg_restore*)
         echo "restore stdin: $(cat)" >> "$STUB_LOG.env"
@@ -80,11 +88,44 @@ case "$*" in
         if [ "${STUB_FAIL:-}" = table ]; then exit 1; fi
         echo 3 ;;
     *"SELECT count"*) echo 3 ;;
-    *psql*) cat >> "$STUB_LOG.sql" ;;
+    *"-i tigerduck-backup-drill-"*psql*)
+        echo "psql restore stdin: $(cat)" >> "$STUB_LOG.env"
+        if [ "${STUB_FAIL:-}" = psql_restore ]; then exit 1; fi ;;
+    # One line per statement, with the variables psql was given.
+    *psql*) echo "psql: $* :: $(tr '\\n' ' ')" >> "$STUB_LOG.sql" ;;
 esac
 """,
     "date": """#!/bin/bash
-if [ "$1" = +%u ]; then echo "${STUB_WEEKDAY:-3}"; else exec /bin/date "$@"; fi
+case "$1" in
+    +%u) echo "${STUB_WEEKDAY:-3}" ;;
+    +%H) echo "${STUB_HOUR:-22}" ;;
+    +%d) echo "${STUB_DAY:-15}" ;;
+    *) exec /bin/date "$@" ;;
+esac
+""",
+    "df": """#!/bin/bash
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\ndisk 0 0 %s 0%% /\\n' "${STUB_HOST_FREE_KB:-104857600}"
+""",
+    # Logs argv and its settings, which come only through the environment;
+    # runs the command a backup streams from, as restic does.
+    "restic": """#!/bin/bash
+echo "argv: $*" >> "$STUB_LOG"
+echo "restic env: $RESTIC_REPOSITORY password=$RESTIC_PASSWORD rest=${RESTIC_REST_USERNAME:-}:${RESTIC_REST_PASSWORD:-} aws=${AWS_ACCESS_KEY_ID:-}:${AWS_SECRET_ACCESS_KEY:-} region=${AWS_DEFAULT_REGION:-}" >> "$STUB_LOG.env"
+case "$RESTIC_REPOSITORY" in rest:*) target=offsite ;; *) target=r2 ;; esac
+case "$1" in
+    backup)
+        if [ "${STUB_FAIL:-}" = "snapshot-$target" ]; then exit 1; fi
+        while [ "$1" != -- ]; do shift; done
+        shift
+        dump="$("$@")" || exit 1
+        echo "restic stdin: $dump" >> "$STUB_LOG.env"
+        echo '{"message_type":"status","percent_done":1}'
+        echo "{\\"message_type\\":\\"summary\\",\\"data_added\\":1234,\\"data_added_packed\\":567,\\"snapshot_id\\":\\"snap$target\\"}" ;;
+    snapshots)
+        for _ in $(seq 1 "${STUB_SNAPSHOTS:-3}"); do printf '{"short_id":"x"}'; done ;;
+    dump) echo "PLAIN-from-$target" ;;
+    check) if [ "${STUB_FAIL:-}" = "check-$target" ]; then exit 1; fi ;;
+esac
 """,
 }
 
@@ -93,6 +134,8 @@ def _run(
     tmp_path: Path,
     *args: str,
     settings: dict[str, str] = SETTINGS,
+    host_settings: dict[str, str] | None = None,
+    missing: tuple[str, ...] = (),
     **stub_env: str,
 ):
     repo = tmp_path / "repo"
@@ -100,9 +143,15 @@ def _run(
     lines = ["POSTGRES_PASSWORD=unrelated"]
     lines += [f"{key}={value}" for key, value in settings.items()]
     (repo / ".env").write_text("\n".join(lines) + "\n")
+    if host_settings is not None:
+        host = tmp_path / ".config" / "tigerduck"
+        host.mkdir(parents=True, exist_ok=True)
+        (host / "backup.env").write_text("".join(f"{k}={v}\n" for k, v in host_settings.items()))
     stubs = tmp_path / "bin"
     stubs.mkdir(exist_ok=True)
     for name, body in STUBS.items():
+        if name in missing:
+            continue
         path = stubs / name
         path.write_text(body)
         path.chmod(0o755)

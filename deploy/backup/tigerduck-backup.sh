@@ -1,18 +1,28 @@
 #!/usr/bin/env bash
-# Encrypted off-site backups of the compose postgres to Cloudflare R2, and a
-# restore drill that proves the newest one restores. Runs on the host, from
-# launchd (deploy/launchd/ai.tigerduck.backup.plist); the runbook is the
-# "Upgrading to 3.4.0" section of MIGRATE.md. Written for macOS /bin/bash 3.2.
+# Encrypted off-site backups of the compose postgres, and restore drills that
+# prove they restore. Runs on the host, from launchd: the nightly dump to
+# Cloudflare R2 (deploy/launchd/ai.tigerduck.backup.plist; its runbook is the
+# "Upgrading to 3.4.0" section of MIGRATE.md), and the restic snapshots three
+# times a day (deploy/launchd/ai.tigerduck.snapshot.plist; its runbook is
+# deploy/backup/README.md). Written for macOS /bin/bash 3.2.
 #
 #   tigerduck-backup.sh backup         dump, encrypt, upload, prune past 30 days
 #   tigerduck-backup.sh drill          restore the newest backup into a throwaway container
-#   tigerduck-backup.sh nightly        backup, then the drill on Sundays (launchd runs this)
+#   tigerduck-backup.sh nightly        the disk check, backup, then the drill on Sundays (launchd runs this)
 #   tigerduck-backup.sh list           list the backups in the bucket, oldest first
 #   tigerduck-backup.sh fetch [NAME]   download and decrypt NAME (default: newest) into ./
+#   tigerduck-backup.sh snapshot       the disk check and a snapshot into each restic repository; Sunday mornings also full and drill-restic, the first Sunday of a month check (launchd runs this)
+#   tigerduck-backup.sh full           the week's full file: a compressed dump, encrypted, to its targets
+#   tigerduck-backup.sh drill-restic   restore the newest full file and each repository's latest snapshot into throwaway containers
+#   tigerduck-backup.sh check          restic check --read-data-subset=10% of each repository
+#   tigerduck-backup.sh restic TARGET ARGS...   restic on TARGET (offsite or r2) with its settings, for a restore by hand
 #
-# Settings come from the checkout's .env (TIGERDUCK_BACKUP_*). Each success is
-# recorded in ops.backup_status, which sql-exporter turns into
-# tigerduck_backup_last_success_timestamp_seconds for the alerts.
+# Settings come from the host-only ~/.config/tigerduck/backup.env, then the
+# checkout's .env (TIGERDUCK_BACKUP_*); restic's only from the host-only file,
+# since the containers read .env. Each outcome is recorded in
+# ops.backup_status, which sql-exporter turns into
+# tigerduck_backup_last_{success,failure}_timestamp_seconds for the alerts, and
+# each snapshot's size in ops.backup_snapshots.
 set -euo pipefail
 umask 077
 
@@ -23,6 +33,7 @@ REPO_DIR="${TIGERDUCK_REPO_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
 TMP_BASE="${TMPDIR:-/tmp}"
 LOCK="${TMP_BASE%/}/tigerduck-backup.lock"
 ENV_FILE="${REPO_DIR}/.env"
+HOST_ENV_FILE="${TIGERDUCK_BACKUP_ENV:-${HOME}/.config/tigerduck/backup.env}"
 DB_CONTAINER="tigerduck-db"
 PREFIX="postgres"
 OBJECT_GLOB="tigerduck-*.dump.gpg"
@@ -30,10 +41,22 @@ RETENTION="30d"
 DRILL_IMAGE="postgres:17-alpine"
 DRILL_TABLES="users user_devices device_push_tokens user_courses user_assignments push_jobs bulletins"
 SETTINGS="TIGERDUCK_BACKUP_S3_ENDPOINT TIGERDUCK_BACKUP_S3_BUCKET TIGERDUCK_BACKUP_S3_ACCESS_KEY_ID TIGERDUCK_BACKUP_S3_SECRET_ACCESS_KEY TIGERDUCK_BACKUP_PASSPHRASE"
+RESTIC_SETTINGS="TIGERDUCK_BACKUP_RESTIC_PASSWORD TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY TIGERDUCK_BACKUP_RESTIC_OFFSITE_USER TIGERDUCK_BACKUP_RESTIC_OFFSITE_PASSWORD TIGERDUCK_BACKUP_FULL_OFFSITE_REMOTE"
+# Under the bucket: the restic repository and the newest full file.
+RESTIC_PREFIX="restic"
+FULL_PREFIX="full"
+SNAPSHOT_FILE="tigerduck.sql"
+R2_RETENTION="30d"
+# R2's free tier holds 10 GB; R2's oldest snapshots give way before 9.
+R2_BUDGET_BYTES=9000000000
+# Kept free for a restore, in KiB: 20 GiB.
+MIN_FREE_KB=20971520
 
 WORK=""
 DRILL_CONTAINER=""
 RUNNING=""
+FAILED=""
+MORNING=""
 
 usage() {
     sed -n 's/^#   \(tigerduck-backup.sh \)/usage: \1/p' "$0" >&2
@@ -49,11 +72,15 @@ log() {
     echo "tigerduck-backup: $(date -u +%Y-%m-%dT%H:%M:%SZ) $*"
 }
 
-cleanup() {
-    local status=$?
+drop_drill() {
     if [ -n "${DRILL_CONTAINER}" ]; then
         docker rm -f "${DRILL_CONTAINER}" >/dev/null 2>&1 || true
     fi
+}
+
+cleanup() {
+    local status=$?
+    drop_drill
     if [ -n "${WORK}" ]; then
         rm -rf "${WORK}"
     fi
@@ -83,14 +110,19 @@ wait_for_docker() {
     die "docker did not answer for 10 minutes"
 }
 
-# Parsed rather than sourced, so nothing else in .env runs or is exported.
+# Parsed rather than sourced, so nothing else in them runs or is exported.
+# The host-only file wins over .env.
 env_value() {
-    local line value=""
-    while IFS= read -r line || [ -n "${line}" ]; do
-        case "${line}" in
-            "$1="*) value="${line#*=}" ;;
-        esac
-    done <"${ENV_FILE}"
+    local file line value="" found=""
+    for file in "${HOST_ENV_FILE}" "${ENV_FILE}"; do
+        [ -r "${file}" ] || continue
+        while IFS= read -r line || [ -n "${line}" ]; do
+            case "${line}" in
+                "$1="*) value="${line#*=}" found=1 ;;
+            esac
+        done <"${file}"
+        [ -z "${found}" ] || break
+    done
     value="${value%$'\r'}"
     case "${value}" in
         \"*\") value="${value#\"}" && value="${value%\"}" ;;
@@ -107,8 +139,28 @@ load_settings() {
         printf -v "${name}" '%s' "$(env_value "${name}")"
         [ -n "${!name}" ] || missing="${missing} ${name}"
     done
-    [ -z "${missing}" ] || die "not set in ${ENV_FILE}:${missing}"
-    REMOTE="tigerduck_r2:${TIGERDUCK_BACKUP_S3_BUCKET}/${PREFIX}"
+    [ -z "${missing}" ] || die "not set in ${HOST_ENV_FILE} or ${ENV_FILE}:${missing}"
+    BUCKET="tigerduck_r2:${TIGERDUCK_BACKUP_S3_BUCKET}"
+    REMOTE="${BUCKET}/${PREFIX}"
+}
+
+# .env reaches the backend and portal containers, so restic's settings are
+# read from the host-only file alone.
+load_restic_settings() {
+    local name
+    if grep -Eq '^TIGERDUCK_BACKUP_(RESTIC|FULL)_[A-Z_]*=.' "${ENV_FILE}"; then
+        die "restic settings are in ${ENV_FILE}, which the containers read; move them to ${HOST_ENV_FILE}"
+    fi
+    for name in ${RESTIC_SETTINGS}; do
+        unset "${name}"
+        printf -v "${name}" '%s' "$(env_value "${name}")"
+    done
+    [ -n "${TIGERDUCK_BACKUP_RESTIC_PASSWORD}" ] ||
+        die "not set in ${HOST_ENV_FILE}: TIGERDUCK_BACKUP_RESTIC_PASSWORD"
+    RESTIC_TARGETS="r2"
+    if [ -n "${TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY}" ]; then
+        RESTIC_TARGETS="offsite r2"
+    fi
 }
 
 require_tools() {
@@ -203,11 +255,8 @@ drill_sql() {
         -v ON_ERROR_STOP=1 -c "$1"
 }
 
-cmd_drill() {
-    local name orphan revision table count counts=""
-    RUNNING=drill
-    name="$(newest_backup)"
-    download "${name}"
+start_drill() {
+    local orphan
     # Left by a killed run; the lock means no other drill is going.
     for orphan in $(docker ps -aq --filter name=tigerduck-backup-drill); do
         docker rm -f "${orphan}" >/dev/null
@@ -219,22 +268,41 @@ cmd_drill() {
         -e POSTGRES_HOST_AUTH_METHOD=trust "${DRILL_IMAGE}" >/dev/null ||
         die "could not start the drill container"
     wait_for_drill_postgres
+}
+
+# restore_dump FILE: a custom-format dump, encrypted, into the drill.
+restore_dump() {
     # Roles are not in the dump; their grants would fail here.
-    gpg_with_passphrase --decrypt "${WORK}/${name}" |
+    gpg_with_passphrase --decrypt "${WORK}/$1" |
         docker exec -i "${DRILL_CONTAINER}" pg_restore -U tigerduck -d tigerduck \
             --no-owner --no-privileges --exit-on-error ||
-        die "decrypting or restoring ${name} failed"
+        die "decrypting or restoring $1 failed"
+}
+
+# check_restored WHAT: what every drill checks of the restored database.
+check_restored() {
+    local revision table count counts=""
     revision="$(drill_sql 'SELECT version_num FROM alembic_version')" ||
-        die "the restored ${name} has no alembic_version"
-    [ -n "${revision}" ] || die "the restored ${name} has an empty alembic_version"
+        die "the restored $1 has no alembic_version"
+    [ -n "${revision}" ] || die "the restored $1 has an empty alembic_version"
     for table in ${DRILL_TABLES}; do
         count="$(drill_sql "SELECT count(*) FROM ${table}")" ||
-            die "the restored ${name} has no ${table} table"
+            die "the restored $1 has no ${table} table"
         counts="${counts} ${table}=${count}"
     done
     docker rm -f "${DRILL_CONTAINER}" >/dev/null 2>&1 || true
     DRILL_CONTAINER=""
-    log "drill restored ${name}: alembic=${revision}${counts}"
+    log "drill restored $1: alembic=${revision}${counts}"
+}
+
+cmd_drill() {
+    local name
+    RUNNING=drill
+    name="$(newest_backup)"
+    download "${name}"
+    start_drill
+    restore_dump "${name}"
+    check_restored "${name}"
     record_success drill
 }
 
@@ -253,13 +321,244 @@ cmd_fetch() {
     log "wrote $(pwd)/${name%.gpg}"
 }
 
+# restic on TARGET (offsite or r2). Its settings go in the environment, never
+# on a command line; fd 9 is closed, as for gpg.
+restic_on() {
+    local target="$1"
+    shift
+    case "${target}" in
+        offsite)
+            [ -n "${TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY}" ] ||
+                die "no off-site repository: TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY is not set"
+            RESTIC_REPOSITORY="${TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY}" \
+            RESTIC_REST_USERNAME="${TIGERDUCK_BACKUP_RESTIC_OFFSITE_USER}" \
+            RESTIC_REST_PASSWORD="${TIGERDUCK_BACKUP_RESTIC_OFFSITE_PASSWORD}" \
+            RESTIC_PASSWORD="${TIGERDUCK_BACKUP_RESTIC_PASSWORD}" \
+                restic "$@" 9>&-
+            ;;
+        r2)
+            RESTIC_REPOSITORY="s3:${TIGERDUCK_BACKUP_S3_ENDPOINT%/}/${TIGERDUCK_BACKUP_S3_BUCKET}/${RESTIC_PREFIX}" \
+            AWS_ACCESS_KEY_ID="${TIGERDUCK_BACKUP_S3_ACCESS_KEY_ID}" \
+            AWS_SECRET_ACCESS_KEY="${TIGERDUCK_BACKUP_S3_SECRET_ACCESS_KEY}" \
+            AWS_DEFAULT_REGION=auto \
+            RESTIC_PASSWORD="${TIGERDUCK_BACKUP_RESTIC_PASSWORD}" \
+                restic "$@" 9>&-
+            ;;
+        *) die "not a restic target: ${target} (offsite or r2)" ;;
+    esac
+}
+
+# json_field FIELD LINE: a string or number in a line of JSON.
+json_field() {
+    printf '%s\n' "$2" | sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\).*/\1/p"
+}
+
+# The whole bucket, the nightly dumps included: "<objects> <bytes>".
+r2_usage() {
+    local size
+    size="$(r2 size --json "${BUCKET}")" || die "measuring the R2 bucket failed"
+    printf '%s %s' "$(json_field count "${size}")" "$(json_field bytes "${size}")"
+}
+
+# keep_r2_within_budget EXTRA: forget R2's oldest snapshots until the bucket
+# and EXTRA more bytes fit in R2_BUDGET_BYTES.
+keep_r2_within_budget() {
+    local usage bytes count
+    while :; do
+        usage="$(r2_usage)"
+        bytes="${usage#* }"
+        [ $((bytes + $1)) -gt "${R2_BUDGET_BYTES}" ] || return 0
+        count="$(restic_on r2 snapshots --json | { grep -o '"short_id"' || true; } | wc -l | tr -d ' ')" ||
+            die "listing the R2 snapshots failed"
+        [ "${count}" -gt 1 ] ||
+            die "R2 holds ${bytes} bytes with ${count} snapshot left, over the budget of ${R2_BUDGET_BYTES}"
+        log "R2 holds ${bytes} bytes: forgetting its oldest snapshot"
+        restic_on r2 forget --keep-last $((count - 1)) --prune >/dev/null ||
+            die "forgetting R2's oldest snapshot failed"
+    done
+}
+
+# record_snapshot TARGET ID ADDED STORED [OBJECTS BYTES]
+record_snapshot() {
+    docker exec -i "${DB_CONTAINER}" psql -U tigerduck -d tigerduck -q -v ON_ERROR_STOP=1 \
+        -v target="$1" -v id="$2" -v added="$3" -v stored="$4" \
+        -v objects="${5:-}" -v bytes="${6:-}" >/dev/null <<'SQL'
+INSERT INTO ops.backup_snapshots
+    (target, snapshot_id, added_bytes, stored_bytes, bucket_objects, bucket_bytes)
+VALUES (:'target', :'id', :'added'::bigint, :'stored'::bigint,
+        NULLIF(:'objects', '')::bigint, NULLIF(:'bytes', '')::bigint);
+SQL
+}
+
+# snapshot_to TARGET: a plain dump, uncompressed so that restic finds what the
+# last one already holds; restic compresses and encrypts it. A dump that
+# fails leaves no snapshot. Privileges name roles a restore may not have;
+# monitor-role grants them again at start.
+snapshot_to() {
+    local target="$1" output summary id added stored usage objects="" bytes=""
+    if [ "${target}" = r2 ]; then
+        keep_r2_within_budget 0
+    fi
+    output="$(restic_on "${target}" backup --json --host tigerduck \
+        --stdin-filename "${SNAPSHOT_FILE}" --stdin-from-command -- \
+        docker exec "${DB_CONTAINER}" pg_dump -U tigerduck -d tigerduck \
+        --format=plain --no-owner --no-privileges)" ||
+        die "the snapshot into ${target} failed"
+    summary="$(printf '%s\n' "${output}" | grep '"message_type":"summary"' | tail -n 1)"
+    id="$(json_field snapshot_id "${summary}")"
+    [ -n "${id}" ] || die "restic reported no snapshot in ${target}"
+    added="$(json_field data_added "${summary}")"
+    stored="$(json_field data_added_packed "${summary}")"
+    log "snapshot ${id} in ${target}: added to the repository ${added} bytes (${stored} stored)"
+    if [ "${target}" = r2 ]; then
+        if [ -n "${MORNING}" ]; then
+            restic_on r2 forget --keep-within "${R2_RETENTION}" --prune >/dev/null ||
+                die "forgetting R2's snapshots past ${R2_RETENTION} failed"
+        fi
+        usage="$(r2_usage)"
+        objects="${usage% *}"
+        bytes="${usage#* }"
+        log "R2 holds ${objects} objects, ${bytes} bytes"
+    fi
+    record_snapshot "${target}" "${id}" "${added}" "${stored}" "${objects}" "${bytes}" ||
+        die "could not record the snapshot in ops.backup_snapshots (run ./start.sh so monitor-role creates it)"
+}
+
+# The week's full file: a compressed dump, encrypted as the nightly ones are.
+# R2 keeps the newest only; the off-site target keeps each, and prunes them
+# itself after 3 years.
+cmd_full() {
+    local name size old
+    name="tigerduck-$(date -u +%Y%m%dT%H%M%SZ).dump.gpg"
+    docker exec "${DB_CONTAINER}" pg_dump -U tigerduck -d tigerduck --format=custom --no-owner |
+        gpg_with_passphrase --symmetric --cipher-algo AES256 --compress-algo none \
+            --output "${WORK}/${name}" ||
+        die "pg_dump in ${DB_CONTAINER} or its encryption failed"
+    size="$(wc -c <"${WORK}/${name}" | tr -d ' ')"
+    if [ -n "${TIGERDUCK_BACKUP_FULL_OFFSITE_REMOTE}" ]; then
+        rclone --config /dev/null --quiet copyto "${WORK}/${name}" \
+            "${TIGERDUCK_BACKUP_FULL_OFFSITE_REMOTE%/}/${name}" ||
+            die "upload of ${name} off-site failed"
+    else
+        log "no off-site target for full files: TIGERDUCK_BACKUP_FULL_OFFSITE_REMOTE is not set"
+    fi
+    keep_r2_within_budget "${size}"
+    r2 copyto "${WORK}/${name}" "${BUCKET}/${FULL_PREFIX}/${name}" ||
+        die "upload of ${name} to R2 failed"
+    for old in $(r2 lsf --files-only --max-depth 1 --include "${OBJECT_GLOB}" "${BUCKET}/${FULL_PREFIX}/"); do
+        if [ "${old}" != "${name}" ]; then
+            r2 deletefile "${BUCKET}/${FULL_PREFIX}/${old}" || die "deleting ${old} from R2 failed"
+        fi
+    done
+    rm -f "${WORK}/${name}"
+    log "stored the full file ${name} (${size} bytes)"
+}
+
+drill_full() {
+    local name
+    name="$(r2 lsf --files-only --max-depth 1 --include "${OBJECT_GLOB}" "${BUCKET}/${FULL_PREFIX}/" |
+        sort | tail -n 1)" || die "listing the full files in R2 failed"
+    [ -n "${name}" ] || die "no full file under ${BUCKET}/${FULL_PREFIX}/"
+    r2 copyto "${BUCKET}/${FULL_PREFIX}/${name}" "${WORK}/${name}" || die "download of ${name} failed"
+    start_drill
+    restore_dump "${name}"
+    rm -f "${WORK}/${name}"
+    check_restored "full file ${name}"
+}
+
+# drill_snapshot TARGET: TARGET's latest snapshot, a plain dump, into the drill.
+drill_snapshot() {
+    start_drill
+    restic_on "$1" dump latest "/${SNAPSHOT_FILE}" |
+        docker exec -i "${DRILL_CONTAINER}" psql -U tigerduck -d tigerduck -X -q \
+            -v ON_ERROR_STOP=1 >/dev/null ||
+        die "restoring the latest snapshot in $1 failed"
+    check_restored "latest snapshot in $1"
+}
+
+check_repository() {
+    restic_on "$1" check --read-data-subset=10% || die "restic check of $1 failed"
+    log "restic check of $1 passed"
+}
+
+# Room for a restore, on the host's disk and in the database's volume.
+check_disk() {
+    local host db
+    host="$(df -Pk "${REPO_DIR}" | awk 'NR == 2 { print $4 }')"
+    db="$(docker exec "${DB_CONTAINER}" df -Pk /var/lib/postgresql/data | awk 'NR == 2 { print $4 }')"
+    case "${host}" in '' | *[!0-9]*) die "could not read the host's free space" ;; esac
+    case "${db}" in '' | *[!0-9]*) die "could not read the database volume's free space" ;; esac
+    log "free for a restore: host $((host / 1048576)) GiB, database volume $((db / 1048576)) GiB"
+    [ "${host}" -ge "${MIN_FREE_KB}" ] && [ "${db}" -ge "${MIN_FREE_KB}" ] ||
+        die "under $((MIN_FREE_KB / 1048576)) GiB free for a restore"
+}
+
+# part KIND FUNCTION ARGS...: one part of a run, in a subshell, so that a part
+# that fails leaves the others running. Its outcome goes to
+# ops.backup_status under KIND.
+part() {
+    local kind="$1" status
+    shift
+    set +e
+    (
+        trap drop_drill EXIT
+        set -e
+        "$@"
+    )
+    status=$?
+    set -e
+    if [ "${status}" -eq 0 ]; then
+        record last_success_at "${kind}" ||
+            die "could not record the ${kind} in ops.backup_status (run ./start.sh so monitor-role creates it)"
+    else
+        record last_failure_at "${kind}" || true
+        FAILED="${FAILED} ${kind}"
+    fi
+}
+
+drill_restic() {
+    local target
+    part drill_full drill_full
+    for target in ${RESTIC_TARGETS}; do
+        part "drill_snapshot_${target}" drill_snapshot "${target}"
+    done
+}
+
+check_all() {
+    local target
+    for target in ${RESTIC_TARGETS}; do
+        part "check_${target}" check_repository "${target}"
+    done
+}
+
+cmd_snapshot() {
+    local target
+    # The 06:30 run, or that run started late after the Mac slept.
+    if [ "$(date +%H)" -lt 14 ]; then
+        MORNING=1
+    fi
+    part disk check_disk
+    for target in ${RESTIC_TARGETS}; do
+        part "snapshot_${target}" snapshot_to "${target}"
+    done
+    if [ -n "${MORNING}" ] && [ "$(date +%u)" = 7 ]; then
+        part full cmd_full
+        drill_restic
+        if [ "$(date +%d)" -le 7 ]; then
+            check_all
+        fi
+    fi
+}
+
 main() {
     [ "$#" -ge 1 ] || usage
     local command="$1"
     shift
     case "${command}" in
-        backup | drill | nightly | list) [ "$#" -eq 0 ] || usage ;;
+        backup | drill | nightly | list | snapshot | full | drill-restic | check)
+            [ "$#" -eq 0 ] || usage ;;
         fetch) [ "$#" -le 1 ] || usage ;;
+        restic) [ "$#" -ge 2 ] || usage ;;
         *) usage ;;
     esac
 
@@ -267,6 +566,7 @@ main() {
     case "${command}" in
         backup | nightly) RUNNING=backup ;;
         drill) RUNNING=drill ;;
+        snapshot | full | drill-restic | check) RUNNING="${command}" ;;
     esac
     trap cleanup EXIT
     trap 'exit 130' INT TERM HUP
@@ -275,11 +575,17 @@ main() {
     case "${command}" in
         list) require_tools rclone ;;
         fetch) require_tools rclone gpg ;;
-        *) require_tools rclone gpg docker ;;
+        restic) require_tools restic ;;
+        backup | drill | nightly) require_tools rclone gpg docker ;;
+        *) require_tools rclone gpg docker restic ;;
+    esac
+    case "${command}" in
+        snapshot | full | drill-restic | check | restic) load_restic_settings ;;
     esac
 
     case "${command}" in
-        backup | drill | nightly)
+        list | fetch | restic) ;;
+        *)
             acquire_lock
             # Work dirs a killed run left behind.
             find "${TMP_BASE}" -maxdepth 1 -type d -name 'tigerduck-backup.*' -mtime +0 \
@@ -290,9 +596,13 @@ main() {
     WORK="$(mktemp -d "${TMP_BASE%/}/tigerduck-backup.XXXXXX")"
 
     case "${command}" in
+        snapshot | full | drill-restic | check) RUNNING="" ;;
+    esac
+    case "${command}" in
         backup) cmd_backup ;;
         drill) cmd_drill ;;
         nightly)
+            part disk check_disk
             cmd_backup
             if [ "$(date +%u)" = 7 ]; then
                 cmd_drill
@@ -300,7 +610,13 @@ main() {
             ;;
         list) list_backups ;;
         fetch) cmd_fetch "$@" ;;
+        snapshot) cmd_snapshot ;;
+        full) part full cmd_full ;;
+        drill-restic) drill_restic ;;
+        check) check_all ;;
+        restic) restic_on "$@" ;;
     esac
+    [ -z "${FAILED}" ] || die "failed:${FAILED}"
 }
 
 main "$@"
