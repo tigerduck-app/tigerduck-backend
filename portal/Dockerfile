@@ -36,6 +36,8 @@ RUN npm ci --no-audit --no-fund
 # The full source comes in after deps so a source-only change doesn't
 # bust the install layer.
 COPY web/ ./
+# The reason rule src/lib/operatorText.ts shares with the Python app.
+COPY app/operator_text.json /app/operator_text.json
 RUN npm run build
 
 # ---------------------------------------------------------------------------

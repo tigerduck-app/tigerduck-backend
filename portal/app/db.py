@@ -13,11 +13,15 @@ the same database, so they agree on schema — the v3 tables (`users`,
 """
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import logging
+import random
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 import asyncpg
+from asyncpg.exceptions import DeadlockDetectedError
 from fastapi import Request
 
 if TYPE_CHECKING:
@@ -26,6 +30,11 @@ if TYPE_CHECKING:
 # Every portal connection names itself, so a restore can tell the other
 # sessions on the database apart (restore.py).
 APP_NAME = "tigerduck-portal"
+
+
+logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
+_DEADLOCK_ATTEMPTS = 3
 
 
 def _asyncpg_dsn(database_url: str) -> str:
@@ -56,22 +65,6 @@ async def open_pool(app: "FastAPI") -> None:
     )
 
 
-@asynccontextmanager
-async def own_transaction(database_url: str, command_timeout: float) -> AsyncIterator[asyncpg.Connection]:
-    """A transaction on a connection outside the pool, for statements that
-    may outlast the pool's timeout."""
-    conn = await asyncpg.connect(
-        _asyncpg_dsn(database_url),
-        command_timeout=command_timeout,
-        server_settings={"application_name": APP_NAME},
-    )
-    try:
-        async with conn.transaction():
-            yield conn
-    finally:
-        await conn.close()
-
-
 async def close_pool(app: "FastAPI") -> None:
     pool = getattr(app.state, "pool", None)
     if pool is not None:
@@ -89,3 +82,39 @@ def get_pool(request: Request) -> asyncpg.Pool:
             detail="portal database not configured (TIGERDUCK_DATABASE_URL unset)",
         )
     return pool
+
+
+async def transaction_retrying_deadlocks(
+    conn, body: Callable[[], Awaitable[_T]], *, what: str
+) -> _T:
+    """`body()` in a transaction of its own on `conn`, run again when Postgres
+    aborts it as a deadlock, up to three tries. For a transaction that locks
+    rows another, such as the sync executor's, locks the other way round
+    (server/AGENTS.md)."""
+    for attempt in range(1, _DEADLOCK_ATTEMPTS + 1):
+        try:
+            async with conn.transaction():
+                return await body()
+        except DeadlockDetectedError:
+            if attempt == _DEADLOCK_ATTEMPTS:
+                raise
+            logger.warning("%s aborted as a deadlock, attempt %d", what, attempt)
+            # Jittered, so the transaction it lost to can finish first.
+            await asyncio.sleep(random.uniform(0.1, 0.5))
+    raise AssertionError("unreachable")
+
+
+@asynccontextmanager
+async def own_transaction(database_url: str, command_timeout: float) -> AsyncIterator[asyncpg.Connection]:
+    """A transaction on a connection outside the pool, for statements that
+    may outlast the pool's timeout."""
+    conn = await asyncpg.connect(
+        _asyncpg_dsn(database_url),
+        command_timeout=command_timeout,
+        server_settings={"application_name": APP_NAME},
+    )
+    try:
+        async with conn.transaction():
+            yield conn
+    finally:
+        await conn.close()

@@ -54,12 +54,19 @@ def build_router(settings: Settings) -> PushRouter:
 
     Apple side is delegated to `build_sender` so the same APNs cred check
     keeps working. Android side spins up `FcmSender` only when both the
-    project id and credentials file are present, otherwise falls back to
-    `RecordingFcmSender` — mirrors the APNs dev-fallback behavior so a
-    laptop without Firebase creds can still boot the server.
+    project id and credentials file are present, otherwise, in development,
+    falls back to `RecordingFcmSender`, as APNs does, so a laptop without
+    Firebase creds can still boot the server. Production refuses to start
+    without either.
     """
+    fcm_configured = bool(settings.fcm_project_id) and settings.fcm_credentials_path.exists()
+    if not fcm_configured and settings.env == "production":
+        raise RuntimeError(
+            "FCM is not configured: production needs TIGERDUCK_FCM_PROJECT_ID "
+            "and the service account at TIGERDUCK_FCM_CREDENTIALS_PATH"
+        )
     apple = build_sender(settings)
-    if settings.fcm_project_id and settings.fcm_credentials_path.exists():
+    if fcm_configured:
         from server.push.fcm_client import FcmSender
 
         logger.info("fcm.using_real_sender", project_id=settings.fcm_project_id)

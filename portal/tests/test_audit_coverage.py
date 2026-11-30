@@ -7,6 +7,7 @@ these tests do not have. A new route has to land in one of the sets below.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 ROUTES = Path(__file__).resolve().parents[1] / "app" / "routes"
@@ -23,6 +24,7 @@ READ_ONLY_WRITES = {
 # X-Admin-Actor.
 BACKEND_AUDITED_WRITES = {
     ("course_announcements.py", "reextract"),
+    ("moodle/push.py", "force_push_tick"),
     ("links.py", "create_link"),
     ("links.py", "test_link"),
     ("links.py", "update_link"),
@@ -51,6 +53,7 @@ PERSONAL_READS = {
     ("moodle/inspection.py", "sync_courses"),
     ("moodle/inspection.py", "sync_events"),
     ("moodle/jobs.py", "list_moodle_jobs"),
+    ("moodle/jobs.py", "retry_preview"),
     ("moodle/logs.py", "sync_logs"),
     ("moodle/status.py", "moodle_stats"),
     ("users.py", "get_user"),
@@ -105,7 +108,7 @@ def test_every_write_route_calls_audit() -> None:
         (module, name)
         for module, name, _, body in writes
         if (module, name) not in READ_ONLY_WRITES | BACKEND_AUDITED_WRITES
-        and "await audit(" not in body
+        and not re.search(r"await audit(_each)?\(", body)
     ]
     unforwarded = [
         (module, name)

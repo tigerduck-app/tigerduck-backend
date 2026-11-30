@@ -1,11 +1,13 @@
 """Operator actions recorded in `admin_audit_log` (model: server/admin_audit.py).
 
 Each route that changes state, shows one account's data or lists many
-students or devices calls `audit()` itself once the action has succeeded,
+students or devices calls `audit()`, or `audit_each()` for a row per account
+of a bulk action, itself once the action has succeeded,
 inside the action's transaction where it has one: a failed or rolled-back
 action leaves no row. Rows name accounts
-and devices by `users.id` and `user_devices.id`; `detail` holds counts and
-filters, never a student id, a typed search, a push body or a token.
+and devices by `users.id` and `user_devices.id`; `detail` holds counts,
+filters and the operator's reason (`operator_text.Reason`), never a student
+id, a typed search, a push body or a token.
 """
 from __future__ import annotations
 
@@ -85,3 +87,18 @@ async def audit(
         None if device_id is None else str(device_id),
         json.dumps(detail),
     )
+
+
+async def audit_each(
+    conn, request: Request, action: str, rows: list[tuple[Any, dict[str, Any]]]
+) -> None:
+    """One row per (account id, detail) of a bulk action, in one round trip,
+    so the action's row locks are not held across one per row."""
+    if rows:
+        await conn.executemany(
+            _INSERT,
+            [
+                (request.state.actor, action, str(user_id), None, json.dumps(detail))
+                for user_id, detail in rows
+            ],
+        )

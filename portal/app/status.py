@@ -242,7 +242,8 @@ def fcm_config(env_project_id: str, path_str: str) -> dict[str, Any]:
       * `ok`        — env value present, JSON readable, project ids match
       * `mismatch`  — both present but the JSON's project_id differs
       * `missing`   — exactly one of (env value, JSON file) present
-      * `disabled`  — neither configured (intentional — recording stub)
+      * `disabled`  — neither configured: a recording stub in development;
+                      production refuses to start (server/push/router.py)
 
     `project_id` in the response is the env value when present, otherwise
     the JSON's project_id when only that side exists, otherwise None.
