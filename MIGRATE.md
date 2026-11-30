@@ -45,9 +45,32 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `auth.refresh.revoked_token` with `reason=logout`. Two installs that
   share a device id and an account now end each other's session at every
   sign-in.
-- **No migration and no `.env` change.** `logout` is an existing revoked
-  reason. Rollback: check out 4.7.0 and run `./start.sh`; sessions
-  already ended stay ended.
+- **The sign-in change needs no migration.** `logout` is an existing
+  revoked reason; sessions already ended stay ended after a rollback.
+- **Deregister and custom push run on a stored preview.** `admin_previews`
+  (migration `c4e1a7b9d2f6`) keeps what the operator was shown, and the
+  action runs only on it, within 10 minutes and once; the nightly audit
+  purge drops a preview a day after it expires. `POST /api/deregister`
+  takes `preview_id`, `student_id` and a one-line `reason`, and the
+  preview is `POST /api/deregister/preview`; it counts every table the
+  account's deletion cascades to and the rows it only unlinks, and fails
+  when a count fails. A custom push holds its audience with
+  `POST /api/custom-push/audiences` and sends with the `request_id` it
+  returns, plus a one-line `reason`; sending the same id again answers the
+  first send. The backend's admin listener (`/admin/custom-push`) now
+  counts, holds and sends, by the push pipeline's own rule: a device with
+  only an expired token or a Mac no longer counts. A recorded push goes to
+  the anonymous devices held, not to those registered since.
+- **New `.env` key `TIGERDUCK_PORTAL_DEREGISTER_KEY`.** A deregister's
+  audit row keeps an HMAC of the student id under it and lists what was
+  deleted; the Deregister page's lookup finds that receipt by the id.
+  `./start.sh` generates the key into `.env` when it is missing. Keep it:
+  a new key no longer finds earlier receipts. A production portal without
+  it refuses to deregister.
+- Rollback: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`,
+  which drops `admin_previews`, then check out 4.7.0 and run `./start.sh`.
+  The key stays in `.env`, unread.
 
 ## Upgrading to 4.7.0
 

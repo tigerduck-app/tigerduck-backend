@@ -35,7 +35,9 @@ server/
 ├── models.py                  # DeviceRegistration, DeviceList, CustomPushDispatch
 ├── security.py                # shared-secret dependency (X-Push-Token) for the admin endpoints
 ├── system_settings.py         # operator-tunable settings read at runtime
-├── admin_audit.py             # admin_audit_log (the portal writes it) + retention
+├── admin_audit.py             # admin_audit_log (the portal writes it), the
+│                              #   previews a deregister or custom push runs on,
+│                              #   and their retention
 ├── tls_pins/                  # the apps' signed TLS pin document: models, document
 │                              #   (the only code that signs), watcher, routes
 ├── tls_chain.py               # completes a chain sent without its intermediates
@@ -78,6 +80,7 @@ server/
 │   ├── academic_calendar.py   # /v3/calendar/*: semesters, course-changes (ETag)
 │   ├── course_catalog.py      # /v3/course-catalog/{semester}
 │   ├── links.py               # /links/{name} (public, unversioned) + admin router
+│   ├── custom_push.py         # /admin/custom-push: the portal's custom push
 │   ├── bulletins_feed.py      # /v3/bulletins/*
 │   ├── bulletins_v3.py        # subscriptions + read-state
 │   ├── schedule_v3.py         # /v3/schedule/*
@@ -105,7 +108,9 @@ server/
 │   ├── session_reauth.py      # asks a device left without a session to sign in again
 │   ├── course_reminders.py    # course reminder scan, and its check before sending
 │   ├── class_starts.py        # course changes applied to a class Live Activity start
-│   ├── custom_push_targeting.py   # device filters; used by the anonymous bulletin dispatcher
+│   ├── custom_push_targeting.py   # who a custom push reaches: signed-in devices by the
+│   │                              #   pipeline's `deliverable`, anonymous ones for the
+│   │                              #   bulletin dispatcher
 │   ├── custom_push_dispatcher.py  # drains the legacy custom_push_dispatches table on a
 │   │                              #   tick; nothing writes that table any more
 │   └── retention.py           # prune terminal push_jobs
@@ -274,11 +279,22 @@ into the backend container via `docker-compose.yml`.
   batch back and claims again. `POST /push-tick` (X-Push-Token)
   forces one: it waits up to 20s, then answers `done: false` and lets the
   tick finish on its own; a call while that tick runs joins it.
-- The operator endpoints, `POST /push-tick`, `/v3/admin/sync-policies` and
-  `/admin/links`, live on a separate FastAPI app that the admin listener
-  (`TIGERDUCK_ADMIN_PORT`, 9001) serves inside the API process, bound to
-  the backend's alias on the internal `tigerduck-admin` network. The API
-  port never serves them. Add an operator endpoint there, not to the API.
+- The operator endpoints, `POST /push-tick`, `/v3/admin/sync-policies`,
+  `/admin/links` and `/admin/custom-push`, live on a separate FastAPI app
+  that the admin listener (`TIGERDUCK_ADMIN_PORT`, 9001) serves inside the
+  API process, bound to the backend's alias on the internal
+  `tigerduck-admin` network. The API port never serves them. Add an
+  operator endpoint there, not to the API.
+- The portal's deregister and custom push run only on a preview stored in
+  `admin_previews` (`admin_audit.py`), within 10 minutes and once; a
+  repeat of a custom push answers the first send. A custom push counts and
+  holds only the signed-in devices `deliverable` (`push/pipeline.py`)
+  lets the pipeline send to, and a recorded push's bulletin names the
+  anonymous devices held (`device_ids`), which the bulletin dispatcher
+  keeps to. A deregister's preview counts every table `ON DELETE CASCADE`
+  reaches from `users` and fails when a count does; its audit row keeps
+  an HMAC of the student id under `TIGERDUCK_PORTAL_DEREGISTER_KEY`, never
+  the id.
 - The `course` and `assignment` channels deliver to iPhone and iPad only
   (`APPLE_HANDHELD_PLATFORMS`); Android posts its own class reminders.
   The reminder scans file nothing for a user with no such device and
