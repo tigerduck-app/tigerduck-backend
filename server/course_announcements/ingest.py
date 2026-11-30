@@ -214,8 +214,6 @@ async def classify_pending(
                 )
                 .where(
                     CourseAnnouncement.route == AnnouncementRoute.unclassified.value,
-                    # Not one whose text retention.py cleared.
-                    sa.or_(CourseAnnouncement.raw_subject != "", CourseAnnouncement.raw_message != ""),
                     sa.or_(
                         CourseAnnouncement.classify_failed_at.is_(None),
                         CourseAnnouncement.classify_failed_at
@@ -323,6 +321,8 @@ async def queue_extractions(
                 CourseAnnouncement.route != AnnouncementRoute.unclassified.value
                 if any_route
                 else CourseAnnouncement.route == AnnouncementRoute.sent.value,
+                # Not one whose text server/course_announcements/retention.py cleared.
+                CourseAnnouncement.text != "",
                 *where,
             )
             # Waits for a store of a newer version to commit, then reads that

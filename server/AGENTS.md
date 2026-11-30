@@ -483,8 +483,12 @@ into the backend container via `docker-compose.yml`.
   codes, and tests use invented announcements only. A year after its term
   ends (`announcement_text_retention_days`), `retention.py` clears it
   together with everything that can quote it: subject, text, raw subject
-  and message, extractions' `raw_output` and items' `evidence`. A new
-  column that can hold announcement text joins that purge.
+  and message, extractions' `raw_output`, and items' `evidence` and the
+  operator's rejection `reason`. Items' `checks` hold only flags, codes and
+  ids, and stay. A version not yet classified takes the route `cleared`,
+  which is never classified, extracted or listed in the portal; one
+  classified keeps its route, and with its text gone is never extracted
+  again. A new column that can hold announcement text joins that purge.
 - An FCM token is `standard` only; Live Activity token kinds are APNs.
 - Registering a push token retires the device's other active tokens of
   the same kind (`_retire_superseded_tokens`; scope-narrowed only for

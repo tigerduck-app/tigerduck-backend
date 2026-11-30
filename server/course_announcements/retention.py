@@ -1,7 +1,8 @@
 """Clear a course announcement's text `announcement_text_retention_days`
 after its term's last day (semester_terms.end_date), with what quotes it:
 the text can name people. The announcement row, its extractions and their
-items' facts stay, and so do the course changes taken from them."""
+items' facts and checks stay, and so do the course changes taken from them.
+A version never classified is never classified after."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from server.academic_calendar.models import SemesterTerm
 from server.academic_calendar.terms import SCHOOL_TZ
 from server.config import Settings
 from server.course_announcements.models import (
+    AnnouncementRoute,
     CourseAnnouncement,
     CourseAnnouncementExtraction,
     CourseAnnouncementItem,
@@ -47,19 +49,20 @@ async def clear_announcement_text(
                 or_(
                     CourseAnnouncement.subject != "",
                     CourseAnnouncement.text != "",
-                    CourseAnnouncement.raw_subject != "",
-                    CourseAnnouncement.raw_message != "",
+                    CourseAnnouncement.route == AnnouncementRoute.unclassified.value,
                 ),
             )
-            # An unclassified version must keep raw text, so it gets "".
             .values(
                 subject="",
-                text="",
-                raw_subject=case(
-                    (CourseAnnouncement.raw_subject.is_not(None), ""), else_=None
-                ),
-                raw_message=case(
-                    (CourseAnnouncement.raw_message.is_not(None), ""), else_=None
+                text=case((CourseAnnouncement.text.is_not(None), ""), else_=None),
+                raw_subject=None,
+                raw_message=None,
+                route=case(
+                    (
+                        CourseAnnouncement.route == AnnouncementRoute.unclassified.value,
+                        AnnouncementRoute.cleared.value,
+                    ),
+                    else_=CourseAnnouncement.route,
                 ),
             )
         )
@@ -71,20 +74,24 @@ async def clear_announcement_text(
             )
             .values(raw_output=None)
         )
-        evidence = await session.execute(
+        # An operator's rejection reason can quote it too.
+        items = await session.execute(
             update(CourseAnnouncementItem)
             .where(
                 CourseAnnouncementItem.extraction_id.in_(extractions),
-                CourseAnnouncementItem.evidence.is_not(None),
+                or_(
+                    CourseAnnouncementItem.evidence.is_not(None),
+                    CourseAnnouncementItem.reason.is_not(None),
+                ),
             )
-            .values(evidence=None)
+            .values(evidence=None, reason=None)
         )
     cleared = result.rowcount or 0
     logger.info(
         "course_announcements.text_retention.done",
         cleared=cleared,
         outputs=outputs.rowcount or 0,
-        evidence=evidence.rowcount or 0,
+        items=items.rowcount or 0,
         last_day=last_day.isoformat(),
         retention_days=settings.announcement_text_retention_days,
     )

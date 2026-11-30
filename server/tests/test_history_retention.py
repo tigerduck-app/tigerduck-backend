@@ -15,7 +15,7 @@ from server.auth.models import PushDelivery, PushJob, User
 from server.bulletins.jobs import retention_job
 from server.bulletins.models import Bulletin
 from server.config import Settings
-from server.course_announcements.ingest import classify_pending
+from server.course_announcements.ingest import classify_pending, queue_extractions
 from server.course_announcements.models import (
     CourseAnnouncement,
     CourseAnnouncementExtraction,
@@ -152,6 +152,7 @@ async def test_announcement_text_goes_a_year_after_its_term_ends(
     db_session.add_all(
         CourseAnnouncementItem(extraction_id=e.id, kind="course_change", evidence="Invented",
                                payload={"kind": "room", "room": "TR-313"},
+                               checks={"evidence": {"ok": True}}, reason="Invented",
                                course_change_id=change.id)
         for e in extractions
     )
@@ -170,39 +171,54 @@ async def test_announcement_text_goes_a_year_after_its_term_ends(
     )
     assert texts == {
         "long over": "|",
-        "not yet converted": "|||",
+        "not yet converted": "|",
         "lately over": "Invented|Invented\n\nBody",
         "unknown term": "Invented|Invented\n\nBody",
     }
+    # The version never classified is cleared for good.
+    routes = dict(
+        (await db_session.execute(select(CourseAnnouncement.id, CourseAnnouncement.route))).all()
+    )
+    assert routes["not yet converted"] == "cleared"
+    assert routes["long over"] == "sent"
     # What quotes the text goes with it: the extraction's output and its
-    # items' evidence.
+    # items' evidence and rejection reason.
     quotes = dict(
         (await db_session.execute(
             select(CourseAnnouncementExtraction.announcement_id,
                    func.concat_ws("|", CourseAnnouncementExtraction.raw_output.op("->>")("quote"),
-                                  CourseAnnouncementItem.evidence))
+                                  CourseAnnouncementItem.evidence, CourseAnnouncementItem.reason))
             .join(CourseAnnouncementItem)
         )).all()
     )
-    assert quotes == {"long over": "", "lately over": "Invented|Invented"}
-    # Course changes and the items' facts stay.
+    assert quotes == {"long over": "", "lately over": "Invented|Invented|Invented"}
+    # Course changes and the items' facts and checks stay.
     assert await db_session.scalar(select(CourseChange.term_code)) == "1131"
     assert (await db_session.execute(
-        select(CourseAnnouncementItem.kind, CourseAnnouncementItem.payload)
-    )).all() == [("course_change", {"kind": "room", "room": "TR-313"})] * 2
+        select(CourseAnnouncementItem.kind, CourseAnnouncementItem.payload,
+               CourseAnnouncementItem.checks)
+    )).all() == [
+        ("course_change", {"kind": "room", "room": "TR-313"}, {"evidence": {"ok": True}})
+    ] * 2
 
 
-async def test_a_cleared_unconverted_announcement_is_not_classified(
+async def test_a_cleared_announcement_is_neither_classified_nor_extracted(
     db_session, prepared_engine
 ) -> None:
     today = datetime.now(SCHOOL_TZ).date()
     db_session.add(SemesterTerm(code="1131", start_date=today - timedelta(days=500),
                                 end_date=today - timedelta(days=366)))
     await db_session.flush()
-    db_session.add(_announcement("not yet converted", "1131", classified=False))
+    db_session.add_all([_announcement("not yet converted", "1131", classified=False),
+                        _announcement("long over", "1131")])
     await db_session.commit()
     factory = build_session_factory(prepared_engine)
     await clear_announcement_text(factory, Settings())
+
+    async with factory() as session:
+        assert await queue_extractions(
+            session, "1131", CourseAnnouncement.term_code == "1131", any_route=True
+        ) == 0
 
     class Unreachable:
         async def info(self):

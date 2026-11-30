@@ -111,7 +111,7 @@ WITH named AS (
                count(*) FILTER (WHERE i.kind = 'exam') AS exams
         FROM course_announcement_items AS i WHERE i.extraction_id = done.id
     ) AS n ON true
-    WHERE a.term_code = $1
+    WHERE a.term_code = $1 AND a.route <> 'cleared'
       AND ($2::text IS NULL
            OR strpos(lower(a.subject), lower($2)) > 0
            OR EXISTS (

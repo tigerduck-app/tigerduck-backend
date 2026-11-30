@@ -44,8 +44,14 @@ _SHAPE = text(
     """
 ).bindparams(tables=[*_TABLES, "course_changes"])
 
-# fefd80be557b replaces these checks of course_changes.
-_LATER = ("chk_course_change_kind", "chk_course_change_note")
+# Later migrations replace these checks: fefd80be557b those of course_changes,
+# 985325bf4826 those of course_announcements.
+_LATER = (
+    "chk_course_change_kind",
+    "chk_course_change_note",
+    "chk_course_announcement_route",
+    "chk_course_announcement_classified",
+)
 
 
 def _now(shapes) -> set[str]:

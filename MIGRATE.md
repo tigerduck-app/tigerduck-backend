@@ -53,10 +53,14 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   | Sessions, past expiry | 30 days | 7 days | `AUTH_SESSION_RETENTION_DAYS` |
 
   An announcement's text is its subject and text, the raw subject and
-  message of a version not yet classified, its extractions' `raw_output`
-  and its items' `evidence`, all of which can quote it. Course changes,
-  extractions and their items' facts (kind, dates, periods, room) stay, as
-  before; a term with no `semester_terms` row keeps its announcement text. A device's newest
+  message of a version not yet classified, its extractions' `raw_output`,
+  and its items' `evidence` and rejection `reason`, all of which can quote
+  it. Course changes, extractions and their items' facts (kind, dates,
+  periods, room) and checks stay, as before; a term with no
+  `semester_terms` row keeps its announcement text. A version not yet
+  classified takes the new route `cleared` and is never classified; no
+  announcement whose text is gone is extracted again, and the portal's
+  announcement list leaves the cleared versions out. A device's newest
   session stays while the session reauth scan reads it, 28 days past its
   end. A refresh token presented more than 7 days after it expired, and
   not its device's newest, gets `401 invalid_refresh_token` rather than
@@ -97,11 +101,12 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **Migration `985325bf4826`** adds `user_devices.app_build` and
   `device_active_days.app_version`, `app_build` and `channel`, regroups
   the table's rows by Taipei day with the days of the sessions still kept,
-  creates `version_reporting_days`, and indexes `push_jobs`,
-  `push_deliveries`, `sync_log_entries` and `user_change_log` for the
-  purges, the metrics, a user's jobs, pending jobs and latest sync trigger,
-  a deregister and the due-time wake, and every sync table's device column
-  for a retired device's delete, without blocking writes. Do not deploy during a backup (the nightly one
+  creates `version_reporting_days`, lets `course_announcements.route` be
+  `cleared`, and indexes `push_jobs`, `push_deliveries`,
+  `sync_log_entries` and `user_change_log` for the purges, the metrics, a
+  user's jobs, pending jobs and latest sync trigger, a deregister and the
+  due-time wake, and every sync table's device column for a retired
+  device's delete, without blocking writes. Do not deploy during a backup (the nightly one
   at 04:30 and the snapshots at 06:30, 14:30 and 22:30 Taipei) or another
   long transaction: the concurrent builds wait for it, and past the
   10-second lock timeout the upgrade fails and restarts with the container.
@@ -112,7 +117,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   Prometheus and Loki delete everything older at their next compaction.
   The downgrade drops the indexes, the new columns and
   `version_reporting_days`; the days stay on Taipei days, which 4.7.1
-  reads only for their times. Rows the purges deleted stay deleted.
+  reads only for their times. The `cleared` announcement versions stay,
+  under route checks put back `NOT VALID`: 4.7.1 lists them as not sent and
+  never classifies or extracts them. Rows the purges deleted stay deleted.
 
 ## Upgrading to 4.7.1
 

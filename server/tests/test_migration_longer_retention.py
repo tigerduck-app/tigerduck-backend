@@ -1,8 +1,9 @@
 """Migration 985325bf4826: user_devices takes the app build,
 device_active_days moves to Taipei days with the app version, build and
 channel and takes the days of the sessions still kept,
-version_reporting_days is created, and the history tables kept a year and
-the device keys get their indexes."""
+version_reporting_days is created, course_announcements takes the route
+cleared, and the history tables kept a year and the device keys get their
+indexes."""
 
 from __future__ import annotations
 
@@ -62,6 +63,12 @@ _BUILD = (
     " WHERE table_name = 'user_devices' AND column_name = 'app_build'"
 )
 _REPORTS = "SELECT to_regclass('version_reporting_days') IS NOT NULL"
+_CLEARED = (
+    "INSERT INTO course_announcements (id, term_code, moodle_course_id, subject, posted_at,"
+    " modified_at, group_id, has_attachment, route)"
+    " VALUES ('1-1', '1141', 7001, '', now(), now(), -1, false, 'cleared')"
+)
+_CLEARED_LEFT = "SELECT count(*) FROM course_announcements WHERE route = 'cleared'"
 # 08:00 on 2 November in Taipei.
 DAY = datetime(2026, 11, 2, tzinfo=UTC)
 NOV_2, NOV_3 = DAY.date(), (DAY + timedelta(days=1)).date()
@@ -113,6 +120,7 @@ async def test_upgrade_keeps_the_days_of_the_sessions_and_survives_a_rerun(
             assert await conn.scalar(text(_BUILD)) == 1
             valid = set((await conn.scalars(text(_VALID))).all())
             assert valid >= set(INDEXES)
+            await conn.execute(text(_CLEARED))
             await conn.execute(
                 text(
                     "UPDATE device_active_days SET app_version = '4.1.0-fdroid',"
@@ -146,5 +154,7 @@ async def test_upgrade_keeps_the_days_of_the_sessions_and_survives_a_rerun(
             assert not await conn.scalar(text(_REPORTS))
             assert await conn.scalar(text(_BUILD)) == 0
             assert [tuple(row) for row in await conn.execute(text(_TIMES))] == times
+            # The cleared version stays, which the release before never reads.
+            assert await conn.scalar(text(_CLEARED_LEFT)) == 1
     finally:
         await engine.dispose()

@@ -1,8 +1,9 @@
 """user_devices takes the app build; device_active_days moves to Taipei days
 with the app version, build and channel and takes the days of the sessions
 still kept; version_reporting_days counts requests by whether they sent the
-app version; the history tables kept a year and the device keys a retired
-device's delete reaches get the indexes their purges and readers need
+app version; course_announcements takes the route cleared; the history
+tables kept a year and the device keys a retired device's delete reaches get
+the indexes their purges and readers need
 
 Revision ID: 985325bf4826
 Revises: fefd80be557b
@@ -61,6 +62,33 @@ _INDEXES |= {
     for table, columns in _DEVICE_KEYS.items()
     for column in columns
 }
+_CLASSIFIED_ELSE = (
+    " ELSE raw_subject IS NULL AND raw_message IS NULL"
+    " AND text IS NOT NULL AND scores IS NOT NULL AND labels IS NOT NULL END"
+)
+# course_announcements' route checks with the route `cleared`, a version whose
+# text went before it was classified, and as the release before has them.
+_ANNOUNCEMENT_CHECKS = {
+    "chk_course_announcement_route": "route IN ('unclassified', 'not_sent', 'sent', 'cleared')",
+    "chk_course_announcement_classified": "CASE WHEN route = 'unclassified'"
+    " THEN raw_subject IS NOT NULL AND raw_message IS NOT NULL"
+    " WHEN route = 'cleared' THEN raw_subject IS NULL AND raw_message IS NULL"
+    + _CLASSIFIED_ELSE,
+}
+_ANNOUNCEMENT_CHECKS_BEFORE = {
+    "chk_course_announcement_route": "route IN ('unclassified', 'not_sent', 'sent')",
+    "chk_course_announcement_classified": "CASE WHEN route = 'unclassified'"
+    " THEN raw_subject IS NOT NULL AND raw_message IS NOT NULL" + _CLASSIFIED_ELSE,
+}
+
+
+def _replace_announcement_checks(checks: dict[str, str], valid: str = "") -> None:
+    op.execute(
+        "ALTER TABLE course_announcements "
+        + ", ".join(f"DROP CONSTRAINT IF EXISTS {name}" for name in checks)
+        + ", "
+        + ", ".join(f"ADD CONSTRAINT {name} CHECK ({check}){valid}" for name, check in checks.items())
+    )
 
 
 def upgrade() -> None:
@@ -117,6 +145,7 @@ def upgrade() -> None:
         )
         """
     )
+    _replace_announcement_checks(_ANNOUNCEMENT_CHECKS)
     # Last before the commit: every request reads user_devices, and this
     # holds it locked until then.
     op.execute("ALTER TABLE user_devices ADD COLUMN IF NOT EXISTS app_build varchar(32)")
@@ -141,6 +170,8 @@ def downgrade() -> None:
         for name in _INDEXES:
             op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
     op.execute("DROP TABLE IF EXISTS version_reporting_days")
+    # The release before never writes a cleared version, and the rows stay.
+    _replace_announcement_checks(_ANNOUNCEMENT_CHECKS_BEFORE, " NOT VALID")
     op.execute(
         "ALTER TABLE device_active_days DROP COLUMN IF EXISTS app_version,"
         " DROP COLUMN IF EXISTS app_build, DROP COLUMN IF EXISTS channel"
