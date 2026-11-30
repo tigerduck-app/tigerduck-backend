@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { RefreshCw, TriangleAlert } from "lucide-react";
 import { fieldClass } from "@/components/page";
 import { cn } from "@/lib/cn";
-import { REASON_MAX } from "@/lib/operatorText";
+import { REASON_MAX, reasonLength } from "@/lib/operatorText";
 
 export type Option<V extends string> = { value: V; label: ReactNode; count?: number };
 
@@ -166,13 +166,20 @@ export function LoadError({ title, detail, onRetry }: { title: string; detail: s
 
 /** The one-line reason an action's audit rows keep (`Reason` in portal/app/operator_text.py). */
 export function ReasonField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const length = reasonLength(value);
   return (
     <label className="flex flex-col gap-1.5 text-[13px] font-medium">
-      Reason
+      <span className="flex justify-between">
+        Reason
+        <span className={cn("font-normal tabular-nums", length > REASON_MAX ? "text-badge-danger-fg" : "text-ink-3")}>
+          {length} / {REASON_MAX}
+        </span>
+      </span>
       <input
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        maxLength={REASON_MAX}
+        // Counted in UTF-16 units, at most two per character the server counts.
+        maxLength={REASON_MAX * 2}
         required
         className={cn(fieldClass, "font-normal")}
       />

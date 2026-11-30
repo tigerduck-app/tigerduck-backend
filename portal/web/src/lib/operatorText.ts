@@ -18,10 +18,13 @@ const SHOWS_NOTHING = new RegExp(`^(?:[${chars(rule.whitespace, rule.blank)}]|\\
 
 export const REASON_MAX = rule.reason_max;
 
+/** The length the server checks: characters, not UTF-16 units, once trimmed. */
+export const reasonLength = (text: string) => [...text.replace(EDGES, "")].length;
+
 /** The reason as the server keeps it, or null when the server refuses it. */
 export function oneLineReason(text: string): string | null {
   const value = text.replace(EDGES, "");
-  if ([...value].length > REASON_MAX || REFUSED.test(value.replace(FLAG, "")) || SHOWS_NOTHING.test(value)) {
+  if (reasonLength(value) > REASON_MAX || REFUSED.test(value.replace(FLAG, "")) || SHOWS_NOTHING.test(value)) {
     return null;
   }
   return value;
