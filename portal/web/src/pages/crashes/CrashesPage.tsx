@@ -2,10 +2,10 @@
 // ApplicationExitInfo or Android's own handler, server-paged with the page,
 // sort and filters in the URL. The open crash is `?crash=` in the URL too.
 
-import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { PiiToggle } from "@/components/data-table";
+import { useReveal } from "@/lib/reveal";
 import { FacetFilter, ListTable, Pager, Private, useListQuery, useListTable, type ListColumn, type ListPage } from "@/components/list-table";
 import { ErrorAlert, FormDialog, PageHeading, Pill } from "@/components/page";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -57,7 +57,7 @@ function columns(shown: boolean): ListColumn<CrashRow>[] {
 export function CrashesPage() {
   const list = useListQuery(FILTERS, "-at");
   const [params, setParams] = useSearchParams();
-  const [shown, setShown] = useState(false);
+  const shown = useReveal();
   const qs = new URLSearchParams({ page: String(list.query.page), per_page: String(list.query.per_page), sort: list.query.sort, ...Object.fromEntries(Object.entries(list.query.filters).map(([k, v]) => [k, v.join(",")])) });
   const crashes = useQuery({
     queryKey: ["crashes", qs.toString()],
@@ -85,7 +85,7 @@ export function CrashesPage() {
 
   return (
     <PageFrame>
-      <PageHeading title="Recent crashes" meta={s ? `Since ${fullDate(s.starts_at)}` : undefined} actions={<PiiToggle shown={shown} onToggle={() => setShown((v) => !v)} />} />
+      <PageHeading title="Recent crashes" meta={s ? `Since ${fullDate(s.starts_at)}` : undefined} actions={<PiiToggle />} />
       <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3 phone:grid-cols-2">
         <Tile label="Crashes, last 7 days" value={s ? fmt(s.last_7d) : null} note={s ? `${fmt(s.previous_7d)} the 7 days before` : ""} />
         <Tile label="Devices affected" value={s ? fmt(s.devices_7d) : null} note="Last 7 days" />

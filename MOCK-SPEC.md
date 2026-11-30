@@ -105,8 +105,18 @@ and screenshots: `screens/pages/<page>-<width>-<theme>.png` for every page and
   with 409 when the count changed (Devices' deregister does this). Changing the search, a filter
   or the sort clears the selection, so an action never reaches rows the operator cannot see.
 - Rows link to their page from one cell (`linkColumn`) so the keyboard reaches them; a click
-  anywhere on the row follows the same link. Student ids and names are dotted out until the eye
-  button reveals them, on every load.
+  anywhere on the row follows the same link.
+- Student ids and names are dotted out until the eye reveals them (`src/lib/reveal.ts`,
+  `PiiToggle`; the owner, 2026-11-30). One reveal state serves the whole tab: every table's eye
+  and the student page's eye show and change it, so a page change keeps it and its countdown. It
+  locks again after `REVEAL_IDLE_MS` (60 s) without interaction (pointer move or press, key,
+  wheel, scroll, touch), when the eye is pressed again, or on reload. Each interaction restarts
+  the 60 s. Time with the tab hidden counts as idle, so a tab shown again after more than 60 s is
+  locked. While revealed, a ring along the eye's outline empties over the time left and refills
+  on interaction; under reduced motion it moves in 5-second steps. The button has `aria-pressed`
+  and the labels "Show student ids" and "Hide student ids"; the ring is `aria-hidden`, and a
+  refill announces nothing. This is client side only: the server sends the ids either way, and
+  the audit of a student search (Q63) is unchanged.
 - `Pager`, shared by every table: the range shown ("201–300 of 2,127"), a rows-per-page select
   (10, 25, 50, 100, 200, plus a table's own default), the numbered pages (first, last and two either
   side of the current page) and a go-to-page box ("3 / 22") that jumps on Enter or blur, clamped to

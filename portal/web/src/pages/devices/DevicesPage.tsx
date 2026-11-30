@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { PiiToggle } from "@/components/data-table";
+import { useReveal } from "@/lib/reveal";
 import {
   ColumnsMenu,
   FacetFilter,
@@ -100,7 +101,7 @@ function columns(shown: boolean): ListColumn<DeviceListRow>[] {
 export function DevicesPage() {
   const list = useListQuery(FILTERS, DEFAULT_SORT);
   const [q, setQ] = useState("");
-  const [shown, setShown] = useState(false);
+  const shown = useReveal();
   const [selection, setSelection] = useState<Selection>(NO_SELECTION);
   const body: DeviceQuery = { ...list.query, q };
   const devices = useQuery({
@@ -139,7 +140,7 @@ export function DevicesPage() {
               list.setPage(1);
             }}
           />
-          <PiiToggle shown={shown} onToggle={() => setShown((v) => !v)} />
+          <PiiToggle />
           <ColumnsMenu table={table} />
         </div>
         <div role="group" aria-label="Filters" className="relative flex max-w-full flex-wrap gap-2">

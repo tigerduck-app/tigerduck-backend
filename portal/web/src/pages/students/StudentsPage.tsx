@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { PiiToggle } from "@/components/data-table";
+import { useReveal } from "@/lib/reveal";
 import {
   FacetFilter,
   ListSearch,
@@ -87,7 +88,7 @@ function columns(shown: boolean): ListColumn<StudentRow>[] {
 export function StudentsPage() {
   const list = useListQuery(FILTERS, "-last_active_at");
   const [q, setQ] = useState("");
-  const [shown, setShown] = useState(false);
+  const shown = useReveal();
   const body = { ...list.query, q };
   const students = useQuery({
     queryKey: ["students", "query", body],
@@ -117,7 +118,7 @@ export function StudentsPage() {
               list.setPage(1);
             }}
           />
-          <PiiToggle shown={shown} onToggle={() => setShown((v) => !v)} />
+          <PiiToggle />
         </div>
         <div role="group" aria-label="Filters" className="relative flex max-w-full flex-wrap gap-2">
           {FILTERS.map((key) => (

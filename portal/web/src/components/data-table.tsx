@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/cn";
+import { REVEAL_IDLE_MS, toggleReveal, useRevealDeadline } from "@/lib/reveal";
 import { Pager } from "./list-table";
 
 export type Column<R> = {
@@ -437,17 +438,12 @@ export function Reveal({
   );
 }
 
-/** The eye button for `showPii`; the state is the page's, hidden on every load. */
-export function PiiToggle({
-  shown,
-  onToggle,
-  what = "student IDs and names",
-}: {
-  shown: boolean;
-  onToggle: () => void;
-  what?: string;
-}) {
-  const label = `${shown ? "Hide" : "Show"} ${what}`;
+/** The eye: reveals student ids and names for the tab; its ring drains over the time left. */
+export function PiiToggle() {
+  const deadline = useRevealDeadline();
+  const shown = deadline !== 0;
+  const left = useTimeLeft(deadline);
+  const label = shown ? "Hide student ids" : "Show student ids";
   const Icon = shown ? Eye : EyeOff;
   return (
     <button
@@ -455,13 +451,42 @@ export function PiiToggle({
       aria-label={label}
       title={label}
       aria-pressed={shown}
-      onClick={onToggle}
+      onClick={toggleReveal}
       className={cn(
-        "flex size-9 shrink-0 items-center justify-center rounded-[9px] border transition-colors motion-reduce:transition-none",
+        "relative flex size-9 shrink-0 items-center justify-center rounded-[9px] border transition-colors motion-reduce:transition-none",
         shown ? "border-link/40 bg-badge-info text-link" : "border-field bg-surface text-ink-3",
       )}
     >
       <Icon className="h-[17px] w-[17px]" />
+      {shown && (
+        <svg aria-hidden="true" width="44" height="44" className="pointer-events-none absolute -inset-[5px]">
+          <rect
+            x="1.5"
+            y="1.5"
+            width="41"
+            height="41"
+            rx="12.5"
+            pathLength={100}
+            fill="none"
+            strokeWidth={2}
+            strokeDasharray={100}
+            strokeDashoffset={100 * (1 - left)}
+            className="stroke-link transition-[stroke-dashoffset] duration-300 ease-linear motion-reduce:transition-none"
+          />
+        </svg>
+      )}
     </button>
   );
+}
+
+/** The share of the reveal time left, ticking smoothly, or every 5 s under reduced motion. */
+function useTimeLeft(deadline: number): number {
+  const [now, setNow] = React.useState(Date.now);
+  React.useEffect(() => {
+    if (!deadline) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const id = setInterval(() => setNow(Date.now()), reduced ? 5000 : 250);
+    return () => clearInterval(id);
+  }, [deadline]);
+  return deadline ? Math.min(1, Math.max(0, (deadline - now) / REVEAL_IDLE_MS)) : 0;
 }

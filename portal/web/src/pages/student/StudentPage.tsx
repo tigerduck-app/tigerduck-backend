@@ -11,6 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PiiToggle } from "@/components/data-table";
+import { useReveal } from "@/lib/reveal";
 import { Private } from "@/components/list-table";
 import { Dot, EmptyState, ErrorAlert, PageHeading, Panel, Pill } from "@/components/page";
 import { api, ApiError, errorText } from "@/lib/api";
@@ -86,7 +87,7 @@ function Deleted({ student }: { student: DeletedStudent }) {
 function Student({ student: s }: { student: StudentDetail }) {
   const [params, setParams] = useSearchParams();
   const tab = TABS.some(([t]) => t === params.get("tab")) ? params.get("tab")! : "timeline";
-  const [shown, setShown] = useState(false);
+  const shown = useReveal();
   const [checking, setChecking] = useState(false);
   const [request, setRequest] = useState<Request | null>(null);
   const byId = new Map(s.devices.map((d) => [d.device_id, d]));
@@ -111,7 +112,7 @@ function Student({ student: s }: { student: StudentDetail }) {
         meta={<Private value={s.student_id} shown={shown} />}
         actions={
           <>
-            <PiiToggle shown={shown} onToggle={() => setShown((v) => !v)} />
+            <PiiToggle />
             <Button variant="line" size="form" disabled={s.devices.length === 0} onClick={() => setChecking(true)}>
               <BellRing />
               Check a push
