@@ -2,7 +2,7 @@
 // and the rows that go with the account.
 
 import { useState, type ReactNode } from "react";
-import { CHART } from "@/lib/chart";
+import { CHART, CHART_OTHER } from "@/lib/chart";
 import { ago, stamp } from "@/lib/format";
 import { familyLabel } from "@/lib/platform";
 import { familyColor, osName, platformIcon } from "@/pages/devices/format";
@@ -20,31 +20,57 @@ export type Snapshot = {
   student_id: string;
   account_created_at: string | null;
   devices: ReportDevice[];
-  /** A table missing from the database reads "table_not_found". */
-  deleted_counts: Record<string, number | string>;
+  /** Every table the deletion reaches, by row count. */
+  deleted_counts: Record<string, number>;
+  /** Rows kept with a reference cleared, by `table.column`. */
+  detached_counts: Record<string, number>;
 };
 
 const GROUPS: [string, string[]][] = [
-  ["Sync", ["sync_log_entries", "sync_jobs", "user_sync_state"]],
-  ["Bulletins", ["user_bulletin_states", "user_bulletin_subscriptions"]],
-  ["Push", ["push_jobs", "device_push_tokens"]],
+  ["Sync", ["sync_log_entries", "sync_jobs", "sync_runs", "user_sync_state", "user_change_log"]],
+  ["Bulletins", ["user_bulletin_states", "user_bulletin_subscriptions", "bulletin_user_matches"]],
+  ["Push", ["push_jobs", "push_deliveries", "device_push_tokens"]],
   ["Assignments", ["user_assignments", "user_assignment_overrides"]],
   [
     "Courses",
-    ["user_courses", "user_course_overrides", "user_course_skipped_dates", "user_moodle_courses"],
+    [
+      "user_courses",
+      "user_course_overrides",
+      "user_course_skipped_dates",
+      "user_course_tombstones",
+      "user_course_rosters",
+      "user_semester_resets",
+      "user_holiday_overrides",
+      "user_moodle_courses",
+    ],
   ],
   ["Sessions", ["auth_sessions"]],
+  ["Devices", ["user_devices", "device_active_days", "device_list_members"]],
   [
     "Settings and school account",
-    ["user_settings_documents", "external_accounts", "external_account_credentials"],
+    ["users", "user_settings_documents", "external_accounts", "external_account_credentials"],
   ],
 ];
+const GROUPED = new Set(GROUPS.flatMap(([, tables]) => tables));
 
 export const fmt = (n: number) => n.toLocaleString("en-US");
-const count = (v: number | string | undefined) => (typeof v === "number" ? v : 0);
+const count = (v: number | undefined) => v ?? 0;
 
 export function totalRows(s: Snapshot): number {
-  return Object.values(s.deleted_counts).reduce<number>((sum, v) => sum + count(v), 0);
+  return Object.values(s.deleted_counts).reduce<number>((sum, v) => sum + v, 0);
+}
+
+/** The groups, then any table the server lists that none of them names. */
+function groupsOf(s: Snapshot) {
+  const other = Object.keys(s.deleted_counts).filter((t) => !GROUPED.has(t)).sort();
+  const groups: [string, string[], string][] = GROUPS.map(([label, tables], i) => [label, tables, CHART[i]]);
+  if (other.length) groups.push(["Other", other, CHART_OTHER]);
+  return groups.map(([label, tables, color]) => ({
+    label,
+    color,
+    tables,
+    sum: tables.reduce((n, t) => n + count(s.deleted_counts[t]), 0),
+  }));
 }
 
 export function Initial({ name, id, className }: { name: string | null; id: string; className: string }) {
@@ -72,12 +98,8 @@ export function StudentCard({
   footer?: ReactNode;
 }) {
   const [hover, setHover] = useState<number | null>(null);
-  const groups = GROUPS.map(([label, tables], i) => ({
-    label,
-    color: CHART[i],
-    tables,
-    sum: tables.reduce((s, t) => s + count(snapshot.deleted_counts[t]), 0),
-  }));
+  const groups = groupsOf(snapshot);
+  const detached = Object.entries(snapshot.detached_counts ?? {});
   const total = totalRows(snapshot);
   const shown = groups.filter((g) => g.sum > 0);
   let left = 0;
@@ -182,9 +204,9 @@ export function StudentCard({
           <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2 phone:grid-cols-2">
             {groups.map((g) => (
               <div key={g.label} className="flex min-w-0 flex-col gap-1.5 rounded-xl border border-line px-3.5 py-3">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-x-2">
                   <span aria-hidden="true" className="size-2.5 shrink-0 rounded-[3px]" style={{ background: g.color }} />
-                  <span className="min-w-0 text-[13px] font-medium">{g.label}</span>
+                  <span className="text-[13px] font-medium">{g.label}</span>
                   <span className="ml-auto text-base font-semibold tabular-nums">{fmt(g.sum)}</span>
                 </div>
                 {g.tables.map((t) => {
@@ -200,6 +222,19 @@ export function StudentCard({
                 })}
               </div>
             ))}
+            {detached.length > 0 && (
+              <div className="flex min-w-0 flex-col gap-1.5 rounded-xl border border-dashed border-line px-3.5 py-3">
+                <span className="text-[13px] font-medium">Kept, unlinked</span>
+                {detached.map(([column, n]) => (
+                  <div key={column} className="flex justify-between gap-2 text-xs">
+                    <span title={column} className="truncate font-mono text-ink-3">
+                      {column}
+                    </span>
+                    <span className="tabular-nums">{fmt(n)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

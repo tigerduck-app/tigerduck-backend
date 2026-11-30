@@ -4,6 +4,7 @@ for the reason test_portal_sync_job_retry.py gives."""
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,9 +15,11 @@ import pytest_asyncio
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from portal.app.config import Settings as PortalSettings  # noqa: E402
 from portal.app.db import _asyncpg_dsn  # noqa: E402
 from portal.app.routes.deregister import (  # noqa: E402
     DeregisterRequest,
+    PreviewRequest,
     deregister_student,
     preview_student,
 )
@@ -36,7 +39,9 @@ TYPED = " b99900001 "
 
 def _request() -> SimpleNamespace:
     return SimpleNamespace(
-        state=SimpleNamespace(actor="ops@example.com"), url=SimpleNamespace(path="/api/x")
+        state=SimpleNamespace(actor="ops@example.com"),
+        url=SimpleNamespace(path="/api/x"),
+        app=SimpleNamespace(state=SimpleNamespace(settings=PortalSettings(env="development"))),
     )
 
 
@@ -76,6 +81,14 @@ async def _deleted(pool, user_id, _response) -> bool:
     return not await pool.fetchval("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)", user_id)
 
 
+async def _deregister(pool):
+    preview = await preview_student(PreviewRequest(student_id=TYPED), _request(), pool=pool)
+    body = DeregisterRequest(
+        preview_id=json.loads(preview.body)["preview_id"], student_id=TYPED, reason="Asked to"
+    )
+    return await deregister_student(body, _request(), pool=pool)
+
+
 @pytest.mark.parametrize(
     ("call", "found"),
     [
@@ -92,11 +105,8 @@ async def _deleted(pool, user_id, _response) -> bool:
         (lambda p: student_timetable(_request(), student_id=TYPED, term=None, pool=p), _viewed),
         (lambda p: sync_events(_request(), student_id=TYPED, limit=10, pool=p), _viewed),
         (lambda p: sync_courses(_request(), student_id=TYPED, pool=p), _viewed),
-        (lambda p: preview_student(_request(), pool=p, student_id=TYPED), _viewed),
-        (
-            lambda p: deregister_student(DeregisterRequest(student_id=TYPED), _request(), pool=p),
-            _deleted,
-        ),
+        (lambda p: preview_student(PreviewRequest(student_id=TYPED), _request(), pool=p), _viewed),
+        (_deregister, _deleted),
     ],
     ids=[
         "sync logs",

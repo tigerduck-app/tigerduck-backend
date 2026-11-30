@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     # For the API's Access JWT check (access.py); Grafana reads the same two.
     cf_access_team_domain: str = ""
     cf_access_aud: str = ""
+    # Keys the reference a deregister's audit row keeps to the student id
+    # (student_ids.deregister_reference); ./start.sh generates it into .env.
+    deregister_reference_key: str = ""
 
     # Public URLs surfaced on the status page so an operator can hop
     # straight from "is it up?" to "open the thing." Defaults match
@@ -99,6 +102,7 @@ class Settings(BaseSettings):
                 "TIGERDUCK_CF_ACCESS_TEAM_DOMAIN", ""
             ).strip(),
             cf_access_aud=env.get("TIGERDUCK_CF_ACCESS_AUD", "").strip(),
+            deregister_reference_key=env.get("TIGERDUCK_PORTAL_DEREGISTER_KEY", ""),
             backend_public_url=env.get(
                 "TIGERDUCK_BACKEND_PUBLIC_URL", default_backend
             ),

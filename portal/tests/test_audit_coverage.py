@@ -38,7 +38,6 @@ PERSONAL_READS = {
     ("course_announcements.py", "list_announcements"),
     ("course_announcements.py", "list_reviews"),
     ("deregister.py", "lookup_students"),
-    ("deregister.py", "preview_student"),
     ("device_lists.py", "list_members"),
     ("devices.py", "list_devices"),
     ("moodle/inspection.py", "list_moodle_students"),

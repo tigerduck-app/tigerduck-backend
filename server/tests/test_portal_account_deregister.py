@@ -15,20 +15,27 @@ from types import SimpleNamespace
 import asyncpg
 import pytest
 import pytest_asyncio
+from pydantic import ValidationError
 from sqlalchemy import Table, func, select, text, update
 from sqlalchemy.dialects.postgresql import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from portal.app.config import Settings as PortalSettings  # noqa: E402
 from portal.app.db import _asyncpg_dsn  # noqa: E402
 from portal.app.routes import deregister as deregister_route  # noqa: E402
 from portal.app.routes.deregister import (  # noqa: E402
     DeregisterRequest,
+    PreviewRequest,
     deregister_student,
+    lookup_students,
+    preview_student,
 )
+from portal.app.student_ids import deregister_reference  # noqa: E402
 from server.auth.models import (  # noqa: E402
     AuthSession,
     DeviceActiveDay,
+    DevicePushToken,
     ExternalAccount,
     User,
     UserDevice,
@@ -36,6 +43,7 @@ from server.auth.models import (  # noqa: E402
 from server.auth import retention  # noqa: E402
 from server.config import Settings  # noqa: E402
 from server.db import Base, build_session_factory  # noqa: E402
+from server.models import DeviceRegistration  # noqa: E402
 from server.syncjobs.models import SyncJob, SyncLogEntry, SyncRun, UserMoodleCourse  # noqa: E402
 from server.syncjobs.retention import prune_sync_history  # noqa: E402
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier  # noqa: E402
@@ -43,7 +51,11 @@ from server.tests.test_auth_refresh import LOGIN_BODY, do_login  # noqa: E402
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-_REQUEST = SimpleNamespace(state=SimpleNamespace(actor="ops@example.com"))
+_REQUEST = SimpleNamespace(
+    state=SimpleNamespace(actor="ops@example.com"),
+    url=SimpleNamespace(path="/api/deregister/lookup"),
+    app=SimpleNamespace(state=SimpleNamespace(settings=PortalSettings(env="development"))),
+)
 
 # The operator's record, which names accounts by id only and outlives them.
 _KEPT = {"admin_audit_log"}
@@ -101,9 +113,7 @@ async def test_deregister_leaves_no_row_of_the_account(db_session, portal_pool):
     await db_session.commit()
     ids = [user.id, phone.id]
 
-    result = await deregister_student(
-        DeregisterRequest(student_id="b1"), _REQUEST, pool=portal_pool
-    )
+    result = await _deregister_now(portal_pool)
 
     assert result.status_code == 200
     left = {}
@@ -136,9 +146,7 @@ async def test_the_deregister_report_counts_the_moodle_course_list(db_session, p
     )
     await db_session.commit()
 
-    result = await deregister_student(
-        DeregisterRequest(student_id="b1"), _REQUEST, pool=portal_pool
-    )
+    result = await _deregister_now(portal_pool)
 
     assert json.loads(result.body)["deleted_counts"]["user_moodle_courses"] == 2
 
@@ -196,10 +204,22 @@ async def _old_rows(db_session) -> User:
     return user
 
 
+async def _preview(pool, student_id: str = "b1", request=_REQUEST) -> dict:
+    response = await preview_student(PreviewRequest(student_id=student_id), request, pool=pool)
+    return json.loads(response.body)
+
+
+async def _deregister_previewed(pool, preview_id, student_id: str = "b1"):
+    body = DeregisterRequest(preview_id=preview_id, student_id=student_id, reason="Asked to")
+    return await deregister_student(body, _REQUEST, pool=pool)
+
+
+async def _deregister_now(pool):
+    return await _deregister_previewed(pool, (await _preview(pool))["preview_id"])
+
+
 def _deregister(portal_pool) -> asyncio.Task:
-    return asyncio.create_task(
-        deregister_student(DeregisterRequest(student_id="b1"), _REQUEST, pool=portal_pool)
-    )
+    return asyncio.create_task(_deregister_now(portal_pool))
 
 
 async def test_a_deregister_during_a_session_purge_waits_for_it(
@@ -293,9 +313,10 @@ async def test_the_purges_during_a_deregister_wait_at_the_account(
         waited_in.append(await _blocked_by(purging[0], factory, deregister_pid))
         await audit(conn, request, action, **detail)
 
+    preview_id = (await _preview(portal_pool))["preview_id"]
     monkeypatch.setattr(deregister_route, "audit", racing)
 
-    result = await deregister_student(DeregisterRequest(student_id="b1"), _REQUEST, pool=portal_pool)
+    result = await _deregister_previewed(portal_pool, preview_id)
 
     assert result.status_code == 200
     assert "FOR KEY SHARE" in waited_in[0]
@@ -405,3 +426,172 @@ async def test_a_sign_in_writes_the_users_row_after_the_account_lock(
 
     await signing_in
 
+
+
+def _cascade_tables() -> set[str]:
+    """The tables `ON DELETE CASCADE` reaches from `users`, as the models
+    declare them."""
+    reached, frontier = {"users"}, ["users"]
+    while frontier:
+        parent = frontier.pop()
+        for table in Base.metadata.sorted_tables:
+            for fk in table.foreign_keys:
+                cascades = fk.ondelete == "CASCADE" and fk.column.table.name == parent
+                if cascades and table.name not in reached:
+                    reached.add(table.name)
+                    frontier.append(table.name)
+    return reached
+
+
+async def _counts(pool, tables) -> dict[str, int]:
+    return {t: await pool.fetchval(f"SELECT count(*) FROM {t}") for t in tables}
+
+
+async def test_the_preview_lists_every_table_the_deletion_empties(db_session, portal_pool):
+    """The preview counted 15 chosen tables, so a deletion also emptied
+    tables it never showed, such as the account's devices and sync runs, and
+    left anonymous registrations it unlinked unmentioned."""
+    user = await _old_rows(db_session)
+    phone = await db_session.scalar(select(UserDevice).where(UserDevice.user_id == user.id))
+    db_session.add_all(
+        [
+            DevicePushToken(
+                device_id=phone.id, provider="apns", token_kind="standard",
+                token_hash="h", token_value="tok",
+            ),
+            DeviceActiveDay(
+                device_id=phone.id, day=date(2026, 6, 1),
+                first_at=datetime(2026, 6, 1, tzinfo=UTC), last_at=datetime(2026, 6, 1, tzinfo=UTC),
+            ),
+            DeviceRegistration(
+                device_id="anon-1", user_id="u-anon-1", platform="apple", device_class="iphone",
+                pts_token_hex="", bundle_id="", attrs_type="", apns_env="",
+                linked_user_id=user.id,
+            ),
+        ]
+    )
+    await db_session.commit()
+    tables = _cascade_tables()
+
+    preview = await _preview(portal_pool)
+    before = await _counts(portal_pool, tables)
+    await _deregister_previewed(portal_pool, preview["preview_id"])
+    after = await _counts(portal_pool, tables)
+
+    assert set(preview["deleted_counts"]) == tables
+    assert preview["deleted_counts"] == {t: before[t] - after[t] for t in tables}
+    assert preview["detached_counts"] == {"device_registrations.linked_user_id": 1}
+    assert await portal_pool.fetchval(
+        "SELECT linked_user_id IS NULL FROM device_registrations WHERE device_id = 'anon-1'"
+    )
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def refusing_table(portal_pool):
+    """A table whose reference to an account refuses the account's deletion."""
+    await portal_pool.execute(
+        "CREATE TABLE refuses_deletion (user_id uuid REFERENCES users ON DELETE RESTRICT)"
+    )
+    yield
+    await portal_pool.execute("DROP TABLE IF EXISTS refuses_deletion")
+
+
+async def test_a_deletion_the_database_would_refuse_fails_the_preview(
+    db_session, portal_pool, refusing_table
+):
+    user = await _old_rows(db_session)
+    await portal_pool.execute("INSERT INTO refuses_deletion VALUES ($1)", user.id)
+
+    response = await preview_student(PreviewRequest(student_id="b1"), _REQUEST, pool=portal_pool)
+
+    assert (response.status_code, json.loads(response.body)["error"]) == (500, "count_failed")
+    assert await portal_pool.fetchval("SELECT count(*) FROM admin_previews") == 0
+
+
+async def test_a_count_that_fails_fails_the_preview(db_session, portal_pool, monkeypatch):
+    """A count that failed was shown as table_not_found, and the student
+    could be deleted on the rest."""
+    await _old_rows(db_session)
+    monkeypatch.setattr(deregister_route, "_FOREIGN_KEYS", "SELECT * FROM no_such_catalog")
+
+    response = await preview_student(PreviewRequest(student_id="b1"), _REQUEST, pool=portal_pool)
+
+    assert (response.status_code, json.loads(response.body)["error"]) == (500, "count_failed")
+    assert await portal_pool.fetchval("SELECT count(*) FROM admin_previews") == 0
+
+
+async def test_a_deregister_runs_only_on_a_fresh_preview_of_the_typed_student(
+    db_session, portal_pool
+):
+    """The request named a student id alone, so it deleted whatever the
+    account held by then, with no preview behind it."""
+    await _old_rows(db_session)
+    db_session.add(User(student_id="B2"))
+    await db_session.commit()
+    preview_id = (await _preview(portal_pool))["preview_id"]
+    expired_id = (await _preview(portal_pool))["preview_id"]
+    await portal_pool.execute(
+        "UPDATE admin_previews SET expires_at = now() - interval '1 second' WHERE id = $1",
+        uuid.UUID(expired_id),
+    )
+
+    refused = [
+        await _deregister_previewed(portal_pool, uuid.uuid4()),
+        await _deregister_previewed(portal_pool, expired_id),
+        await _deregister_previewed(portal_pool, preview_id, student_id="b2"),
+    ]
+    kept = await portal_pool.fetchval("SELECT count(*) FROM users")
+    first = await _deregister_previewed(portal_pool, preview_id)
+    again = await _deregister_previewed(portal_pool, preview_id)
+
+    assert [json.loads(r.body)["error"] for r in refused] == [
+        "preview_not_found", "preview_expired", "student_id_mismatch",
+    ]
+    assert [r.status_code for r in refused] == [404, 410, 409]
+    assert kept == 2
+    assert (first.status_code, again.status_code) == (200, 409)
+    assert await portal_pool.fetchval("SELECT student_id FROM users") == "B2"
+
+
+def test_a_deregister_takes_a_one_line_reason() -> None:
+    for reason in ("", "  ", "two\nlines"):
+        with pytest.raises(ValidationError):
+            DeregisterRequest(preview_id=uuid.uuid4(), student_id="b1", reason=reason)
+
+
+async def test_the_audit_keeps_a_reference_and_a_receipt_in_place_of_the_student_id(
+    db_session, portal_pool
+):
+    """The audit kept only the account's UUID, and nothing maps that back
+    to a student once the account is gone."""
+    await _old_rows(db_session)
+    preview = await _preview(portal_pool)
+
+    await _deregister_previewed(portal_pool, preview["preview_id"])
+
+    row = await portal_pool.fetchrow(
+        "SELECT detail FROM admin_audit_log WHERE action = 'user.deregister'"
+    )
+    found = json.loads((await lookup_students(_REQUEST, pool=portal_pool, q=" b1 ")).body)
+    detail = json.loads(row["detail"])
+    assert detail["reference"] == deregister_reference("development", "B1")
+    assert detail["receipt"] == preview["preview_id"]
+    assert detail["deleted_counts"] == preview["deleted_counts"]
+    assert detail["reason"] == "Asked to"
+    assert "B1" not in row["detail"]
+    assert found["students"] == []
+    assert [r["receipt"] for r in found["deregistered"]] == [preview["preview_id"]]
+
+
+async def test_a_production_portal_without_its_key_does_not_deregister(db_session, portal_pool):
+    await _old_rows(db_session)
+    production = SimpleNamespace(
+        state=_REQUEST.state,
+        app=SimpleNamespace(state=SimpleNamespace(settings=PortalSettings(env="production"))),
+    )
+
+    response = await preview_student(PreviewRequest(student_id="b1"), production, pool=portal_pool)
+
+    assert (response.status_code, json.loads(response.body)["error"]) == (
+        503, "reference_key_missing"
+    )
