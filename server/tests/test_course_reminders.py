@@ -7,7 +7,7 @@ test_course_occurrences.py.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -18,7 +18,7 @@ from server.auth.models import DevicePushToken, PushJob, User, UserDevice
 from server.db import build_session_factory
 from server.push import course_reminders as course_reminders_module
 from server.push.apns_client import RecordingSender
-from server.push.course_reminders import scan_course_reminders
+from server.push.course_reminders import period_start, scan_course_reminders
 from server.push.pipeline import PushPipelineWorker, run_push_tick
 from server.push.router import PushRouter
 from server.sync.models import (
@@ -1485,3 +1485,8 @@ async def test_a_reminder_for_a_removed_course_is_dropped_at_send(
     assert apple.requests == []
     (job,) = await _jobs(db_session, user.id)
     assert job.status == "cancelled"
+
+
+async def test_a_period_start_is_read_with_or_without_a_leading_zero():
+    assert (period_start("8:10"), period_start("08:10")) == (time(8, 10), time(8, 10))
+    assert [period_start(raw) for raw in ("", "8", "25:00", "8:xx")] == [None] * 4
