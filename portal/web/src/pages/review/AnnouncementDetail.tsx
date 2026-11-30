@@ -2,7 +2,7 @@
 // produced, each editable in place, plus "Add change" and the button that
 // approves the undecided items as shown and opens the next (Q7, Q43, Q58).
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowRight, CheckCheck, ExternalLink, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -193,27 +193,18 @@ export function AnnouncementDetail({
 }
 
 function AnnouncementText({ detail }: { detail: InboxDetail }) {
-  // Announcement text can name students, so it opens hidden on every load.
-  const [shown, setShown] = useState(false);
-  const panel = useId();
   const evidence = detail.items.map((i) => i.evidence ?? "");
   return (
-    <section className="flex flex-col items-start gap-2">
-      <Button variant="outline" size="sm" aria-expanded={shown} aria-controls={panel} onClick={() => setShown((v) => !v)}>
-        {shown ? "Hide text" : "Show text"}
-      </Button>
-      <div id={panel} hidden={!shown} className="w-full rounded-lg border bg-muted/30 p-4 text-sm leading-relaxed whitespace-pre-wrap" lang="zh-Hant">
-        {shown &&
-          markRuns(detail.text ?? "", evidence).map((r, i) =>
-            r.mark ? (
-              <mark key={i} className="rounded bg-badge-warning px-0.5 text-badge-warning-fg">
-                {r.text}
-              </mark>
-            ) : (
-              <span key={i}>{r.text}</span>
-            ),
-          )}
-      </div>
+    <section className="w-full rounded-lg border bg-muted/30 p-4 text-sm leading-relaxed whitespace-pre-wrap" lang="zh-Hant">
+      {markRuns(detail.text ?? "", evidence).map((r, i) =>
+        r.mark ? (
+          <mark key={i} className="rounded bg-badge-warning px-0.5 text-badge-warning-fg">
+            {r.text}
+          </mark>
+        ) : (
+          <span key={i}>{r.text}</span>
+        ),
+      )}
     </section>
   );
 }

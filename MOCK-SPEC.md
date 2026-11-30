@@ -273,7 +273,7 @@ without open `/devices/{id}`. Selecting rows, or "Select all N matching", offers
 ### 2.6 Course announcements `/course-announcements/:id?`, phase 1 (Q7, Q22-Q24, Q43, Q44, Q58, Q64)
 
 A two-pane inbox: Inbox and All on the left (j and k move, the list keeps its scroll), the open
-announcement on the right with its subject, Moodle link, hidden text ("Show text", highlighted
+announcement on the right with its subject, Moodle link, its text always shown (highlighted
 evidence), its changes, "Add change", and the primary button. Each change edits, rejects or
 deletes in place.
 
