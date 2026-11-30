@@ -54,10 +54,18 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   (the portal mounts that folder read-only, so `./start.sh` once). It also
   refuses while `tigerduck-internal` runs or another database session is
   open or a portal request is mid-transaction, and every other portal
-  request answers 503 while a restore runs: `docker stop
-  tigerduck-internal`, restore, then `./stop.sh && ./start.sh`. An older
+  request, Export included, answers 503 while a restore runs: `docker stop
+  tigerduck-internal`, restore, then `./stop.sh && ./start.sh`. The
+  writer check sees one moment: a portal request already waiting on a
+  push or Moodle when the restore starts can still write after it, and
+  so can a backend started during it, so restore with no other portal
+  work running and the backend left stopped until the restore answers.
+  Until the restart the portal runs this release's code on the restored
+  schema, so a page that needs a table the dump lacks fails. An older
   export or an R2 backup goes back by hand, as "Restore from R2 by hand"
-  under 3.4.0 shows, without these checks.
+  under 3.4.0 shows, without these checks, and so does a pre-restore dump
+  kept by an earlier release: it has no manifest, so the portal neither
+  offers nor prunes it; delete it by hand once it is not needed.
 - **An export from before a migration restores.** The live tables and views
   the dump lacks are dropped first, as the preview lists under "Dropped
   tables", and the backend's `alembic upgrade` makes them again from the
@@ -69,17 +77,23 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   outcome. The Backup page lists them, each with a Roll back that restores
   its kept dump the same way. After `pg_restore` the portal puts back the
   audit rows the dump lacks, in the transaction that writes the restore's
-  own audit row. When that step fails, or the portal stops mid-restore,
-  only a rollback to that restore's dump is accepted next, and until one
-  succeeds every other portal request but the Backup page's list answers
-  503, after a portal restart too. If that rollback is refused because its
-  revision is gone from `server/migrations/versions` (the code moved back
-  past it), check out the release that has it, or restore that dump by
-  hand with `pg_restore --clean --if-exists --single-transaction` and then
-  add `{"id": "<restore id>", "event": "restored"}` as a line of
-  `journal.jsonl`.
-- **Deleted accounts stay deleted after any restore.** Once a Deregister
-  commits, the portal appends the account's id and the time to
+  own audit row, with a 300 s limit per statement, and tries that
+  transaction twice. When both tries fail, or the portal stops
+  mid-restore, only a rollback is accepted next, and until one succeeds
+  every other portal request but the Backup page's list answers 503,
+  after a portal restart too. The page offers the dump taken before the
+  first restore that did not finish; a rollback that fails keeps the hold
+  and that offer. If that rollback is refused because its revision is
+  gone from `server/migrations/versions` (the code moved back past it),
+  check out the release that has it, or restore that dump by hand with
+  `pg_restore --clean --if-exists --single-transaction` and then add
+  `{"id": "<restore id>", "event": "restored"}` as a line of
+  `journal.jsonl`. A restore that finished but could not write that line
+  says so and gives the line to add before the portal restarts. While
+  `journal.jsonl` cannot be read, every portal request answers 503 with
+  the reason.
+- **Deleted accounts stay deleted after a restore on this host.** Once a
+  Deregister commits, the portal appends the account's id and the time to
   `deletions.jsonl` in the new `tigerduck_account_deletions` volume, and
   the Deregister refuses to start without the volume. As it starts, and
   after each Deregister and before each restore, the portal also appends
@@ -89,13 +103,17 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   every account the log names before it reopens the portal, the way
   Deregister does, and journals their ids. The backend mounts the volume
   read-only and, as it starts, deletes them again, one at a time, so no
-  restore, the portal's or one by hand, can bring a deregistered account
-  back; outside development it does not start without the volume. To bring
-  back an account deregistered by mistake: stop the portal and the backend,
-  delete its line from `deletions.jsonl`, restore by hand a dump taken
-  before the Deregister, then `./start.sh`. The log stays
-  on this host: a rebuilt host restored from R2 starts it again from the
-  restored audit log.
+  restore on this host, the portal's or one by hand, can bring a
+  deregistered account back; outside development it does not start
+  without the volume. To bring back an account deregistered by mistake:
+  stop the portal and the backend, delete its line from `deletions.jsonl`,
+  restore by hand a dump taken before the Deregister, then `./start.sh`.
+  The log lives in a volume on this host. A rebuilt host replays it only
+  once the log itself is restored from the host backup that keeps it
+  beside each database dump, as the restore section of
+  `deploy/backup/README.md` says; from a database backup alone, an
+  account deregistered after that dump comes back, since the restored
+  audit log does not name it.
 - **The backend starts the retention purges as it starts,** in the
   background beside its scheduler, so the expired rows a restored dump
   brings back go without holding the port closed. A purge that fails logs
