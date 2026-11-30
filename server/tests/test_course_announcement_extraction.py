@@ -88,6 +88,11 @@ async def test_the_rules_hold_a_class_as_usual_when_it_goes_ahead_or_resumes():
     assert "不寫成 course_changes 的 `note`" in held
 
 
+async def test_the_rules_take_the_period_out_of_a_weekday_code():
+    (rule,) = [line for line in RULES.splitlines() if line.startswith("- `periods`")]
+    assert "W2" in rule and "星期代碼" in rule
+
+
 async def test_a_room_change_keeps_its_room_and_periods():
     room = _change(
         kind="room", room="IB-302", periods=["3", "4"], evidence="11/19 第 3、4 節改到 IB-302"

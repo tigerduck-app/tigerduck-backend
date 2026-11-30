@@ -74,6 +74,10 @@ _NOT_CLASS_DAY = {"no_meetings", "no_class_day", "holiday"}
 
 # Monday to Sunday.
 ZH_WEEKDAYS = "一二三四五六日"
+# The letters NTUST's timetable writes before a period: M2 is Monday's second.
+_WEEKDAY_LETTERS = "MTWRFSU"
+_PERIODS = tuple(PERIOD_RANK)
+_PERIOD_SPAN = re.compile(r"(10|[1-9A-D])\s*[-–~]\s*(10|[1-9A-D])")
 _WEEKDAY_CHARS = {char: n for n, char in enumerate(ZH_WEEKDAYS, start=1)} | {"天": 7}
 _ZH_WEEKDAY = re.compile(r"(?:週|周|星期|禮拜)([一二三四五六日天])|[（(]([一二三四五六日])[）)]")
 _EN_WEEKDAYS = {
@@ -89,7 +93,7 @@ _EN_WEEKDAY = re.compile(
 def change_payload(fact: Mapping[str, Any]) -> dict[str, Any]:
     """An extracted change in `course_changes` field names, with only its
     kind's own value, as the portal reads a change."""
-    periods = fact["periods"]
+    periods = fact["periods"] and _periods(fact["periods"], _weekdays(fact, *days_of(fact)))
     if periods and set(periods) <= set(PERIOD_RANK):
         periods = sorted(set(periods), key=PERIOD_RANK.__getitem__)
     own = _KIND_FIELDS.get(fact["kind"], ())
@@ -103,6 +107,22 @@ def change_payload(fact: Mapping[str, Any]) -> dict[str, Any]:
         **{field: _strip(fact[field]) if field in own else None for field in VALUE_FIELDS[1:]},
         "note_en": None,
     }
+
+
+def _periods(periods: Iterable[str], weekdays: Collection[int]) -> list[str]:
+    """Periods as NTUST names them: without the timetable's weekday letter
+    when `weekdays` is that weekday alone (W2 on a Wednesday), a range spelt
+    out."""
+    named = []
+    for period in (p.strip() for p in periods):
+        if len(period) > 1 and {_WEEKDAY_LETTERS.find(period[0]) + 1} == set(weekdays):
+            period = period[1:]
+        span = _PERIOD_SPAN.fullmatch(period)
+        if span and PERIOD_RANK[span[1]] <= PERIOD_RANK[span[2]]:
+            named.extend(_PERIODS[PERIOD_RANK[span[1]] : PERIOD_RANK[span[2]] + 1])
+        else:
+            named.append(period)
+    return named
 
 
 def exam_payload(exam: Mapping[str, Any]) -> dict[str, Any]:

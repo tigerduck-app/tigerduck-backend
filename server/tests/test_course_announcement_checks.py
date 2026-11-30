@@ -168,6 +168,40 @@ async def test_stated_weekdays_read_each_form():
     assert stated_weekdays("第三週，週末，Sunny Monterey") == set()
 
 
+@pytest.mark.parametrize(
+    ("day", "periods", "normalized"),
+    [
+        ("2026-11-17", ["T6", "T7"], ["6", "7"]),
+        ("2026-11-20", ["F9-10"], ["9", "10"]),
+        ("2026-11-18", ["W2"], ["2"]),
+        ("2026-11-19", ["R6", " 7"], ["6", "7"]),
+        ("2026-11-19", ["10–B"], ["10", "A", "B"]),
+        ("2026-11-19", ["7", "6", "6"], ["6", "7"]),
+        ("2026-11-19", ["TA"], ["TA"]),
+        ("2026-11-19", ["T6"], ["T6"]),
+        ("2026-11-19", ["11"], ["11"]),
+        ("2026-11-19", ["4-3"], ["4-3"]),
+    ],
+)
+async def test_periods_drop_the_days_weekday_letter_and_expand_ranges(day, periods, normalized):
+    fact = extracted_change(start_date=day, end_date=day, periods=periods)
+
+    assert change_payload(fact)["periods"] == normalized
+
+
+async def test_a_ranges_periods_drop_a_weekday_letter_only_when_it_is_for_that_day_alone():
+    mondays = extracted_change(
+        mode="range", start_date="2026-11-16", end_date="2026-11-30",
+        excluded_weekdays=[2, 3, 4, 5, 6, 7], periods=["M3"],
+    )
+    every_day = extracted_change(
+        mode="range", start_date="2026-11-16", end_date="2026-11-30", periods=["M3", "R6"]
+    )
+
+    assert change_payload(mondays)["periods"] == ["3"]
+    assert change_payload(every_day)["periods"] == ["M3", "R6"]
+
+
 async def test_a_period_the_course_does_not_meet_in_breaks_the_rules(db_session, course):
     fact = extracted_change(periods=["3"])
 
