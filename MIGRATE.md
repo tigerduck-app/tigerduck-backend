@@ -63,8 +63,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `device_history_retention` at 03:30 and `announcement_text_retention` at
   03:35 Taipei.
 - **Prometheus and Loki keep a year** (`docker-compose.yml`,
-  `monitoring/loki/loki.yml`), up from 30 days. Check the disk: both grow
-  for a year before they level off.
+  `monitoring/loki/loki.yml`), up from 30 days, and one Loki query may
+  span the year. Check the disk: both grow for a year before they level
+  off.
 - **Sign-in and device registration take `app_build`** beside
   `app_version` in `device_info`: the build number (Android's versionCode,
   Apple's CFBundleVersion), printable ASCII up to 32 characters, or 422.

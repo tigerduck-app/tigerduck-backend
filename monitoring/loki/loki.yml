@@ -31,6 +31,8 @@ schema_config:
 
 limits_config:
   retention_period: 8760h
+  # One query may span the whole retention; Loki's default stops at 30 days.
+  max_query_length: 8761h
   # Loki reads the level out of each line (structlog's JSON "level" field,
   # or words like ERROR / WARNING) into detected_level, which the Logs
   # dashboard filters on.
