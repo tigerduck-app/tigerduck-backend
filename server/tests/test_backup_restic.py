@@ -99,6 +99,16 @@ def test_without_an_off_site_repository_r2_alone_takes_one(tmp_path):
     assert _outcomes(log) == {"disk": OK, "snapshot_r2": OK, "r2_budget": OK, "snapshot": OK}
 
 
+
+
+def test_r2_refuses_a_size_that_is_not_a_number(tmp_path):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_SIZE_FORMAT="unit")
+
+    assert result.returncode == 1
+    assert "rclone size gave no byte count" in result.stderr
+    assert SNAPSHOT not in calls
+    assert _outcomes(log)["snapshot_r2"] == FAILED
+
 @pytest.mark.skipif(
     any(Path(d, "restic").exists() for d in ("/opt/homebrew/bin", "/usr/local/bin")),
     reason="the script also looks for restic in Homebrew's folders, where it is installed",
@@ -299,8 +309,11 @@ def test_the_full_files_guard_counts_last_weeks_file_out(tmp_path):
     assert _outcomes(log) == {"full": OK, "r2_budget": OK}
 
 
-def test_r2_forgets_its_oldest_database_snapshots_to_stay_under_9_gb(tmp_path):
-    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_R2_BYTES="10500000000")
+# rclone's size answer compact, indented, or with each value on its own line.
+@pytest.mark.parametrize("size_format", ["compact", "spaced", "split"])
+def test_r2_forgets_its_oldest_database_snapshots_to_stay_under_9_gb(tmp_path, size_format):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_R2_BYTES="10500000000",
+                                   STUB_SIZE_FORMAT=size_format)
 
     assert result.returncode == 0, result.stderr
     # Each with as many deletion logs, and nothing left unused in a pack.

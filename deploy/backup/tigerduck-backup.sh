@@ -363,9 +363,13 @@ restic_on() {
     esac
 }
 
-# json_field FIELD LINE: a string or number in a line of JSON.
+# json_field FIELD JSON: a top-level string or number of a JSON object,
+# however it is laid out; empty when it is missing or the JSON is not valid.
 json_field() {
-    printf '%s\n' "$2" | sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\).*/\1/p"
+    printf '%s' "$2" | perl -MJSON::PP -0777 -e '
+        my $doc = eval { JSON::PP->new->decode(scalar <STDIN>) };
+        my $value = ref $doc eq "HASH" ? $doc->{$ARGV[0]} : undef;
+        print $value if defined $value && !ref $value;' "$1"
 }
 
 # r2_usage [PATH]: "<objects> <bytes>" under PATH, by default the whole
