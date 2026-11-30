@@ -1,6 +1,5 @@
 node_modules
 dist
-dist-mock
 .vite
 *.tsbuildinfo
 .DS_Store

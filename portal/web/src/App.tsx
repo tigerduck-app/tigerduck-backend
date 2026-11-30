@@ -2,47 +2,53 @@
 // around every page. Pages that move into a group unchanged render inside
 // PageFrame; the split views fill the column themselves.
 
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
 import { Navigate, Route, Routes, useParams } from "react-router-dom";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ActivityPage } from "@/pages/analytics/ActivityPage";
-import { PushPage } from "@/pages/analytics/PushPage";
-import { SyncPage } from "@/pages/analytics/SyncPage";
-import { VersionsPage } from "@/pages/analytics/VersionsPage";
-import { AnnouncementPage } from "@/pages/announcement";
-import { AuditPage } from "@/pages/audit/AuditPage";
-import { BackupPage } from "@/pages/backup/BackupPage";
-import { CourseChangesPage } from "@/pages/course-changes";
-import { CrashesPage } from "@/pages/crashes/CrashesPage";
-import { CustomPushPage } from "@/pages/custom-push";
-import { DeregisterPage } from "@/pages/deregister";
-import { DevicePage } from "@/pages/device/DevicePage";
-import { DevicesPage } from "@/pages/devices/DevicesPage";
-import { HomePage } from "@/pages/home/HomePage";
-import { LinksPage } from "@/pages/links";
-import { ListDetailPage, ListsPage } from "@/pages/lists";
-import { LogsPage } from "@/pages/logs/LogsPage";
-import { MoodlePage } from "@/pages/moodle";
-import { OverviewPage } from "@/pages/overview/OverviewPage";
-import { ReviewPage } from "@/pages/review/ReviewPage";
-import { SemesterDatesPage } from "@/pages/semester-dates";
-import { StackPage } from "@/pages/stack";
-import { StudentPage } from "@/pages/student/StudentPage";
-import { StudentsPage } from "@/pages/students/StudentsPage";
-import { TlsPinsPage } from "@/pages/tls-pins";
-import { CourseAnnouncementsPage as LegacyCourseAnnouncementsPage } from "@/pages/course-announcements";
-import { DevicesPage as LegacyDevicesPage } from "@/pages/devices";
-import { LogsPage as LegacyLogsPage } from "@/pages/logs";
-import { DataInspectionPage } from "@/pages/moodle/Inspection";
-import { StatusPage } from "@/pages/status";
-import { UserDetailPage } from "@/pages/user-detail";
 import { live } from "@/shell/live";
 import { AppSidebar } from "@/shell/AppSidebar";
 import { PageFrame } from "@/shell/Page";
 import { SiteHeader } from "@/shell/SiteHeader";
 
-const framed = (page: ReactNode) => <PageFrame>{page}</PageFrame>;
+// Each page loads with its route, so the libraries it alone uses load with it.
+const page = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) =>
+  lazy(() => load().then((module) => ({ default: module[name] })));
+
+const ActivityPage = page(() => import("@/pages/analytics/ActivityPage"), "ActivityPage");
+const PushPage = page(() => import("@/pages/analytics/PushPage"), "PushPage");
+const SyncPage = page(() => import("@/pages/analytics/SyncPage"), "SyncPage");
+const VersionsPage = page(() => import("@/pages/analytics/VersionsPage"), "VersionsPage");
+const AnnouncementPage = page(() => import("@/pages/announcement"), "AnnouncementPage");
+const AuditPage = page(() => import("@/pages/audit/AuditPage"), "AuditPage");
+const BackupPage = page(() => import("@/pages/backup/BackupPage"), "BackupPage");
+const CourseChangesPage = page(() => import("@/pages/course-changes"), "CourseChangesPage");
+const CrashesPage = page(() => import("@/pages/crashes/CrashesPage"), "CrashesPage");
+const CustomPushPage = page(() => import("@/pages/custom-push"), "CustomPushPage");
+const DeregisterPage = page(() => import("@/pages/deregister"), "DeregisterPage");
+const DevicePage = page(() => import("@/pages/device/DevicePage"), "DevicePage");
+const DevicesPage = page(() => import("@/pages/devices/DevicesPage"), "DevicesPage");
+const HomePage = page(() => import("@/pages/home/HomePage"), "HomePage");
+const LinksPage = page(() => import("@/pages/links"), "LinksPage");
+const LogsPage = page(() => import("@/pages/logs/LogsPage"), "LogsPage");
+const MoodlePage = page(() => import("@/pages/moodle"), "MoodlePage");
+const OverviewPage = page(() => import("@/pages/overview/OverviewPage"), "OverviewPage");
+const ReviewPage = page(() => import("@/pages/review/ReviewPage"), "ReviewPage");
+const SemesterDatesPage = page(() => import("@/pages/semester-dates"), "SemesterDatesPage");
+const StackPage = page(() => import("@/pages/stack"), "StackPage");
+const StudentPage = page(() => import("@/pages/student/StudentPage"), "StudentPage");
+const StudentsPage = page(() => import("@/pages/students/StudentsPage"), "StudentsPage");
+const TlsPinsPage = page(() => import("@/pages/tls-pins"), "TlsPinsPage");
+const LegacyCourseAnnouncementsPage = page(() => import("@/pages/course-announcements"), "CourseAnnouncementsPage");
+const LegacyDevicesPage = page(() => import("@/pages/devices"), "DevicesPage");
+const LegacyLogsPage = page(() => import("@/pages/logs"), "LogsPage");
+const DataInspectionPage = page(() => import("@/pages/moodle/Inspection"), "DataInspectionPage");
+const StatusPage = page(() => import("@/pages/status"), "StatusPage");
+const UserDetailPage = page(() => import("@/pages/user-detail"), "UserDetailPage");
+const ListDetailPage = page(() => import("@/pages/lists"), "ListDetailPage");
+const ListsPage = page(() => import("@/pages/lists"), "ListsPage");
+
+const framed = (content: ReactNode) => <PageFrame>{content}</PageFrame>;
 
 /** Until the student page ships, a Students row opens the user page it replaces. */
 function LegacyStudent() {
@@ -68,6 +74,7 @@ export function App() {
         <SidebarInset className="min-w-0">
           <SiteHeader />
           <main id="main" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
+            <Suspense fallback={null}>
             <Routes>
               <Route index element={live("overview") ? <OverviewPage /> : framed(<StatusPage />)} />
 
@@ -110,6 +117,7 @@ export function App() {
               <Route path="announcement" element={<Navigate to="/bulletins" replace />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            </Suspense>
           </main>
         </SidebarInset>
       </SidebarProvider>
