@@ -176,10 +176,15 @@ async def _dump_tables(database_url: str, dump: Path) -> list[str]:
 
 
 async def _require_tables(conn, stage: dict) -> None:
-    missing = sorted(await live_tables(conn) - set(stage["tables"]))
-    if missing:
+    """The same tables both ways, so the pre-restore dump can always restore
+    over what this restore leaves."""
+    live, dumped = await live_tables(conn), set(stage["tables"])
+    if live != dumped:
         raise HTTPException(
-            400, f"The export lacks tables this database has: {', '.join(missing)}"
+            400,
+            "The export's tables differ from this database's. "
+            f"Missing: {', '.join(sorted(live - dumped)) or 'none'}; "
+            f"extra: {', '.join(sorted(dumped - live)) or 'none'}",
         )
 
 
@@ -250,8 +255,11 @@ async def _pre_restore_dump(database_url: str, env: str, revision: str | None) -
     return path
 
 
-async def _pg_restore(database_url: str, dump_path: Path, pre_restore: Path) -> None:
+async def _pg_restore(database_url: str, dump_path: Path) -> None:
     pg_args, pg_env = _pg_env(database_url)
+    # Named apart from the portal: a restore that outlives its request counts
+    # as a writer to the next one.
+    pg_env["PGAPPNAME"] = f"{APP_NAME} restore"
     # Positional file path (not stdin) keeps the dump out of
     # Python memory and gives pg_restore clearer error output
     # when the format is wrong.
@@ -273,8 +281,8 @@ async def _pg_restore(database_url: str, dump_path: Path, pre_restore: Path) -> 
         # "error:") — treat any non-zero exit as failure.
         raise HTTPException(
             500,
-            f"pg_restore failed; the database before it is in "
-            f"{pre_restore.name}: {stderr.decode(errors='replace')[:500]}",
+            f"pg_restore failed, nothing was restored: "
+            f"{stderr.decode(errors='replace')[:500]}",
         )
 
 
@@ -531,8 +539,13 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
             async with pool.acquire() as conn:
                 await _require_no_writers(conn)
                 carried = await audit_since(conn, _exported_at(manifest))
-            await _pg_restore(settings.database_url, slot / "postgres.dump", pre_restore)
             changed = True
+            try:
+                await _pg_restore(settings.database_url, slot / "postgres.dump")
+            except HTTPException:
+                # A non-zero exit: its single transaction rolled back.
+                changed = False
+                raise
             # Their prepared statements name the tables the restore replaced.
             await pool.expire_connections()
             try:
@@ -556,6 +569,10 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                     f"Keep the backend stopped and roll back to {pre_restore.name}.",
                 ) from None
         except BaseException as exc:
+            if not changed:
+                # The database is as the dump left it; keep the older rollback points.
+                pre_restore.unlink(missing_ok=True)
+                pre_restore.with_suffix(".json").unlink(missing_ok=True)
             error = exc.detail if isinstance(exc, HTTPException) else repr(exc)
             _journal({
                 "id": restore_id, "event": "failed", "error": error, "database_changed": changed,

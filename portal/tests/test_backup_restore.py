@@ -90,6 +90,7 @@ class Harness:
         self.pg_dump_ok = True
         self.pg_restore_ok = True
         self.reapply_fails = False
+        self.pg_restore_dies = False
         # One list of blockers per writer check, the last repeating.
         self.blockers: list[list[str]] = [[]]
         self.restored: list[bytes] = []
@@ -168,10 +169,12 @@ class Harness:
             kwargs["stdout"].write(b"PGDMP live")
             return _Proc(0)
         self.restored.append(Path(args[-1]).read_bytes())
+        if self.pg_restore_dies:
+            raise OSError("pg_restore was killed")
         return _Proc(0) if self.pg_restore_ok else _Proc(1, b"bad archive")
 
     async def post(self, path: str, **kwargs) -> httpx.Response:
-        transport = httpx.ASGITransport(app=self.app)
+        transport = httpx.ASGITransport(app=self.app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://portal") as client:
             return await client.post(path, **kwargs)
 
@@ -306,19 +309,22 @@ async def test_a_writer_that_starts_during_the_pre_restore_dump_stops_the_restor
     assert r.status_code == 409
     assert h.calls == ["pg_dump"]
     assert [e["event"] for e in h.journal()] == ["started", "failed"]
+    assert h.dumps() == []
 
 
-async def test_a_failed_restore_names_the_pre_restore_dump(h: Harness) -> None:
+async def test_a_failed_pg_restore_changes_nothing_and_keeps_no_new_dump(h: Harness) -> None:
+    """Its single transaction rolled back, so the older rollback points stay."""
     stage_id = await _staged(h)
     h.pg_restore_ok = False
 
     r = await h.restore(stage_id)
 
     assert r.status_code == 500
+    assert "nothing was restored" in r.json()["detail"]
     assert h.calls == ["pg_dump", "read audit", "pg_restore"]
-    (saved,) = h.dumps()
-    assert saved in r.json()["detail"]
-    assert h.journal()[-1]["event"] == "failed"
+    assert h.dumps() == []
+    assert h.journal()[-1]["database_changed"] is False
+    assert (await h.stage()).status_code == 200
 
 
 async def test_a_restore_whose_reapply_fails_writes_no_audit_and_names_the_dump(
@@ -495,14 +501,18 @@ async def test_writers_are_the_backend_container_and_other_sessions(
     assert await restore_db.writers(_WriterConn(sessions)) == blockers
 
 
-async def test_an_export_that_lacks_a_live_table_is_refused(h: Harness) -> None:
-    """pg_restore --clean would leave the table behind for alembic to trip on."""
-    h.live_tables = {"admin_audit_log", "users", "course_changes"}
+@pytest.mark.parametrize(
+    "live", [{"admin_audit_log", "users", "course_changes"}, {"admin_audit_log"}]
+)
+async def test_an_export_whose_tables_differ_is_refused(h: Harness, live: set[str]) -> None:
+    """pg_restore --clean would leave a table the dump lacks for alembic to trip
+    on, and a table only the dump has would stop its pre-restore dump restoring."""
+    h.live_tables = live
 
     r = await h.stage()
 
     assert r.status_code == 400
-    assert "course_changes" in r.json()["detail"]
+    assert ("course_changes" if "course_changes" in live else "extra: users") in r.json()["detail"]
     assert not any((h.dir / "staged").iterdir())
 
 
@@ -609,3 +619,17 @@ async def test_other_portal_writes_wait_while_a_restore_runs() -> None:
 
     assert held == [503, 200, 200]
     assert after == 200
+
+
+async def test_a_restore_cut_off_inside_pg_restore_counts_as_changed(h: Harness) -> None:
+    """Its child may still commit, so only the rollback may follow."""
+    h.pg_restore_dies = True
+
+    r = await h.restore(await _staged(h))
+
+    assert r.status_code == 500
+    (kept,) = h.dumps()
+    assert h.journal()[-1]["database_changed"] is True
+    refused = await h.stage()
+    assert refused.status_code == 409
+    assert kept in refused.json()["detail"]
