@@ -64,6 +64,8 @@ export type Listed = {
   route: "unclassified" | "not_sent" | "sent";
   extraction: ExtractionStatus | null;
   extracted: boolean;
+  /** Whether the newest finished extraction was certain of every fact it gave. */
+  certain: boolean | null;
   differs: boolean;
   items: Record<"pending" | "applied" | "rejected" | "removed" | "past" | "exams", number>;
 };
@@ -109,6 +111,7 @@ export type Detail = {
   } | null;
   /** The model of the newest finished extraction, whose items these are. */
   model: string | null;
+  certain: boolean | null;
   items: DetailItem[];
   skipped_codes: string[];
   moodle_url: string;
@@ -265,6 +268,7 @@ export function statusOf(a: Listed): [string, Tone] {
   if (n.applied) return ["Applied", "success"];
   if (n.rejected) return ["Rejected", "neutral"];
   if (n.removed) return ["Removed", "neutral"];
+  if (a.certain === false) return ["Not certain", "warning"];
   if (n.exams) return ["Exam", "info"];
   if (n.past) return ["Past", "neutral"];
   return ["No changes", "neutral"];

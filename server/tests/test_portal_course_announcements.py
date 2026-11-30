@@ -739,6 +739,18 @@ async def test_the_announcement_list_searches_filters_and_pages(term, pool, db_s
     assert (await page(q="停" * 200))["counts"]["all"] == 0
 
 
+async def test_an_extraction_that_was_not_certain_is_listed_as_such(term, pool, db_session):
+    announcement = await _announcement(db_session)
+    extraction = await _extraction(db_session, announcement)
+    extraction.certain = False
+    await db_session.commit()
+
+    listed = _body(await list_announcements("1151", _request(), pool=pool))["announcements"]
+
+    assert [(a["id"], a["certain"]) for a in listed] == [(announcement.id, False)]
+    assert _body(await get_announcement(announcement.id, _request(), pool=pool))["certain"] is False
+
+
 async def test_the_detail_shows_the_newest_extraction_and_skipped_codes(term, pool, db_session):
     announcement = await _announcement(db_session, codes=(COURSE, "CS2001302"))
     old = await _extraction(db_session, announcement, model="m1")

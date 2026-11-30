@@ -307,7 +307,7 @@ function Extraction({
       {!detail.model && (latest?.status === "queued" || latest?.status === "running") &&
         empty(<RefreshCw className="h-5 w-5" />, "Queued")}
       {detail.model && checks.length === 0 && items.length === 0 && (
-        <span className="text-[13px] text-ink-3">No changes</span>
+        <span className="text-[13px] text-ink-3">{detail.certain === false ? "Not certain" : "No changes"}</span>
       )}
       {checks.length > 0 && (
         <div className="flex flex-col">

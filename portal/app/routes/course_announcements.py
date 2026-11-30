@@ -84,7 +84,7 @@ WITH named AS (
            OR strpos(lower(coalesce(t.course_name_en, '')), lower($2)) > 0)
 ), listed AS (
     SELECT a.id, a.course_codes, a.subject, a.text, a.posted_at, a.labels, a.scores,
-           a.route, latest.status AS extraction, done.id AS done_id,
+           a.route, latest.status AS extraction, done.id AS done_id, done.certain,
            prev.id IS NOT NULL AND prev.model IS DISTINCT FROM done.model
                AND prev.raw_output IS DISTINCT FROM done.raw_output AS differs,
            coalesce(n.pending, 0) AS pending, coalesce(n.applied, 0) AS applied,
@@ -96,7 +96,7 @@ WITH named AS (
         WHERE e.announcement_id = a.id ORDER BY e.id DESC LIMIT 1
     ) AS latest ON true
     LEFT JOIN LATERAL (
-        SELECT e.id, e.version, e.model, e.raw_output
+        SELECT e.id, e.version, e.model, e.raw_output, e.certain
         FROM course_announcement_extractions AS e
         WHERE e.announcement_id = a.id AND e.status = 'done' ORDER BY e.id DESC LIMIT 1
     ) AS done ON true
@@ -273,6 +273,7 @@ async def list_announcements(
                     "route": r["route"],
                     "extraction": r["extraction"],
                     "extracted": r["done_id"] is not None,
+                    "certain": r["certain"],
                     "differs": r["differs"],
                     "items": {k: r[k] for k in _ITEM_COUNTS},
                 }
