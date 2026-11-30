@@ -83,7 +83,9 @@ async def test_a_clear_cancels_only_the_pushes_it_lists(db_session, pool):
 
     result = await _clear(pool, _ask(jobs["reminder"], jobs["sending"]))
 
-    assert result == {"ok": True, "cancelled": 2, "in_flight": 0, "settled": 0}
+    assert result == {
+        "ok": True, "cancelled": 2, "in_flight": 0, "busy": 0, "settled": 0, "not_found": 0,
+    }
     assert await _statuses(pool, jobs) == {
         "reminder": "cancelled", "end": "pending", "sending": "cancelled", "sent": "sent",
     }
@@ -100,7 +102,9 @@ async def test_a_push_a_tick_is_sending_is_reported_not_waited_for(db_session, p
         )
         result = await _clear(pool, _ask(jobs["reminder"], jobs["sending"], jobs["sent"]))
 
-    assert result == {"ok": True, "cancelled": 1, "in_flight": 1, "settled": 1}
+    assert result == {
+        "ok": True, "cancelled": 1, "in_flight": 1, "busy": 0, "settled": 1, "not_found": 0,
+    }
     assert await _statuses(pool, jobs) == {
         "reminder": "cancelled", "end": "pending", "sending": "processing", "sent": "sent",
     }
@@ -120,7 +124,9 @@ async def test_another_students_push_is_left_alone(db_session, pool):
 
     result = await _clear(pool, _ask(theirs))
 
-    assert result == {"ok": True, "cancelled": 0, "in_flight": 0, "settled": 1}
+    assert result == {
+        "ok": True, "cancelled": 0, "in_flight": 0, "busy": 0, "settled": 0, "not_found": 1,
+    }
     assert await _statuses(pool, {"theirs": theirs}) == {"theirs": "pending"}
 
 
@@ -148,5 +154,37 @@ async def test_the_clear_is_audited_with_each_push_and_the_reason(db_session, po
             },
         ],
         "in_flight": [jobs["sending"].id],
+        "busy": [],
         "settled": [],
+        "not_found": [],
     }
+
+
+async def test_a_push_held_while_a_tick_claims_it_is_reported_busy(db_session, pool):
+    """A claim holds its pushes' rows only until it marks them processing
+    (`_claim_due_jobs`); a pending push held then is not being sent yet."""
+    _, jobs = await _queue(db_session)
+
+    async with pool.acquire() as tick, tick.transaction():
+        await tick.execute(
+            "SELECT 1 FROM push_jobs WHERE id = $1 FOR UPDATE", jobs["reminder"].id
+        )
+        result = await _clear(pool, _ask(jobs["reminder"], jobs["end"]))
+
+    assert result == {
+        "ok": True, "cancelled": 1, "in_flight": 0, "busy": 1, "settled": 0, "not_found": 0,
+    }
+    assert await _statuses(pool, jobs) == {
+        "reminder": "pending", "end": "cancelled", "sending": "processing", "sent": "sent",
+    }
+
+
+async def test_a_clear_that_cancels_nothing_is_audited_too(db_session, pool):
+    user, jobs = await _queue(db_session)
+
+    result = await _clear(pool, _ask(jobs["sent"]))
+
+    assert result["cancelled"] == 0
+    row = await pool.fetchrow("SELECT action, target_user_id, detail FROM admin_audit_log")
+    assert (row["action"], row["target_user_id"]) == ("push.clear", user.id)
+    assert json.loads(row["detail"])["settled"] == [jobs["sent"].id]

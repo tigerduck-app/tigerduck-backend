@@ -74,10 +74,6 @@ async def _viewed(pool, user_id, _response) -> bool:
     )
 
 
-async def _answered(_pool, _user_id, response) -> bool:
-    return response.status_code != 404
-
-
 async def _deleted(pool, user_id, _response) -> bool:
     return not await pool.fetchval("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)", user_id)
 
@@ -91,7 +87,7 @@ async def _deleted(pool, user_id, _response) -> bool:
                 _request(), push_routes.ClearRequest(job_ids=[1], reason="test"),
                 student_id=TYPED, pool=p,
             ),
-            _answered,
+            _viewed,
         ),
         (
             lambda p: push_routes.force_sync_trigger(student_id=TYPED, pool=p, request=_request()),

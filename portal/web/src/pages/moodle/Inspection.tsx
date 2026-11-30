@@ -117,17 +117,22 @@ function Student({
   });
   const clear = useMutation({
     mutationFn: (body: ClearBody) =>
-      post<{ cancelled: number; in_flight: number; settled: number }>(`/api/moodle/push-clear?student_id=${sid}`, body),
+      post<{ cancelled: number; in_flight: number; busy: number; settled: number; not_found: number }>(
+        `/api/moodle/push-clear?student_id=${sid}`,
+        body,
+      ),
     onSuccess: (r) =>
       done(
         [
           `Cancelled ${r.cancelled} ${r.cancelled === 1 ? "push" : "pushes"}`,
           r.in_flight > 0 && `${r.in_flight} already sending`,
+          r.busy > 0 && `${r.busy} about to send`,
           r.settled > 0 && `${r.settled} already done`,
+          r.not_found > 0 && `${r.not_found} not found`,
         ]
           .filter(Boolean)
           .join(" · "),
-        r.in_flight + r.settled > 0,
+        r.in_flight + r.busy + r.settled + r.not_found > 0,
       ),
     onError: failed,
   });

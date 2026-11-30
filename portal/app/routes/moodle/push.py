@@ -111,9 +111,10 @@ async def clear_push_queue(
     student_id: str = Query(..., min_length=1),
     pool=Depends(get_pool),
 ) -> JSONResponse:
-    """Cancel the listed pushes of a user still to go out. A push a tick is
-    sending holds its row lock until the send ends (`_process_job` in
-    server/push/pipeline.py), so it is reported in flight, not waited for."""
+    """Cancel the listed pushes of a user still to go out. A push a tick holds
+    is reported, not waited for: `_claim_due_jobs` in server/push/pipeline.py
+    holds a pending one only while it marks it processing, `_process_job` a
+    processing one until its send ends."""
     async with pool.acquire() as conn, conn.transaction():
         user = await conn.fetchrow(
             "SELECT id FROM users WHERE student_id = $1", student_id_key(student_id)
@@ -132,27 +133,31 @@ async def clear_push_queue(
             "RETURNING p.id, f.status, p.channel, p.scenario, p.payload->>'kind' AS kind",
             user["id"], body.job_ids,
         )
-        in_flight = await conn.fetch(
-            "SELECT id FROM push_jobs WHERE user_id = $1 AND id = ANY($2::bigint[]) "
-            "AND status IN ('pending', 'processing') ORDER BY id",
-            user["id"], body.job_ids,
+        others = await conn.fetch(
+            "SELECT id, status FROM push_jobs WHERE user_id = $1 AND id = ANY($2::bigint[]) "
+            "AND id <> ALL($3::bigint[]) ORDER BY id",
+            user["id"], body.job_ids, [r["id"] for r in cancelled],
         )
-        settled = sorted(
-            set(body.job_ids) - {r["id"] for r in cancelled} - {r["id"] for r in in_flight}
+        left = {
+            "in_flight": [r["id"] for r in others if r["status"] == "processing"],
+            "busy": [r["id"] for r in others if r["status"] == "pending"],
+            "settled": [r["id"] for r in others if r["status"] not in ("pending", "processing")],
+            "not_found": sorted(
+                set(body.job_ids) - {r["id"] for r in cancelled} - {r["id"] for r in others}
+            ),
+        }
+        await audit(
+            conn, request, "push.clear", user_id=user["id"], reason=body.reason,
+            cancelled=[dict(r) for r in sorted(cancelled, key=lambda r: r["id"])],
+            **left,
         )
-        if cancelled:
-            await audit(
-                conn, request, "push.clear", user_id=user["id"], reason=body.reason,
-                cancelled=[dict(r) for r in sorted(cancelled, key=lambda r: r["id"])],
-                in_flight=[r["id"] for r in in_flight],
-                settled=settled,
-            )
     return JSONResponse({
         "ok": True,
         "cancelled": len(cancelled),
-        "in_flight": len(in_flight),
-        "settled": len(settled),
+        **{key: len(ids) for key, ids in left.items()},
     })
+
+
 @router.post("/push-sync-trigger")
 async def force_sync_trigger(
     student_id: str = Query(..., min_length=1),
