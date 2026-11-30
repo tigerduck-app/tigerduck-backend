@@ -6,10 +6,14 @@ receive `kind="custom_push_bulletin"` and the filter's `force_ring`.
 
 from __future__ import annotations
 
+import uuid
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from server.admin_audit import PREVIEW_KEPT, AdminPreview, prune_admin_audit_log
 from server.bulletins.dispatcher import dispatch_pending_bulletins
 from server.bulletins.models import (
     Bulletin,
@@ -192,3 +196,152 @@ async def test_dispatch_filter_json_force_ring_false_silences_apple(
     assert req.message["kind"] == "custom_push_bulletin"
     assert req.message["force_ring"] == "false"
     assert "sound" not in req.message["aps"]
+
+
+@pytest.mark.usefixtures("db_session")
+@pytest.mark.parametrize("pruned", [False, True], ids=["held", "gone"])
+async def test_a_held_audience_takes_no_device_registered_since(
+    prepared_engine: AsyncEngine, test_settings: Settings, pruned: bool
+) -> None:
+    """The anonymous devices held stay on the audience (`admin_previews`),
+    off the bulletin row every feed request reads; with the audience gone,
+    the bulletin reaches none of them."""
+    factory = async_sessionmaker(prepared_engine, expire_on_commit=False)
+    audience = uuid.uuid4()
+    async with factory() as session:
+        for did in ("held-1", "held-gone", "late-1"):
+            session.add(
+                DeviceRegistration(
+                    device_id=did,
+                    user_id="u",
+                    platform=DevicePlatform.apple.value,
+                    pts_token_hex="",
+                    # held-gone lost its token after the audience was held.
+                    device_token_hex=None if did == "held-gone" else "ef" * 32,
+                    bundle_id="org.ntust.app.TigerDuck",
+                    attrs_type="",
+                    apns_env="development",
+                    device_class="iphone",
+                    server_push_enabled=True,
+                )
+            )
+        bulletin = Bulletin(
+            source="custom_push",
+            external_id="custom-held",
+            source_url="",
+            title="t3",
+            title_clean="t3",
+            summary="b3",
+            canonical_org="server",
+            content_tags=["server_notification"],
+            importance="normal",
+            processing_state=BulletinProcessingState.processed.value,
+            dispatch_filter_json={
+                "target_classes": ["iphone"],
+                "user_id": None,
+                "device_id": None,
+                "list_id": None,
+                "force_ring": False,
+                "audience": audience.hex,
+            },
+        )
+        if not pruned:
+            session.add(
+                AdminPreview(
+                    id=audience,
+                    action="push.custom.send",
+                    expires_at=datetime.now(UTC) + timedelta(minutes=10),
+                    subject={"anonymous_devices": ["held-1", "held-gone"]},
+                )
+            )
+        session.add(bulletin)
+        await session.commit()
+        bulletin_id = bulletin.id
+
+    router = PushRouter(apple=RecordingSender(), android=RecordingFcmSender())
+    try:
+        await dispatch_pending_bulletins(factory, router, test_settings)
+    finally:
+        await router.close()
+
+    async with factory() as session:
+        reached = (
+            await session.execute(
+                select(BulletinDispatch.device_id).where(
+                    BulletinDispatch.bulletin_id == bulletin_id
+                )
+            )
+        ).scalars().all()
+    assert reached == ([] if pruned else ["held-1"])
+
+
+@pytest.mark.usefixtures("db_session")
+async def test_an_audience_outlives_the_prune_while_its_bulletin_waits_to_send(
+    prepared_engine: AsyncEngine, test_settings: Settings
+) -> None:
+    """A bulletin waits past the prune window when its fan-out keeps failing
+    or the backend is down; the dispatcher still needs its audience then."""
+    factory = async_sessionmaker(prepared_engine, expire_on_commit=False)
+    expired = datetime.now(UTC) - PREVIEW_KEPT - timedelta(hours=1)
+    waiting, sent = uuid.uuid4(), uuid.uuid4()
+    async with factory() as session:
+        session.add(
+            DeviceRegistration(
+                device_id="held-late",
+                user_id="u",
+                platform=DevicePlatform.apple.value,
+                pts_token_hex="",
+                device_token_hex="ef" * 32,
+                bundle_id="org.ntust.app.TigerDuck",
+                attrs_type="",
+                apns_env="development",
+                device_class="iphone",
+                server_push_enabled=True,
+            )
+        )
+        for audience in (waiting, sent):
+            session.add(
+                AdminPreview(
+                    id=audience,
+                    action="push.custom.send",
+                    expires_at=expired,
+                    subject={"anonymous_devices": ["held-late"]},
+                )
+            )
+            session.add(
+                Bulletin(
+                    source="custom_push",
+                    external_id=f"custom-{audience.hex}",
+                    source_url="",
+                    title="t4",
+                    title_clean="t4",
+                    summary="b4",
+                    canonical_org="server",
+                    content_tags=["server_notification"],
+                    importance="normal",
+                    processing_state=BulletinProcessingState.processed.value,
+                    notified_at=None if audience == waiting else expired,
+                    dispatch_filter_json={
+                        "target_classes": ["iphone"],
+                        "user_id": None,
+                        "device_id": None,
+                        "list_id": None,
+                        "force_ring": False,
+                        "audience": audience.hex,
+                    },
+                )
+            )
+        await session.commit()
+
+    await prune_admin_audit_log(factory, test_settings)
+    router = PushRouter(apple=RecordingSender(), android=RecordingFcmSender())
+    try:
+        await dispatch_pending_bulletins(factory, router, test_settings)
+    finally:
+        await router.close()
+
+    async with factory() as session:
+        kept = (await session.execute(select(AdminPreview.id))).scalars().all()
+        reached = (await session.execute(select(BulletinDispatch.device_id))).scalars().all()
+    assert kept == [waiting]
+    assert reached == ["held-late"]

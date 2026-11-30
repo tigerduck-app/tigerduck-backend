@@ -35,7 +35,9 @@ server/
 ├── models.py                  # DeviceRegistration, DeviceList, CustomPushDispatch
 ├── security.py                # shared-secret dependency (X-Push-Token) for the admin endpoints
 ├── system_settings.py         # operator-tunable settings read at runtime
-├── admin_audit.py             # admin_audit_log (the portal writes it) + retention
+├── admin_audit.py             # admin_audit_log (the portal writes it), the
+│                              #   previews a deregister or custom push runs on,
+│                              #   and their retention
 ├── tls_pins/                  # the apps' signed TLS pin document: models, document
 │                              #   (the only code that signs), watcher, routes
 ├── tls_chain.py               # completes a chain sent without its intermediates
@@ -78,6 +80,7 @@ server/
 │   ├── academic_calendar.py   # /v3/calendar/*: semesters, course-changes (ETag)
 │   ├── course_catalog.py      # /v3/course-catalog/{semester}
 │   ├── links.py               # /links/{name} (public, unversioned) + admin router
+│   ├── custom_push.py         # /admin/custom-push: the portal's custom push
 │   ├── bulletins_feed.py      # /v3/bulletins/*
 │   ├── bulletins_v3.py        # subscriptions + read-state
 │   ├── schedule_v3.py         # /v3/schedule/*
@@ -105,7 +108,9 @@ server/
 │   ├── session_reauth.py      # asks a device left without a session to sign in again
 │   ├── course_reminders.py    # course reminder scan, and its check before sending
 │   ├── class_starts.py        # course changes applied to a class Live Activity start
-│   ├── custom_push_targeting.py   # device filters; used by the anonymous bulletin dispatcher
+│   ├── custom_push_targeting.py   # who a custom push reaches: signed-in devices by the
+│   │                              #   pipeline's `deliverable`, anonymous ones for the
+│   │                              #   bulletin dispatcher
 │   ├── custom_push_dispatcher.py  # drains the legacy custom_push_dispatches table on a
 │   │                              #   tick; nothing writes that table any more
 │   └── retention.py           # prune terminal push_jobs
@@ -278,11 +283,28 @@ into the backend container via `docker-compose.yml`.
   `push.tick` audit row before the tick starts and a `push.tick_result` row
   under the same `operation_id` when the tick ends, marked `interrupted`
   if shutdown stops waiting for it first.
-- The operator endpoints, `POST /push-tick`, `/v3/admin/sync-policies` and
-  `/admin/links`, live on a separate FastAPI app that the admin listener
-  (`TIGERDUCK_ADMIN_PORT`, 9001) serves inside the API process, bound to
-  the backend's alias on the internal `tigerduck-admin` network. The API
-  port never serves them. Add an operator endpoint there, not to the API.
+- The operator endpoints, `POST /push-tick`, `/v3/admin/sync-policies`,
+  `/admin/links` and `/admin/custom-push`, live on a separate FastAPI app
+  that the admin listener (`TIGERDUCK_ADMIN_PORT`, 9001) serves inside the
+  API process, bound to the backend's alias on the internal
+  `tigerduck-admin` network. The API port never serves them. Add an
+  operator endpoint there, not to the API.
+- The portal's deregister and custom push run only on a preview stored in
+  `admin_previews` (`admin_audit.py`), within 10 minutes and once; a
+  custom push resent unchanged, or a deregister repeated for the same
+  student id, answers with the first result. A custom push counts and
+  holds only the signed-in devices `deliverable` (`push/pipeline.py`)
+  lets the pipeline send to, and sends to those of them that still match
+  (`TargetFilter.among`). The bulletin dispatcher sends a recorded push to
+  the anonymous devices its audience holds, read from the preview its
+  bulletin names (`dispatch_filter_json["audience"]`), so the bulletin row
+  the public feed reads holds no device id; the nightly prune keeps an
+  audience until that bulletin has gone out.
+  A deregister's preview counts every table `ON DELETE CASCADE` reaches
+  from `users` and fails when a count does, or when a cascade runs in a
+  cycle; its audit row keeps an HMAC of the student id under
+  `TIGERDUCK_PORTAL_DEREGISTER_KEY`, never the id. Neither action takes a
+  reason that names the student id it targets.
 - The `course` and `assignment` channels deliver to iPhone and iPad only
   (`APPLE_HANDHELD_PLATFORMS`); Android posts its own class reminders.
   The reminder scans file nothing for a user with no such device and

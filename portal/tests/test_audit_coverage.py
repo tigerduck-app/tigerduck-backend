@@ -12,13 +12,14 @@ from pathlib import Path
 
 ROUTES = Path(__file__).resolve().parents[1] / "app" / "routes"
 WRITE_METHODS = {"post", "put", "patch", "delete"}
-# POSTs that only read.
-READ_ONLY_WRITES = {("custom_push.py", "preview")}
+# POSTs that only read, or hold an audience for a send without sending.
+READ_ONLY_WRITES = {("custom_push.py", "preview"), ("custom_push.py", "hold_audience")}
 # Writes the backend's admin listener records in admin_audit_log itself, in
 # the change's transaction, with the operator `forward_to_backend` names in
 # X-Admin-Actor.
 BACKEND_AUDITED_WRITES = {
     ("course_announcements.py", "reextract"),
+    ("custom_push.py", "send"),
     ("moodle/push.py", "force_push_tick"),
     ("links.py", "create_link"),
     ("links.py", "test_link"),
@@ -38,8 +39,6 @@ PERSONAL_READS = {
     ("course_announcements.py", "get_announcement"),
     ("course_announcements.py", "list_announcements"),
     ("course_announcements.py", "list_reviews"),
-    ("deregister.py", "lookup_students"),
-    ("deregister.py", "preview_student"),
     ("device_lists.py", "list_members"),
     ("devices.py", "list_devices"),
     ("moodle/inspection.py", "list_moodle_students"),
@@ -64,6 +63,7 @@ OTHER_READS = {
     ("course_changes.py", "list_changes"),
     ("course_changes.py", "list_courses"),
     ("custom_push.py", "recent"),
+    ("custom_push.py", "send_state"),
     ("device_lists.py", "get_list"),
     ("device_lists.py", "list_lists"),
     ("links.py", "list_links"),
