@@ -199,9 +199,9 @@ def _dates(body: dict, term) -> tuple[str, date, date, list[int]] | JSONResponse
 
 
 def _values(body: dict, kind: str) -> dict | JSONResponse:
-    """The new room or time, the note, the assessment's names or the online
-    class's description; the dialog sends every field, so only the kind's own
-    are read."""
+    """The new room or time, the note, the assessment's names or the online or
+    cancelled class's description; the dialog sends every field, so only the
+    kind's own are read."""
     values = dict.fromkeys(("room", "start_time", "end_time", "note_zh", "note_en"))
     if kind == "room":
         values["room"] = _text(body.get("room"))
@@ -212,7 +212,7 @@ def _values(body: dict, kind: str) -> dict | JSONResponse:
         if not isinstance(time, str) or not _HHMM.fullmatch(time):
             return _bad(f"{kind} must be HH:mm")
         values[f"{kind}_time"] = time
-    elif kind in ("assessment", "online", "note"):
+    elif kind in ("cancelled", "assessment", "online", "note"):
         values["note_zh"] = _text(body.get("note_zh"))
         values["note_en"] = _text(body.get("note_en"))
         if kind == "assessment" and None in (values["note_zh"], values["note_en"]):
