@@ -40,7 +40,7 @@ async def _audit(pool, *args, **kwargs) -> None:
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def pool(db_session, test_settings):
+async def pool(db_session, test_settings, portal_deletions_log):
     # db_session resets the schema; the portal speaks plain asyncpg.
     p = await asyncpg.create_pool(
         _asyncpg_dsn(test_settings.database_url), min_size=1, max_size=5

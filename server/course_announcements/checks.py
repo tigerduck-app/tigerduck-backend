@@ -32,6 +32,7 @@ VALUE_FIELDS = ("periods", "room", "start_time", "end_time", "note_zh")
 # change and an online class clash, since both say where the class is held.
 _PLACE_KINDS = frozenset({"room", "online"})
 _KIND_FIELDS = {
+    "cancelled": ("note_zh",),
     "room": ("room",),
     "start": ("start_time",),
     "end": ("end_time",),
@@ -39,7 +40,7 @@ _KIND_FIELDS = {
     "online": ("note_zh",),
     "note": ("note_zh",),
 }
-_OPTIONAL_FIELDS = frozenset({"online"})
+_OPTIONAL_FIELDS = frozenset({"cancelled", "online"})
 # The labels both the classifier and the extraction must give a change of a kind.
 _LABELS = {
     "cancelled": frozenset({"class_cancel"}),
@@ -57,6 +58,11 @@ EXAM_NAMES = {
     "midterm_presentation": ("期中簡報", "Midterm presentation"),
     "final_presentation": ("期末簡報", "Final presentation"),
 }
+#: The note of a recorded lecture, which is a cancelled class, named as the
+#: portal's preset names it; a cancelled class takes no other.
+RECORDED_LECTURE = ("錄影授課", "Recorded lecture")
+# The recorded lecture's note as the extraction may word or punctuate it.
+_RECORDED = re.compile(r"[\s。.！!]*(?:改為|改成|改)?(?:線上)?錄影授課[\s。.！!]*")
 # The words in a presentation's name that tell a midterm one from a final one.
 _TERM_HALVES = {"midterm": ("期中", "midterm"), "final": ("期末", "final")}
 
@@ -103,9 +109,15 @@ _IN_PERSON = re.compile(r"實體|面授|in[- ]person|face[- ]to[- ]face", re.IGN
 
 def change_payload(fact: Mapping[str, Any]) -> dict[str, Any]:
     """An extracted change in `course_changes` field names, with only its
-    kind's own value, as the portal reads a change."""
+    kind's own value, as the portal reads a change; a cancelled class keeps
+    only the note of a recorded lecture (`RECORDED_LECTURE`)."""
     periods = normalize_periods(fact["periods"], _weekdays(fact, *days_of(fact)))
     own = _KIND_FIELDS.get(fact["kind"], ())
+    values = {field: _strip(fact[field]) if field in own else None for field in VALUE_FIELDS[1:]}
+    note = (values["note_zh"], None)
+    if fact["kind"] == "cancelled":
+        recorded = _RECORDED.fullmatch(note[0] or "")
+        note = RECORDED_LECTURE if recorded else (None, None)
     return {
         "kind": fact["kind"],
         "mode": fact["mode"],
@@ -113,8 +125,9 @@ def change_payload(fact: Mapping[str, Any]) -> dict[str, Any]:
         "end_date": fact["end_date"],
         "excluded_weekdays": sorted(set(fact["excluded_weekdays"])),
         "periods": periods,
-        **{field: _strip(fact[field]) if field in own else None for field in VALUE_FIELDS[1:]},
-        "note_en": None,
+        **values,
+        "note_zh": note[0],
+        "note_en": note[1],
     }
 
 
@@ -620,8 +633,10 @@ def contradiction(
     """The contradiction check: whether an announcement of the course posted
     later holds a day of the change as usual in words that end it
     (`held_revokes`), or states another change of that kind for it (a room
-    change or an online class for either), naming the latest that does."""
+    change or an online class for either; a cancellation with or without its
+    note is the same), naming the latest that does."""
     by: Statement | None = None
+    fields = [f for f in VALUE_FIELDS if f != "note_zh" or payload["kind"] != "cancelled"]
     for statement in statements:
         if (
             statement.announcement_id == announcement_id
@@ -637,7 +652,7 @@ def contradiction(
         if held or any(
             _same_rule(other["kind"], payload["kind"])
             and same_class_time(other, payload)
-            and any(other[field] != payload[field] for field in VALUE_FIELDS)
+            and any(other[field] != payload[field] for field in fields)
             for other in statement.changes
         ):
             by = statement

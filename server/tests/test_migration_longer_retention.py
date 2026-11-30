@@ -19,7 +19,7 @@ from server.tests.conftest import _alembic
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 REVISION = "985325bf4826"
-BEFORE = "c4e1a7b9d2f6"
+BEFORE = "03d951d0be92"
 INDEXES = [
     "idx_change_log_device",
     "idx_push_jobs_key_held",

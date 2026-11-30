@@ -4,6 +4,8 @@ it."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -78,10 +80,22 @@ def _sorted(rows) -> list[tuple]:
     return sorted(rows, key=lambda row: row[0])
 
 
+# 03d951d0be92 lets a cancelled change carry a note; until then the note
+# rule is this revision's, the model's without the cancelled kind.
+_CANCELLED = re.compile(r"'cancelled'::[a-z ]+, ")
+
+
+def _then(definitions) -> set[str]:
+    return {
+        _CANCELLED.sub("", d, count=1) if d.startswith("chk_course_change_note ") else d
+        for d in definitions
+    }
+
+
 async def test_upgrade_builds_the_constraints_and_function_the_model_declares(
     migration_db_url: str, db_session
 ) -> None:
-    declared = set((await db_session.scalars(_SHAPE)).all())
+    declared = _then((await db_session.scalars(_SHAPE)).all())
     _alembic(migration_db_url, "upgrade", BEFORE)
     engine = create_async_engine(migration_db_url)
     try:

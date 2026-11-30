@@ -16,7 +16,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, TypeVar
 
 import asyncpg
@@ -25,6 +26,10 @@ from fastapi import Request
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+# Every portal connection names itself, so a restore can tell the other
+# sessions on the database apart (restore.py).
+APP_NAME = "tigerduck-portal"
 
 
 logger = logging.getLogger(__name__)
@@ -56,6 +61,7 @@ async def open_pool(app: "FastAPI") -> None:
         # Statements are simple and the schema is stable; a modest timeout
         # keeps a wedged query from pinning a connection forever.
         command_timeout=15.0,
+        server_settings={"application_name": APP_NAME},
     )
 
 
@@ -96,3 +102,19 @@ async def transaction_retrying_deadlocks(
             # Jittered, so the transaction it lost to can finish first.
             await asyncio.sleep(random.uniform(0.1, 0.5))
     raise AssertionError("unreachable")
+
+
+@asynccontextmanager
+async def own_transaction(database_url: str, command_timeout: float) -> AsyncIterator[asyncpg.Connection]:
+    """A transaction on a connection outside the pool, for statements that
+    may outlast the pool's timeout."""
+    conn = await asyncpg.connect(
+        _asyncpg_dsn(database_url),
+        command_timeout=command_timeout,
+        server_settings={"application_name": APP_NAME},
+    )
+    try:
+        async with conn.transaction():
+            yield conn
+    finally:
+        await conn.close()

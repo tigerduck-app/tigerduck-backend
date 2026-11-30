@@ -588,6 +588,112 @@ async def test_a_class_moved_online_is_an_online_item(announcement_course):
     assert item.passes_checks
 
 
+async def test_a_recorded_lecture_is_applied_as_a_cancellation_with_its_note(
+    announcement_course,
+):
+    text = "11/19（四）改為錄影授課"
+    await announcement_course.post(text=text)
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_cancel"],
+            course_changes=[extracted_change(note_zh="錄影授課", evidence=text)],
+        ),
+        auto_apply=True,
+    )
+
+    (item,) = await announcement_course.items()
+    assert (item.state, item.payload["kind"]) == ("applied", "cancelled")
+    (change,) = await announcement_course.changes()
+    assert (change.kind, change.note_zh, change.note_en) == (
+        "cancelled", "錄影授課", "Recorded lecture",
+    )
+
+
+async def test_a_post_restating_a_recorded_lecture_as_a_cancellation_makes_no_item(
+    announcement_course,
+):
+    await announcement_course.applied(
+        None, date(2026, 11, 19), note_zh="錄影授課", note_en="Recorded lecture"
+    )
+    await announcement_course.post()
+
+    await announcement_course.extract(CANCEL_19, auto_apply=True)
+
+    assert await announcement_course.items() == []
+    assert len(await announcement_course.changes()) == 1
+
+
+async def test_an_edit_of_a_recorded_lecture_stated_without_its_note_keeps_the_note(
+    announcement_course,
+):
+    key = await announcement_course.post(text="11/19 第 6、7 節改為錄影授課")
+    applied = await announcement_course.applied(
+        key, date(2026, 11, 19), periods=["6", "7"], note_zh="錄影授課", note_en="Recorded lecture"
+    )
+
+    await announcement_course.post(text="11/19 第 6 節停課", edited=timedelta(hours=1))
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_cancel"],
+            course_changes=[extracted_change(periods=["6"], evidence="11/19 第 6 節停課")],
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert (item.action, item.course_change_id) == ("replace", applied)
+    assert (item.payload["periods"], item.payload["note_zh"], item.payload["note_en"]) == (
+        ["6"], "錄影授課", "Recorded lecture",
+    )
+
+
+@pytest.mark.parametrize("source", ["operator", "another-post"])
+async def test_a_recorded_lecture_of_a_cancellation_already_recorded_replaces_it(
+    announcement_course, source
+):
+    first = await announcement_course.post()
+    applied = await announcement_course.applied(
+        first if source == "another-post" else None, date(2026, 11, 19)
+    )
+    text = "11/19（四）改為錄影授課"
+    later = await announcement_course.post(2, text=text, posted=timedelta(days=1))
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_cancel"],
+            course_changes=[extracted_change(note_zh="錄影授課", evidence=text)],
+        ),
+        auto_apply=True,
+    )
+
+    (item,) = await announcement_course.items(later)
+    assert (item.action, item.state, item.course_change_id) == ("replace", "pending", applied)
+    assert (item.payload["note_zh"], item.payload["note_en"]) == ("錄影授課", "Recorded lecture")
+    assert item.passes_checks
+
+
+async def test_a_cancellation_another_post_states_as_a_recorded_lecture_stays(
+    announcement_course,
+):
+    first = await announcement_course.post()
+    applied = await announcement_course.applied(first, date(2026, 11, 19))
+    await announcement_course.extract(CANCEL_19)
+    text = "11/19（四）改為錄影授課"
+    await announcement_course.post(2, text=text, posted=timedelta(days=1))
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_cancel"],
+            course_changes=[extracted_change(note_zh="錄影授課", evidence=text)],
+        )
+    )
+
+    await announcement_course.post(text="課程講義已上傳", edited=timedelta(days=2))
+    await announcement_course.extract(extraction_answer())
+
+    assert await announcement_course.items(first) == []
+    assert [c.id for c in await announcement_course.changes()] == [applied]
+
+
 async def test_a_class_on_a_weekday_the_courses_never_meet_on_is_make_up_information(
     announcement_course,
 ):

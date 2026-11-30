@@ -225,6 +225,18 @@ into the backend container via `docker-compose.yml`.
   idle-in-transaction timeouts would otherwise cut it off. No request
   handler may hold a transaction open across a call to Moodle, APNs or
   FCM; commit first.
+- A retention purge goes in `RETENTION_PURGES` (`scheduler/runtime.py`):
+  the backend runs each nightly and once in the background as it starts,
+  so rows a restore brings back are purged.
+- An account is deleted only through the portal's Deregister, whose
+  `user.deregister` audit row `reconcile_deletions` (`portal/app/restore.py`)
+  copies to the deletion log once it commits; the backend deletes the
+  logged accounts again as it starts (`auth/deletions.py`), before its
+  scheduler, and does not start while one fails to delete. A new way to delete an account writes that audit row too.
+  The log is a volume on the host: it replays after any restore there, and
+  on a rebuilt host only once it is restored from the host backup
+  (`deploy/backup/README.md`), so do not describe it as surviving a
+  restore from a database backup alone.
 - asyncpg refuses a statement with more than 32,767 bind parameters. A
   filter on ids gathered across users goes through `in_array` (`db.py`),
   one array parameter, rather than `in_()`, which binds one per value, and
@@ -393,8 +405,9 @@ into the backend container via `docker-compose.yml`.
   Android paths read none of it; the app applies the feed itself.
 - The course change kinds are `cancelled`, `room`, `start`, `end`,
   `assessment`, `online` and `note`. `note_zh` / `note_en` hold a note's
-  text, an assessment's two names (both required) or an online class's
-  optional description. The feed sends `assessment` and `online`
+  text, an assessment's two names (both required) or an online or cancelled
+  class's optional description; released apps ignore a cancelled class's,
+  so it goes out as it is. The feed sends `assessment` and `online`
   (`LISTED_KINDS`) only to a request that lists them in `kinds`, and any
   other request each as a note (`as_note`), since released apps drop a kind
   they do not know; a later kind joins `LISTED_KINDS` with a note fallback.
@@ -504,7 +517,12 @@ into the backend container via `docker-compose.yml`.
   without class from such a date becomes an item too, which can only be
   rejected; the portal offers no Approve the Course changes checks would
   refuse (`approvable`). A second exam, a make-up exam or another session of
-  the same name is no move. A change the course already has, whoever
+  the same name is no move. A recorded lecture is a cancellation with the
+  note 錄影授課 / Recorded lecture (`checks.RECORDED_LECTURE`), the only note
+  an extracted cancellation keeps, also worded 改為錄影授課 or punctuated; a
+  cancellation stated without it restates one that has it and keeps it when
+  it replaces that one, and one stated with it still states one without it.
+  A change the course already has, whoever
   recorded it, makes no item; one other than a cancellation for one day of
   a weekday the course never meets on, from a certain extraction whose
   evidence names no weekday or the date's, is a make-up class's
@@ -707,5 +725,6 @@ into the backend container via `docker-compose.yml`.
   reason, never a student id, a typed search, a push body or a token.
 - Do not let the portal drive backend lifecycle (start/stop/restart).
   Its docker socket mount is read-only on purpose; container lifecycle
-  belongs to the host operator running `./start.sh`. The import flow
-  shows the user a "restart manually" banner instead.
+  belongs to the host operator running `./start.sh`. A restore checks that
+  the operator stopped the backend and shows a "restart manually" banner
+  after.

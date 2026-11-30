@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response  # noqa:
 from server import __version__, api_v4, metrics
 from server.admin_audit import AdminAuditLog
 from server.auth.crypto import CredentialCipher, CredentialCipherError
+from server.auth.deletions import replay_account_deletions
 from server.auth.moodle import HttpMoodleVerifier
 from server.auth.rate_limit import SlidingWindowLimiter
 from server.config import Settings, get_settings, require_readable_files
@@ -69,7 +70,7 @@ from server.routes.sync import uploads as sync_uploads
 from server.routes import sync_jobs as sync_jobs_routes
 from server.routes import user_devices as user_devices_routes
 from server.push.pipeline import PushPipelineWorker
-from server.scheduler.runtime import build_scheduler
+from server.scheduler.runtime import build_scheduler, run_retention_purges
 from server.syncjobs.budget import RequestBudget
 from server.syncjobs.executor import SyncWorker, default_worker_id
 from server.syncjobs.moodle_client import HttpAssignmentFetcher, HttpCourseFetcher
@@ -340,6 +341,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # connection while it sends, and API requests must not queue behind it.
     jobs_engine = build_engine(settings)
     jobs_session_factory = build_session_factory(jobs_engine)
+    await replay_account_deletions(jobs_session_factory, settings)
     async with session_scope(session_factory) as seed_session:
         await ensure_default_policies(seed_session)
     app.state.tls_pin_signer = load_signer(settings.tls_pin_signing_key_path)
@@ -419,6 +421,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.admin_app, settings.admin_host, settings.admin_port
     )
 
+    # Not awaited, so a slow purge cannot hold the port closed; started after
+    # every startup step that can fail, so none leaves it running, and before
+    # the scheduler, which runs each purge again nightly.
+    retention_purges = asyncio.create_task(run_retention_purges(jobs_session_factory, settings))
+    app.state.retention_purges = retention_purges
     scheduler.start()
     logger.info("scheduler.started", jobs=len(scheduler.get_jobs()))
 
@@ -426,6 +433,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         scheduler.shutdown(wait=False)
+        retention_purges.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await retention_purges
         await stop_admin_server(admin_server)
         await _finish_running_ticks(_SHUTDOWN_TICK_WAIT_SECONDS)
         # shutdown() blocks until the server thread's poll loop notices,

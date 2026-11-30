@@ -46,7 +46,7 @@ def _request() -> SimpleNamespace:
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def pool(test_settings, db_session, monkeypatch):
+async def pool(test_settings, db_session, monkeypatch, portal_deletions_log):
     async def no_tick(*_args, **_kwargs) -> None:
         return None
 
