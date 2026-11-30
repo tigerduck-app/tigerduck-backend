@@ -161,10 +161,12 @@ async def _record_tick_result(
     )
 
 
-# How long shutdown waits for such a tick, then for the rows recording how
-# each ended. Together under Docker's 10s stop grace period, so the wait is
-# not itself cut short by SIGKILL.
-_SHUTDOWN_TICK_WAIT_SECONDS = 7.0
+# Shutdown's budget within Docker's 10s stop grace period, after which
+# SIGKILL cuts it short: up to 1s for the admin listener
+# (`timeout_graceful_shutdown`), 6s for ticks `/push-tick` started, 1s for
+# the rows recording those still running, and about 0.5s for the metrics
+# server, leaving 1.5s to close the router and the database.
+_SHUTDOWN_TICK_WAIT_SECONDS = 6.0
 _SHUTDOWN_RECORD_WAIT_SECONDS = 1.0
 
 

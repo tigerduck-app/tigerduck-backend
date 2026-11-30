@@ -606,3 +606,23 @@ async def test_the_next_preview_reaches_students_the_notice_has_not(
     after = await retry_preview(_REQUEST, pool=portal_pool)
 
     assert (before["notify_job_ids"], after["notify_job_ids"]) == ([first.id], [second.id])
+
+
+async def test_a_second_retry_of_the_same_jobs_queues_them_once(
+    db_session, make_job, portal_pool
+):
+    jobs = [await _failed_at(make_job, f"s{i}", hours_ago=i + 1) for i in range(2)]
+    waiting = await make_job("s9", status="disabled", credential="invalid")
+    db_session.add(UserDevice(user_id=waiting.user_id, client_device_id="iphone-1", platform="ios"))
+    await db_session.commit()
+
+    first = await retry_jobs(_REQUEST, _ask("failed", *jobs, notify=[waiting.id]), pool=portal_pool)
+    starts = [(await _reload(db_session, job)).run_after for job in jobs]
+    second = await retry_jobs(_REQUEST, _ask("failed", *jobs, notify=[waiting.id]), pool=portal_pool)
+
+    assert (first["retried"], first["notified"]) == (2, 1)
+    assert (second["retried"], second["notified"]) == (2, 0)
+    assert await portal_pool.fetchval("SELECT count(*) FROM sync_jobs") == 3
+    assert await portal_pool.fetchval("SELECT count(*) FROM push_jobs") == 1
+    again = [(await _reload(db_session, job)).run_after for job in jobs]
+    assert all(later <= earlier for earlier, later in zip(starts, again))
