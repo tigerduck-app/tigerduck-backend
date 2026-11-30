@@ -8,26 +8,17 @@ report before anything is deleted.
 """
 from __future__ import annotations
 
-import asyncio
-import logging
-import random
 from datetime import datetime, UTC
 
-from asyncpg.exceptions import DeadlockDetectedError
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from ..audit import audit
-from ..db import get_pool
+from ..db import get_pool, transaction_retrying_deadlocks
 from ..student_ids import student_id_key
 
 router = APIRouter(prefix="/api/deregister")
-logger = logging.getLogger(__name__)
-
-# The sync executor locks a job before the users row its run needs, the other
-# way round from here, so Postgres may abort this as a deadlock (server/AGENTS.md).
-_ATTEMPTS = 3
 
 
 class DeregisterRequest(BaseModel):
@@ -139,21 +130,18 @@ async def deregister_student(
             )
         user_id = row["id"]
 
-        for attempt in range(1, _ATTEMPTS + 1):
-            try:
-                async with conn.transaction():
-                    device_list, counts = await _delete_account(conn, user_id)
-                    await audit(
-                        conn, request, "user.deregister",
-                        user_id=user_id, devices=len(device_list),
-                    )
-                break
-            except DeadlockDetectedError:
-                if attempt == _ATTEMPTS:
-                    raise
-                logger.warning("deregister aborted as a deadlock, attempt %d", attempt)
-                # Jittered, so the transaction it lost to can finish first.
-                await asyncio.sleep(random.uniform(0.1, 0.5))
+        async def delete() -> tuple[list[dict], dict]:
+            snapshot = await _delete_account(conn, user_id)
+            await audit(
+                conn, request, "user.deregister", user_id=user_id, devices=len(snapshot[0])
+            )
+            return snapshot
+
+        # The sync executor locks a job before the users row its run needs, the
+        # other way round from here, so Postgres may abort this as a deadlock.
+        device_list, counts = await transaction_retrying_deadlocks(
+            conn, delete, what="deregister"
+        )
 
     report = {
         "deleted": True,

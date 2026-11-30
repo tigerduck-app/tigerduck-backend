@@ -69,3 +69,29 @@ async def test_the_app_does_not_start_with_one(tmp_path, unreadable, monkeypatch
     with pytest.raises(RuntimeError, match="^TIGERDUCK_APNS_KEY_PATH"):
         async with main.lifespan(app):
             pass
+
+
+async def test_production_without_push_senders_stops_before_the_database(
+    tmp_path, monkeypatch
+):
+    """The refusal comes before any database work (server/main.py), so a
+    misconfigured start leaves no connection or half-run startup behind."""
+    from server.tests.conftest import PRODUCTION_SECRETS
+
+    monkeypatch.setattr(main, "configure_logging", lambda _settings: None)
+
+    def database_reached(_settings):
+        raise AssertionError("startup reached the database before refusing")
+
+    monkeypatch.setattr(main, "build_engine", database_reached)
+    settings = Settings(
+        _env_file=None, env="production", skip_llm_probe=True,
+        apns_key_id="", apns_team_id="", apns_key_path=tmp_path / "missing.p8",
+        fcm_project_id="", fcm_credentials_path=tmp_path / "missing.json",
+        tls_pin_signing_key_path=None, bulletin_ca_bundle=None, **PRODUCTION_SECRETS,
+    )
+    app = main.create_app(settings)
+
+    with pytest.raises(RuntimeError, match="^(APNs|FCM) is not configured"):
+        async with main.lifespan(app):
+            pass

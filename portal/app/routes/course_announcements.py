@@ -18,8 +18,8 @@ from fastapi.responses import JSONResponse
 
 from ..audit import audit
 from ..db import get_pool
+from ..operator_text import UNHELD, operator_text
 from .course_changes import (
-    _UNHELD,
     BIGINT_MAX,
     _bad,
     add_change,
@@ -227,7 +227,7 @@ async def list_announcements(
         return _bad(f"extraction must be one of {', '.join(EXTRACTION_FILTERS)}")
     if not 1 <= page <= BIGINT_MAX // PER_PAGE:
         return _bad("page out of range")
-    if q and (len(q) > _SEARCH_MAX or _UNHELD.search(q)):
+    if q and (len(q) > _SEARCH_MAX or UNHELD.search(q)):
         return _bad(f"q must be at most {_SEARCH_MAX} characters of text")
     search = q.strip() if q and q.strip() else None
     async with pool.acquire() as conn:
@@ -398,9 +398,10 @@ async def reject_item(
     reason = body.get("reason")
     if reason is not None and not isinstance(reason, str):
         return _bad("reason must be text")
-    reason = reason.strip() or None if reason else None
-    if reason and (len(reason) > _REASON_MAX or _UNHELD.search(reason)):
-        return _bad(f"reason must be at most {_REASON_MAX} characters of text")
+    try:
+        reason = operator_text(reason or "", name="reason", max_len=_REASON_MAX) or None
+    except ValueError as exc:
+        return _bad(str(exc))
     async with pool.acquire() as conn, conn.transaction():
         item = await pending_item(conn, item_id)
         if isinstance(item, JSONResponse):

@@ -19,6 +19,7 @@ from server.push.apns_client import (
     build_sender,
 )
 from server.push.job_payloads import build_apns_for_job
+from server.tests.conftest import PRODUCTION_SECRETS
 
 
 def _no_apns_settings() -> Settings:
@@ -43,6 +44,22 @@ def test_build_sender_errors_when_key_missing(tmp_path):
     # key_id/team_id set but file missing → falls back to recording
     sender = build_sender(_fake_apns_settings(missing))
     assert isinstance(sender, RecordingSender)
+
+
+@pytest.mark.parametrize("key_id", ["", "KEY1234ABC"])
+def test_production_refuses_to_start_without_apns(tmp_path, key_id):
+    # A recording sender answers success, so the pipeline would mark every
+    # push sent and every token freshly used while none reached a phone.
+    settings = Settings(
+        env="production",
+        apns_team_id="TEAM1234AB",
+        apns_key_id=key_id,
+        apns_key_path=tmp_path / "does_not_exist.p8",
+        **PRODUCTION_SECRETS,
+    )
+
+    with pytest.raises(RuntimeError, match="APNs"):
+        build_sender(settings)
 
 
 def test_aioapns_sender_rejects_partial_config(tmp_path):
