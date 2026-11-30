@@ -48,10 +48,12 @@ as the backend reads them; a line a killed portal cut off names none. A
 copy that lacks one means a lost or recreated volume: that run, like one
 whose check cannot finish, stores the log in no repository and fails its
 `deletions_*` parts, until the log is put back as "Restore" below says. A
-repository that cannot answer the check after its own snapshot failed that
-run is left out of it, so it holds back no other. After
+repository whose dump did not land that run and that cannot answer the
+check is left out of it, so it holds back no other. After
 bringing back an account deregistered by mistake (`MIGRATE.md` 4.8.0), name
-it once to let it go from the log, and no other account:
+it to let it go from the log, and no other account, until both
+`deletions_*` parts succeed, since a repository that kept the old log would
+put the account back on the next restore:
 `TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=<user id> deploy/backup/tigerduck-backup.sh snapshot`.
 
 A run that the Mac slept through starts when it wakes, and the Sunday parts
@@ -256,20 +258,21 @@ gpg --decrypt tigerduck-<time>.dump.gpg |
 
 Before the backend starts, put the account deletion log back, so that it
 deletes again every account deleted after the backup. Take the newest
-`deletions` snapshot of each repository you can reach, whichever dump you
-restored, since a run may have stored the log in one and failed the other,
-and keep every line the volume already holds: a deletion is never undone.
+`deletions` snapshot of every repository, whichever dump you restored, since
+a run may have stored the log in one and failed the other, and keep every
+line the volume already holds: a deletion is never undone.
 
 ```bash
 (
 set -e   # in a subshell: the first command that fails ends it
 f=/var/lib/tigerduck/deletions/deletions.jsonl
 : > deletions.jsonl
-for target in offsite r2; do
+for target in offsite r2; do         # every repository this host has; see below
     deploy/backup/tigerduck-backup.sh restic "$target" dump --tag deletions latest /deletions.jsonl \
-        >> deletions.jsonl || echo "no deletion log from $target: check it is down, not lost"
+        > "deletions.$target"
+    cat "deletions.$target" >> deletions.jsonl
+    rm "deletions.$target"
 done
-test -s deletions.jsonl         # at least one repository answered
 docker compose up -d portal          # the database and the portal, not the backend
 docker exec tigerduck-portal sh -c "test ! -e $f || cat $f" >> deletions.jsonl
 sort -u deletions.jsonl > deletions.sorted
@@ -281,8 +284,10 @@ docker compose restart backend      # it replays the log as it starts
 ```
 
 Only a missing log file is taken as empty. A repository that cannot be
-read is named and skipped, and any other command that fails ends the block
-before the volume's log is replaced and before the backend starts,
+read in full ends the block like any command that fails: wait for it, and
+leave one out of the list only when the host never had it or it is gone for
+good. Either ends the
+block before the volume's log is replaced and before the backend starts,
 and leaves `deletions.jsonl` to check; the new log replaces the old one in
 one rename. `./start.sh` leaves a running backend as
 it is, hence the restart, and grants the monitor role again.

@@ -434,11 +434,20 @@ def test_a_drill_after_this_runs_snapshot_failed_fails(tmp_path):
     result, calls, log = _snapshot(tmp_path, STUB_FAIL="snapshot-r2", **SUNDAY_MORNING)
 
     assert result.returncode == 1
-    assert "this run's snapshot into r2 failed" in result.stderr
+    assert "this run's snapshot or deletion log into r2 failed" in result.stderr
     assert "dump --tag database latest /tigerduck.sql" in calls
     outcomes = _outcomes(log)
     assert (outcomes["drill_snapshot_offsite"], outcomes["drill_snapshot_r2"]) == (OK, FAILED)
     assert outcomes["drill-restic"] == FAILED
+
+
+def test_a_drill_after_this_runs_deletion_log_failed_fails(tmp_path):
+    result, _, log = _snapshot(tmp_path, STUB_FAIL="deletions", **SUNDAY_MORNING)
+
+    assert result.returncode == 1
+    assert "this run's snapshot or deletion log into r2 failed" in result.stderr
+    outcomes = _outcomes(log)
+    assert (outcomes["drill_snapshot_offsite"], outcomes["drill_snapshot_r2"]) == (FAILED, FAILED)
 
 
 def test_a_deletion_log_that_names_no_account_fails_its_drill(tmp_path):
@@ -527,8 +536,13 @@ def test_a_log_one_repository_has_more_of_is_stored_in_none(tmp_path, target):
     assert calls.count(READ_DELETIONS) == 1
 
 
+# The cut-off line names an account the volume lacks; whole, it would count.
 def test_a_line_a_killed_portal_cut_off_may_go(tmp_path):
-    result, calls, _ = _snapshot(tmp_path, host=R2_ONLY, STUB_FAIL="torn")
+    (tmp_path / "calls.log.deletions-r2").write_text(
+        f'\n{LOGGED_LINE}\n{{"user_id": "{OTHER_ID}", "a\n'
+    )
+
+    result, calls, _ = _snapshot(tmp_path, host=R2_ONLY)
 
     assert result.returncode == 0, result.stderr
     assert DELETIONS in calls
@@ -647,3 +661,34 @@ def test_a_repository_whose_snapshot_failed_still_checks_the_log(tmp_path):
     assert "the account deletion log lacks 1 accounts of the last one in offsite" in result.stderr
     assert DELETIONS not in calls
     assert _outcomes(log)["deletions_r2"] == FAILED
+
+
+# The dump landed; recording it failed after. Its log still goes beside it.
+def test_a_dump_whose_bookkeeping_failed_still_gets_its_log(tmp_path):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_FAIL="record")
+
+    assert result.returncode == 1
+    assert DELETIONS in calls
+    outcomes = _outcomes(log)
+    assert (outcomes["snapshot_r2"], outcomes["deletions_r2"]) == (FAILED, OK)
+
+
+def test_a_drill_after_this_runs_log_upload_failed_fails(tmp_path):
+    result, _, log = _snapshot(tmp_path, STUB_FAIL="deletions-upload-r2", **SUNDAY_MORNING)
+
+    assert result.returncode == 1
+    outcomes = _outcomes(log)
+    assert (outcomes["deletions_offsite"], outcomes["deletions_r2"]) == (OK, FAILED)
+    assert (outcomes["drill_snapshot_offsite"], outcomes["drill_snapshot_r2"]) == (OK, FAILED)
+
+
+def test_a_user_id_without_hyphens_counts(tmp_path):
+    (tmp_path / "calls.log.deletions-r2").write_text(
+        f'\n{LOGGED_LINE}\n{{"user_id": "{OTHER_ID.replace("-", "")}"}}\n'
+    )
+
+    result, calls, _ = _snapshot(tmp_path, host=R2_ONLY)
+
+    assert result.returncode == 1
+    assert "the account deletion log lacks 1 accounts of the last one in r2" in result.stderr
+    assert DELETIONS not in calls

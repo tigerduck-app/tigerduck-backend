@@ -52,8 +52,9 @@ SNAPSHOT_FILE="tigerduck.sql"
 COMPOSE_PROJECT="tigerduck"
 DELETIONS_VOLUME="tigerduck_account_deletions"
 DELETIONS_FILE="deletions.jsonl"
-# A user id as the portal writes one: str() of a uuid.
-USER_ID='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+# A user id as the portal writes one, str() of a uuid, or its 32 hex digits;
+# the backend reads both.
+USER_ID='[0-9a-fA-F]{8}(-?[0-9a-fA-F]{4}){3}-?[0-9a-fA-F]{12}'
 R2_RETENTION="30d"
 # R2's free tier holds 10 GB; R2's oldest snapshots give way before 9.
 R2_BUDGET_BYTES=9000000000
@@ -527,11 +528,11 @@ read_deletion_log() {
     for target in ${RESTIC_TARGETS}; do
         deletion_log_kept "${target}" && continue
         kept=$?
-        case "${kept} ${FAILED} " in
-            "1 "*" snapshot_${target} "*)
-                log "not comparing the account deletion log with ${target}'s, whose snapshot failed" ;;
-            *) return 1 ;;
-        esac
+        if [ "${kept}" -eq 1 ] && [ ! -e "${WORK}/dumped-${target}" ]; then
+            log "not comparing the account deletion log with ${target}'s, whose snapshot failed"
+        else
+            return 1
+        fi
     done
 }
 
@@ -555,6 +556,7 @@ snapshot_to() {
         die "restic reported no summary of the snapshot into ${target}"
     id="$(json_field snapshot_id "${summary}")"
     [ -n "${id}" ] || die "restic reported no snapshot in ${target}"
+    : >"${WORK}/dumped-${target}"
     added="$(json_field data_added "${summary}")"
     stored="$(json_field data_added_packed "${summary}")"
     log "snapshot ${id} in ${target}: added to the repository ${added} bytes (${stored} stored)"
@@ -732,8 +734,8 @@ drill_restic() {
     esac
     for target in ${RESTIC_TARGETS}; do
         case "${FAILED} " in
-            *" snapshot_${target} "*)
-                part "drill_snapshot_${target}" die "this run's snapshot into ${target} failed" ;;
+            *" snapshot_${target} "* | *" deletions_${target} "*)
+                part "drill_snapshot_${target}" die "this run's snapshot or deletion log into ${target} failed" ;;
             *) part "drill_snapshot_${target}" drill_snapshot "${target}" ;;
         esac
     done
@@ -775,10 +777,10 @@ cmd_snapshot() {
         DELETION_LOG_KEPT=1
     fi
     for target in ${RESTIC_TARGETS}; do
-        case " ${FAILED} " in
-            *" snapshot_${target} "*) ;;
-            *) part "deletions_${target}" store_deletion_log "${target}" ;;
-        esac
+        # Beside every dump that landed, though its bookkeeping failed after.
+        if [ -e "${WORK}/dumped-${target}" ]; then
+            part "deletions_${target}" store_deletion_log "${target}"
+        fi
     done
     if [ -n "${MORNING}" ] && [ "$(date +%u)" = 7 ]; then
         part full cmd_full

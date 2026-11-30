@@ -134,7 +134,11 @@ case "$*" in
         echo "psql restore stdin: $(cat)" >> "$STUB_LOG.env"
         if [ "${STUB_FAIL:-}" = psql_restore ]; then exit 1; fi ;;
     # One line per statement, with the variables psql was given.
-    *psql*) echo "psql: $* :: $(tr '\\n' ' ')" >> "$STUB_LOG.sql" ;;
+    # STUB_FAIL=record: recording a snapshot fails.
+    *psql*)
+        sql="$(tr '\\n' ' ')"
+        echo "psql: $* :: $sql" >> "$STUB_LOG.sql"
+        case "$sql" in *backup_snapshots*) if [ "${STUB_FAIL:-}" = record ]; then exit 1; fi ;; esac ;;
 esac
 """,
     "date": """#!/bin/bash
@@ -167,6 +171,7 @@ case "$1" in
     backup)
         if [ "${STUB_FAIL:-}" = "snapshot-$target" ]; then exit 1; fi
         case "$*" in *"--tag database"*) database=1 ;; *) database="" ;; esac
+        if [ -z "$database" ] && [ "${STUB_FAIL:-}" = "deletions-upload-$target" ]; then exit 1; fi
         case " $* " in
             *" --stdin "*) cat > "$STUB_LOG.stream" ;;
             *)
