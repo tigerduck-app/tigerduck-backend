@@ -17,10 +17,10 @@ import { api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { CHANGES_KEY } from "@/pages/course-changes";
 import type { Change, Course } from "@/pages/course-changes/model";
-import { KEY, statusOf, type AnnouncementPage, type Review } from "@/pages/course-announcements/model";
+import { KEY, statusOf, type AnnouncementPage } from "@/pages/course-announcements/model";
 import { AnnouncementDetail } from "./AnnouncementDetail";
 import { AnnouncementList, type ListEntry } from "./AnnouncementList";
-import { inboxOf } from "./model";
+import type { Inbox, InboxEntry } from "./types";
 
 const BASE = "/course-announcements";
 const NO_CHANGES: Change[] = [];
@@ -41,8 +41,8 @@ export function ReviewPage() {
   const calendar = useQuery({ queryKey: CALENDAR_KEY, queryFn: fetchCalendar });
   const term = calendar.data?.terms[0]?.code ?? "";
   const review = useQuery({
-    queryKey: [KEY, term, "review"],
-    queryFn: () => api<Review>(`/api/course-announcements/terms/${term}/review`),
+    queryKey: [KEY, term, "inbox"],
+    queryFn: () => api<Inbox>(`/api/course-announcements/terms/${term}/inbox`),
     enabled: term !== "",
     placeholderData: keepPreviousData,
   });
@@ -67,9 +67,13 @@ export function ReviewPage() {
 
   // The open announcement stays in the inbox, marked reviewed, until another one opens.
   const lastOpen = useRef<ListEntry | null>(null);
-  const inbox: ListEntry[] = inboxOf(review.data?.items ?? []).map((e) => ({
-    ...e,
+  const inbox: ListEntry[] = (review.data?.announcements ?? []).map((e) => ({
+    id: e.id,
+    subject: e.subject,
+    posted_at: e.posted_at,
+    codes: e.course_codes,
     badge: [`${e.pending} pending`, "warning"],
+    flags: flagsOf(e),
   }));
   const openInInbox = inbox.find((e) => e.id === id);
   if (openInInbox) lastOpen.current = openInInbox;
@@ -120,6 +124,7 @@ export function ReviewPage() {
 
   return (
     <div className="grid min-h-0 flex-1 md:h-[calc(100dvh-3.5rem)] md:grid-cols-[minmax(280px,360px)_1fr]">
+      <h1 className="sr-only">Course announcements</h1>
       <p aria-live="polite" className="sr-only">
         {index >= 0 && `${listed[index].subject}, ${index + 1} of ${listed.length}`}
       </p>
@@ -130,7 +135,7 @@ export function ReviewPage() {
         <div className="sticky top-0 z-[1] flex flex-col gap-2 border-b bg-background p-3">
           <div className="flex items-center gap-2">
             <ToggleGroup type="single" variant="outline" size="sm" value={view} onValueChange={setView} aria-label="List">
-              <ToggleGroupItem value="inbox">Inbox{review.data && ` (${inboxOf(review.data.items).length})`}</ToggleGroupItem>
+              <ToggleGroupItem value="inbox">Inbox{review.data && ` (${review.data.announcements.length})`}</ToggleGroupItem>
               <ToggleGroupItem value="all">All</ToggleGroupItem>
             </ToggleGroup>
             <span className="ml-auto hidden items-center gap-1 text-xs text-muted-foreground md:flex" aria-hidden="true">
@@ -187,6 +192,15 @@ export function ReviewPage() {
       </section>
     </div>
   );
+}
+
+/** Why an entry needs more than one press: removals, items held by a check, and items waiting on a choice. */
+function flagsOf(e: InboxEntry): string[] {
+  return [
+    e.removals > 0 && `${e.removals} removal${e.removals === 1 ? "" : "s"}`,
+    e.held > 0 && `${e.held} held`,
+    e.choices > 0 && `${e.choices} to choose`,
+  ].filter((f): f is string => !!f);
 }
 
 function SearchBox({ value, onChange }: { value: string; onChange: (v: string) => void }) {

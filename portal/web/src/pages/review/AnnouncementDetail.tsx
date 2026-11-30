@@ -1,22 +1,36 @@
 // The open announcement: its codes, subject, hidden text and every change it
-// produced, each editable in place, plus "Add change" and "Done".
+// produced, each editable in place, plus "Add change" and the button that
+// approves the undecided items as shown and opens the next (Q7, Q43, Q58).
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { CheckCheck, ExternalLink, Plus } from "lucide-react";
+import { ArrowRight, CheckCheck, ExternalLink, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorAlert } from "@/components/page";
-import { api, errorText } from "@/lib/api";
+import { ApiError, api, errorText } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
 import { changeError, type Change, type Course, type Kind } from "@/pages/course-changes/model";
-import { KEY, markRuns, type Detail } from "@/pages/course-announcements/model";
+import { KEY, markRuns } from "@/pages/course-announcements/model";
 import { ChangeForm } from "./ChangeForm";
 import { ChangeRow, type Row } from "./ChangeRow";
 import { bodyOf, emptyFields, isPending, type ChangeFields } from "./model";
+import type { BatchApprove, BatchResult, InboxDetail, InboxItem } from "./types";
 
 export const detailKey = (id: string) => [KEY, "announcement", id];
+
+const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
+/** What the primary button approves: undecided items that pass every hard check and wait on no choice (Q58). */
+export function batchOf(items: readonly InboxItem[]) {
+  const pending = items.filter((i): i is InboxItem & { kind: "course_change" } => isPending(i));
+  const waits = (i: InboxItem) => !!(i.reextracted || i.deleted_before);
+  const ready = pending.filter((i) => i.hard_ok && !waits(i));
+  const removals = ready.filter((i) => i.action === "remove").length;
+  const label = ready.length === 0 ? "Next" : `Approve ${ready.length}${removals ? ` (${removals} removal${removals === 1 ? "" : "s"})` : ""} and next`;
+  return { ready, held: pending.filter((i) => !i.hard_ok && !waits(i)).length, choices: pending.filter(waits).length, label };
+}
 
 export function AnnouncementDetail({
   id,
@@ -37,7 +51,7 @@ export function AnnouncementDetail({
 }) {
   const detail = useQuery({
     queryKey: detailKey(id),
-    queryFn: () => api<Detail>(`/api/course-announcements/announcements/${encodeURIComponent(id)}`),
+    queryFn: () => api<InboxDetail>(`/api/course-announcements/announcements/${encodeURIComponent(id)}`),
   });
   const heading = useRef<HTMLHeadingElement>(null);
   const focused = useRef(false);
@@ -46,32 +60,37 @@ export function AnnouncementDetail({
     focused.current = true;
     heading.current?.focus();
   });
+  // Rows with an open form: the batch waits until each is saved or cancelled (Q58).
+  const [openForms, setOpenForms] = useState<ReadonlySet<string>>(new Set());
+  const formOpen = (key: string, open: boolean) =>
+    setOpenForms((s) => {
+      if (s.has(key) === open) return s;
+      const next = new Set(s);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
 
-  const [doneErrors, setDoneErrors] = useState<Record<number, string>>({});
   const done = useMutation({
-    mutationFn: async (d: Detail) => {
-      const errors: Record<number, string> = {};
-      // One at a time, as an operator would: a later item may clash with an earlier one.
-      for (const item of d.items.filter(isPending)) {
-        try {
-          await api(`/api/course-announcements/items/${item.id}/approve`, { method: "POST" });
-        } catch (e) {
-          errors[item.id] = changeError(e, item.payload.kind as Kind);
-        }
-      }
-      return errors;
+    mutationFn: async (d: InboxDetail) => {
+      const { ready } = batchOf(d.items);
+      if (ready.length === 0) return { approved: 0 };
+      const body: BatchApprove = { item_ids: ready.map((i) => i.id), versions: Object.fromEntries(ready.map((i) => [i.id, i.version])) };
+      return api<BatchResult>(`/api/course-announcements/announcements/${encodeURIComponent(d.id)}/approve`, { method: "POST", json: body });
     },
-    onSuccess: async (errors) => {
-      setDoneErrors(errors);
-      await onChanged();
-      if (Object.keys(errors).length === 0) onDone();
+    onSuccess: async (r) => {
+      if (r.approved) await onChanged();
+      onDone();
     },
+    onError: () => onChanged(),
   });
+  const failedItem = done.error instanceof ApiError ? ((done.error.body as { item_id?: number } | null)?.item_id ?? null) : null;
 
-  // Ctrl or Cmd + Enter is Done, except inside a form, where it belongs to the form.
+  const blocked = openForms.size > 0;
+  // Ctrl or Cmd + Enter runs the primary button, except inside a form, where it belongs to the form.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || !detail.data || done.isPending) return;
+      if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || !detail.data || done.isPending || blocked) return;
       if (e.target instanceof HTMLElement && e.target.closest("form,[role=dialog],[role=alertdialog]")) return;
       e.preventDefault();
       done.mutate(detail.data);
@@ -84,9 +103,9 @@ export function AnnouncementDetail({
   if (detail.isError) return <ErrorAlert className="m-4" onRetry={() => detail.refetch()}>{errorText(detail.error)}</ErrorAlert>;
   const d = detail.data;
   const byId = new Map(changes.map((c) => [c.id, c]));
-  const added = changes.filter((c) => c.source_announcement_id === d.id && !d.items.some((i) => i.existing_change_id === c.id));
-  const rows: Row[] = [...d.items.map((item): Row => ({ type: "item", item })), ...added.map((change): Row => ({ type: "added", change }))];
-  const pendingCount = d.items.filter(isPending).length;
+  const rows: Row[] = [...d.items.map((item): Row => ({ type: "item", item })), ...d.added.map((change): Row => ({ type: "added", change }))];
+  const batch = batchOf(d.items);
+  const pendingCount = batch.ready.length + batch.held + batch.choices;
 
   return (
     <article aria-labelledby={`${id}-subject`} className="flex flex-col gap-5 p-4 md:p-6">
@@ -105,51 +124,75 @@ export function AnnouncementDetail({
           </h2>
           <p className="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">
             <span>Posted {monthDayTime(d.posted_at)}</span>
+            {d.modified_at !== d.posted_at && <span>Edited {monthDayTime(d.modified_at)}</span>}
             <a href={d.moodle_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-link hover:underline">
               Moodle
               <ExternalLink aria-label="opens in a new tab" className="size-3.5" />
             </a>
           </p>
         </div>
-        <Button
-          onClick={() => done.mutate(d)}
-          disabled={done.isPending}
-          aria-keyshortcuts="Control+Enter Meta+Enter"
-          title={pendingCount ? `Approve ${pendingCount} pending and open the next` : "Open the next"}
-        >
-          <CheckCheck />
-          {done.isPending ? "Approving…" : "Done"}
-          <Kbd className="hidden bg-primary-foreground/20 text-primary-foreground sm:inline-flex">⌘↵</Kbd>
-        </Button>
+        <div className="flex flex-col items-end gap-1">
+          <Button
+            variant="ink"
+            onClick={() => done.mutate(d)}
+            disabled={done.isPending || blocked}
+            aria-keyshortcuts="Control+Enter Meta+Enter"
+            aria-describedby={blocked ? `${id}-done-hint` : undefined}
+          >
+            {batch.ready.length ? <CheckCheck /> : <ArrowRight />}
+            {done.isPending ? "Approving…" : batch.label}
+            <Kbd className="hidden bg-on-ink/20 text-on-ink sm:inline-flex">{MAC ? "⌘↵" : "Ctrl ↵"}</Kbd>
+          </Button>
+          {blocked && (
+            <span id={`${id}-done-hint`} className="text-xs text-ink-3">
+              Save or cancel the open form first
+            </span>
+          )}
+        </div>
       </header>
+      {done.isError && (
+        <ErrorAlert>
+          Nothing was approved. {errorText(done.error)}
+        </ErrorAlert>
+      )}
 
       <AnnouncementText detail={d} />
 
       <section aria-labelledby={`${id}-changes`} className="flex flex-col gap-3">
         <h3 id={`${id}-changes`} className="text-sm font-semibold">
-          Changes {pendingCount > 0 && <span className="font-normal text-muted-foreground">· {pendingCount} pending</span>}
+          Changes{" "}
+          {pendingCount > 0 && (
+            <span className="font-normal text-muted-foreground">
+              · {pendingCount} undecided{batch.held > 0 && `, ${batch.held} one at a time`}
+              {batch.choices > 0 && `, ${batch.choices} to choose`}
+            </span>
+          )}
         </h3>
         {rows.length === 0 && <p className="text-sm text-muted-foreground">No change extracted.</p>}
         <ul className="flex flex-col gap-2">
-          {rows.map((row) => (
-            <ChangeRow
-              key={row.type === "item" ? `item-${row.item.id}` : `change-${row.change.id}`}
-              row={row}
-              term={term}
-              courses={courses}
-              changes={byId}
-              doneError={row.type === "item" ? (doneErrors[row.item.id] ?? null) : null}
-              onChanged={onChanged}
-            />
-          ))}
+          {rows.map((row) => {
+            const key = row.type === "item" ? `item-${row.item.id}` : `change-${row.change.id}`;
+            return (
+              <ChangeRow
+                key={key}
+                row={row}
+                term={term}
+                courses={courses}
+                changes={byId}
+                batchError={row.type === "item" && row.item.id === failedItem ? errorText(done.error) : null}
+                onFormOpen={(open) => formOpen(key, open)}
+                onChanged={onChanged}
+              />
+            );
+          })}
         </ul>
-        <AddChange detail={d} term={term} courses={courses} onChanged={onChanged} />
+        <AddChange detail={d} term={term} courses={courses} onChanged={onChanged} onFormOpen={(open) => formOpen("add", open)} />
       </section>
     </article>
   );
 }
 
-function AnnouncementText({ detail }: { detail: Detail }) {
+function AnnouncementText({ detail }: { detail: InboxDetail }) {
   // Announcement text can name students, so it opens hidden on every load.
   const [shown, setShown] = useState(false);
   const panel = useId();
@@ -180,13 +223,19 @@ function AddChange({
   term,
   courses,
   onChanged,
+  onFormOpen,
 }: {
-  detail: Detail;
+  detail: InboxDetail;
   term: string;
   courses: ReadonlyMap<string, Course>;
   onChanged: () => Promise<unknown>;
+  onFormOpen: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
+  const setOpen = (o: boolean) => {
+    setOpenState(o);
+    onFormOpen(o);
+  };
   const add = useMutation({
     mutationFn: (f: ChangeFields) =>
       api(`/api/course-changes/terms/${term}/changes`, { method: "POST", json: { ...bodyOf(f), announcement_id: detail.id } }),
@@ -198,10 +247,15 @@ function AddChange({
   const first = detail.course_codes.find((c) => courses.has(c)) ?? detail.course_codes[0] ?? "";
   if (!open) {
     return (
-      <Button variant="outline" size="sm" className="self-start" onClick={() => {
+      <Button
+        variant="outline"
+        size="sm"
+        className="self-start"
+        onClick={() => {
           add.reset();
           setOpen(true);
-        }}>
+        }}
+      >
         <Plus />
         Add change
       </Button>

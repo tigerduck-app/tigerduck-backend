@@ -6,7 +6,7 @@ import { Pill, type Tone } from "@/components/page";
 import { monthDay } from "@/lib/format";
 import { cn } from "@/lib/cn";
 
-export type ListEntry = { id: string; subject: string; posted_at: string; codes: string[]; badge: [string, Tone] };
+export type ListEntry = { id: string; subject: string; posted_at: string; codes: string[]; badge: [string, Tone]; flags?: string[] };
 
 export function AnnouncementList({
   label,
@@ -59,9 +59,16 @@ export function AnnouncementList({
             <span className="line-clamp-2 font-medium" lang="zh-Hant">
               {e.subject}
             </span>
-            <Pill tone={e.badge[1]} className="self-start px-[7px] py-px text-[11px]">
-              {e.badge[0]}
-            </Pill>
+            <span className="flex flex-wrap gap-1">
+              <Pill tone={e.badge[1]} className="px-[7px] py-px text-[11px]">
+                {e.badge[0]}
+              </Pill>
+              {e.flags?.map((f) => (
+                <Pill key={f} className="px-[7px] py-px text-[11px]">
+                  {f}
+                </Pill>
+              ))}
+            </span>
           </li>
         );
       })}

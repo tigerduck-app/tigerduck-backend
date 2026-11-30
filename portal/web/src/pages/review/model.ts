@@ -1,27 +1,13 @@
 // What the review inbox derives from the course announcement and course
-// change routes: inbox entries, the inline form's fields, and the reject
-// reason folded into the one `reason` string the API takes.
+// change routes: the inline form's fields and the reject reason's fields.
 
 import type { ChangeBody } from "@/pages/course-changes/ChangeDialog";
 import type { Change, Kind } from "@/pages/course-changes/model";
-import type { DetailItem, Item, ReviewItem } from "@/pages/course-announcements/model";
-
-export type InboxEntry = { id: string; subject: string; posted_at: string; codes: string[]; pending: number };
-
-/** The review route's pending items, one entry per announcement, newest first. */
-export function inboxOf(items: readonly ReviewItem[]): InboxEntry[] {
-  const byId = new Map<string, InboxEntry>();
-  for (const i of items) {
-    const e = byId.get(i.announcement_id) ?? { id: i.announcement_id, subject: i.subject, posted_at: i.posted_at, codes: [], pending: 0 };
-    if (!e.codes.includes(i.course_no)) e.codes.push(i.course_no);
-    e.pending += 1;
-    byId.set(e.id, e);
-  }
-  return [...byId.values()].sort((a, b) => b.posted_at.localeCompare(a.posted_at));
-}
+import type { DetailItem, Item } from "@/pages/course-announcements/model";
+import type { InboxItem, RejectBody, RejectCode } from "./types";
 
 // _handoff/copy-review/portal-reject-reasons.md
-export const REJECT_REASONS: [code: string, label: string][] = [
+export const REJECT_REASONS: [code: RejectCode, label: string][] = [
   ["partial", "Only some students"],
   ["duplicate", "Already recorded"],
   ["no_change", "No change"],
@@ -33,22 +19,15 @@ export const REJECT_REASONS: [code: string, label: string][] = [
   ["other", "Other"],
 ];
 
-export type Rejection = { code: string; note: string; handled: boolean };
+export type Rejection = { code: RejectCode | ""; note: string; handled: boolean };
 
-/** The reject route takes only `{ reason }`, so the code, note and flag travel as JSON in it. */
-export const encodeReason = (r: Rejection) =>
-  JSON.stringify({ code: r.code, ...(r.note.trim() ? { note: r.note.trim() } : {}), handled_on_course_changes: r.handled });
+export const rejectBody = (r: Rejection): RejectBody => ({ reason_code: r.code as RejectCode, note: r.note.trim() || null, handled_manually: r.handled });
 
-/** "Wrong date · handled on Course changes · <note>", or a reason from before the codes as it is. */
-export function reasonText(reason: string | null): string {
-  if (!reason) return "";
-  try {
-    const r = JSON.parse(reason) as { code?: string; note?: string; handled_on_course_changes?: boolean };
-    const label = REJECT_REASONS.find(([c]) => c === r.code)?.[1] ?? r.code;
-    return [label, r.handled_on_course_changes && "handled on Course changes", r.note].filter(Boolean).join(" · ");
-  } catch {
-    return reason;
-  }
+/** "Wrong date · handled on Course changes · <note>" */
+export function rejectionText(r: InboxItem["rejection"]): string {
+  if (!r) return "";
+  const label = REJECT_REASONS.find(([c]) => c === r.reason_code)?.[1] ?? r.reason_code;
+  return [label, r.handled_manually && "handled on Course changes", r.note].filter(Boolean).join(" · ");
 }
 
 /** The inline form's fields; `periods` empty means the whole day. */

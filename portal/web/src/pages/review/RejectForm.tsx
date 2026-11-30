@@ -38,7 +38,7 @@ export function RejectForm({
         <FieldLegend variant="label">Reason</FieldLegend>
         <RadioGroup
           value={r.code}
-          onValueChange={(code) => setR((o) => ({ ...o, code }))}
+          onValueChange={(code) => setR((o) => ({ ...o, code: code as Rejection["code"] }))}
           aria-invalid={missingCode}
           aria-describedby={missingCode ? `${id}-code-error` : undefined}
           className="grid gap-2 sm:grid-cols-3"
