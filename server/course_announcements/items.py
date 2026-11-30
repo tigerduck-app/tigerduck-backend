@@ -46,6 +46,7 @@ from server.course_announcements.checks import (
     passes,
     room_buildings,
     same_class_time,
+    stated_weekdays,
     stored_payload,
 )
 from server.course_announcements.models import (
@@ -138,7 +139,7 @@ async def record_items(
             # A post restating a change another post or an operator recorded.
             if current is None and any(_same(stored_payload(c), payload) for c, _ in stored):
                 continue
-            if current is None and _off_day(payload, weekdays):
+            if current is None and output["certain"] and _off_day(payload, evidence, weekdays):
                 makeups.append((_makeup(payload), evidence))
                 needs_review = True
                 continue
@@ -368,13 +369,18 @@ def _info(facts: Iterable[Mapping[str, Any]]) -> list[tuple[dict[str, Any], str]
     ]
 
 
-def _off_day(payload: Mapping[str, Any], weekdays: frozenset[int]) -> bool:
+def _off_day(payload: Mapping[str, Any], evidence: str, weekdays: frozenset[int]) -> bool:
     """Whether a change other than a cancellation is for one day of a weekday
-    the course never meets on, which makes it a make-up class."""
+    the course never meets on, which makes it a make-up class. Evidence that
+    names weekdays, none of them the date's, means the date may be wrong
+    instead."""
+    weekday = days_of(payload)[0].isoweekday()
+    stated = stated_weekdays(evidence)
     return (
         payload["mode"] == "day"
         and payload["kind"] != "cancelled"
-        and days_of(payload)[0].isoweekday() not in weekdays
+        and weekday not in weekdays
+        and (not stated or weekday in stated)
     )
 
 

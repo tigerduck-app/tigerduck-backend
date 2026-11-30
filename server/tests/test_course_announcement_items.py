@@ -464,6 +464,51 @@ async def test_a_make_up_filed_as_a_change_holds_the_posts_other_changes_for_rev
     assert await announcement_course.changes() == []
 
 
+@pytest.mark.parametrize(
+    ("text", "day", "certain"),
+    [("11/28（五）改為線上上課", "2026-11-28", True), ("11/21（六）線上上課", "2026-11-21", False)],
+    ids=["weekday-differs", "not-certain"],
+)
+async def test_a_change_on_an_off_day_the_post_may_have_wrong_stays_a_change_to_review(
+    announcement_course, text, day, certain
+):
+    await announcement_course.post(text=text, scores={"class_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            certain=certain,
+            course_changes=[
+                extracted_change(kind="online", start_date=day, end_date=day, evidence=text)
+            ],
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert (item.kind, item.action, item.state) == ("course_change", "add", "pending")
+    assert not item.passes_checks
+
+
+async def test_a_make_up_naming_the_class_it_replaces_is_make_up_information(
+    announcement_course,
+):
+    text = "週四的課補到 11/21（六）線上上課"
+    await announcement_course.post(text=text, scores={"class_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            course_changes=[
+                extracted_change(kind="online", start_date="2026-11-21", end_date="2026-11-21",
+                                 evidence=text)
+            ],
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert (item.kind, item.state) == ("makeup", "info")
+
+
 async def test_a_range_past_the_term_ends_on_its_last_day(announcement_course):
     text = "11/16 起到學期末改到 IB-302"
     await announcement_course.post(text=text, scores={"class_change": 0.98})
