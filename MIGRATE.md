@@ -51,7 +51,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   recorded lectures (cancelled), periods written as W2 and 24-hour times.
   New items leave out a change the course already has, show a class on a
   weekday the course never meets as a make-up class (holding the post's
-  other changes for review) when the post is certain and names no weekday
+  other changes for review, a room and a time stated apart as one class)
+  when the post is certain and names no weekday
   or the date's, end a range up to a month past the
   term on its last day, write rooms as the timetable does (EE503 becomes
   EE-503), read W2 and 9-10 as periods, and fail a room change to the

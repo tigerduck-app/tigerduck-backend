@@ -465,7 +465,8 @@ into the backend container via `docker-compose.yml`.
   recorded it, makes no item; one other than a cancellation for one day of
   a weekday the course never meets on, from a certain extraction whose
   evidence names no weekday or the date's, is a make-up class's informational item
-  with its description and holds the extraction's adds for review; a range
+  with its description and holds the extraction's adds for review, make-up
+  classes of one date and periods whose details agree merging into one; a range
   ending up to a month past the term ends on its last day. Rooms take the
   hyphen the term's timetable rooms have (`checks.normalize_room`, after a
   building's name, a one-letter code only at its hyphen, two rooms left as

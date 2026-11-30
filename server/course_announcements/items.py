@@ -214,7 +214,7 @@ async def record_items(
                     evidence=reason or None,
                 )
             )
-    shown = ((ItemKind.makeup, _unique(makeups)), (ItemKind.exam, _info(output["exams"])))
+    shown = ((ItemKind.makeup, _merged(makeups)), (ItemKind.exam, _info(output["exams"])))
     for kind, info in shown:
         for payload, evidence in info:
             items.append(
@@ -425,6 +425,31 @@ def _makeup(payload: Mapping[str, Any]) -> dict[str, Any]:
         **{field: payload[field] for field in ("start_time", "end_time", "periods", "room")},
         **{field: payload[field] for field in ("note_zh", "note_en") if payload[field]},
     }
+
+
+def _merged(
+    makeups: Iterable[tuple[dict[str, Any], str]],
+) -> list[tuple[dict[str, Any], str]]:
+    """The make-up classes, those of one date and periods whose details agree
+    merged into one with the first one's evidence: a room and a start time
+    stated apart are one class, two rooms two classes."""
+    merged: list[tuple[dict[str, Any], str]] = []
+    for payload, evidence in makeups:
+        for n, (kept, kept_evidence) in enumerate(merged):
+            if _agree(kept, payload):
+                details = {key: value for key, value in kept.items() if value is not None}
+                merged[n] = ({**payload, **details}, kept_evidence)
+                break
+        else:
+            merged.append((payload, evidence))
+    return merged
+
+
+def _agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    return (one["date"], one["periods"]) == (other["date"], other["periods"]) and all(
+        one[key] is None or other[key] is None or one[key] == other[key]
+        for key in one.keys() & other.keys()
+    )
 
 
 async def _course_changes(
