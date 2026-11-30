@@ -11,7 +11,7 @@ off, they wait for review in the portal.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, time
 
 import structlog
 from sqlalchemy import and_, or_, select
@@ -54,7 +54,7 @@ async def apply_items(
     *,
     needs_review: bool,
     term_days: TermDates | None,
-    first_period_start: str,
+    first_period_start: time,
     now: datetime,
 ) -> int:
     """Write the add items among `items`, one extraction's, if they may
@@ -95,7 +95,7 @@ async def _write(
     item: CourseAnnouncementItem,
     *,
     term_days: TermDates | None,
-    first_period_start: str,
+    first_period_start: time,
     now: datetime,
 ) -> None:
     # Again, since an earlier item of the same extraction may now clash with it.

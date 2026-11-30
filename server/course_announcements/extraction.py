@@ -5,8 +5,8 @@ the exams it states, each with a span quoted from the text.
 The rules and schema started as the benchmarked ones. Since then they gained
 the days held as usual, the online class, an exam's name and the
 `presentation` kind, and rules for changes that reach only some students,
-what is no exam, postponed exams, recorded lectures, periods and 24-hour
-times; the benchmark has not been run on these. The text is the unmasked one
+what is no exam, postponed exams and whether an exam moves, recorded
+lectures, periods and 24-hour times; the benchmark has not been run on these. The text is the unmasked one
 the portal shows, against which the evidence is checked.
 """
 
@@ -41,7 +41,7 @@ RULES = """# 課程公告抽取規則
 
 ## held_as_usual：照常上課的日期
 
-- 原文明寫某天照常上課（例如「下週一照常上課」「11/18 不停課，照常上課」「12/2 課程照常進行」「下週一恢復上課」）時，每個日期一筆，填 `date`。這類句子不寫成 course_changes 的 `note`。
+- 原文明寫某天照常上課（例如「下週一照常上課」「11/18 不停課，照常上課」「12/2 課程照常進行」「下週一恢復上課」「12/1 恢復實體上課」）時，每個日期一筆，填 `date`。這類句子不寫成 course_changes 的 `note`。
 - 沒寫明照常上課的日期不要填。
 
 ## 日期
@@ -57,6 +57,7 @@ RULES = """# 課程公告抽取規則
 - `exams`：有寫考試的公告。`kind` 依內容選 `midterm`（期中）、`final`（期末）、`quiz`（小考、隨堂測驗）或 `presentation`（口頭報告、簡報），原文沒寫考試名稱也一樣；都不是才用 `other`。`name` 是原文寫的考試名稱，沒寫就 null；`presentation` 的原文寫了期中或期末時，`name` 要包含（例如「期末簡報」）。沒寫日期時 `date` 為 null。`scope` 是 40 字內的考試範圍，沒寫就 null。
 - 不是考試：發回考卷、檢討考卷、演講、課程主題異動。口頭報告、簡報是 `presentation`，不是 `quiz`。
 - 考試延期時，`exams` 填新的日期，不在 course_changes 寫 `start`。改成考試的那次課不是 `cancelled`，只放 `exams`。
+- `moved`：原文說這場考試從原本的日期改到新的日期（延期、提前、改期）時為 true。第二次考試、補考、同一考試的另一場次不是改期，為 false。
 
 ## evidence
 
@@ -146,6 +147,7 @@ SCHEMA: dict[str, Any] = {
             kind={"enum": ["midterm", "final", "quiz", "presentation", "other"]},
             name=_TEXT,
             date={**_DATE, "type": ["string", "null"]},
+            moved={"type": "boolean"},
             start_time=_TEXT,
             end_time=_TEXT,
             room=_TEXT,

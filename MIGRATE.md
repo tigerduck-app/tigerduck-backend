@@ -46,26 +46,31 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   share a device id and an account now end each other's session at every
   sign-in.
 - **Course announcement extraction.** The prompt and schema gain the
-  `presentation` exam kind and rules for changes that reach only some
-  students, what is no exam, a postponed exam, a class held as usual,
-  recorded lectures (cancelled), periods written as W2 and 24-hour times.
-  New items leave out a change the course already has, show a class on a
-  weekday the course never meets as a make-up class (holding the post's
-  other changes for review, a room and a time stated apart as one class)
-  when the post is certain and names no weekday
-  or the date's, end a range up to a month past the
-  term on its last day, write rooms as the timetable does (EE503 becomes
-  EE-503), read W2 and 9-10 as periods, and fail a room change to the
-  course's own room (`timetable`), a time before the configured first
-  period and an exam the course has on another day, also when it moves to a
-  day without class (`other_date`, holding
-  the post for review so the old date is removed by hand). A class held as
-  usual now revokes only a cancellation.
+  `presentation` exam kind, an exam's `moved` mark and rules for changes
+  that reach only some students, what is no exam, a postponed exam, a class
+  held as usual or back in person, recorded lectures (cancelled), periods
+  written as W2 and 24-hour times. New items leave out a change the course
+  already has, show a class on a weekday the course never meets as a
+  make-up class with its course code (holding the post's other changes for
+  review, a room and a time stated apart as one class) when the post is
+  certain and names no weekday or the date's, end a range up to a month
+  past the term on its last day, write a room as one two students'
+  timetables list in the term (EE503 becomes EE-503; one upload changes no
+  room), read W2 and 9-10 as periods, and fail a room change to the
+  course's own room (`timetable`), a time over 30 minutes before the
+  configured first period and an exam the post moves while the course has
+  its name on other days, also when it moves to a day without class
+  (`other_date`, listing every such date and holding the post for review;
+  the operator removes the one the post moves). A class held as usual
+  revokes a cancellation, and an online class only when held in person. A
+  change its own post drops stays while another post still states it. The
+  portal lists an extraction that was not certain as "Not certain" and
+  offers no Approve the Course changes checks would refuse.
   Extractions stored before keep their items and values;
   `scripts/import_course_announcements.py --reextract` asks the current
   term's posts again, and gives a replace item for each applied change
-  whose room was stored without its hyphen (EE503), which an operator
-  approves or rejects.
+  whose room was stored without its hyphen (EE503) where two students'
+  timetables list the room, which an operator approves or rejects.
 - **A cancelled class may carry a note (#288).** A `cancelled` course change
   takes an optional `note_zh` / `note_en`, as an online class does; a
   recorded lecture is a cancellation with 錄影授課 / Recorded lecture,

@@ -83,9 +83,16 @@ async def test_the_rules_say_what_is_no_exam_and_where_a_moved_exam_goes():
     assert "改成考試的那次課不是 `cancelled`" in exams
 
 
+async def test_the_rules_mark_only_an_exam_that_moves_as_moved():
+    (rule,) = [line for line in RULES.splitlines() if line.startswith("- `moved`")]
+    assert all(word in rule for word in ("延期", "提前", "第二次考試", "補考", "另一場次"))
+    exam = SCHEMA["properties"]["exams"]["items"]
+    assert exam["properties"]["moved"] == {"type": "boolean"} and "moved" in exam["required"]
+
+
 async def test_the_rules_hold_a_class_as_usual_when_it_goes_ahead_or_resumes():
     held = RULES.split("## held_as_usual", 1)[1].split("##", 1)[0]
-    assert "照常進行" in held and "恢復上課" in held
+    assert "照常進行" in held and "恢復上課" in held and "恢復實體上課" in held
     assert "不寫成 course_changes 的 `note`" in held
 
 
@@ -139,6 +146,7 @@ async def test_an_exam_without_a_date_is_kept():
         "kind": "midterm",
         "name": "期中考",
         "date": None,
+        "moved": False,
         "start_time": None,
         "end_time": None,
         "room": None,

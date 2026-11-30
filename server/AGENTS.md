@@ -457,28 +457,37 @@ into the backend container via `docker-compose.yml`.
   states, and stays an informational item with its room,
   times and scope; one of another kind has no English name and waits for an
   operator, and so does one whose room or time no extracted room, start or
-  end change of its day states (`checks.exam_details`). An assessment named
-  as one the course has on another day, a quiz aside, fails `other_date`
-  with that change's id and holds the extraction's adds for review, so an
-  operator removes the old date; an exam moved to a day without class from
-  a date another source recorded becomes such an item too. A recorded
-  lecture is a cancellation with the note 錄影授課 / Recorded lecture
-  (`checks.RECORDED_LECTURE`), the only note an extracted cancellation
-  keeps; a cancellation stated without it restates one that has it. A change
-  the course already has, whoever
+  end change of its day states (`checks.exam_details`). An exam the
+  extraction marks as moved (`moved`), a quiz aside, fails `other_date`
+  with the id of every assessment of its name the course has on another day
+  and holds the extraction's adds for review: the operator removes the one
+  the post moves, or approves the item when none is. An exam moved to a day
+  without class from such a date becomes an item too, which can only be
+  rejected; the portal offers no Approve the Course changes checks would
+  refuse (`approvable`). A second exam, a make-up exam or another session of
+  the same name is no move. A recorded lecture is a cancellation with the
+  note 錄影授課 / Recorded lecture (`checks.RECORDED_LECTURE`), the only note
+  an extracted cancellation keeps; a cancellation stated without it restates
+  one that has it. A change the course already has, whoever
   recorded it, makes no item; one other than a cancellation for one day of
   a weekday the course never meets on, from a certain extraction whose
-  evidence names no weekday or the date's, is a make-up class's informational item
-  with its description and holds the extraction's adds for review, make-up
-  classes of one date and periods whose details agree merging into one; a range
-  ending up to a month past the term ends on its last day. Rooms take the
-  hyphen the term's timetable rooms have (`checks.normalize_room`, after a
-  building's name, a one-letter code only at its hyphen, two rooms left as
-  written), periods lose the letter of the one weekday a change is for and
-  ranges are spelt out, a time before the configured first period breaks
-  the rules, and a room change to the course's own room fails the
-  `timetable` check. A day held as usual removes or contradicts only a
-  cancellation. An assessment takes
+  evidence names no weekday or the date's, is a make-up class's
+  informational item with its description and course code and holds the
+  extraction's adds for review, make-up classes of one course, date and
+  periods whose details agree merging into one (an extracted one takes the
+  post's code when it lists one); a range ending up to a month past the
+  term ends on its last day. A room is written as a room two students'
+  timetables list in the term (`checks.listed_rooms`,
+  `checks.normalize_room`: after a building's name, a one-letter code only
+  at its hyphen; a room that reads as no listed room or as two stays as
+  written), periods lose the letter of the one weekday a change or make-up
+  class is for and ranges are spelt out, a time over 30 minutes before the
+  configured first period breaks the rules, and a room change to the
+  course's own room fails the `timetable` check. A day held as usual
+  removes or contradicts a cancellation, and an online class when the
+  evidence says in person (`checks.held_revokes`). A change its own post
+  drops stays while another post of the course still states it. An
+  assessment takes
   `exam_info` or `exam_change` from both models in place of `class_change`,
   and an announcement's dated exams count as its assessments in the
   contradiction check. With automatic apply on, an

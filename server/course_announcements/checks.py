@@ -13,7 +13,7 @@ import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from sqlalchemy import bindparam, select, text
@@ -79,6 +79,8 @@ _MEETING_WEEKDAYS = text(
     " AS m WHERE t.semester = :term AND t.course_no = :course"
 )
 _NOT_CLASS_DAY = {"no_meetings", "no_class_day", "holiday"}
+# How much earlier than the first period a class may be moved to start.
+_EARLY_START = timedelta(minutes=30)
 
 # Monday to Sunday.
 ZH_WEEKDAYS = "一二三四五六日"
@@ -96,15 +98,15 @@ _EN_WEEKDAYS = {
 _EN_WEEKDAY = re.compile(
     r"\b(" + "|".join(sorted(_EN_WEEKDAYS, key=len, reverse=True)) + r")\b", re.IGNORECASE
 )
+# A day held as usual in these words is held in person, which ends an online class too.
+_IN_PERSON = re.compile(r"實體|面授|in[- ]person|face[- ]to[- ]face", re.IGNORECASE)
 
 
 def change_payload(fact: Mapping[str, Any]) -> dict[str, Any]:
     """An extracted change in `course_changes` field names, with only its
     kind's own value, as the portal reads a change; a cancelled class keeps
     only the note of a recorded lecture (`RECORDED_LECTURE`)."""
-    periods = fact["periods"] and _periods(fact["periods"], _weekdays(fact, *days_of(fact)))
-    if periods and set(periods) <= set(PERIOD_RANK):
-        periods = sorted(set(periods), key=PERIOD_RANK.__getitem__)
+    periods = normalize_periods(fact["periods"], _weekdays(fact, *days_of(fact)))
     own = _KIND_FIELDS.get(fact["kind"], ())
     values = {field: _strip(fact[field]) if field in own else None for field in VALUE_FIELDS[1:]}
     note = (values["note_zh"], None)
@@ -121,6 +123,19 @@ def change_payload(fact: Mapping[str, Any]) -> dict[str, Any]:
         "note_zh": note[0],
         "note_en": note[1],
     }
+
+
+def normalize_periods(
+    periods: Sequence[str] | None, weekdays: Collection[int]
+) -> list[str] | None:
+    """Extracted periods as NTUST names them (`_periods`), in its order when
+    each is a period."""
+    if not periods:
+        return periods
+    named = _periods(periods, weekdays)
+    if set(named) <= set(PERIOD_RANK):
+        return sorted(set(named), key=PERIOD_RANK.__getitem__)
+    return named
 
 
 def _periods(periods: Iterable[str], weekdays: Collection[int]) -> list[str]:
@@ -195,68 +210,74 @@ def _strip(value: str | None) -> str | None:
 # A course's rooms by "weekday-period". The apps upload the map, so anything
 # but an object reads as none.
 _ROOM_MAP = "CASE jsonb_typeof(classroom_map) WHEN 'object' THEN classroom_map ELSE '{}' END"
-# The code before a timetable room's first hyphen: TR of TR-313, E1 of E1-137.
-# The apps upload the rooms, so a code is held to a letter and up to 3 more,
-# and a term to its most used codes.
-_MAX_BUILDINGS = 64
-_BUILDINGS = text(
+# The apps upload the rooms, so a room counts once this many students'
+# timetables list it, and a term keeps its most listed ones.
+_MIN_ROOM_STUDENTS = 2
+_MAX_ROOMS = 2000
+_LISTED_ROOMS = text(
     f"""
-SELECT upper(split_part(room, '-', 1)) AS code
-FROM term_courses
+SELECT upper(btrim(r.room)) AS room
+FROM user_courses AS u
 CROSS JOIN LATERAL (
-    SELECT classroom
+    SELECT u.classroom
     UNION ALL
     SELECT value FROM jsonb_each_text({_ROOM_MAP})
 ) AS r(room)
-WHERE semester = :term AND room ~ '^[A-Za-z][A-Za-z0-9]{{0,3}}-'
-GROUP BY code
-ORDER BY count(*) DESC, code
+WHERE u.semester = :term AND u.course_no IS NOT NULL AND u.enrollment_status = 'enrolled'
+  AND btrim(r.room) ~ '^[A-Za-z][A-Za-z0-9]{{0,3}}-'
+GROUP BY 1
+HAVING count(DISTINCT u.user_id) >= :students
+ORDER BY count(DISTINCT u.user_id) DESC, 1
 LIMIT :limit
 """
 )
 _ROOM_FACTS = ("course_changes", "makeup_classes", "exams")
-
-
-async def room_buildings(session: AsyncSession, term: str) -> frozenset[str]:
-    """The building codes of the term's timetable rooms, at most
-    `_MAX_BUILDINGS`."""
-    return frozenset(
-        await session.scalars(_BUILDINGS, {"term": term, "limit": _MAX_BUILDINGS})
-    )
-
-
-def normalize_room(room: str | None, buildings: Collection[str]) -> str | None:
-    """`room` written as the timetable writes rooms when it starts with one of
-    `buildings`, after a building's name at most: TR-313 for TR313, TR 313,
-    Tr313, ＴＲ３１３, 研揚大樓TR313 or Lab TR-313. The number starts with a
-    digit unless a hyphen leads it (HHC-D507), and a one-letter code needs
-    its hyphen (R10 stays). Two rooms (IB 305-306) and anything else are only
-    stripped."""
-    if not isinstance(room, str) or not buildings:
-        return _strip(room)
-    codes = "|".join(re.escape(code) for code in sorted(buildings, key=len, reverse=True))
-    found = re.fullmatch(
-        rf"(?:[^\x00-\x7f\s]*大樓|lab\b)?\s*({codes})(\s*[-–—]\s*|\s*(?=[0-9]))"
+# A room as a post writes it, one form per length of its building code: a
+# building's name at most, the code, then a hyphen or the number's first digit.
+_ROOM_FORMS = tuple(
+    re.compile(
+        rf"(?:[^\x00-\x7f\s]*大樓|lab\b)?\s*([a-z][a-z0-9]{{{n}}})(\s*[-–—]\s*|\s*(?=[0-9]))"
         r"([0-9a-z]+(?:-[0-9a-z]+)*)",
-        unicodedata.normalize("NFKC", room).strip(),
         re.IGNORECASE,
     )
-    if (
-        found is None
-        or not any(char.isdigit() for char in found[3])
-        or (len(found[1]) == 1 and not found[2].strip())
-        or re.fullmatch(r"[0-9]{3,}-[0-9]{3,}", found[3])
-    ):
-        return room.strip()
-    return f"{found[1]}-{found[3]}".upper()
+    for n in range(4)
+)
 
 
-def normalize_rooms(output: Mapping[str, Any], buildings: Collection[str]) -> dict[str, Any]:
+async def listed_rooms(session: AsyncSession, term: str) -> frozenset[str]:
+    """The term's timetable rooms, upper-cased, that `_MIN_ROOM_STUDENTS`
+    students' timetables list, the `_MAX_ROOMS` most listed."""
+    return frozenset(
+        await session.scalars(
+            _LISTED_ROOMS,
+            {"term": term, "students": _MIN_ROOM_STUDENTS, "limit": _MAX_ROOMS},
+        )
+    )
+
+
+def normalize_room(room: str | None, listed: Collection[str]) -> str | None:
+    """`room` written as the timetable writes it when that is a room of
+    `listed`: TR-313 for TR313, TR 313, Tr313, ＴＲ３１３, 研揚大樓TR313 or Lab
+    TR-313. A one-letter code needs its hyphen (R10 stays). A room that reads
+    as no listed room, or as two (IB305 when both IB-305 and IB3-05 are),
+    is only stripped."""
+    if not isinstance(room, str):
+        return room
+    written = unicodedata.normalize("NFKC", room).strip()
+    forms = {
+        f"{found[1]}-{found[3]}".upper()
+        for form in _ROOM_FORMS
+        if (found := form.fullmatch(written)) and (len(found[1]) > 1 or found[2].strip())
+    }.intersection(listed)
+    return forms.pop() if len(forms) == 1 else room.strip()
+
+
+def normalize_rooms(output: Mapping[str, Any], listed: Collection[str]) -> dict[str, Any]:
     """An extraction with the room of every fact normalized (`normalize_room`)."""
     return {
         **output,
         **{
-            key: [{**fact, "room": normalize_room(fact["room"], buildings)} for fact in output[key]]
+            key: [{**fact, "room": normalize_room(fact["room"], listed)} for fact in output[key]]
             for key in _ROOM_FACTS
         },
     }
@@ -370,13 +391,13 @@ async def check_change(
     payload: Mapping[str, Any],
     evidence: str,
     announcement: Announcement,
-    first_period_start: str,
+    first_period_start: time,
     editing: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each check of `payload` for `course_no`, by name, each with `ok`.
-    `first_period_start` is when the first period starts, "HH:mm"; no class
-    starts or ends earlier, so an earlier time is an evening one read on a
-    12-hour clock."""
+    `first_period_start` is when the first period starts; no class starts or
+    ends more than `_EARLY_START` earlier, so an earlier time is an evening
+    one read on a 12-hour clock."""
     first, last = days_of(payload)
     periods = payload["periods"]
     well_formed = _well_formed(payload, first, last, first_period_start)
@@ -463,6 +484,12 @@ async def _timetable_rooms(
     return {room.strip().upper() for room in rooms} - {""}
 
 
+def held_revokes(kind: str, evidence: str) -> bool:
+    """Whether a day held as usual, as `evidence` states it, ends a change of
+    `kind` on that day: a cancellation, or an online class held in person."""
+    return kind == "cancelled" or (kind == "online" and _IN_PERSON.search(evidence) is not None)
+
+
 def stated_weekdays(evidence: str) -> set[int]:
     """The ISO weekdays `evidence` names: 週三, 星期三, （三）, Wed."""
     days = {_WEEKDAY_CHARS[a or b] for a, b in _ZH_WEEKDAY.findall(evidence)}
@@ -477,7 +504,7 @@ def _weekdays(payload: Mapping[str, Any], first: date, last: date) -> set[int]:
 
 
 def _well_formed(
-    payload: Mapping[str, Any], first: date, last: date, first_period_start: str
+    payload: Mapping[str, Any], first: date, last: date, first_period_start: time
 ) -> bool:
     """Whether `course_changes` would take the payload as it stands."""
     if payload["mode"] == "day":
@@ -492,8 +519,10 @@ def _well_formed(
         if kind not in _OPTIONAL_FIELDS or payload[field] is not None
     )
     room = payload["room"]
+    earliest = datetime.combine(first, first_period_start) - _EARLY_START
     times = all(
-        payload[field] is None or payload[field] >= first_period_start
+        payload[field] is None
+        or datetime.combine(first, time.fromisoformat(payload[field])) >= earliest
         for field in ("start_time", "end_time")
     )
     return (
@@ -514,7 +543,8 @@ class Statement:
     posted_at: datetime
     course_codes: frozenset[str]
     changes: tuple[dict[str, Any], ...]
-    held: tuple[date, ...]
+    # Each day held as usual with its evidence.
+    held: tuple[tuple[date, str], ...]
 
 
 _STATEMENTS = text(
@@ -532,14 +562,14 @@ WHERE a.term_code = :term AND a.course_codes && :codes
 
 
 async def course_statements(
-    session: AsyncSession, term: str, course_nos: Iterable[str], buildings: Collection[str]
+    session: AsyncSession, term: str, course_nos: Iterable[str], listed: Collection[str]
 ) -> list[Statement]:
     """The statements of every announcement of the term that names one of
     `course_nos`, their rooms normalized as an item's are."""
     rows = await session.execute(_STATEMENTS, {"term": term, "codes": sorted(set(course_nos))})
     statements = []
     for row in rows:
-        output = normalize_rooms(row.raw_output, buildings)
+        output = normalize_rooms(row.raw_output, listed)
         statements.append(
             Statement(
                 announcement_id=row.id,
@@ -547,7 +577,9 @@ async def course_statements(
                 course_codes=frozenset(row.course_codes),
                 changes=tuple(change_payload(fact) for fact in output["course_changes"])
                 + tuple(exam_payload(exam) for exam in output["exams"] if exam["date"]),
-                held=tuple(date.fromisoformat(h["date"]) for h in output["held_as_usual"]),
+                held=tuple(
+                    (date.fromisoformat(h["date"]), h["evidence"]) for h in output["held_as_usual"]
+                ),
             )
         )
     return statements
@@ -566,10 +598,10 @@ def contradiction(
     statements: Iterable[Statement],
 ) -> dict[str, Any]:
     """The contradiction check: whether an announcement of the course posted
-    later holds a day of a cancellation as usual, or states another change of
-    that kind for it (a room change or an online class for either; a
-    cancellation with or without its note is the same), naming the
-    latest that does."""
+    later holds a day of the change as usual in words that end it
+    (`held_revokes`), or states another change of that kind for it (a room
+    change or an online class for either; a cancellation with or without its
+    note is the same), naming the latest that does."""
     by: Statement | None = None
     fields = [f for f in VALUE_FIELDS if f != "note_zh" or payload["kind"] != "cancelled"]
     for statement in statements:
@@ -580,8 +612,9 @@ def contradiction(
             or (by is not None and statement.posted_at <= by.posted_at)
         ):
             continue
-        held = payload["kind"] == "cancelled" and any(
-            covers_day(payload, day) for day in statement.held
+        held = any(
+            held_revokes(payload["kind"], evidence) and covers_day(payload, day)
+            for day, evidence in statement.held
         )
         if held or any(
             _same_rule(other["kind"], payload["kind"])

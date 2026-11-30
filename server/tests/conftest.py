@@ -496,6 +496,7 @@ def extracted_exam(**fields) -> dict:
         "kind": "midterm",
         "name": None,
         "date": "2026-11-16",
+        "moved": False,
         "start_time": None,
         "end_time": None,
         "room": None,
@@ -554,6 +555,25 @@ class AnnouncementCourse:
                     classroom_map=self.ROOMS,
                 )
             )
+            await session.commit()
+
+    async def list_rooms(self, *rooms: str, students: int = 2) -> None:
+        """`rooms` in the timetables of `students` more students of the term."""
+        async with self.factory() as session:
+            for _ in range(students):
+                user = User()
+                session.add(user)
+                await session.flush()
+                session.add(
+                    UserCourse(
+                        user_id=user.id,
+                        semester="1151",
+                        course_key="client:1151:GE1000001",
+                        course_no="GE1000001",
+                        course_name="通識",
+                        classroom_map={f"2-{n}": room for n, room in enumerate(rooms, start=1)},
+                    )
+                )
             await session.commit()
 
     async def post(
