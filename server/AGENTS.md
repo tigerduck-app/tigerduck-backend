@@ -493,8 +493,10 @@ into the backend container via `docker-compose.yml`.
   refuse (`approvable`). A second exam, a make-up exam or another session of
   the same name is no move. A recorded lecture is a cancellation with the
   note 錄影授課 / Recorded lecture (`checks.RECORDED_LECTURE`), the only note
-  an extracted cancellation keeps; a cancellation stated without it restates
-  one that has it. A change the course already has, whoever
+  an extracted cancellation keeps, also worded 改為錄影授課 or punctuated; a
+  cancellation stated without it restates one that has it and keeps it when
+  it replaces that one, and one stated with it still states one without it.
+  A change the course already has, whoever
   recorded it, makes no item; one other than a cancellation for one day of
   a weekday the course never meets on, from a certain extraction whose
   evidence names no weekday or the date's, is a make-up class's

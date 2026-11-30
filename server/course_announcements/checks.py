@@ -61,6 +61,8 @@ EXAM_NAMES = {
 #: The note of a recorded lecture, which is a cancelled class, named as the
 #: portal's preset names it; a cancelled class takes no other.
 RECORDED_LECTURE = ("錄影授課", "Recorded lecture")
+# The recorded lecture's note as the extraction may word or punctuate it.
+_RECORDED = re.compile(r"[\s。.！!]*(?:改為|改成|改)?(?:線上)?錄影授課[\s。.！!]*")
 # The words in a presentation's name that tell a midterm one from a final one.
 _TERM_HALVES = {"midterm": ("期中", "midterm"), "final": ("期末", "final")}
 
@@ -114,7 +116,8 @@ def change_payload(fact: Mapping[str, Any]) -> dict[str, Any]:
     values = {field: _strip(fact[field]) if field in own else None for field in VALUE_FIELDS[1:]}
     note = (values["note_zh"], None)
     if fact["kind"] == "cancelled":
-        note = RECORDED_LECTURE if note[0] == RECORDED_LECTURE[0] else (None, None)
+        recorded = _RECORDED.fullmatch(note[0] or "")
+        note = RECORDED_LECTURE if recorded else (None, None)
     return {
         "kind": fact["kind"],
         "mode": fact["mode"],

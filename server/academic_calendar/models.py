@@ -150,8 +150,9 @@ class UserHolidayOverride(Base):
 class CourseChange(Base):
     """One exception to a course's classes: on one day, or on every class
     day of a range but the weekdays left out. Keep in step with
-    `ea77513de257_course_changes.py`, `22370b5daa3b_course_announcements.py`
-    and `fefd80be557b_course_change_kinds.py`."""
+    `ea77513de257_course_changes.py`, `22370b5daa3b_course_announcements.py`,
+    `fefd80be557b_course_change_kinds.py` and
+    `03d951d0be92_cancelled_change_note.py`."""
 
     __tablename__ = "course_changes"
 

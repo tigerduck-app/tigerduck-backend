@@ -209,6 +209,10 @@ async def test_a_ranges_periods_drop_a_weekday_letter_only_when_it_is_for_that_d
     ("note", "names"),
     [
         (" 錄影授課 ", ("錄影授課", "Recorded lecture")),
+        ("錄影授課。", ("錄影授課", "Recorded lecture")),
+        ("改為錄影授課", ("錄影授課", "Recorded lecture")),
+        ("線上錄影授課", ("錄影授課", "Recorded lecture")),
+        ("不提供錄影授課", (None, None)),
         ("老師出差", (None, None)),
         (None, (None, None)),
     ],
