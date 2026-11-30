@@ -7,6 +7,8 @@ import { AndroidPreview, IphonePreview, PushCard } from "@/components/push-previ
 import { useEnv } from "@/hooks/use-env";
 import { ApiError, api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { oneLineReason } from "@/lib/operatorText";
+import { ReasonField } from "@/pages/moodle/controls";
 import type {
   CustomPushAudience,
   CustomPushPreviewResponse,
@@ -203,9 +205,11 @@ export function CustomPushDialog({
     const { audience, request: sent } = held;
     const heldTotal = audience.matched.total;
     const heldKind: Kind = sent.keeps_record ? "record" : "popup";
+    const kept = oneLineReason(reason);
     const send = () => {
+      if (kept === null) return;
       setRefreshed(false);
-      onSend({ request_id: audience.request_id, title, body, force_ring: sound, reason }).catch((e) => {
+      onSend({ request_id: audience.request_id, title, body, force_ring: sound, reason: kept }).catch((e) => {
         // An expired audience is held again for the same filters, and confirmed anew.
         if (e instanceof ApiError && e.status === 410) {
           hold.mutate(sent, { onSuccess: () => setRefreshed(true) });
@@ -247,7 +251,7 @@ export function CustomPushDialog({
             <Button
               variant="danger"
               size="form"
-              disabled={pending || hold.isPending || !reason.trim()}
+              disabled={pending || hold.isPending || kept === null}
               onClick={send}
             >
               Send to {fmt(heldTotal)}
@@ -267,17 +271,7 @@ export function CustomPushDialog({
           </div>
           <Bars rows={rowsOf(audience, sent.target_classes)} />
         </div>
-        <label className="flex flex-col gap-1.5 text-[13px] font-medium">
-          Reason
-          <input
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            maxLength={200}
-            autoComplete="off"
-            autoFocus
-            className={inputClass(false)}
-          />
-        </label>
+        <ReasonField value={reason} onChange={setReason} autoFocus />
         {refreshed ? (
           <span role="status" className="flex items-center gap-1.5 text-[13px] text-ink-2">
             <RefreshCw aria-hidden="true" className="h-[15px] w-[15px]" />

@@ -1,7 +1,9 @@
-"""The custom push page asks the backend's admin listener whether a request
-went out, by its id, before it holds another audience."""
+"""The custom push page's routes to the backend's admin listener: a send's
+reason checked by the portal's rule first, and whether a request went out,
+asked by its id before another audience is held."""
 from __future__ import annotations
 
+import json
 import uuid
 
 import httpx
@@ -25,7 +27,7 @@ def backend(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
 
     def answer(request: httpx.Request) -> httpx.Response:
         sent.append(request)
-        return httpx.Response(200, json={"sent": False})
+        return httpx.Response(200, json={"sent": False} if request.method == "GET" else {})
 
     monkeypatch.setattr(
         httpx,
@@ -51,7 +53,7 @@ class _NoSends:
         return []
 
 
-async def _get(path: str) -> httpx.Response:
+async def _call(method: str, path: str, **kwargs) -> httpx.Response:
     app = FastAPI()
     app.state.settings = Settings.model_construct(env="development", api_shared_secret="s3cret")
     app.middleware("http")(require_access)
@@ -59,7 +61,30 @@ async def _get(path: str) -> httpx.Response:
     app.dependency_overrides[get_pool] = _NoSends
     transport = httpx.ASGITransport(app=app)
     async with RealAsyncClient(transport=transport, base_url="http://portal") as c:
-        return await c.get(path, headers={"Sec-Fetch-Site": "same-origin"})
+        return await c.request(method, path, headers={"Sec-Fetch-Site": "same-origin"}, **kwargs)
+
+
+async def _get(path: str) -> httpx.Response:
+    return await _call("GET", path)
+
+
+_SEND = {"request_id": "0" * 32, "title": "t", "body": "b", "force_ring": False}
+
+
+@pytest.mark.parametrize("reason", ["", "\u200b", "flip\u202eflop", "two\nlines"])
+async def test_a_send_with_a_reason_the_rule_refuses_reaches_nothing(backend, reason) -> None:
+    resp = await _call("POST", "/api/custom-push", json={**_SEND, "reason": reason})
+
+    assert resp.status_code == 422
+    assert backend == []
+
+
+async def test_a_send_reaches_the_admin_listener_with_its_reason_trimmed(backend) -> None:
+    resp = await _call("POST", "/api/custom-push", json={**_SEND, "reason": " Typhoon\u3000"})
+
+    assert resp.status_code == 200
+    [sent] = backend
+    assert json.loads(sent.read()) == {**_SEND, "reason": "Typhoon"}
 
 
 async def test_a_requests_state_comes_from_the_admin_listener(backend) -> None:

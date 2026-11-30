@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import logging
-import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
@@ -20,10 +19,11 @@ from typing import Annotated
 import asyncpg
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from ..audit import audit
 from ..db import get_pool, transaction_retrying_deadlocks
+from ..operator_text import Reason
 from ..student_ids import deregister_reference, student_id_key
 
 router = APIRouter(prefix="/api/deregister")
@@ -40,15 +40,7 @@ class DeregisterRequest(BaseModel):
     preview_id: uuid.UUID
     # Typed by the operator; it must name the previewed account.
     student_id: StudentId
-    reason: str = Field(min_length=1, max_length=200)
-
-    @field_validator("reason")
-    @classmethod
-    def _one_line(cls, v: str) -> str:
-        v = v.strip()
-        if not v or any(unicodedata.category(c)[0] == "C" or c in "\u2028\u2029" for c in v):
-            raise ValueError("reason must be one line")
-        return v
+    reason: Reason
 
     @model_validator(mode="after")
     def _reason_keeps_the_id_out(self) -> DeregisterRequest:

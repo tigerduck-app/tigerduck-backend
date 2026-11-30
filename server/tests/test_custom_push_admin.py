@@ -402,7 +402,7 @@ async def test_sending_a_request_again_answers_the_first_send(admin_client, db_s
     held = await _hold(admin_client, target_classes=["iphone"], keeps_record=True)
 
     first = await _send(admin_client, held["request_id"])
-    again = await _send(admin_client, held["request_id"], reason="  Typhoon ")
+    again = await _send(admin_client, held["request_id"])
     changed = await _send(admin_client, held["request_id"], title="Edited", reason="Other")
 
     assert first.status_code == again.status_code == 200
@@ -535,24 +535,25 @@ async def test_an_audience_held_too_long_sends_nothing(admin_client, db_session)
     assert await _count(db_session, AdminAuditLog) == 0
 
 
-@pytest.mark.parametrize("reason", ["", "  ", "two\nlines", "two\u2028lines", "nul\x00"])
-async def test_a_send_takes_a_one_line_reason(admin_client, db_session, reason):
+async def test_a_send_takes_a_reason_the_portals_rule_keeps(admin_client, db_session):
+    """The portal checks a reason by its rule (portal/app/operator_text.py),
+    which keeps emoji sequences; the backend does not refuse them again."""
     await _recipients(db_session)
     held = await _hold(admin_client, target_classes=["iphone"])
 
-    resp = await _send(admin_client, held["request_id"], reason=reason)
+    resp = await _send(admin_client, held["request_id"], reason="family \U0001f468\u200d\U0001f469\u200d\U0001f467 trip")
+
+    assert resp.status_code == 200, resp.text
+
+
+async def test_a_send_takes_no_empty_reason(admin_client, db_session):
+    await _recipients(db_session)
+    held = await _hold(admin_client, target_classes=["iphone"])
+
+    resp = await _send(admin_client, held["request_id"], reason="")
 
     assert resp.status_code == 422
     assert await _count(db_session, PushJob) == 0
-
-
-async def test_a_reason_may_hold_a_wide_space(admin_client, db_session):
-    await _recipients(db_session)
-    held = await _hold(admin_client, target_classes=["iphone"])
-
-    resp = await _send(admin_client, held["request_id"], reason="颱風\u3000停課")
-
-    assert resp.status_code == 200, resp.text
 
 
 async def test_a_class_named_twice_counts_once(admin_client, db_session):

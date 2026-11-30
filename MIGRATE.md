@@ -43,7 +43,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **Deregister.** `POST /api/deregister/preview` counts every table the
   account's deletion cascades to and the rows it only unlinks, and fails
   when a count fails. `POST /api/deregister` takes `preview_id`,
-  `student_id` and a one-line `reason` that does not name the student id.
+  `student_id` and a `reason` that does not name the student id, checked by
+  the portal's reason rule (`portal/app/operator_text.json`).
   A repeat on a used preview answers with the first report when it names
   the same student id, and 409 otherwise. The report counts the devices
   and lists none of them, and the preview keeps only the counts once used.
@@ -53,8 +54,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   counts, holds and sends, by the push pipeline's own rule: a device with
   only an expired token or a Mac no longer counts.
   `POST /api/custom-push/audiences` holds the audience, and the send names
-  it by the `request_id` it returns, with a one-line `reason`; a push to
-  one student or device takes no reason naming that student's id.
+  it by the `request_id` it returns, with a `reason` the portal checks by
+  the same rule; a push to one student or device takes no reason naming
+  that student's id.
   Sending the same id again answers the first send, or 409 when the
   title, body, sound or reason differ, and
   `GET /api/custom-push/{request_id}` says whether it was sent. The send

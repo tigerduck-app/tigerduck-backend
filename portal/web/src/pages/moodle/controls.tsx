@@ -165,7 +165,15 @@ export function LoadError({ title, detail, onRetry }: { title: string; detail: s
 }
 
 /** The one-line reason an action's audit rows keep (`Reason` in portal/app/operator_text.py). */
-export function ReasonField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+export function ReasonField({
+  value,
+  onChange,
+  autoFocus,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  autoFocus?: boolean;
+}) {
   const length = reasonLength(value);
   return (
     <label className="flex flex-col gap-1.5 text-[13px] font-medium">
@@ -181,6 +189,7 @@ export function ReasonField({ value, onChange }: { value: string; onChange: (val
         // Counted in UTF-16 units, at most two per character the server counts.
         maxLength={REASON_MAX * 2}
         required
+        autoFocus={autoFocus}
         className={cn(fieldClass, "font-normal")}
       />
     </label>

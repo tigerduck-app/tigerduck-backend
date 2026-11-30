@@ -12,6 +12,8 @@ import { ago, stamp } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DialogIcon, ErrorAlert, FormDialog, PageHeading, fieldClass } from "@/components/page";
+import { oneLineReason } from "@/lib/operatorText";
+import { ReasonField } from "@/pages/moodle/controls";
 import { errorText } from "./lists/format";
 import { Initial, StudentCard, fmt, totalRows, type Snapshot } from "./deregister/StudentCard";
 
@@ -86,7 +88,7 @@ export function DeregisterPage() {
     mutationFn: (p: Preview) =>
       api<Report>("/api/deregister", {
         method: "POST",
-        json: { preview_id: p.preview_id, student_id: typed, reason },
+        json: { preview_id: p.preview_id, student_id: typed, reason: oneLineReason(reason) },
       }),
     onSuccess: (report) => {
       setDone({ report, person: previewQ.data! });
@@ -327,7 +329,7 @@ export function DeregisterPage() {
                 size="form"
                 disabled={
                   typed.trim().toUpperCase() !== preview.student_id.toUpperCase() ||
-                  !reason.trim() ||
+                  oneLineReason(reason) === null ||
                   deregister.isPending ||
                   previewQ.isFetching
                 }
@@ -357,16 +359,7 @@ export function DeregisterPage() {
               </div>
             ))}
           </div>
-          <label className="flex flex-col gap-1.5 text-[13px] font-medium">
-            Reason
-            <input
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              maxLength={200}
-              autoComplete="off"
-              className={cn(fieldClass, "font-normal")}
-            />
-          </label>
+          <ReasonField value={reason} onChange={setReason} />
           <label className="flex flex-col gap-1.5 text-[13px] font-medium">
             Type {preview.student_id} to confirm
             <input

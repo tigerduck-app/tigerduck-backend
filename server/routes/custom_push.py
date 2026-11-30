@@ -11,7 +11,6 @@ dispatcher sends to the anonymous devices held.
 
 from __future__ import annotations
 
-import unicodedata
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -93,15 +92,8 @@ class SendRequest(BaseModel):
     title: str = Field(min_length=1, max_length=500)
     body: str = Field(min_length=1, max_length=2000)
     force_ring: bool
+    # As the portal passes it, checked by its rule (portal/app/operator_text.py).
     reason: str = Field(min_length=1, max_length=200)
-
-    @field_validator("reason")
-    @classmethod
-    def _one_line(cls, v: str) -> str:
-        v = v.strip()
-        if not v or any(unicodedata.category(c)[0] == "C" or c in "\u2028\u2029" for c in v):
-            raise ValueError("reason must be one line")
-        return v
 
 
 def _refuse_a_targeted_record(req: AudienceRequest) -> None:

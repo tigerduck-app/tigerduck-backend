@@ -753,10 +753,12 @@ def test_a_deregister_takes_a_one_line_reason_without_the_student_id(reason) -> 
         DeregisterRequest(preview_id=uuid.uuid4(), student_id="b1", reason=reason)
 
 
-def test_a_reason_may_hold_a_wide_space() -> None:
-    body = DeregisterRequest(preview_id=uuid.uuid4(), student_id="b1", reason="本人　要求")
+@pytest.mark.parametrize("reason", ["本人　要求", "family \U0001f468\u200d\U0001f469\u200d\U0001f467 trip"])
+def test_a_reason_takes_what_the_portals_reason_rule_keeps(reason) -> None:
+    """The rule of portal/app/operator_text.py, which the dialog checks too."""
+    body = DeregisterRequest(preview_id=uuid.uuid4(), student_id="b1", reason=f" {reason} ")
 
-    assert body.reason == "本人　要求"
+    assert body.reason == reason
 
 
 async def test_the_audit_keeps_a_reference_and_a_receipt_in_place_of_the_student_id(

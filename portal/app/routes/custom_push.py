@@ -14,13 +14,22 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 
 from ..db import get_pool
+from ..operator_text import Reason
 from .moodle.push import forward_to_backend
 
 router = APIRouter(prefix="/api/custom-push")
 
 JsonBody = Annotated[dict, Body()]
+
+
+class SendRequest(BaseModel):
+    """The backend checks the rest; it keeps the reason in admin_audit_log."""
+
+    model_config = ConfigDict(extra="allow")
+    reason: Reason
 
 
 @router.post("/preview")
@@ -34,8 +43,8 @@ async def hold_audience(request: Request, body: JsonBody) -> JSONResponse:
 
 
 @router.post("")
-async def send(request: Request, body: JsonBody) -> JSONResponse:
-    return await forward_to_backend(request, "POST", "/admin/custom-push", body)
+async def send(request: Request, body: SendRequest) -> JSONResponse:
+    return await forward_to_backend(request, "POST", "/admin/custom-push", body.model_dump())
 
 
 @router.get("/recent")
