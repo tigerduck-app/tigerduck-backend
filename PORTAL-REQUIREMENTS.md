@@ -1,6 +1,6 @@
 # Portal redesign: requirements agreed with the owner
 
-Settled in the requirements interview of 2026-11-30 (questions Q1-Q32). Open items are marked
+Settled in the requirements interview of 2026-11-30 (questions Q1-Q36). Open items are marked
 **Open**. Read with `MOCK-SPEC.md`; where the two differ, this file wins.
 
 ## Scope and users
@@ -51,8 +51,26 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q32). Open ite
   clients with 410 `app_version_retired`, which the iOS app already turns into an update prompt
   (`APIVersionGate`). Saving first previews how many devices would be cut off. Rejecting requests
   with no version (Q15) uses the same path once Sam agrees.
-- **Q30.** Retention follows the pick list's section 2, with Loki at 90 days. **Open:** the owner
-  asks for one year where possible within a 50 GB total budget.
+- **Q30, Q33.** Storage budget: 100 GB on the server, 500 GB off-site for backups only, R2 within
+  its free tier (10 GB) only.
+  - On the server, history is kept 1 year: push jobs and deliveries, sync runs, the sync detail log,
+    the new event records, course announcements, items and changes, retired devices, invalidated
+    push tokens, device active days.
+  - Daily aggregates (R11, R12, R24) are kept forever; the admin audit log 3 years.
+  - Prometheus and Loki keep 1 year.
+  - Exceptions: sessions 7 days past expiry (refresh tokens live 90 days at most); `user_change_log`
+    30 days (it serves incremental sync, not history).
+  - Estimate: about 35 GB after a year, about 50 GB with 1.5x user growth.
+- **Q33.** Backups move to restic, which deduplicates and encrypts:
+  - Off-site keeps every snapshot for 14 days, one a day for 1 year, one a week for 3 years
+    (`--keep-within 14d --keep-daily 365 --keep-weekly 156`), estimated 20-55 GB over 3 years.
+    The off-site side is a rest-server in append-only mode, so the server cannot delete snapshots;
+    pruning runs off-site.
+  - R2 keeps 30 days in a restic repository and is held under 9 GB so it stays free.
+  - The Sunday restore drill restores from restic.
+  - Dumps include all history tables.
+- **Q34.** Two backups a day, at 06:30 and 22:30 Taipei time.
+- **Q35. Open.** The off-site machine's connection details come from the owner later.
 - **Q17.** Retention is lengthened where the data is small, for every table, not only pushes.
   Analysis running. Production facts (2026-11-30): database 522 MB, Docker volumes 656 MB
   (Postgres), 2.0 GB (Prometheus), 122 MB (Loki), 471 GiB free.
