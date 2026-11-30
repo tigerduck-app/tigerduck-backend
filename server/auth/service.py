@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
+from server.auth.activity import count_version_report, record_active_day
 from server.auth.crypto import CredentialCipher, build_credential_aad
 from server.auth.models import (
     AuthSession,
@@ -194,6 +195,10 @@ async def login(
         session.add(auth_session)
         user.last_login_at = now
         await session.flush()
+        await record_active_day(session, device.id, now)
+        await count_version_report(
+            session, "auth/login", device_info.platform, device_info.app_version, now
+        )
     except IntegrityError as exc:
         # Two first-logins for the same student racing on the partial
         # unique indexes: the loser gets a clean 409 and the client simply
@@ -322,6 +327,7 @@ async def _rotate(
     )
     session.add(new_session)
     await session.flush()
+    await record_active_day(session, old.device_id, now)
 
     old.revoked_at = now
     old.revoked_reason = SessionRevokedReason.rotated.value
@@ -872,6 +878,7 @@ async def _upsert_device(
     device.platform = info.platform
     if info.app_version is not None:
         device.app_version = info.app_version
+        device.app_build = info.app_build or None
     if info.os_version is not None:
         device.os_version = info.os_version
     if info.device_model is not None:

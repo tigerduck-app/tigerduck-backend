@@ -14,10 +14,11 @@ from typing import Literal
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, update
+from sqlalchemy import select
 
+from server.auth.activity import device_seen
 from server.auth.dependencies import CurrentAuthDep
-from server.auth.models import CredentialStatus, ExternalAccount, UserDevice
+from server.auth.models import CredentialStatus, ExternalAccount
 from server.auth.service import PROVIDER_NTUST_SSO
 from server.db import SessionDep
 from server.security import require_shared_secret
@@ -146,11 +147,7 @@ async def run_now(
     if auth.device_id is not None:
         # The executor claims only for a device seen lately; this one asks
         # now. After the job's lock, in a sign-in's order: job, then device.
-        await session.execute(
-            update(UserDevice)
-            .where(UserDevice.id == auth.device_id, UserDevice.user_id == auth.user_id)
-            .values(last_seen_at=now)
-        )
+        await device_seen(session, auth.user_id, auth.device_id, now)
 
     if job.status == SyncJobStatus.disabled.value:
         raise HTTPException(

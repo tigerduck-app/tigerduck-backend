@@ -34,6 +34,83 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ## Upgrading to 4.8.0
 
+- **Not before the privacy policy changes.** The published policy promises
+  server logs for 30 days and push records for 7; this release keeps both a
+  year. Deploy it only once the updated policy is live.
+- **History is kept a year.** Each window is a setting:
+
+  | What | Before | Now | Setting (`TIGERDUCK_` prefix) |
+  |---|---|---|---|
+  | Finished push jobs and their deliveries, from creation | 7 days after the last update | 365 days | `PUSH_JOB_RETENTION_DAYS` |
+  | Sync runs and the sync log | 30 days | 365 days | `SYNC_HISTORY_RETENTION_DAYS` |
+  | Bulletin user matches, from matching | forever | 365 days | `BULLETIN_MATCH_RETENTION_DAYS` |
+  | Device active days, by day | forever | 365 days | `DEVICE_ACTIVE_DAY_RETENTION_DAYS` |
+  | App version reports (new), by day | | 365 days | `VERSION_REPORT_RETENTION_DAYS` |
+  | Retired devices, from retirement | forever | 365 days | `RETIRED_DEVICE_RETENTION_DAYS` |
+  | Push tokens no longer active, from their last update | forever | 365 days | `PUSH_TOKEN_RETENTION_DAYS` |
+  | A course announcement's text, from its term's last day | forever | 365 days | `ANNOUNCEMENT_TEXT_RETENTION_DAYS` |
+  | Portal audit log | 365 days | 1095 days | `ADMIN_AUDIT_RETENTION_DAYS` |
+  | Sessions, past expiry | 30 days | 7 days | `AUTH_SESSION_RETENTION_DAYS` |
+
+  An announcement's text is its subject and text, the raw subject and
+  message of a version not yet classified, its extractions' `raw_output`,
+  and its items' `evidence` and rejection `reason`, all of which can quote
+  it. Course changes, extractions and their items' facts (kind, dates,
+  periods, room) and checks stay, as before; a term with no
+  `semester_terms` row keeps its announcement text. A version not yet
+  classified takes the new route `cleared` and is never classified; no
+  announcement whose text is gone is extracted again, and an extraction
+  queued or running when it goes is stopped, and the portal's
+  announcement list leaves the cleared versions out. A device's newest
+  session stays while the session reauth scan reads it, 28 days past its
+  end. A refresh token presented more than 7 days after it expired, and
+  not its device's newest, gets `401 invalid_refresh_token` rather than
+  `401 refresh_token_expired`. Retired
+  devices and push tokens go by `delete_in_batches`; a deleted push token
+  leaves its deliveries' `token_hash`. Two jobs join the nightly ones:
+  `device_history_retention` at 03:30 and `announcement_text_retention` at
+  03:35 Taipei.
+- **A sent push job lets its dedupe key go after 7 days.** Kept a year, a
+  sent or partly failed job held its key in `ux_push_jobs_dedupe_active`
+  for as long, so a key that repeats, such as a reauth prompt's, could not
+  be filed again. The nightly push job purge moves a job sent more than 7
+  days ago to `<key>:finished:<id>` first, as a Live Activity end job
+  already was; the job's `updated_at` stays.
+- **Prometheus and Loki keep a year** (`docker-compose.yml`,
+  `monitoring/loki/loki.yml`), up from 30 days, and one Loki query may
+  span the year. Check the disk: both grow for a year before they level
+  off.
+- **Sign-in and device registration take `app_build`** beside
+  `app_version` in `device_info`: the build number (Android's versionCode,
+  Apple's CFBundleVersion) as a string or a JSON number, kept as text:
+  printable ASCII up to 32 characters, or 422.
+  It is stored in `user_devices.app_build` whenever `app_version` is, so a
+  version sent without a build leaves the build unknown.
+- **Days and app versions are kept as the backend sees the devices.** A
+  sign-in, a refresh, a device registration or a sync writes the device's
+  Taipei day to `device_active_days`, with the app version, build and
+  channel (`apple`, `android_play`, `android_fdroid` by the `-fdroid`
+  version suffix, `android` while the version is unknown, `other`) its
+  `user_devices` row holds, instead of the session prune keeping the day.
+  A sign-in and a registration also count, per Taipei day, endpoint and app
+  family (Apple, Android, other), whether the request left the app version
+  out, sent it blank or sent one (`version_reporting_days`). The Userbase
+  dashboard reads its history from `device_active_days` only, a year back.
+  `tigerduck_push_jobs` counts only unfinished jobs, pending or processing.
+  The Push dashboard's Jobs by channel and Jobs by scenario tables count
+  the jobs that finished in the time range instead of every job kept.
+- **Migration `985325bf4826`**, after `03d951d0be92`, adds `user_devices.app_build` and
+  `device_active_days.app_version`, `app_build` and `channel`, regroups
+  the table's rows by Taipei day with the days of the sessions still kept,
+  creates `version_reporting_days`, lets `course_announcements.route` be
+  `cleared`, and indexes `push_jobs`, `push_deliveries`,
+  `sync_log_entries`, `user_change_log` and `bulletin_user_matches` for the purges, the metrics, a
+  user's jobs, pending jobs and latest sync trigger, a deregister and the
+  due-time wake, and every sync table's device column for a retired
+  device's delete, without blocking writes. Do not deploy during a backup (the nightly one
+  at 04:30 and the snapshots at 06:30, 14:30 and 22:30 Taipei) or another
+  long transaction: the concurrent builds wait for it, and past the
+  10-second lock timeout the upgrade fails and restarts with the container.
 - **Backups (deploy/backup/README.md).** Not before the privacy policy
   changes, like the rest of this release. Once the snapshot job is
   installed, `pg_dump` runs at 06:30, 14:30 and 22:30 Taipei besides the
@@ -96,8 +173,16 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   row changes.
 - Rollback: stop the backend, run
   `docker compose run --rm --no-deps backend alembic downgrade fefd80be557b`,
-  which drops the notes of cancelled changes and `admin_previews`, then
-  check out 4.7.1 and run `./start.sh`. The key stays in `.env`, unread.
+  which drops the notes of cancelled changes, `admin_previews`, the new
+  indexes and columns and `version_reporting_days`, then check out 4.7.1,
+  put back this release's `monitoring/loki/loki.yml` and the
+  `--storage.tsdb.retention.time=365d` line in `docker-compose.yml`, and
+  run `./start.sh`: with 4.7.1's 30 days, Prometheus and Loki delete
+  everything older at their next compaction. The days stay on Taipei days,
+  which 4.7.1 reads only for their times. The `cleared` announcement
+  versions stay, under route checks put back `NOT VALID`: 4.7.1 lists them
+  as not sent and never classifies or extracts them. Rows the purges
+  deleted stay deleted. The deregister key stays in `.env`, unread.
 
 ## Upgrading to 4.7.1
 

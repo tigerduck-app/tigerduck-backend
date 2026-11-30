@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from server.auth.dependencies import CurrentAuthDep
-from server.auth.models import PushJob, PushJobStatus
+from server.auth.models import PUSH_JOB_PENDING_WHERE, PushJob, PushJobStatus
 from server.auth.schemas import (
     ScheduleEventV3,
     ScheduleSyncV3Request,
@@ -57,7 +57,7 @@ async def sync_schedule(
                 .where(
                     PushJob.user_id == auth.user_id,
                     PushJob.channel == SCHEDULE_CHANNEL,
-                    PushJob.status == PushJobStatus.pending.value,
+                    PUSH_JOB_PENDING_WHERE,
                     PushJob.dedupe_key.startswith(
                         schedule_prefix(auth.device_id), autoescape=True
                     ),
@@ -155,7 +155,7 @@ async def cancel_schedule(
                     PushJob.user_id == auth.user_id,
                     PushJob.channel == SCHEDULE_CHANNEL,
                     PushJob.dedupe_key.startswith(prefix, autoescape=True),
-                    PushJob.status == PushJobStatus.pending.value,
+                    PUSH_JOB_PENDING_WHERE,
                 )
                 .with_for_update(skip_locked=True)
             )

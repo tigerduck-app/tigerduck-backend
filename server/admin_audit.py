@@ -18,7 +18,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from server.bulletins.models import Bulletin
 from server.config import Settings
-from server.db import Base, lift_timeouts
+from server.db import Base, delete_in_batches, lift_timeouts
 
 logger = structlog.get_logger(__name__)
 
@@ -95,21 +95,21 @@ async def prune_admin_audit_log(
 ) -> int:
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=settings.admin_audit_retention_days)
+    deleted, stopped_early = await delete_in_batches(
+        session_factory, AdminAuditLog, AdminAuditLog.ts < cutoff
+    )
     async with session_factory() as session:
         await lift_timeouts(session)
-        result = await session.execute(
-            delete(AdminAuditLog).where(AdminAuditLog.ts < cutoff)
-        )
         await session.execute(
             delete(AdminPreview).where(
                 AdminPreview.expires_at < now - PREVIEW_KEPT, ~_AWAITED
             )
         )
         await session.commit()
-    deleted = result.rowcount or 0
     logger.info(
         "admin_audit.retention.done",
         deleted=deleted,
+        stopped_early=stopped_early,
         cutoff=cutoff.isoformat(),
         retention_days=settings.admin_audit_retention_days,
     )

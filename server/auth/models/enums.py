@@ -34,6 +34,17 @@ APPLE_HANDHELD_PLATFORMS: tuple[str, ...] = (
     UserDevicePlatform.ipados.value,
 )
 
+#: The app family of each platform, as the portal's version charts group
+#: them; a platform not listed is "other".
+APP_FAMILIES: dict[str, str] = {
+    UserDevicePlatform.ios.value: "apple",
+    UserDevicePlatform.ipados.value: "apple",
+    UserDevicePlatform.macos.value: "apple",
+    UserDevicePlatform.watchos.value: "apple",
+    UserDevicePlatform.android.value: "android",
+    UserDevicePlatform.wearos.value: "android",
+}
+
 
 class SessionRevokedReason(StrEnum):
     # Also a session that a sign-in on its device ended

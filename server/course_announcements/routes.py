@@ -34,6 +34,8 @@ async def queue_extraction(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "announcement not found")
     if announcement.route == AnnouncementRoute.unclassified.value:
         raise HTTPException(status.HTTP_409_CONFLICT, "the announcement is not classified yet")
+    if not announcement.text:
+        raise HTTPException(status.HTTP_409_CONFLICT, "the announcement's text was cleared")
     if not await queue_extractions(
         session,
         announcement.term_code,

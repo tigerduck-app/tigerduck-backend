@@ -229,6 +229,9 @@ class SyncLogEntry(Base):
 
     __table_args__ = (
         Index("idx_sync_log_entries_user", "user_id", sa.text("ts DESC")),
+        # The retention purge and the Moodle sync dashboard's log, by time
+        # across every student, out of a year of entries.
+        Index("idx_sync_log_entries_ts", "ts"),
     )
 
 

@@ -260,7 +260,7 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.time=365d
       # Re-reads prometheus.yml every 30s when it changes: a bind-mounted
       # file edit doesn't restart the container, so without this a pulled
       # config change would sit unused until someone restarts Prometheus.

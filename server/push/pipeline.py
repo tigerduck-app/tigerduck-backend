@@ -55,6 +55,7 @@ from server.auth.crypto import CredentialCipher
 from server.auth.models import (
     APPLE_HANDHELD_PLATFORMS,
     PUSH_JOB_DEDUPE_ACTIVE_WHERE,
+    PUSH_JOB_PENDING_WHERE,
     DevicePushToken,
     PushDelivery,
     PushDeliveryStatus,
@@ -1108,7 +1109,7 @@ async def _registered(
             PushJob.user_id == user_id,
             PushJob.dedupe_key.in_(list(keys)),
             # SQL text, so a generic plan still reads ux_push_jobs_dedupe_active.
-            text("status = 'pending'"),
+            PUSH_JOB_PENDING_WHERE,
             PushJob.fire_at > now,
         )
     )

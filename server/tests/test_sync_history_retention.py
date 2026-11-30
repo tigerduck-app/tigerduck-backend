@@ -26,9 +26,9 @@ from server.tests.test_sync_api import bearer, do_login, seed_changes
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-SETTINGS = Settings(sync_history_retention_days=30, sync_changelog_retention_days=30)
+SETTINGS = Settings()
 NOW = datetime.now(UTC)
-OLD, RECENT = NOW - timedelta(days=31), NOW - timedelta(days=29)
+OLD, RECENT = NOW - timedelta(days=366), NOW - timedelta(days=364)
 
 
 async def _user(session) -> User:
@@ -60,7 +60,7 @@ async def test_a_purge_deletes_one_batch_per_transaction(
     deleted = await db.delete_in_batches(
         build_session_factory(prepared_engine),
         SyncLogEntry,
-        SyncLogEntry.ts < NOW - timedelta(days=30),
+        SyncLogEntry.ts < NOW - timedelta(days=365),
         returning=[SyncLogEntry.message],
         then=record,
     )
@@ -88,7 +88,7 @@ async def test_a_batch_aborted_as_a_deadlock_is_tried_again(
     deleted = await db.delete_in_batches(
         build_session_factory(prepared_engine),
         SyncLogEntry,
-        SyncLogEntry.ts < NOW - timedelta(days=30),
+        SyncLogEntry.ts < NOW - timedelta(days=365),
         then=deadlocked_once,
     )
 
@@ -113,7 +113,7 @@ async def test_a_batch_deadlocked_every_time_ends_the_run(
         deleted = await db.delete_in_batches(
             build_session_factory(prepared_engine),
             SyncLogEntry,
-            SyncLogEntry.ts < NOW - timedelta(days=30),
+            SyncLogEntry.ts < NOW - timedelta(days=365),
             then=deadlocked,
         )
 
@@ -233,6 +233,8 @@ async def test_the_nightly_jobs_run_at_their_times_at_school(test_settings) -> N
         "admin_audit_retention": "03:15:00",
         "sync_history_retention": "03:20:00",
         "auth_session_retention": "03:25:00",
+        "device_history_retention": "03:30:00",
+        "announcement_text_retention": "03:35:00",
         "device_retirement": "04:00:00",
     }
     assert all(timedelta(0) < at - started <= timedelta(days=1) for at in runs.values())

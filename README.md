@@ -203,7 +203,7 @@ Dashboard 都在 **TigerDuck** 資料夾，每張右上角的 TigerDuck 選單�
 | Moodle sync | 同步政策、每位學生的同步工作、執行次數與耗時、失敗原因、需要重新登入的 NTUST 帳號、每位使用者的活動紀錄 |
 | Push | push_jobs 佇列、各 provider 的投遞、APNs / FCM 發送耗時、失敗、自訂推播 |
 | Bulletins | 爬取新鮮度、LLM 待處理與失敗、各單位新公告、配對與推播 |
-| Logs | 所有 container 的 log（Loki，保留 30 天），可依 service 與 level 篩選、全文搜尋 |
+| Logs | 所有 container 的 log（Loki，保留一年），可依 service 與 level 篩選、全文搜尋 |
 | Backend API | 各 route 與狀態碼的 request、延遲、排程 job 的執行次數與耗時、SQLAlchemy pool、CPU 與記憶體 |
 | Postgres | 依狀態與來源的連線數、即時 session、lock、transaction、資料表大小 |
 
@@ -230,7 +230,7 @@ Dashboard 都在 **TigerDuck** 資料夾，每張右上角的 TigerDuck 選單�
 - `monitoring/grafana/dashboards/` 裡的 dashboard 由 `monitoring/grafana/build_dashboards.py` 產生，多個 panel 共用的篩選與查詢只定義一次；無法在 UI 直接存檔。改那支腳本後執行 `python3 monitoring/grafana/build_dashboards.py`（只需要 Python 3），Grafana 30 秒內會讀到新的 JSON。在 UI 試出來的 panel 要搬回腳本裡。在 UI 從頭新建的 dashboard 會存在 Grafana 的 volume 裡。
 - 想替 app 數字加歷史：在 `monitoring/sql-exporter/collectors/*.collector.yml` 加一條查詢。
 - Prometheus 會在 `prometheus.yml` 改動後 30 秒內自動重讀，Grafana 的 dashboard 也是。`monitoring/` 底下其他設定只在啟動時讀：改了之後重啟對應的 service，例如 `docker compose restart grafana`（或 `sql-exporter`、`loki`、`alloy`）。
-- Prometheus 與 Loki 都保留 30 天。
+- Prometheus 與 Loki 都保留一年。
 - 版本都已鎖定：每個監控 image 都以 tag + digest 固定，Grafana 的 plugin 版本寫在 `GF_PLUGINS_PREINSTALL`，重啟不會拉新版。升級方式寫在 `docker-compose.yml` 的註解裡。
 
 ### LLM

@@ -22,7 +22,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
-from server.db import Base
+from server.db import Base, foreign_key_index
 from server.sync.models.enums import SETTINGS_NAMESPACES
 
 
@@ -85,4 +85,6 @@ class UserSettingsDocument(Base):
             "updated_at",
             postgresql_where=sa.text("deleted_at IS NULL"),
         ),
+        foreign_key_index("user_settings_documents", "created_by_device_id"),
+        foreign_key_index("user_settings_documents", "updated_by_device_id"),
     )

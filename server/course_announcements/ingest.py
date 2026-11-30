@@ -321,6 +321,8 @@ async def queue_extractions(
                 CourseAnnouncement.route != AnnouncementRoute.unclassified.value
                 if any_route
                 else CourseAnnouncement.route == AnnouncementRoute.sent.value,
+                # Not one whose text server/course_announcements/retention.py cleared.
+                CourseAnnouncement.text != "",
                 *where,
             )
             # Waits for a store of a newer version to commit, then reads that

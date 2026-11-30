@@ -86,7 +86,7 @@ async def test_the_retention_purges_start_before_the_scheduler_without_holding_s
     await db_session.execute(
         text(
             "INSERT INTO admin_audit_log (ts, actor, action)"
-            " VALUES (now() - interval '400 days', 'ops', 'user.view')"
+            " VALUES (now() - interval '1100 days', 'ops', 'user.view')"
         )
     )
     await db_session.commit()

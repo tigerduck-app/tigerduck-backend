@@ -16,7 +16,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.admin_audit import prune_admin_audit_log
-from server.auth.retention import prune_expired_sessions
+from server.auth.retention import prune_device_history, prune_expired_sessions
 from server.auth.retirement import retire_dead_devices
 from server.bulletins import jobs as bulletin_jobs
 from server.bulletins.llm.base import LLMProvider
@@ -26,6 +26,7 @@ from server.config import Settings
 from server.course_announcements.extractor import TICK, build_extractor, run_extraction_tick
 from server.course_announcements.items import mark_past_items
 from server.course_announcements.poller import build_poller, run_poll_tick
+from server.course_announcements.retention import clear_announcement_text
 from server.course_catalog.refresh import refresh_course_catalog
 from server.links.checker import run_link_checks
 from server.metrics import instrument_scheduler
@@ -54,6 +55,8 @@ RETENTION_PURGES = (
     ("admin_audit_retention", prune_admin_audit_log),
     ("sync_history_retention", prune_sync_history),
     ("auth_session_retention", prune_expired_sessions),
+    ("device_history_retention", prune_device_history),
+    ("announcement_text_retention", clear_announcement_text),
 )
 
 
@@ -90,12 +93,16 @@ def build_scheduler(
     * `bulletin_process` — drain pending bulletins through the LLM every 60s.
     * `bulletin_dispatch` — fan out alert pushes every 60s.
     * The retention jobs, daily from 03:00 Taipei, five minutes apart:
-      `bulletin_retention` prunes aged-out soft-deleted bulletins,
-      `sync_changelog_retention` aged changelog entries, `push_job_retention`
-      terminal push_jobs (+ cascade deliveries) after 7 days,
-      `admin_audit_retention` portal audit rows after 365 days,
-      `sync_history_retention` the sync log and finished sync runs after 30
-      days, and `auth_session_retention` sessions 30 days past their expiry.
+      `bulletin_retention` prunes aged-out soft-deleted bulletins and user
+      matches, `sync_changelog_retention` aged changelog entries,
+      `push_job_retention` terminal push_jobs (+ cascade deliveries),
+      `admin_audit_retention` portal audit rows, `sync_history_retention`
+      the sync log and finished sync runs, `auth_session_retention` sessions
+      past their expiry, `device_history_retention` device active days, the
+      app version reports, retired devices and push tokens no longer active,
+      and `announcement_text_retention` clears the text of course
+      announcements of terms long over; each after its window in
+      server/config.py.
     * `device_retirement` — deregister the devices that are gone, daily at
       04:00 Taipei.
     * `sync_jobs_tick` — server-side academic sync executor every 30s

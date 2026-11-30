@@ -59,20 +59,20 @@ async def test_migration_creates_the_table_and_survives_a_rerun(
         await engine.dispose()
 
 
-async def test_retention_deletes_only_rows_past_the_window(
+async def test_retention_keeps_rows_three_years(
     db_session, prepared_engine
 ) -> None:
     now = datetime.now(UTC)
     db_session.add_all(
         [
-            AdminAuditLog(actor="ops", action="old", ts=now - timedelta(days=366)),
-            AdminAuditLog(actor="ops", action="new", ts=now - timedelta(days=364)),
+            AdminAuditLog(actor="ops", action="old", ts=now - timedelta(days=1096)),
+            AdminAuditLog(actor="ops", action="new", ts=now - timedelta(days=1094)),
         ]
     )
     await db_session.commit()
 
     deleted = await prune_admin_audit_log(
-        build_session_factory(prepared_engine), Settings(admin_audit_retention_days=365)
+        build_session_factory(prepared_engine), Settings()
     )
 
     assert deleted == 1

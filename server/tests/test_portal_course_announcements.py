@@ -742,6 +742,8 @@ async def test_the_announcement_list_searches_filters_and_pages(term, pool, db_s
     changed = await _announcement(db_session, "301-2", subject="11/19 停課")
     await _extraction(db_session, changed, model="m1", raw={"course_changes": []})
     await _extraction(db_session, changed, model="m2", raw={"course_changes": [_change()]})
+    # Cleared before it was classified: nothing to list.
+    await _announcement(db_session, "302-3", subject="", route="cleared")
     await db_session.commit()
 
     async def page(**query):
