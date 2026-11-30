@@ -73,7 +73,7 @@ export function BackupPage() {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [reason, setReason] = useState("");
-  const [restored, setRestored] = useState<{ at: string; dump: string } | null>(null);
+  const [restored, setRestored] = useState<{ at: string; dump: string; journalError: string | null } | null>(null);
   const [wrongFile, setWrongFile] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -143,12 +143,12 @@ export function BackupPage() {
 
   const restoreMut = useMutation({
     mutationFn: (body: { id: string; reason: string }) =>
-      api<{ imported_at: string; pre_restore_dump: string }>("/api/backup/restore", {
+      api<{ imported_at: string; pre_restore_dump: string; journal_error: string | null }>("/api/backup/restore", {
         method: "POST",
         json: body,
       }),
     onSuccess: (body) => {
-      setRestored({ at: body.imported_at, dump: body.pre_restore_dump });
+      setRestored({ at: body.imported_at, dump: body.pre_restore_dump, journalError: body.journal_error });
       setPreview(null);
       setFile(null);
       if (fileRef.current) fileRef.current.value = "";
@@ -198,10 +198,13 @@ export function BackupPage() {
           <CircleCheck className="h-5 w-5 shrink-0 text-badge-success-fg" />
           <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-0.5 text-badge-success-fg">
             <span className="font-semibold">Restored · {monthDayTime(restored.at)}</span>
-            <span className="text-[13px]">Restart the stack so the backend reads the restored data</span>
+            <span className="text-[13px]">Restart the stack so the code matches the restored schema</span>
             <span className="break-all text-[13px]">
               Before the restore: <code className="font-mono">{restored.dump}</code>
             </span>
+            {restored.journalError && (
+              <span className="break-words text-[13px] text-badge-danger-fg">{restored.journalError}</span>
+            )}
           </div>
           <CommandChip command={RESTART} className="border-dot-ok/30" />
           <Button
@@ -350,6 +353,7 @@ export function BackupPage() {
         </Card>
       </div>
 
+      {journal.isError && <ErrorAlert>{errorText(journal.error)}</ErrorAlert>}
       {restores.length > 0 && <Journal entries={restores} busy={busy} onRollback={(d) => rollbackMut.mutate(d)} />}
 
       {preview && (

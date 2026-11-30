@@ -42,7 +42,7 @@ from pydantic import BaseModel, StringConstraints
 from starlette.background import BackgroundTask
 
 from ..audit import audit
-from ..db import APP_NAME, get_pool
+from ..db import APP_NAME, get_pool, own_transaction
 from ..restore import (
     append_lines,
     audit_since,
@@ -58,6 +58,7 @@ from ..restore import (
     writers,
 )
 from ..status import live_revision
+from .moodle import logs as moodle_logs
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,11 @@ PRE_RESTORE_KEEP = 5
 _RESTORE_LOCK = asyncio.Lock()
 # Set while a restore runs, for `hold_requests_during_restore`.
 _RESTORING = asyncio.Event()
+# Restores that finished but whose "restored" line could not be journaled.
+_FINISHED: set[str] = set()
+# Per statement: a reapply over a year of audit rows, or the cascade through a
+# large account, can outlast the pool's 15 s.
+_FOLLOW_UP_TIMEOUT_S = 300.0
 
 
 class RestoreRequest(BaseModel):
@@ -203,31 +209,52 @@ async def _extra_objects(conn, stage: dict) -> set[tuple[str, str]]:
     return await live_objects(conn) - {tuple(o) for o in stage["objects"]}
 
 
-def _unfinished() -> dict | None:
-    """The newest restore when it may have replaced the database without
-    finishing its follow-up: only a rollback to its pre-restore dump is safe,
-    since the audit rows it would carry are gone from the live database."""
-    newest = next(iter(_restores(limit=1)), None)
-    if newest is None or newest["event"] == "restored":
-        return None
-    if newest["event"] == "failed" and not newest.get("database_changed"):
-        return None
-    return newest
+def _unfinished() -> list[dict]:
+    """The restores since the last finished one that may have replaced the
+    database without finishing their follow-up, newest first. A failure that
+    left the database as it was changes nothing, so it is skipped. Only a
+    rollback to one of their pre-restore dumps is safe: the audit rows they
+    would carry are gone from the live database."""
+    chain = []
+    for entry in _restores(limit=None):
+        if entry.get("event") == "restored" or entry["id"] in _FINISHED:
+            break
+        if entry.get("event") == "failed" and not entry.get("database_changed"):
+            continue
+        chain.append(entry)
+    return chain
 
 
-def _roll_back_first(pending: dict) -> str:
-    return f"The last restore did not finish. Roll back to {pending.get('pre_restore_dump')} first."
+def _offered(chain: list[dict], env: str) -> str | None:
+    """The dump the Backup page offers to roll `chain` back to: the one taken
+    before its first restore, or the next one when that cannot be restored."""
+    dumps = (e.get("pre_restore_dump") for e in reversed(chain))
+    return next((d for d in dumps if d and _can_roll_back(d, env)), None)
 
 
-def _require_finished(source: str) -> None:
-    pending = _unfinished()
-    if pending is not None and source != pending.get("pre_restore_dump"):
-        raise HTTPException(409, _roll_back_first(pending))
+def _roll_back_first(chain: list[dict], env: str) -> str:
+    offered = _offered(chain, env)
+    if offered:
+        return f"The last restore did not finish. Roll back to {offered} first."
+    named = next((e["pre_restore_dump"] for e in reversed(chain) if e.get("pre_restore_dump")), None)
+    return (
+        f"The last restore did not finish and no kept dump can roll it back. Restore "
+        f"{named or 'the newest pre-restore dump'} from the tigerduck_portal_pre_restore "
+        f"volume by hand, as MIGRATE.md says."
+    )
 
 
-# The Backup page's journal and the rollback, all an unfinished restore lets through.
+def _require_finished(source: str, env: str) -> list[dict]:
+    """The unfinished restores; raises unless `source` rolls them back."""
+    chain = _unfinished()
+    if chain and source not in {e.get("pre_restore_dump") for e in chain}:
+        raise HTTPException(409, _roll_back_first(chain, env))
+    return chain
+
+
+_STATUS_READ = ("GET", f"{router.prefix}/restores")
+# All an unfinished restore lets through besides the status read.
 _ROLLBACK_REQUESTS = frozenset({
-    ("GET", f"{router.prefix}/restores"),
     ("POST", f"{router.prefix}/stage-rollback"),
     ("POST", f"{router.prefix}/restore"),
 })
@@ -239,14 +266,19 @@ async def hold_requests_during_restore(request: Request, call_next):
     replaced and be lost. After a restore that may have replaced the database
     without finishing, it may hold accounts deleted since the export, so only
     the rollback runs until one succeeds."""
-    path = request.url.path
-    if not path.startswith("/api/"):
+    key = (request.method, request.url.path)
+    if not key[1].startswith("/api/") or key == _STATUS_READ:
         return await call_next(request)
     if _RESTORING.is_set():
-        if not path.startswith(f"{router.prefix}/"):
-            return JSONResponse({"detail": "A restore is running"}, status_code=503)
-    elif (request.method, path) not in _ROLLBACK_REQUESTS and (pending := _unfinished()):
-        return JSONResponse({"detail": _roll_back_first(pending)}, status_code=503)
+        return JSONResponse({"detail": "A restore is running"}, status_code=503)
+    if key not in _ROLLBACK_REQUESTS:
+        try:
+            chain = _unfinished()
+        except HTTPException as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+        if chain:
+            env = request.app.state.settings.env
+            return JSONResponse({"detail": _roll_back_first(chain, env)}, status_code=503)
     return await call_next(request)
 
 
@@ -326,11 +358,32 @@ def _journal(entry: dict) -> None:
     append_lines(_journal_path(), [{**entry, "at": datetime.now(UTC).isoformat()}], 0o600)
 
 
-def _restores(limit: int = 10) -> list[dict]:
+def _journal_restored(entry: dict) -> str | None:
+    """Journals a finished restore, trying twice; says what to do when it cannot."""
+    for _ in range(2):
+        try:
+            _journal(entry)
+            return None
+        except OSError as exc:
+            error = exc
+    logger.error("finished restore %s not journaled: %s", entry["id"], error)
+    # Until the portal restarts; the line written by hand keeps it after.
+    _FINISHED.add(entry["id"])
+    line = json.dumps({"id": entry["id"], "event": "restored"})
+    return (
+        f"The restore finished, but the journal could not be written: {error}. "
+        f"Add {line} to journal.jsonl in the tigerduck_portal_pre_restore volume "
+        f"before the portal restarts."
+    )
+
+
+def _restores(limit: int | None = 10) -> list[dict]:
     try:
         lines = _journal_path().read_text().splitlines()
     except FileNotFoundError:
         return []
+    except (OSError, UnicodeDecodeError) as exc:
+        raise HTTPException(503, f"The restore journal is not readable: {exc}") from None
     merged: dict[str, dict] = {}
     for line in lines:
         try:
@@ -493,7 +546,7 @@ async def stage_upload(request: Request, file: UploadFile) -> JSONResponse:
     if _RESTORE_LOCK.locked():
         raise HTTPException(409, "another restore is running")
     async with _RESTORE_LOCK:
-        _require_finished(source)
+        _require_finished(source, settings.env)
         slot = _new_slot()
         archive = slot / "upload.tar.gz"
         try:
@@ -528,7 +581,7 @@ async def stage_rollback(body: RollbackRequest, request: Request) -> JSONRespons
     if _RESTORE_LOCK.locked():
         raise HTTPException(409, "another restore is running")
     async with _RESTORE_LOCK:
-        _require_finished(body.dump)
+        _require_finished(body.dump, request.app.state.settings.env)
         # Under the lock: a restore prunes the kept dumps.
         dump, manifest = _kept(body.dump, request.app.state.settings.env)
         slot = _new_slot()
@@ -560,7 +613,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
             manifest = stage["manifest"]
             exported_at = _exported_at(manifest)
             _check_manifest(manifest, settings.env)
-            _require_finished(stage["source"])
+            chain = _require_finished(stage["source"], settings.env)
             async with pool.acquire() as conn:
                 await _require_no_writers(conn)
                 before = await live_revision(conn)
@@ -578,6 +631,8 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                 "exported_at": manifest["exported_at"],
                 "pre_restore_dump": pre_restore.name,
             })
+            # A rollback inside a chain of unfinished restores goes back past all of them.
+            back_to = (_offered(chain, settings.env) if chain else None) or pre_restore.name
             changed = False
             dropped: list[str] = []
             try:
@@ -600,36 +655,40 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                         raise HTTPException(
                             500,
                             f"pg_restore failed after dropping {', '.join(dropped)}. "
-                            f"Keep the backend stopped and roll back to {pre_restore.name}.",
+                            f"Keep the backend stopped and roll back to {back_to}.",
                         ) from None
                     # A non-zero exit: its single transaction rolled back.
                     changed = False
                     raise
                 # Their prepared statements name the tables the restore replaced.
                 await pool.expire_connections()
-                try:
-                    async with pool.acquire() as conn, conn.transaction():
-                        rows = await reapply(conn, carried, exported_at)
-                        removed = await replay_deletions(conn)
-                        await audit(
-                            conn, request, "backup.import",
-                            reason=body.reason,
-                            source=stage["source"],
-                            revision_before=before,
-                            revision_after=manifest["alembic_revision"],
-                            pre_restore_dump=pre_restore.name,
-                            carried_audit_rows=rows,
-                            dropped=dropped,
-                            removed_accounts=len(removed),
-                        )
-                except Exception as exc:
-                    logger.exception("restore finished but its follow-up did not")
-                    raise HTTPException(
-                        500,
-                        f"Restored, but the audit rows and deleted accounts were not "
-                        f"reapplied: {exc}. "
-                        f"Keep the backend stopped and roll back to {pre_restore.name}.",
-                    ) from None
+                # One transaction, tried twice: a failed attempt leaves nothing behind.
+                for attempt in (1, 2):
+                    try:
+                        async with own_transaction(settings.database_url, _FOLLOW_UP_TIMEOUT_S) as conn:
+                            rows = await reapply(conn, carried, exported_at)
+                            removed = await replay_deletions(conn)
+                            await audit(
+                                conn, request, "backup.import",
+                                reason=body.reason,
+                                source=stage["source"],
+                                revision_before=before,
+                                revision_after=manifest["alembic_revision"],
+                                pre_restore_dump=pre_restore.name,
+                                carried_audit_rows=rows,
+                                dropped=dropped,
+                                removed_accounts=len(removed),
+                            )
+                        break
+                    except Exception as exc:
+                        logger.exception("restore follow-up attempt %d failed", attempt)
+                        if attempt == 2:
+                            raise HTTPException(
+                                500,
+                                f"Restored, but the audit rows and deleted accounts were not "
+                                f"reapplied: {exc}. "
+                                f"Keep the backend stopped and roll back to {back_to}.",
+                            ) from None
             except BaseException as exc:
                 if not changed:
                     # The database is as the dump left it; keep the older rollback points.
@@ -641,13 +700,15 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                     "database_changed": changed, "dropped": dropped,
                 })
                 raise
-            _journal({
+            journal_error = _journal_restored({
                 "id": restore_id,
                 "event": "restored",
                 "carried_audit_rows": rows,
                 "removed_accounts": removed,
                 "dropped": dropped,
             })
+            # The restore may have dropped the table this flag says is there.
+            moodle_logs._log_table_ready = False
             try:
                 # Only now: a failed attempt costs no older rollback point.
                 _prune(pre_restore)
@@ -659,6 +720,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                     "ok": True,
                     "imported_at": datetime.now(UTC).isoformat(),
                     "pre_restore_dump": pre_restore.name,
+                    "journal_error": journal_error,
                 }
             )
         finally:
@@ -669,8 +731,14 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
 async def list_restores(request: Request) -> JSONResponse:
     """The journal's latest restores, newest first."""
     env = request.app.state.settings.env
-    restores = [
-        {**r, "rollback": _can_roll_back(r.get("pre_restore_dump", ""), env)}
-        for r in _restores()
-    ]
+    chain = _unfinished()
+    offered = _offered(chain, env)
+
+    def rollback(dump: str | None) -> bool:
+        # While a restore is unfinished, only the dump the hold names.
+        if chain:
+            return offered is not None and dump == offered
+        return _can_roll_back(dump or "", env)
+
+    restores = [{**r, "rollback": rollback(r.get("pre_restore_dump"))} for r in _restores()]
     return JSONResponse({"restores": restores})

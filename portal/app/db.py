@@ -13,6 +13,8 @@ the same database, so they agree on schema — the v3 tables (`users`,
 """
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 import asyncpg
@@ -52,6 +54,22 @@ async def open_pool(app: "FastAPI") -> None:
         command_timeout=15.0,
         server_settings={"application_name": APP_NAME},
     )
+
+
+@asynccontextmanager
+async def own_transaction(database_url: str, command_timeout: float) -> AsyncIterator[asyncpg.Connection]:
+    """A transaction on a connection outside the pool, for statements that
+    may outlast the pool's timeout."""
+    conn = await asyncpg.connect(
+        _asyncpg_dsn(database_url),
+        command_timeout=command_timeout,
+        server_settings={"application_name": APP_NAME},
+    )
+    try:
+        async with conn.transaction():
+            yield conn
+    finally:
+        await conn.close()
 
 
 async def close_pool(app: "FastAPI") -> None:

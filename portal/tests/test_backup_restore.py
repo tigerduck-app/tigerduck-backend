@@ -92,7 +92,9 @@ class Harness:
         self.calls: list[str] = []
         self.pg_dump_ok = True
         self.pg_restore_ok = True
-        self.reapply_fails = False
+        # How many reapplies fail before one succeeds; a restore tries twice.
+        self.reapply_failures = 0
+        self.timeouts: list[float] = []
         self.pg_restore_dies = False
         self.pg_restore_error = b"bad archive"
         # One list of blockers per writer check, the last repeating.
@@ -140,7 +142,8 @@ class Harness:
         async def reapply(conn, carried, exported_at):
             assert carried == CARRIED
             self.calls.append("reapply")
-            if self.reapply_fails:
+            if self.reapply_failures:
+                self.reapply_failures -= 1
                 raise RuntimeError("admin_audit_log is locked")
             return 1
 
@@ -152,6 +155,11 @@ class Harness:
             self.calls.append(f"audit:{action}")
             self.audit_detail = detail
 
+        @asynccontextmanager
+        async def own_transaction(database_url, command_timeout):
+            self.timeouts.append(command_timeout)
+            yield _Conn()
+
         monkeypatch.setattr(backup, "writers", writers)
         monkeypatch.setattr(backup, "live_revision", live_revision)
         monkeypatch.setattr(backup, "live_objects", live_objects)
@@ -161,6 +169,8 @@ class Harness:
         monkeypatch.setattr(backup, "reapply", reapply)
         monkeypatch.setattr(backup, "replay_deletions", replay_deletions)
         monkeypatch.setattr(backup, "audit", audit)
+        monkeypatch.setattr(backup, "own_transaction", own_transaction)
+        monkeypatch.setattr(backup, "_FINISHED", set())
 
         self.app = FastAPI()
         self.app.state.settings = Settings.model_construct(
@@ -362,12 +372,14 @@ async def test_a_restore_whose_reapply_fails_writes_no_audit_and_names_the_dump(
     h: Harness,
 ) -> None:
     stage_id = await _staged(h)
-    h.reapply_fails = True
+    h.reapply_failures = 2
 
     r = await h.restore(stage_id)
 
     assert r.status_code == 500
-    assert h.calls == ["pg_dump", "reconcile", "read audit", "pg_restore", "expire", "reapply"]
+    assert h.calls == [
+        "pg_dump", "reconcile", "read audit", "pg_restore", "expire", "reapply", "reapply",
+    ]
     (saved,) = h.dumps()
     assert saved in r.json()["detail"]
     assert "admin_audit_log is locked" in h.journal()[-1]["error"]
@@ -730,11 +742,10 @@ async def test_after_a_restore_whose_follow_up_failed_only_its_rollback_runs(
 ) -> None:
     """A second restore would read the audit rows from the restored database,
     which no longer has the ones to carry."""
-    h.reapply_fails = True
+    h.reapply_failures = 2
     failed = await h.restore(await _staged(h))
     assert failed.status_code == 500
     (kept,) = h.dumps()
-    h.reapply_fails = False
 
     refused = await h.stage()
     assert refused.status_code == 409
@@ -804,6 +815,8 @@ async def test_the_portal_holds_its_requests_while_a_restore_runs_after_access(
         try:
             write = await client.post("/api/deregister", json={"student_id": "B1"})
             read = await client.get("/api/deregister/lookup?q=B1")
+            export = await client.post("/api/backup/export")
+            stage = await client.post("/api/backup/stage-rollback", json={"dump": "x"})
             backup_page = await client.get("/api/backup/restores")
             monkeypatch.setattr(settings, "env", "production")
             unauthenticated = await client.get("/api/deregister/lookup?q=B1")
@@ -811,7 +824,7 @@ async def test_the_portal_holds_its_requests_while_a_restore_runs_after_access(
             backup._RESTORING.clear()
 
     assert not held(staging)
-    assert held(write) and held(read)
+    assert held(write) and held(read) and held(export) and held(stage)
     assert backup_page.status_code == 200
     assert unauthenticated.status_code == 403
 
@@ -821,6 +834,35 @@ class _Verifier:
         return "ops@example.com"
 
 
+@asynccontextmanager
+async def _portal(h: Harness, monkeypatch):
+    """A client of the portal app itself, Access check and gate included, on
+    the harness's fakes."""
+    from app.main import app as portal
+
+    monkeypatch.setattr(portal.state, "settings", h.app.state.settings, raising=False)
+    monkeypatch.setattr(portal.state, "pool", h.app.state.pool, raising=False)
+    monkeypatch.setattr(portal.state, "access_verifier", _Verifier(), raising=False)
+    transport = httpx.ASGITransport(app=portal)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://portal", headers={JWT_HEADER: "token"}
+    ) as client:
+        yield client
+
+
+async def _read(client: httpx.AsyncClient) -> httpx.Response:
+    """A student read; a blank term answers without the database."""
+    return await client.get("/api/deregister/lookup", params={"q": " "})
+
+
+async def _roll_back(client: httpx.AsyncClient, dump: str) -> httpx.Response:
+    staged = await client.post("/api/backup/stage-rollback", json={"dump": dump})
+    assert staged.status_code == 200, staged.text
+    return await client.post(
+        "/api/backup/restore", json={"id": staged.json()["id"], "reason": "Undo it"}
+    )
+
+
 @pytest.mark.parametrize("restarted", [False, True], ids=["same portal", "restarted portal"])
 async def test_after_a_half_restore_the_portal_answers_only_the_rollback(
     h: Harness, monkeypatch, restarted: bool
@@ -828,45 +870,165 @@ async def test_after_a_half_restore_the_portal_answers_only_the_rollback(
     """The restored database may hold accounts deleted since the export, so no
     student read runs until the rollback succeeds. The journal keeps that state,
     so a portal restarted after the failure holds the same."""
-    from app.main import app as portal
-
-    monkeypatch.setattr(portal.state, "settings", h.app.state.settings, raising=False)
-    monkeypatch.setattr(portal.state, "pool", h.app.state.pool, raising=False)
-    monkeypatch.setattr(portal.state, "access_verifier", _Verifier(), raising=False)
     stage_id = await _staged(h)
-    h.reapply_fails = True
-    transport = httpx.ASGITransport(app=portal)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://portal", headers={JWT_HEADER: "token"}
-    ) as client:
+    h.reapply_failures = 2
+    async with _portal(h, monkeypatch) as client:
         # The harness app stands in for the portal process that failed.
         post = h.post if restarted else client.post
         failed = await post("/api/backup/restore", json={"id": stage_id, "reason": "Deploy"})
         assert failed.status_code == 500
         assert not backup._RESTORING.is_set()
         (kept,) = h.dumps()
-        h.reapply_fails = False
 
-        # A blank term answers without the database.
-        read = await client.get("/api/deregister/lookup", params={"q": " "})
+        read = await _read(client)
         upload = await client.post(
             "/api/backup/stage", files={"file": ("x.tar.gz", _bundle(_manifest()))}
         )
+        export = await client.post("/api/backup/export")
         journal = await client.get("/api/backup/restores")
-        staged = await client.post("/api/backup/stage-rollback", json={"dump": kept})
-        rolled_back = await client.post(
-            "/api/backup/restore", json={"id": staged.json()["id"], "reason": "Undo it"}
-        )
-        reopened = await client.get("/api/deregister/lookup", params={"q": " "})
+        rolled_back = await _roll_back(client, kept)
+        reopened = await _read(client)
 
     def held(r: httpx.Response) -> bool:
         return r.status_code == 503 and kept in r.json()["detail"]
 
-    assert held(read) and held(upload)
+    assert held(read) and held(upload) and held(export)
     assert journal.status_code == 200
     assert rolled_back.status_code == 200, rolled_back.text
     assert h.journal()[-1]["event"] == "restored"
     assert reopened.json() == {"students": []}
+
+
+async def test_a_rollback_that_fails_before_changing_the_database_keeps_the_hold(
+    h: Harness, monkeypatch
+) -> None:
+    """The database is still the half restore the failed rollback found."""
+    h.reapply_failures = 2
+    assert (await h.restore(await _staged(h))).status_code == 500
+    (kept,) = h.dumps()
+    async with _portal(h, monkeypatch) as client:
+        # A non-zero exit: pg_restore's single transaction rolled back.
+        h.pg_restore_ok = False
+        failed = await _roll_back(client, kept)
+        failed_line = h.journal()[-1]
+        read = await _read(client)
+        h.pg_restore_ok = True
+        rolled_back = await _roll_back(client, kept)
+        reopened = await _read(client)
+
+    assert failed.status_code == 500
+    assert failed_line["event"] == "failed" and failed_line["database_changed"] is False
+    assert read.status_code == 503 and kept in read.json()["detail"]
+    assert rolled_back.status_code == 200, rolled_back.text
+    assert reopened.status_code == 200
+
+
+async def test_after_a_failed_rollback_the_dump_from_before_the_first_restore_is_offered(
+    h: Harness, monkeypatch
+) -> None:
+    """The failed rollback's own dump holds the half restore."""
+    h.reapply_failures = 2
+    assert (await h.restore(await _staged(h))).status_code == 500
+    (first,) = h.dumps()
+    async with _portal(h, monkeypatch) as client:
+        h.reapply_failures = 2
+        failed = await _roll_back(client, first)
+        (second,) = set(h.dumps()) - {first}
+        read = await _read(client)
+        listed = (await client.get("/api/backup/restores")).json()["restores"]
+        rolled_back = await _roll_back(client, first)
+
+    assert failed.status_code == 500 and first in failed.json()["detail"]
+    assert read.status_code == 503 and first in read.json()["detail"]
+    assert [(e["pre_restore_dump"], e["rollback"]) for e in listed] == [
+        (second, False), (first, True),
+    ]
+    assert rolled_back.status_code == 200, rolled_back.text
+
+
+@pytest.mark.parametrize(
+    ("entry", "named"),
+    [({}, "the newest pre-restore dump"), ({"pre_restore_dump": "pre-restore-gone.dump"}, "pre-restore-gone.dump")],
+    ids=["no dump named", "dump gone"],
+)
+async def test_with_no_kept_dump_to_roll_back_to_the_hold_names_the_one_to_restore_by_hand(
+    h: Harness, monkeypatch, entry: dict, named: str
+) -> None:
+    backup._journal({"id": "cut", "event": "started", **entry})
+    async with _portal(h, monkeypatch) as client:
+        read = await _read(client)
+        listed = (await client.get("/api/backup/restores")).json()["restores"]
+
+    assert read.status_code == 503
+    assert f"Restore {named} from the tigerduck_portal_pre_restore volume by hand" in read.json()["detail"]
+    assert [e["rollback"] for e in listed] == [False]
+
+
+async def test_an_unreadable_journal_holds_every_request_but_the_status_read_with_its_reason(
+    h: Harness, monkeypatch
+) -> None:
+    (h.dir / "journal.jsonl").mkdir(parents=True)
+    async with _portal(h, monkeypatch) as client:
+        read = await _read(client)
+        status = await client.get("/api/backup/restores")
+
+    for r in (read, status):
+        assert r.status_code == 503
+        assert r.json()["detail"].startswith("The restore journal is not readable: ")
+
+
+async def test_a_follow_up_that_fails_once_is_tried_again_outside_the_pools_timeout(
+    h: Harness,
+) -> None:
+    h.reapply_failures = 1
+
+    r = await h.restore(await _staged(h))
+
+    assert r.status_code == 200, r.text
+    assert h.calls[-4:] == ["reapply", "reapply", "replay deletions", "audit:backup.import"]
+    assert h.journal()[-1]["event"] == "restored"
+    # The pool's is 15 s.
+    assert len(h.timeouts) == 2 and min(h.timeouts) > 15
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+async def test_a_finished_restore_whose_line_cannot_be_written_asks_for_no_rollback(
+    h: Harness, monkeypatch, failures: int
+) -> None:
+    append = backup.append_lines
+    left = failures
+
+    def append_failing(path, entries, mode):
+        nonlocal left
+        if entries[0]["event"] == "restored" and left:
+            left -= 1
+            raise OSError("No space left on device")
+        append(path, entries, mode)
+
+    monkeypatch.setattr(backup, "append_lines", append_failing)
+
+    r = await h.restore(await _staged(h))
+
+    assert r.status_code == 200
+    assert backup._unfinished() == []
+    if failures == 1:
+        assert r.json()["journal_error"] is None
+        assert h.journal()[-1]["event"] == "restored"
+    else:
+        assert "No space left on device" in r.json()["journal_error"]
+        assert '"event": "restored"' in r.json()["journal_error"]
+        assert h.journal()[-1]["event"] == "started"
+
+
+async def test_a_restore_forgets_the_tables_the_portal_made_in_the_old_database(
+    h: Harness, monkeypatch
+) -> None:
+    from app.routes.moodle import logs
+
+    monkeypatch.setattr(logs, "_log_table_ready", True)
+
+    assert (await h.restore(await _staged(h))).status_code == 200
+    assert logs._log_table_ready is False
 
 
 async def test_a_restore_cut_off_inside_pg_restore_counts_as_changed(h: Harness) -> None:
