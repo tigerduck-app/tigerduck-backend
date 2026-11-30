@@ -150,7 +150,7 @@ const uuid = (rand: () => number) => {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20)}`;
 };
 /** Last seen: most devices today, a long tail back to two months. */
-const seenMinutes = (rand: () => number) => Math.round(rand() ** 4 * 60 * 24 * 60);
+const seenMinutes = (rand: () => number) => Math.round(rand() ** 2.5 * 60 * 24 * 60);
 
 function buildStudents(): Student[] {
   const rand = seeded(1618);

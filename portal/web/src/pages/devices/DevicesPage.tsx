@@ -1,11 +1,12 @@
-// Devices: all 10,000 devices the route returns, loaded once; sorting,
-// filtering and selection run in the browser on TanStack Table v9.
+// Devices (Q44, Q68): the server pages, sorts and filters; page, sort and
+// filters live in the URL, the search text only in a POST body (Q63).
+// Changing what the list shows clears the selection, so a deregister never
+// reaches rows the operator cannot see.
 
-import { useDeferredValue, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTable } from "@tanstack/react-table";
+import { useState } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Columns3, Eye, EyeOff, Search, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -16,196 +17,193 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { PiiToggle } from "@/components/data-table";
 import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
-import { ErrorAlert } from "@/components/page";
+  ColumnsMenu,
+  FacetFilter,
+  ListSearch,
+  ListTable,
+  NO_SELECTION,
+  Pager,
+  Private,
+  SelectionBar,
+  selectColumn,
+  selectedCount,
+  useListQuery,
+  useListTable,
+  type ListColumn,
+  type ListPage,
+  type Selection,
+} from "@/components/list-table";
+import { ErrorAlert, PageHeading, Pill } from "@/components/page";
 import { api, errorText } from "@/lib/api";
-import { platformName } from "@/pages/devices/format";
-import type { DevicesPayload, DeviceRow } from "@/types/api";
-import { columns, features, HIDDEN_AT_FIRST, RevealContext, searchDevices } from "./columns";
-import { DeviceGrid, type DeviceTable } from "./DeviceGrid";
+import { ago, monthDayTime } from "@/lib/format";
+import { platformLabel } from "@/lib/platform";
+import { PageFrame } from "@/shell/Page";
+import type { DeregisterBody, DeviceListRow, DeviceQuery } from "./types";
 
-const NO_DEVICES: DeviceRow[] = [];
+const FILTERS = ["account", "platform", "app_version", "push", "cloud_sync"] as const;
+const DEFAULT_SORT = "-last_seen_at";
 const fmt = (n: number) => n.toLocaleString("en-US");
 const plural = (n: number) => `${fmt(n)} ${n === 1 ? "device" : "devices"}`;
-const getRowId = (d: DeviceRow) => d.device_id;
-const getColumnCanGlobalFilter = (column: { id: string }) => column.id === "client_device_id";
+
+const LABELS: Record<string, Record<string, string>> = {
+  account: { signed_in: "Signed in", none: "No account" },
+  push: { on: "On", off: "Off", no_token: "No token" },
+  cloud_sync: { on: "On", off: "Off", none: "No account" },
+  app_version: { none: "Not reported" },
+};
+const label = (key: string) => (v: string) => (key === "platform" ? platformLabel(v) : (LABELS[key]?.[v] ?? v));
+
+export const DEVICES_KEY = ["devices", "query"];
+
+function columns(shown: boolean): ListColumn<DeviceListRow>[] {
+  return [
+    selectColumn((d) => d.client_device_id),
+    { accessorKey: "client_device_id", header: "Device", enableSorting: false, enableHiding: false, cell: (c) => <span className="font-mono text-xs">{c.row.original.client_device_id}</span> },
+    { id: "student_id", header: "Student", enableSorting: false, cell: (c) => <Private value={c.row.original.student_id} shown={shown} /> },
+    { id: "display_name", header: "Name", enableSorting: false, cell: (c) => <Private value={c.row.original.display_name} shown={shown} /> },
+    { accessorKey: "platform", header: "Platform", cell: (c) => platformLabel(c.row.original.platform) },
+    { accessorKey: "model", header: "Model", cell: (c) => <span className="text-ink-2">{c.row.original.model}</span> },
+    {
+      accessorKey: "app_version",
+      header: "App",
+      cell: ({ row: { original: d } }) =>
+        d.app_version ? (
+          <span className="tabular-nums">
+            {d.app_version} <span className="text-ink-3">({d.app_build ?? "unknown"})</span>
+          </span>
+        ) : (
+          <span className="text-ink-3">Not reported</span>
+        ),
+    },
+    { accessorKey: "os_version", header: "OS", cell: (c) => <span className="tabular-nums">{c.row.original.os_version ?? "—"}</span> },
+    {
+      id: "push",
+      header: "Push",
+      enableSorting: false,
+      cell: ({ row: { original: d } }) => (
+        <Pill tone={d.push === "on" ? "success" : d.push === "off" ? "neutral" : "warning"}>{LABELS.push[d.push]}</Pill>
+      ),
+    },
+    {
+      id: "cloud_sync",
+      header: "Cloud sync",
+      enableSorting: false,
+      cell: ({ row: { original: d } }) => (d.cloud_sync === null ? <span className="text-ink-3">—</span> : d.cloud_sync ? "On" : "Off"),
+    },
+    { accessorKey: "last_seen_at", header: "Last seen", cell: (c) => <span title={monthDayTime(c.row.original.last_seen_at)}>{ago(c.row.original.last_seen_at)}</span> },
+    { accessorKey: "created_at", header: "Registered", cell: (c) => monthDayTime(c.row.original.created_at) },
+  ];
+}
 
 export function DevicesPage() {
+  const list = useListQuery(FILTERS, DEFAULT_SORT);
+  const [q, setQ] = useState("");
+  const [shown, setShown] = useState(false);
+  const [selection, setSelection] = useState<Selection>(NO_SELECTION);
+  const body: DeviceQuery = { ...list.query, q };
   const devices = useQuery({
-    queryKey: ["devices"],
-    // shortcut: the route's cap is 10,000 per call; page on the server past that.
-    queryFn: () => api<DevicesPayload>("/api/devices?limit=10000"),
+    queryKey: [...DEVICES_KEY, body],
+    queryFn: () => api<ListPage<DeviceListRow>>("/api/devices/query", { method: "POST", json: body }),
+    placeholderData: keepPreviousData,
   });
-  const [search, setSearch] = useState("");
-  const globalFilter = useDeferredValue(search);
-  const [revealed, setRevealed] = useState(false);
-  const table = useTable({
-    features,
-    columns,
-    data: devices.data?.items ?? NO_DEVICES,
-    getRowId,
-    globalFilterFn: searchDevices,
-    getColumnCanGlobalFilter,
-    state: { globalFilter },
-    onGlobalFilterChange: setSearch,
-    initialState: { sorting: [{ id: "updated_at", desc: true }], columnVisibility: HIDDEN_AT_FIRST },
+  const clear = () => setSelection(NO_SELECTION);
+  const table = useListTable({
+    columns: columns(shown),
+    data: devices.data?.items ?? [],
+    sort: list.query.sort,
+    onSort: (s) => {
+      clear();
+      list.setSort(s);
+    },
+    getRowId: (d) => d.device_id,
+    selection: selection.kind === "ids" ? selection.ids : Object.fromEntries((devices.data?.items ?? []).map((d) => [d.device_id, true])),
+    onSelectionChange: (ids) => setSelection({ kind: "ids", ids }),
+    hidden: { model: false, created_at: false },
   });
-
-  const shown = table.getRowModel().rows.length;
-  const selected = Object.keys(table.state.rowSelection).length;
-  const total = devices.data?.items.length ?? 0;
+  const total = devices.data?.total ?? 0;
+  const facets = devices.data?.facets ?? {};
 
   return (
-    <RevealContext.Provider value={revealed}>
-      <div className="flex min-w-0 flex-1 flex-col gap-3 p-4 md:p-6">
+    <PageFrame>
+      <PageHeading group="Diagnostics" title="Devices" />
+      <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-0 flex-[1_1_240px]">
-            <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              type="search"
-              aria-label="Search devices"
-              placeholder="Device ID, student ID or name"
-              className="pl-8"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                table.resetRowSelection();
+          <ListSearch
+            label="Search devices"
+            placeholder="Device ID, student ID or name"
+            onSearch={(text) => {
+              clear();
+              setQ(text);
+              list.setPage(1);
+            }}
+          />
+          <PiiToggle shown={shown} onToggle={() => setShown((v) => !v)} />
+          <ColumnsMenu table={table} />
+        </div>
+        <div role="group" aria-label="Filters" className="relative flex max-w-full flex-wrap gap-2">
+          {FILTERS.map((key) => (
+            <FacetFilter
+              key={key}
+              label={{ account: "Account", platform: "Platform", app_version: "App version", push: "Push", cloud_sync: "Cloud sync" }[key]}
+              values={facets[key] ?? []}
+              selected={list.query.filters[key] ?? []}
+              format={label(key)}
+              onChange={(v) => {
+                clear();
+                list.setFilter(key, v);
               }}
             />
-          </div>
-          <div role="group" aria-label="Filters and view" className="relative flex max-w-full gap-2 overflow-x-auto p-px">
-            <FacetFilter table={table} id="platform" label="Platform" format={platformName} />
-            <FacetFilter table={table} id="app_version" label="App version" />
-            <FacetFilter table={table} id="push" label="Push" />
-            <FacetFilter table={table} id="cloud_sync" label="Cloud sync" />
+          ))}
+          {Object.keys(list.query.filters).length > 0 && (
             <Button
-              variant="outline"
-              aria-pressed={revealed}
-              onClick={() => setRevealed((v) => !v)}
-              title="Show student ids and names"
+              variant="quiet"
+              size="sm"
+              onClick={() => {
+                clear();
+                list.clearFilters();
+              }}
             >
-              {revealed ? <EyeOff /> : <Eye />}
-              <span className="sr-only sm:not-sr-only">Show names</span>
+              Clear filters
             </Button>
-            <ColumnMenu table={table} />
-          </div>
-        </div>
-
-        <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-          <p aria-live="polite" className="text-muted-foreground">
-            {devices.isPending ? "Loading devices…" : `${fmt(shown)} of ${plural(total)}`}
-            {selected > 0 && ` · ${fmt(selected)} selected`}
-          </p>
-          {selected > 0 && (
-            <>
-              {selected < shown && (
-                <Button variant="link" size="sm" className="h-auto px-0" onClick={() => table.toggleAllRowsSelected(true)}>
-                  Select all {fmt(shown)} matching
-                </Button>
-              )}
-              <Button variant="link" size="sm" className="h-auto px-0" onClick={() => table.resetRowSelection()}>
-                Clear
-              </Button>
-              <DeregisterButton table={table} count={selected} />
-            </>
           )}
         </div>
-
+        <p aria-live="polite" className="sr-only">
+          {devices.data && `${plural(total)} match${selectedCount(selection) ? `, ${fmt(selectedCount(selection))} selected` : ""}`}
+        </p>
+        <SelectionBar selection={selection} total={total} noun={plural} onChange={setSelection}>
+          <DeregisterButton selection={selection} body={body} onDone={clear} />
+        </SelectionBar>
         {devices.isError && <ErrorAlert onRetry={() => devices.refetch()}>{errorText(devices.error)}</ErrorAlert>}
-        {devices.isPending ? <Skeleton className="h-[480px] w-full rounded-lg" /> : <DeviceGrid table={table} />}
+        <ListTable
+          table={table}
+          label="Devices"
+          loading={devices.isFetching}
+          linkColumn="client_device_id"
+          rowHref={(d) => (d.user_id ? `/students/${d.user_id}` : `/devices/${d.device_id}`)}
+          empty="No device matches."
+        />
+        <Pager page={devices.data?.page ?? list.query.page} perPage={list.query.per_page} total={total} onPage={list.setPage} />
       </div>
-    </RevealContext.Provider>
+    </PageFrame>
   );
 }
 
-const ALL = "all";
-
-function FacetFilter({ table, id, label, format = (v) => v }: { table: DeviceTable; id: string; label: string; format?: (v: string) => string }) {
-  const column = table.getColumn(id);
-  if (!column) return null;
-  const value = (column.getFilterValue() as string | undefined) ?? ALL;
-  const options = [...column.getFacetedUniqueValues().entries()].sort(([a], [b]) =>
-    b.localeCompare(a, "en", { numeric: true }),
-  );
-  return (
-    <Select
-      value={value}
-      onValueChange={(v) => {
-        column.setFilterValue(v === ALL ? undefined : v);
-        table.resetRowSelection();
-      }}
-    >
-      <SelectTrigger aria-label={label} className="w-auto shrink-0 justify-start gap-1.5">
-        <span className="text-muted-foreground">{label}:</span>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value={ALL}>All</SelectItem>
-        {/* A selected value no row has left still needs its item, or the trigger shows nothing. */}
-        {value !== ALL && !options.some(([v]) => v === value) && <SelectItem value={value}>{format(value)} (0)</SelectItem>}
-        {options.map(([v, n]) => (
-          <SelectItem key={v} value={String(v)}>
-            {format(String(v))} ({fmt(n)})
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
-function ColumnMenu({ table }: { table: DeviceTable }) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="outline">
-          <Columns3 />
-          <span className="sr-only sm:not-sr-only">Columns</span>
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48">
-        <DropdownMenuLabel>Columns</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        {table
-          .getAllLeafColumns()
-          .filter((c) => c.getCanHide())
-          .map((c) => (
-            <DropdownMenuCheckboxItem
-              key={c.id}
-              checked={c.getIsVisible()}
-              onCheckedChange={(v) => c.toggleVisibility(v === true)}
-              onSelect={(e) => e.preventDefault()}
-            >
-              {String(c.columnDef.header)}
-            </DropdownMenuCheckboxItem>
-          ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function DeregisterButton({ table, count }: { table: DeviceTable; count: number }) {
+function DeregisterButton({ selection, body, onDone }: { selection: Selection; body: DeviceQuery; onDone: () => void }) {
   const [open, setOpen] = useState(false);
   const qc = useQueryClient();
+  const n = selectedCount(selection);
   const mutation = useMutation({
-    mutationFn: () =>
-      api<{ deleted: number }>("/api/devices/deregister", {
-        method: "POST",
-        json: { device_ids: Object.keys(table.state.rowSelection) },
-      }),
+    mutationFn: () => {
+      const json: DeregisterBody =
+        selection.kind === "matching" ? { match: { ...body, page: 1 }, expect: selection.total } : { device_ids: Object.keys(selection.ids) };
+      return api<{ deleted: number }>("/api/devices/deregister", { method: "POST", json });
+    },
     onSuccess: async (r) => {
       toast.success(`Deregistered ${plural(r.deleted)}`);
-      table.resetRowSelection();
       setOpen(false);
+      onDone();
       await qc.invalidateQueries({ queryKey: ["devices"] });
     },
   });
@@ -218,20 +216,23 @@ function DeregisterButton({ table, count }: { table: DeviceTable; count: number 
         setOpen(o);
       }}
     >
-      <Button variant="danger" size="sm" className="ml-auto" onClick={() => setOpen(true)}>
+      <Button variant="danger" size="sm" onClick={() => setOpen(true)}>
         <Trash2 />
         Deregister
       </Button>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Deregister {plural(count)}?</AlertDialogTitle>
-          <AlertDialogDescription>Soft delete · push tokens invalidated</AlertDialogDescription>
+          <AlertDialogTitle>Deregister {plural(n)}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {selection.kind === "matching" ? "Every device the current filters and search match. " : ""}
+            Soft delete. Push tokens are invalidated.
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {mutation.isError && <ErrorAlert>{errorText(mutation.error)}</ErrorAlert>}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={mutation.isPending}>Cancel</AlertDialogCancel>
           <Button variant="danger" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
-            {mutation.isPending ? "Deregistering…" : `Deregister ${plural(count)}`}
+            {mutation.isPending ? "Deregistering…" : `Deregister ${plural(n)}`}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
