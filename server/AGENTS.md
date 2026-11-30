@@ -452,10 +452,19 @@ into the backend container via `docker-compose.yml`.
   `course_changes` writer takes (`checks.lock_courses`), checked with the
   database's `course_change_violations`. An exam dated on a class day of a
   course also becomes an `assessment` add item named by its kind
-  (`checks.EXAM_NAMES`), and stays an informational item with its room,
+  (`checks.EXAM_NAMES`), a presentation by the half of the term its name
+  states, and stays an informational item with its room,
   times and scope; one of another kind has no English name and waits for an
   operator, and so does one whose room or time no extracted room, start or
-  end change of its day states (`checks.exam_details`). An assessment takes
+  end change of its day states (`checks.exam_details`). A change the course
+  already has, whoever recorded it, makes no item; one other than a
+  cancellation for one day of a weekday the course never meets on is a
+  make-up class's informational item and holds the extraction's adds for
+  review; a range ending up to a month past the term ends on its last day.
+  Rooms take the hyphen the term's timetable rooms have
+  (`checks.normalize_room`), periods lose the letter of the one weekday a
+  change is for and ranges are spelt out, and a room change to the course's
+  own room fails the `timetable` check. An assessment takes
   `exam_info` or `exam_change` from both models in place of `class_change`,
   and an announcement's dated exams count as its assessments in the
   contradiction check. With automatic apply on, an
