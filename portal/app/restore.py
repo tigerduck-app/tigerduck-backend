@@ -165,6 +165,8 @@ def require_deletion_log() -> None:
     """Before an account is deleted: without the log, a restore would bring it back."""
     if not DELETIONS_LOG.parent.is_dir():
         raise HTTPException(503, "The account deletion log is not mounted")
+    if not os.access(DELETIONS_LOG if DELETIONS_LOG.exists() else DELETIONS_LOG.parent, os.W_OK):
+        raise HTTPException(503, "The account deletion log is not writable")
 
 
 def _logged() -> tuple[set[str], datetime | None]:

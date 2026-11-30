@@ -229,7 +229,7 @@ into the backend container via `docker-compose.yml`.
   `user.deregister` audit row `reconcile_deletions` (`portal/app/restore.py`)
   copies to the deletion log once it commits; the backend deletes the
   logged accounts again as it starts (`auth/deletions.py`), before its
-  scheduler. A new way to delete an account writes that audit row too.
+  scheduler, and does not start while one fails to delete. A new way to delete an account writes that audit row too.
   The log is a volume on the host: it replays after any restore there, and
   on a rebuilt host only once it is restored from the host backup
   (`deploy/backup/README.md`), so do not describe it as surviving a

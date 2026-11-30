@@ -44,9 +44,9 @@ async def replay_account_deletions(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings
 ) -> int:
     """Deletes each logged account still present, one per transaction without
-    the statement timeout; returns how many. One that fails is logged and left
-    for the next start. Raises, so the backend does not start, when the log's
-    volume is missing outside development."""
+    the statement timeout; returns how many. Raises, so the backend does not
+    start, when the log's volume is missing outside development or an account
+    fails to delete: it would sign in again. The others are deleted first."""
     path = settings.account_deletions_log
     if not path.parent.is_dir():
         if settings.env != "development":
@@ -61,6 +61,7 @@ async def replay_account_deletions(
             await session.execute(select(User.id).where(in_array(User.id, logged)))
         ).scalars().all()
     deleted = 0
+    failed = 0
     for user_id in present:
         try:
             async with session_factory() as session, session.begin():
@@ -69,8 +70,11 @@ async def replay_account_deletions(
                 await session.execute(delete(User).where(User.id == user_id))
         except Exception:
             logger.exception("account_deletions.replay_failed", user_id=str(user_id))
+            failed += 1
             continue
         deleted += 1
     if deleted:
         logger.info("account_deletions.replayed", accounts=deleted)
+    if failed:
+        raise RuntimeError(f"{failed} logged account deletions failed")
     return deleted

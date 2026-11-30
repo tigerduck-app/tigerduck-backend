@@ -218,7 +218,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **Deleted accounts stay deleted after a restore on this host.** Once a
   Deregister commits, the portal appends the account's id and the time to
   `deletions.jsonl` in the new `tigerduck_account_deletions` volume, and
-  the Deregister refuses to start without the volume. As it starts, and
+  the Deregister refuses to start without the volume or when it cannot
+  write there. As it starts, and
   after each Deregister and before each restore, the portal also appends
   every account a `user.deregister` audit row names and the log lacks, so
   a line lost to a crash comes back; the first start reaches back as far as
@@ -228,7 +229,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   read-only and, as it starts, deletes them again, one at a time, so no
   restore on this host, the portal's or one by hand, can bring a
   deregistered account back; outside development it does not start
-  without the volume. To bring back an account deregistered by mistake:
+  without the volume, and it does not start while a logged account fails
+  to delete, after deleting the others, so the container restarts and
+  tries again. To bring back an account deregistered by mistake:
   stop the portal and the backend, delete its line from `deletions.jsonl`,
   restore by hand a dump taken before the Deregister, then `./start.sh`.
   The log lives in a volume on this host. A rebuilt host replays it only

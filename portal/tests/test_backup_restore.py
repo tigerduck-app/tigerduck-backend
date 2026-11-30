@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tarfile
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -814,12 +815,12 @@ async def test_the_portal_holds_its_requests_while_a_restore_runs_after_access(
         backup._RESTORING.set()
         try:
             write = await client.post("/api/deregister", json={"student_id": "B1"})
-            read = await client.get("/api/deregister/lookup?q=B1")
+            read = await client.post("/api/deregister/lookup", json={"q": "B1"})
             export = await client.post("/api/backup/export")
             stage = await client.post("/api/backup/stage-rollback", json={"dump": "x"})
             backup_page = await client.get("/api/backup/restores")
             monkeypatch.setattr(settings, "env", "production")
-            unauthenticated = await client.get("/api/deregister/lookup?q=B1")
+            unauthenticated = await client.post("/api/deregister/lookup", json={"q": "B1"})
         finally:
             backup._RESTORING.clear()
 
@@ -852,7 +853,7 @@ async def _portal(h: Harness, monkeypatch):
 
 async def _read(client: httpx.AsyncClient) -> httpx.Response:
     """A student read; a blank term answers without the database."""
-    return await client.get("/api/deregister/lookup", params={"q": " "})
+    return await client.post("/api/deregister/lookup", json={"q": " "})
 
 
 async def _roll_back(client: httpx.AsyncClient, dump: str) -> httpx.Response:
@@ -896,7 +897,7 @@ async def test_after_a_half_restore_the_portal_answers_only_the_rollback(
     assert journal.status_code == 200
     assert rolled_back.status_code == 200, rolled_back.text
     assert h.journal()[-1]["event"] == "restored"
-    assert reopened.json() == {"students": []}
+    assert reopened.json() == {"students": [], "deregistered": []}
 
 
 async def test_a_rollback_that_fails_before_changing_the_database_keeps_the_hold(
@@ -944,6 +945,21 @@ async def test_after_a_failed_rollback_the_dump_from_before_the_first_restore_is
         (second, False), (first, True),
     ]
     assert rolled_back.status_code == 200, rolled_back.text
+
+
+async def test_the_dump_to_roll_back_to_stays_listed_after_ten_later_entries(
+    h: Harness, monkeypatch
+) -> None:
+    h.reapply_failures = 2
+    assert (await h.restore(await _staged(h))).status_code == 500
+    (first,) = h.dumps()
+    for n in range(10):
+        backup._journal({"id": f"later-{n}", "event": "failed", "database_changed": True})
+    async with _portal(h, monkeypatch) as client:
+        listed = (await client.get("/api/backup/restores")).json()["restores"]
+
+    assert len(listed) == 11
+    assert (listed[-1]["pre_restore_dump"], listed[-1]["rollback"]) == (first, True)
 
 
 @pytest.mark.parametrize(
@@ -1067,6 +1083,20 @@ async def test_the_portal_starts_when_its_deletion_log_cannot_be_brought_up_to_d
         pass
 
     assert "account deletion log not reconciled" in caplog.text
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a read-only folder")
+async def test_a_restore_needs_a_deletion_log_it_can_write(h: Harness) -> None:
+    stage_id = await _staged(h)
+    restore_db.DELETIONS_LOG.parent.chmod(0o500)
+    try:
+        r = await h.restore(stage_id)
+    finally:
+        restore_db.DELETIONS_LOG.parent.chmod(0o700)
+
+    assert r.status_code == 503
+    assert r.json()["detail"] == "The account deletion log is not writable"
+    assert h.calls == []
 
 
 async def test_a_restore_needs_the_deletion_log(h: Harness) -> None:

@@ -216,7 +216,7 @@ def _unfinished() -> list[dict]:
     rollback to one of their pre-restore dumps is safe: the audit rows they
     would carry are gone from the live database."""
     chain = []
-    for entry in _restores(limit=None):
+    for entry in _restores():
         if entry.get("event") == "restored" or entry["id"] in _FINISHED:
             break
         if entry.get("event") == "failed" and not entry.get("database_changed"):
@@ -377,7 +377,11 @@ def _journal_restored(entry: dict) -> str | None:
     )
 
 
-def _restores(limit: int | None = 10) -> list[dict]:
+_LISTED = 10
+
+
+def _restores() -> list[dict]:
+    """Every restore in the journal, newest first."""
     try:
         lines = _journal_path().read_text().splitlines()
     except FileNotFoundError:
@@ -393,7 +397,7 @@ def _restores(limit: int | None = 10) -> list[dict]:
             continue
         if isinstance(entry, dict) and "id" in entry:
             merged.setdefault(entry["id"], {}).update(entry)
-    return list(merged.values())[::-1][:limit]
+    return list(merged.values())[::-1]
 
 
 def _kept(name: str, env: str) -> tuple[Path, dict]:
@@ -740,5 +744,10 @@ async def list_restores(request: Request) -> JSONResponse:
             return offered is not None and dump == offered
         return _can_roll_back(dump or "", env)
 
-    restores = [{**r, "rollback": rollback(r.get("pre_restore_dump"))} for r in _restores()]
+    entries = _restores()
+    shown = entries[:_LISTED]
+    # The only way out of a hold stays listed however many entries came after it.
+    if offered and all(e.get("pre_restore_dump") != offered for e in shown):
+        shown += [next(e for e in entries if e.get("pre_restore_dump") == offered)]
+    restores = [{**r, "rollback": rollback(r.get("pre_restore_dump"))} for r in shown]
     return JSONResponse({"restores": restores})
