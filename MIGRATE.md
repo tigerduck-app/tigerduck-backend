@@ -83,13 +83,15 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   after each Deregister and before each restore, the portal also appends
   every account a `user.deregister` audit row names and the log lacks, so
   a line lost to a crash comes back; the first start reaches back as far as
-  the audit log keeps rows, 365 days. The backend mounts the volume
-  read-only and, as it starts, deletes every account the log names, one at
-  a time, so no restore, the portal's or one by hand, can bring a
-  deregistered account back; outside development it does not start without
-  the volume. To bring back an account deregistered by mistake: stop the
-  portal and the backend, delete its line from `deletions.jsonl`, restore by
-  hand a dump taken before the Deregister, then `./start.sh`. The log stays
+  the audit log keeps rows, 365 days. A portal restore or rollback deletes
+  every account the log names before it reopens the portal, the way
+  Deregister does, and journals their ids. The backend mounts the volume
+  read-only and, as it starts, deletes them again, one at a time, so no
+  restore, the portal's or one by hand, can bring a deregistered account
+  back; outside development it does not start without the volume. To bring
+  back an account deregistered by mistake: stop the portal and the backend,
+  delete its line from `deletions.jsonl`, restore by hand a dump taken
+  before the Deregister, then `./start.sh`. The log stays
   on this host: a rebuilt host restored from R2 starts it again from the
   restored audit log.
 - **The backend starts the retention purges as it starts,** in the
