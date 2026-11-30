@@ -313,7 +313,12 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   to delete, after deleting the others, so the container restarts and
   tries again. To bring back an account deregistered by mistake:
   stop the portal and the backend, delete its line from `deletions.jsonl`,
-  restore by hand a dump taken before the Deregister, then `./start.sh`.
+  restore by hand a dump taken before the Deregister, then `./start.sh`,
+  and once restic snapshots run, store the shorter log once with
+  `TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=<its user id>
+  deploy/backup/tigerduck-backup.sh snapshot`, again until both
+  `deletions_*` parts succeed; until then each snapshot refuses a log
+  missing an account of the last one.
   The log lives in a volume on this host. A rebuilt host replays it only
   once the log itself is restored from the host backup that keeps it
   beside each database dump, as the restore section of

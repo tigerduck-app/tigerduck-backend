@@ -19,7 +19,8 @@ has had no snapshot for 12 hours, as when `backup.env` lost its settings.
 | both, every run | | disk check: 20 GiB free on the host and in the database volume | |
 
 Kinds in `ops.backup_status`: `backup`, `drill`, `disk`, `snapshot_offsite`,
-`snapshot_r2`, `full`, `drill_full`, `drill_snapshot_offsite`,
+`snapshot_r2`, `deletions_offsite`, `deletions_r2` (the account deletion log
+stored beside that run's dump), `full`, `drill_full`, `drill_snapshot_offsite`,
 `drill_snapshot_r2`, `check_offsite`, `check_r2`, `r2_budget` (failed when
 R2's guard forgot a snapshot, below), `offsite_prune` (failed when the
 off-site repository's oldest snapshot is over 3 years and 40 days old), and
@@ -36,10 +37,25 @@ Each restic run takes two snapshots per repository: the dump (tag
 It is read in a container of its own, with no network and the volume
 read-only, so a stopped backend or portal does not stop it; until the portal
 writes its first entry the volume holds no file, which is an empty log.
-restic cannot put a stream and a file in one snapshot; taken after the dump,
-the log names every account deleted before it. A run that finds no such
-volume or cannot read the log fails its snapshot part, once the dump's
-snapshot is recorded and R2's 30-day prune has run.
+restic cannot put a stream and a file in one snapshot, so the run reads the
+log after each repository's dump, so that it names every account deleted
+before the dump ended, and stores it beside that dump before the next
+repository's starts. A repository whose dump fails gets no log that run. A
+run that finds no such volume or cannot read the log fails its `deletions_*`
+parts, once the dumps' snapshots are recorded and R2's 30-day prune has run.
+The log only grows, so before storing it the run checks that the copy still
+holds all the repository's latest deletion snapshot holds: every account it
+names, read as the backend reads them, and every other line, whole or as the
+start of one a read caught half written, since the backend may read an
+account from a line the script cannot. A copy that lacks one means a lost or
+recreated volume: that run, like one whose check cannot finish, does not
+store the log in that repository and fails its `deletions_*` part, until the
+log is put back as "Restore" below says. After
+bringing back an account deregistered by mistake (`MIGRATE.md` 4.8.0), name
+it to let it go from the log, and no other account, until both
+`deletions_*` parts succeed, since a repository that kept the old log would
+put the account back on the next restore:
+`TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=<user id> deploy/backup/tigerduck-backup.sh snapshot`.
 
 A run that the Mac slept through starts when it wakes, and the Sunday parts
 belong to the 06:30 run: they run only when that start is between 06:30 and
@@ -182,10 +198,11 @@ has run.
 ## R2's free tier
 
 The guard keeps the whole bucket, the nightly dumps included, under 9 GB
-(the free tier is 10 GB): before and after each R2 snapshot and before the
-full file (counting last week's out, which it replaces), it forgets R2's
-oldest database snapshot with one deletion log and prunes, until the bucket
-fits. It keeps one database snapshot and fails then, and fails without
+(the free tier is 10 GB): before and after each R2 dump, after its deletion
+log and before the full file (counting last week's out, which it replaces),
+it forgets the oldest of R2's database snapshots and of its deletion logs,
+one of each, and prunes, until the bucket fits. It keeps one of each and
+fails then, and fails without
 forgetting when the rest of the bucket alone does not fit. Each time it
 forgets, it records `r2_budget` as failed, since the snapshot was inside R2's
 30 days, and the next run that forgets nothing clears it. Every R2 prune
@@ -243,28 +260,38 @@ gpg --decrypt tigerduck-<time>.dump.gpg |
 
 Before the backend starts, put the account deletion log back, so that it
 deletes again every account deleted after the backup. Take the newest
-`deletions` snapshot, whichever dump you restored, and keep every line the
-volume already holds: a deletion is never undone.
+`deletions` snapshot of every repository, whichever dump you restored, since
+a run may have stored the log in one and failed the other, and keep every
+line the volume already holds: a deletion is never undone.
 
 ```bash
 (
 set -e   # in a subshell: the first command that fails ends it
+umask 077 # the log names accounts: readable by this user alone
+d="$(mktemp -d)"
 f=/var/lib/tigerduck/deletions/deletions.jsonl
-deploy/backup/tigerduck-backup.sh restic offsite dump --tag deletions latest /deletions.jsonl \
-    > deletions.jsonl
+: > "$d/merged"
+for target in offsite r2; do         # every repository this host has; see below
+    deploy/backup/tigerduck-backup.sh restic "$target" dump --tag deletions latest /deletions.jsonl \
+        > "$d/$target"
+    cat "$d/$target" >> "$d/merged"
+done
 docker compose up -d portal          # the database and the portal, not the backend
-docker exec tigerduck-portal sh -c "test ! -e $f || cat $f" >> deletions.jsonl
-sort -u deletions.jsonl > deletions.sorted
-docker exec -i tigerduck-portal sh -c "cat > $f.new && mv $f.new $f" < deletions.sorted
-rm deletions.jsonl deletions.sorted
+docker exec tigerduck-portal sh -c "test ! -e $f || cat $f" >> "$d/merged"
+sort -u "$d/merged" > "$d/sorted"
+docker exec -i tigerduck-portal sh -c "cat > $f.new && mv $f.new $f" < "$d/sorted"
+rm -r "$d"
 ./start.sh
 docker compose restart backend      # it replays the log as it starts
 )
 ```
 
-Only a missing log file is taken as empty. A command that fails ends the
+Only a missing log file is taken as empty. A repository that cannot be
+read in full ends the block like any command that fails: wait for it, and
+leave one out of the list only when the host never had it, it holds no
+deletion snapshot yet, or it is gone for good. Either ends the
 block before the volume's log is replaced and before the backend starts,
-and leaves `deletions.jsonl` to check; the new log replaces the old one in
+and leaves the files in `$d` to check, then delete; the new log replaces the old one in
 one rename. `./start.sh` leaves a running backend as
 it is, hence the restart, and grants the monitor role again.
 

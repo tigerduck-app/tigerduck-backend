@@ -52,6 +52,8 @@ SNAPSHOT_FILE="tigerduck.sql"
 COMPOSE_PROJECT="tigerduck"
 DELETIONS_VOLUME="tigerduck_account_deletions"
 DELETIONS_FILE="deletions.jsonl"
+# A user id as the portal writes one, str() of a uuid, or its 32 hex digits.
+USER_ID='[0-9a-fA-F]{8}(-?[0-9a-fA-F]{4}){3}-?[0-9a-fA-F]{12}'
 R2_RETENTION="30d"
 # R2's free tier holds 10 GB; R2's oldest snapshots give way before 9.
 R2_BUDGET_BYTES=9000000000
@@ -384,17 +386,18 @@ r2_usage() {
     printf '%s %s' "${count}" "${bytes}"
 }
 
-r2_database_snapshots() {
+# r2_snapshots TAG: how many snapshots R2 holds with TAG.
+r2_snapshots() {
     local count
-    count="$(restic_on r2 snapshots --json --tag database | { grep -o '"short_id"' || true; } | wc -l | tr -d ' ')" ||
+    count="$(restic_on r2 snapshots --json --tag "$1" | { grep -o '"short_id"' || true; } | wc -l | tr -d ' ')" ||
         die "listing the R2 snapshots failed"
     printf '%s' "${count}"
 }
 
-# keep_r2_within_budget EXTRA: forget R2's oldest database snapshots, one at
-# a time with as many deletion logs, until the bucket and EXTRA more bytes
-# (less than zero for a file it replaces) fit in R2_BUDGET_BYTES. It keeps
-# one database snapshot, and forgets nothing when the rest of the bucket
+# keep_r2_within_budget EXTRA: forget the oldest of R2's database snapshots
+# and of its deletion logs, one of each at a time, until the bucket and EXTRA
+# more bytes (less than zero for a file it replaces) fit in R2_BUDGET_BYTES.
+# It keeps one of each, and forgets nothing when the rest of the bucket
 # alone does not fit. A forget is recorded as a failed r2_budget: the morning
 # prune leaves nothing much past 30 days, so the guard cuts into them.
 over_budget() {
@@ -404,7 +407,7 @@ over_budget() {
 }
 
 keep_r2_within_budget() {
-    local usage bytes outside count previous=""
+    local usage bytes outside count logs previous=""
     : >"${WORK}/r2_budget_checked"
     while :; do
         usage="$(r2_usage)"
@@ -414,7 +417,9 @@ keep_r2_within_budget() {
         outside=$((bytes - ${usage#* }))
         [ $((outside + $1)) -le "${R2_BUDGET_BYTES}" ] ||
             over_budget "R2 holds ${outside} bytes outside the restic repository; with $1 more that is over the budget of ${R2_BUDGET_BYTES}"
-        count="$(r2_database_snapshots)"
+        count="$(r2_snapshots database)"
+        logs="$(r2_snapshots deletions)"
+        [ "${logs}" -le "${count}" ] || count="${logs}"
         [ "${count}" -gt 1 ] ||
             over_budget "R2 holds ${bytes} bytes with ${count} database snapshot left, over the budget of ${R2_BUDGET_BYTES}"
         [ -z "${previous}" ] || [ "${count}" -lt "${previous}" ] ||
@@ -452,16 +457,107 @@ deletions_volume() {
     printf '%s' "${volume}"
 }
 
+# read_deletions VOLUME: the account deletion log, empty while the portal has
+# written none, read in a container of its own with no network and the
+# volume read-only, which needs neither the backend nor the portal up.
+read_deletions() {
+    docker run --rm --network none -v "$1:/deletions:ro" --entrypoint sh "${DRILL_IMAGE}" \
+        -c "test ! -e /deletions/${DELETIONS_FILE} || cat /deletions/${DELETIONS_FILE}"
+}
+
+# deletion_ids FILE [UNREAD]: the accounts the deletion log FILE names, one
+# user id a line as 32 lowercase hex digits; UNREAD gets every other line
+# that is not blank. A line names one when it is a JSON object whose user_id
+# is a uuid in a form the backend reads (uuid.UUID in
+# server/auth/deletions.py): urn: and uuid: dropped, braces at the ends
+# stripped, hyphens dropped, 32 hex digits left. A line a killed portal cut
+# off names none.
+deletion_ids() {
+    perl -MJSON::PP -e '
+        open my $log, "<", $ARGV[0] or die "$ARGV[0]: $!\n";
+        my $unread;
+        if (defined $ARGV[1]) { open $unread, ">", $ARGV[1] or die "$ARGV[1]: $!\n"; }
+        while (my $line = <$log>) {
+            my $doc = eval { JSON::PP->new->decode($line) };
+            my $id = ref $doc eq "HASH" ? $doc->{user_id} : undef;
+            my $hex = defined $id && !ref $id ? $id : "";
+            $hex =~ s/urn:|uuid://g;
+            $hex =~ s/\A[{}]+|[{}]+\z//g;
+            $hex =~ tr/-//d;
+            if ($hex =~ /\A[0-9a-fA-F]{32}\z/) {
+                print lc($hex), "\n";
+            } elsif ($unread && $line =~ /\S/) {
+                chomp $line;
+                print $unread "$line\n";
+            }
+        }
+        close $log or die "$ARGV[0]: $!\n";
+        !$unread || close $unread or die "$ARGV[1]: $!\n";' "$@"
+}
+
+# deletion_log_kept TARGET: whether the run's copy of the deletion log keeps
+# all that TARGET's latest deletion snapshot holds: every account it names,
+# and every other line, whole or as the start of one a read caught half
+# written, since the backend may read an account from a line this script
+# cannot; 2 when it does not, 1 when TARGET cannot tell. The portal only
+# appends to the log, so one gone means a lost or recreated volume, and
+# storing the copy would make it the `latest` the restore runbook puts back.
+deletion_log_kept() {
+    local listed
+    listed="$(restic_on "$1" snapshots --json --tag deletions --latest 1)" || return 1
+    # No deletion snapshot yet: an empty list, [] or null.
+    case "$(printf '%s' "${listed}" | tr -d '[:space:][]')" in '' | null) return 0 ;; esac
+    restic_on "$1" dump --tag deletions latest "/${DELETIONS_FILE}" >"${WORK}/deletions.previous" ||
+        return 1
+    deletion_ids "${WORK}/deletions.previous" "${WORK}/deletions.previous.unread" \
+        >"${WORK}/deletions.previous.ids" || return 1
+    # grep exits 1 when it selects no line and 2 when it fails.
+    grep -vxF -f "${WORK}/deletions.current.ids" "${WORK}/deletions.previous.ids" \
+        >"${WORK}/deletions.lost" || [ "$?" -eq 1 ] || return 1
+    perl -e '
+        open my $log, "<", $ARGV[0] or die "$ARGV[0]: $!\n";
+        my @lines = <$log>;
+        open my $unread, "<", $ARGV[1] or die "$ARGV[1]: $!\n";
+        while (my $line = <$unread>) {
+            chomp $line;
+            print "$line\n" unless grep { index($_, $line) == 0 } @lines;
+        }' "${WORK}/deletions.current" "${WORK}/deletions.previous.unread" \
+        >>"${WORK}/deletions.lost" || return 1
+    if [ -s "${WORK}/deletions.lost" ]; then
+        echo "tigerduck-backup: error: the account deletion log lacks $(grep -c '' "${WORK}/deletions.lost") entries of the last one in $1; put it back from that snapshot (deploy/backup/README.md, Restore) before the next run" >&2
+        return 2
+    fi
+}
+
+# read_deletion_log TARGET: the account deletion log, read into
+# WORK/deletions.current after TARGET's dump, so that it names every account
+# deleted before the dump ended, and checked against TARGET's latest. restic
+# refuses an empty stream, so the copy starts with a newline, as each portal
+# write does; a volume with no log yet is that alone. An account brought
+# back on purpose (MIGRATE.md 4.8.0) may go from the log once
+# TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID names it.
+read_deletion_log() {
+    local volume
+    volume="$(deletions_volume)" || return 1
+    { echo && read_deletions "${volume}"; } >"${WORK}/deletions.current" || return 1
+    deletion_ids "${WORK}/deletions.current" >"${WORK}/deletions.current.ids" || return 1
+    if [ -n "${TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID:-}" ]; then
+        if [[ ! "${TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID}" =~ ^${USER_ID}$ ]]; then
+            echo "tigerduck-backup: error: TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID is not a user id" >&2
+            return 1
+        fi
+        printf '%s\n' "${TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID}" | tr 'A-F' 'a-f' | tr -d '-' \
+            >>"${WORK}/deletions.current.ids"
+    fi
+    deletion_log_kept "$1"
+}
+
 # snapshot_to TARGET: a plain dump, uncompressed so that restic finds what the
 # last one already holds; restic compresses and encrypts it. A dump that
 # fails leaves no snapshot. Privileges name roles a restore may not have;
-# monitor-role grants them again at start. Then the account deletion log,
-# which restic cannot take into the same snapshot as a stream: taken after
-# the dump, it names every account deleted before the dump. It is read in a
-# container of its own, which needs neither the backend nor the portal up;
-# a volume without the file yet is an empty log.
+# monitor-role grants them again at start.
 snapshot_to() {
-    local target="$1" output summary id added stored usage objects="" bytes="" volume logged=1
+    local target="$1" output summary id added stored usage objects="" bytes=""
     if [ "${target}" = r2 ]; then
         keep_r2_within_budget 0
     fi
@@ -476,18 +572,10 @@ snapshot_to() {
         die "restic reported no summary of the snapshot into ${target}"
     id="$(json_field snapshot_id "${summary}")"
     [ -n "${id}" ] || die "restic reported no snapshot in ${target}"
+    : >"${WORK}/dumped-${target}"
     added="$(json_field data_added "${summary}")"
     stored="$(json_field data_added_packed "${summary}")"
     log "snapshot ${id} in ${target}: added to the repository ${added} bytes (${stored} stored)"
-    if volume="$(deletions_volume)"; then
-        restic_on "${target}" backup --quiet --host tigerduck --tag deletions \
-            --stdin-filename "${DELETIONS_FILE}" --stdin-from-command -- \
-            docker run --rm --network none -v "${volume}:/deletions:ro" --entrypoint sh \
-            "${DRILL_IMAGE}" -c "test ! -e /deletions/${DELETIONS_FILE} || cat /deletions/${DELETIONS_FILE}" ||
-            logged=""
-    else
-        logged=""
-    fi
     if [ "${target}" = r2 ]; then
         # Again with the new snapshot in.
         keep_r2_within_budget 0
@@ -502,7 +590,19 @@ snapshot_to() {
         restic_on r2 forget --keep-within "${R2_RETENTION}" ${PRUNE} >/dev/null ||
             die "forgetting R2's snapshots past ${R2_RETENTION} failed"
     fi
-    [ -n "${logged}" ] || die "the snapshot of the account deletion log into ${target} failed"
+}
+
+# store_deletion_log TARGET: the account deletion log, read and checked after
+# TARGET's dump, in a snapshot of its own beside it, since restic cannot take
+# a stream and a file into one.
+store_deletion_log() {
+    read_deletion_log "$1" &&
+        restic_on "$1" backup --quiet --host tigerduck --tag deletions \
+            --stdin --stdin-filename "${DELETIONS_FILE}" <"${WORK}/deletions.current" ||
+        die "the snapshot of the account deletion log into $1 failed"
+    if [ "$1" = r2 ]; then
+        keep_r2_within_budget 0
+    fi
 }
 
 full_files_in_r2() {
@@ -566,10 +666,10 @@ drill_snapshot() {
     check_restored "latest snapshot in $1"
     restic_on "$1" dump --tag deletions latest "/${DELETIONS_FILE}" >"${WORK}/${DELETIONS_FILE}" ||
         die "reading the latest deletion log in $1 failed"
-    # The portal starts each write with a newline. A whole line, as the backend
-    # reads one (server/auth/deletions.py), names one account by its uuid.
-    deletions="$(grep -cE '^\{.*"user_id": *"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}".*\}$' \
-        "${WORK}/${DELETIONS_FILE}" || true)"
+    deletions="$(deletion_ids "${WORK}/${DELETIONS_FILE}")" ||
+        die "reading the latest deletion log in $1 failed"
+    deletions="$(printf '%s' "${deletions}" | grep -c '' || true)"
+    # The portal starts each write with a newline.
     lines="$(grep -c . "${WORK}/${DELETIONS_FILE}" || true)"
     rm -f "${WORK}/${DELETIONS_FILE}"
     # A line a killed portal cut off stays; the portal and the backend skip it.
@@ -631,8 +731,12 @@ part() {
     status=$?
     set -e
     if [ "${status}" -eq 0 ]; then
-        record last_success_at "${kind}" ||
-            die "could not record the ${kind} in ops.backup_status (run ./start.sh so monitor-role creates it)"
+        # Not a die: the parts after this one, a deletion log among them, still run.
+        record last_success_at "${kind}" || {
+            echo "tigerduck-backup: error: could not record the ${kind} in ops.backup_status (run ./start.sh so monitor-role creates it)" >&2
+            record last_failure_at "${kind}" || true
+            FAILED="${FAILED} ${kind}"
+        }
     else
         record last_failure_at "${kind}" || true
         FAILED="${FAILED} ${kind}"
@@ -651,8 +755,8 @@ drill_restic() {
     esac
     for target in ${RESTIC_TARGETS}; do
         case "${FAILED} " in
-            *" snapshot_${target} "*)
-                part "drill_snapshot_${target}" die "this run's snapshot into ${target} failed" ;;
+            *" snapshot_${target} "* | *" deletions_${target} "*)
+                part "drill_snapshot_${target}" die "this run's snapshot or deletion log into ${target} failed" ;;
             *) part "drill_snapshot_${target}" drill_snapshot "${target}" ;;
         esac
     done
@@ -686,6 +790,10 @@ cmd_snapshot() {
     part disk check_disk
     for target in ${RESTIC_TARGETS}; do
         part "snapshot_${target}" snapshot_to "${target}"
+        # Beside a dump that landed, though its bookkeeping failed after.
+        if [ -e "${WORK}/dumped-${target}" ]; then
+            part "deletions_${target}" store_deletion_log "${target}"
+        fi
     done
     if [ -n "${MORNING}" ] && [ "$(date +%u)" = 7 ]; then
         part full cmd_full
