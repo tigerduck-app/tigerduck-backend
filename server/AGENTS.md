@@ -221,6 +221,11 @@ into the backend container via `docker-compose.yml`.
   the backend runs each nightly and once as it starts, before the
   scheduler, so rows a portal restore brings back are purged before any
   writer sees them.
+- An account is deleted only through `_delete_account`
+  (`portal/app/routes/deregister.py`), which records it with
+  `record_deletion` before its transaction commits; the backend deletes the
+  recorded accounts again as it starts (`auth/deletions.py`), before the
+  retention purges.
 - asyncpg refuses a statement with more than 32,767 bind parameters. A
   filter on ids gathered across users goes through `in_array` (`db.py`),
   one array parameter, rather than `in_()`, which binds one per value, and
