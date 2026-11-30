@@ -134,7 +134,7 @@ export function Layout() {
         className="min-w-0 flex-[999_1_560px] px-10 pb-16 pt-8 tablet:px-7 tablet:pb-14 tablet:pt-7 phone:px-4 phone:pb-12 phone:pt-5"
         style={{ overflowAnchor: "none" }}
       >
-        <div className="flex w-full max-w-[1180px] flex-col gap-6">
+        <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-6">
           <Outlet />
         </div>
       </main>
