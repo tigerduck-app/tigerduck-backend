@@ -456,6 +456,48 @@ async def test_a_make_up_filed_as_a_change_holds_the_posts_other_changes_for_rev
     assert await announcement_course.changes() == []
 
 
+async def test_a_range_past_the_term_ends_on_its_last_day(announcement_course):
+    text = "11/16 起到學期末改到 IB-302"
+    await announcement_course.post(text=text, scores={"class_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            course_changes=[
+                extracted_change(kind="room", room="IB-302", mode="range",
+                                 start_date="2026-11-16", end_date="2027-01-31", evidence=text)
+            ],
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert (item.payload["start_date"], item.payload["end_date"]) == ("2026-11-16", "2027-01-08")
+    assert item.checks["term"]["ok"] and item.passes_checks
+
+
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [("2027-01-11", "2027-01-31"), ("2026-12-01", "2027-12-15")],
+    ids=["starts-after", "ends-a-year-later"],
+)
+async def test_a_range_not_ending_the_term_is_left_as_it_is(announcement_course, first, last):
+    await announcement_course.post(text="停課")
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_cancel"],
+            course_changes=[
+                extracted_change(mode="range", start_date=first, end_date=last, evidence="停課")
+            ],
+        ),
+        auto_apply=True,
+    )
+
+    (item,) = await announcement_course.items()
+    assert (item.payload["end_date"], item.checks["term"]["ok"]) == (last, False)
+    assert await announcement_course.changes() == []
+
+
 async def test_a_cancellation_on_a_weekday_the_course_never_meets_on_waits_for_review(
     announcement_course,
 ):
