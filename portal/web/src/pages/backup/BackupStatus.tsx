@@ -135,7 +135,7 @@ function Body({ s }: { s: Status }) {
 
       <div className="flex flex-wrap items-start gap-6">
         <Panel title="Copies" className="flex-[3_1_560px]">
-          <Scroll>
+          <Scroll label="Copies table">
             <table className="w-full min-w-[600px] text-[13px]">
               <thead>
                 <Head cols={["Copy", "Keeps", "Size", "Last", "State"]} />
@@ -186,7 +186,7 @@ function Body({ s }: { s: Status }) {
       </div>
 
       <Panel title="Recent runs">
-        <Scroll>
+        <Scroll label="Recent runs table">
           <table className="w-full min-w-[640px] text-[13px]">
             <thead>
               <Head cols={["Started", "Run", "Result", "Dump", "Stored", "Took"]} />
@@ -223,7 +223,7 @@ function Body({ s }: { s: Status }) {
           <Disk disk={s.disk} />
         </Panel>
         <Panel title="Retention" aside={<span className="text-[13px] text-ink-3">Cleanup {when(s.retention.last_run_at)}</span>} className="flex-[3_1_560px]">
-          <Scroll>
+          <Scroll label="Retention table">
             <table className="w-full min-w-[520px] text-[13px]">
               <thead>
                 <Head cols={["Data", "Kept", "Counted from", "Deleted"]} />
@@ -249,9 +249,9 @@ function Body({ s }: { s: Status }) {
 }
 
 /** A table that scrolls sideways inside its panel; positioned so its hidden text cannot widen the page. */
-function Scroll({ children }: { children: ReactNode }) {
+function Scroll({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div tabIndex={0} role="region" aria-label="Table" className="relative overflow-x-auto pb-1 focus-visible:outline-2">
+    <div tabIndex={0} role="region" aria-label={label} className="relative overflow-x-auto pb-1 focus-visible:outline-2">
       {children}
     </div>
   );

@@ -144,7 +144,7 @@ function generate(s: Student): TimelineEntry[] {
     return out.map((e, i) => ({ ...e, id: `t${i}` }));
   }
   const demo = isDemo(s.id);
-  const brokenSince = demo || s.account === "needs_sign_in" ? 2 : s.account === "failing" ? 1 : 99;
+  const brokenSince = demo || s.account === "needs_sign_in" ? 2 : s.account === "failing" ? 1 : 0;
   const now = Date.now();
   for (let day = 0; day < 45; day++) {
     // Moodle syncs at 07:00, 13:00 and 21:00.
@@ -215,7 +215,7 @@ function generate(s: Student): TimelineEntry[] {
   out.push({ at: taipeiAt(6, "12:31"), kind: "course_change", title: "Room change: 計算機概論", detail: "CS1001301 · TR-312 → TR-411", tone: "ok", status: "Published", device_id: null, link: { label: "Course changes", to: "/course-changes" } });
   out.push({ at: taipeiAt(18, "22:14"), kind: "switch", title: "Cloud sync turned on in the app", detail: null, tone: "ok", status: "On", device_id: phone.device_id });
   out.push({ at: taipeiAt(9, "08:40"), kind: "sign_in", title: "Signed in", detail: null, tone: "ok", status: "OK", device_id: phone.device_id });
-  if (brokenSince < 99) {
+  if (brokenSince > 0) {
     out.push({ at: taipeiAt(brokenSince, "07:02"), kind: "sign_in", title: "Moodle sign-in failed", detail: "Stage moodle_token", tone: "bad", status: "invalid_token", device_id: null });
     out.push({ at: taipeiAt(Math.max(0, brokenSince - 1), "19:45"), kind: "sign_in", title: "Sign-in failed", detail: "Stage moodle_token", tone: "bad", status: "invalid_token", device_id: phone.device_id });
   }

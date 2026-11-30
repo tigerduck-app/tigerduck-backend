@@ -39,7 +39,8 @@ function Platforms({ platforms }: { platforms: string[] }) {
   if (!platforms.length) return <span className="text-ink-3">None</span>;
   const counts = [...platforms.reduce((m, p) => m.set(p, (m.get(p) ?? 0) + 1), new Map<string, number>())];
   return (
-    <span className="flex items-center gap-1.5" aria-label={counts.map(([p, n]) => `${n} ${platformLabel(p)}`).join(", ")}>
+    <span className="flex items-center gap-1.5">
+      <span className="sr-only">{counts.map(([p, n]) => `${n} ${platformLabel(p)}`).join(", ")}</span>
       {counts.map(([p, n]) => {
         const Icon = PLATFORM_ICON[p];
         return (

@@ -317,7 +317,7 @@ function HeaderCell<R>({
           <SortIcon className={cn("h-[13px] w-[13px]", sorted ? "text-ink" : "text-side-muted")} />
         </button>
       ) : (
-        <span>{c.label}</span>
+        <span>{c.label || <span className="sr-only">Actions</span>}</span>
       ))}
       {c.filterValue && <FilterMenu table={table} column={c} />}
     </div>

@@ -41,18 +41,18 @@ export function App() {
   return (
     <TooltipProvider delayDuration={300}>
       <SidebarProvider>
+        <a
+          href="#main"
+          className="sr-only z-50 rounded-md bg-surface px-3 py-2 focus:not-sr-only focus:absolute focus:top-2 focus:left-2"
+          onClick={(e) => {
+            e.preventDefault();
+            document.getElementById("main")?.focus();
+          }}
+        >
+          Skip to content
+        </a>
         <AppSidebar />
         <SidebarInset className="min-w-0">
-          <a
-            href="#main"
-            className="sr-only z-50 rounded-md bg-surface px-3 py-2 focus:not-sr-only focus:absolute focus:top-2 focus:left-2"
-            onClick={(e) => {
-              e.preventDefault();
-              document.getElementById("main")?.focus();
-            }}
-          >
-            Skip to content
-          </a>
           <SiteHeader />
           <main id="main" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
             <Routes>

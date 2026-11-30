@@ -70,7 +70,7 @@ function ChannelCard({ row }: { row: Row }) {
   const refused = minimum !== null && !r.ready;
 
   return (
-    <section aria-label={NAME[row.channel]} className="flex flex-col gap-3 rounded-[12px] border border-line p-4">
+    <section aria-label={`${NAME[row.channel]} minimum`} className="flex flex-col gap-3 rounded-[12px] border border-line p-4">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-[14px] font-semibold">{NAME[row.channel]}</h3>
         <Pill tone={row.minimum ? "info" : "neutral"}>{row.minimum ? `Minimum ${row.minimum}` : "No minimum"}</Pill>
