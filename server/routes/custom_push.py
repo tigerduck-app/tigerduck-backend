@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import unicodedata
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 
@@ -26,7 +27,7 @@ from server.academic_calendar.terms import current_term_code
 from server.admin_audit import AdminAuditLog, AdminPreview
 from server.auth.models import PushJob, User
 from server.bulletins.models import Bulletin
-from server.db import INSERT_CHUNK_ROWS, SessionDep, in_array
+from server.db import INSERT_CHUNK_ROWS, SessionDep
 from server.models import CustomPushSend
 from server.push.custom_push_targeting import (
     TargetClass,
@@ -135,10 +136,11 @@ async def _audience(session: AsyncSession, req: AudienceRequest, now: datetime) 
     missed = req.course_code is not None and course is None
     signed = [] if missed else await resolve_signed_in_targets(session, filt, now)
     anonymous = await resolve_target_device_ids(session, filt) if req.keeps_record else []
+    targeted = req.user_id is not None or req.device_id is not None
     anonymous_rows = await anonymous_classes(session, anonymous)
     classes = list(req.target_classes)
     return {
-        "devices": [[str(t.device_id), str(t.user_id)] for t in signed],
+        "devices": [str(t.device_id) for t in signed],
         "anonymous_devices": anonymous,
         "matched": by_class(
             [*((t.device_class, t.platform) for t in signed), *anonymous_rows], classes
@@ -147,6 +149,10 @@ async def _audience(session: AsyncSession, req: AudienceRequest, now: datetime) 
         "anonymous": by_class(anonymous_rows, classes),
         "term": term,
         "course": course,
+        # The student, or the device and its owner, a targeted push is for;
+        # it reaches signed-in devices only (`_refuse_a_targeted_record`).
+        "target_user_id": str(signed[0].user_id) if signed and targeted else None,
+        "target_device_id": str(signed[0].device_id) if signed and req.device_id else None,
     }
 
 
@@ -191,8 +197,6 @@ async def hold_audience(req: AudienceRequest, session: SessionDep) -> dict:
             "target_classes": list(req.target_classes),
             "list_id": req.list_id,
             "course_code": req.course_code,
-            "by_user": req.user_id is not None,
-            "by_device": req.device_id is not None,
         },
     )
     session.add(held)
@@ -225,35 +229,27 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="audience expired")
 
     audience = held.subject
-    # The audit row keeps the reason, and never a student id.
-    owners = {uuid.UUID(user_id) for _, user_id in audience["devices"]}
-    named = await session.scalar(
-        select(User.id)
-        .where(
-            in_array(User.id, owners),
-            User.student_id != "",
-            func.strpos(req.reason.upper(), User.student_id) > 0,
-        )
-        .limit(1)
-    )
-    if named is not None:
+    if await _names_the_target(session, req.reason, audience["target_user_id"]):
         raise HTTPException(status_code=422, detail="reason names the student id")
     request_id = held.id.hex
     kind = "record" if audience["keeps_record"] else "popup"
     # The audience held, less the devices that stopped taking pushes since,
-    # as the bulletin dispatcher keeps to the anonymous ones held.
+    # as the bulletin dispatcher sends to them.
+    classes = TargetFilter(target_classes=audience["target_classes"])
     devices = await resolve_signed_in_targets(
         session,
-        TargetFilter(
-            target_classes=audience["target_classes"],
-            among=[uuid.UUID(device_id) for device_id, _ in audience["devices"]],
-        ),
+        replace(classes, among=[uuid.UUID(device_id) for device_id in audience["devices"]]),
         now,
     )
+    anonymous = (
+        await resolve_target_device_ids(
+            session, replace(classes, among=audience["anonymous_devices"])
+        )
+        if audience["anonymous_devices"]
+        else []
+    )
     matched = len(audience["devices"])
-    # The bulletin dispatcher also sends a recorded push to the anonymous
-    # devices held, so they belong in the devices reached.
-    queued = len(devices) + len(audience["anonymous_devices"])
+    queued = len(devices) + len(anonymous)
     session.add(
         CustomPushSend(
             request_id=request_id,
@@ -286,8 +282,9 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
                 "device_id": None,
                 "list_id": None,
                 "force_ring": req.force_ring,
-                # The dispatcher sends to these alone (bulletins/dispatcher.py).
-                "device_ids": audience["anonymous_devices"],
+                # The dispatcher sends to the anonymous devices this audience
+                # holds (bulletins/dispatcher.py); the public feed reads this row.
+                "audience": request_id,
             },
         )
         session.add(bulletin)
@@ -324,14 +321,13 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
             )
             .on_conflict_do_nothing()
         )
-    # A user or device filter matches one account or device.
-    first = audience["devices"][0] if audience["devices"] else None
+    target_user_id, target_device_id = audience["target_user_id"], audience["target_device_id"]
     session.add(
         AdminAuditLog(
             actor=actor,
             action=ACTION,
-            target_user_id=uuid.UUID(first[1]) if first and audience["by_user"] else None,
-            target_device_id=uuid.UUID(first[0]) if first and audience["by_device"] else None,
+            target_user_id=uuid.UUID(target_user_id) if target_user_id else None,
+            target_device_id=uuid.UUID(target_device_id) if target_device_id else None,
             detail={
                 "request_id": request_id,
                 "kind": kind,
@@ -353,4 +349,33 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
         "queued": queued,
         "message": message,
     }
+    # The signed-in devices are sent to; only their count is kept.
+    held.subject = {**audience, "devices": matched}
     return _answer(held.result)
+
+
+@admin_router.get("/{request_id}")
+async def send_state(request_id: uuid.UUID, session: SessionDep) -> dict:
+    """Whether the audience was sent to, and the send's answer if so. Waits
+    for a send of it in progress."""
+    held = await session.get(AdminPreview, request_id, with_for_update={"read": True})
+    if held is None or held.action != ACTION:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audience not found")
+    if held.result is None:
+        return {"sent": False}
+    return {"sent": True, **_answer(held.result)}
+
+
+async def _names_the_target(session: AsyncSession, reason: str, user_id: str | None) -> bool:
+    """Whether `reason` holds the targeted student's id, in any case: the
+    audit row keeps the reason, and never a student id."""
+    if user_id is None:
+        return False
+    named = await session.scalar(
+        select(User.id).where(
+            User.id == uuid.UUID(user_id),
+            User.student_id != "",
+            func.strpos(reason.upper(), func.upper(User.student_id)) > 0,
+        )
+    )
+    return named is not None

@@ -291,13 +291,15 @@ into the backend container via `docker-compose.yml`.
   student id, answers with the first result. A custom push counts and
   holds only the signed-in devices `deliverable` (`push/pipeline.py`)
   lets the pipeline send to, and sends to those of them that still match
-  (`TargetFilter.among`); a recorded push's bulletin names the anonymous
-  devices held (`device_ids`), which the bulletin dispatcher keeps to.
+  (`TargetFilter.among`). The bulletin dispatcher sends a recorded push to
+  the anonymous devices its audience holds, read from the preview its
+  bulletin names (`dispatch_filter_json["audience"]`), so the bulletin row
+  the public feed reads holds no device id.
   A deregister's preview counts every table `ON DELETE CASCADE` reaches
   from `users` and fails when a count does, or when a cascade runs in a
   cycle; its audit row keeps an HMAC of the student id under
   `TIGERDUCK_PORTAL_DEREGISTER_KEY`, never the id. Neither action takes a
-  reason that names a student id it reaches.
+  reason that names the student id it targets.
 - The `course` and `assignment` channels deliver to iPhone and iPad only
   (`APPLE_HANDHELD_PLATFORMS`); Android posts its own class reminders.
   The reminder scans file nothing for a user with no such device and

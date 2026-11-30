@@ -6,10 +6,14 @@ receive `kind="custom_push_bulletin"` and the filter's `force_ring`.
 
 from __future__ import annotations
 
+import uuid
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from server.admin_audit import AdminPreview
 from server.bulletins.dispatcher import dispatch_pending_bulletins
 from server.bulletins.models import (
     Bulletin,
@@ -194,10 +198,16 @@ async def test_dispatch_filter_json_force_ring_false_silences_apple(
     assert "sound" not in req.message["aps"]
 
 
+@pytest.mark.usefixtures("db_session")
+@pytest.mark.parametrize("pruned", [False, True], ids=["held", "pruned"])
 async def test_a_held_audience_takes_no_device_registered_since(
-    prepared_engine: AsyncEngine, test_settings: Settings
+    prepared_engine: AsyncEngine, test_settings: Settings, pruned: bool
 ) -> None:
+    """The anonymous devices held stay on the audience (`admin_previews`),
+    off the bulletin row every feed request reads; once it is pruned, the
+    bulletin reaches none of them."""
     factory = async_sessionmaker(prepared_engine, expire_on_commit=False)
+    audience = uuid.uuid4()
     async with factory() as session:
         for did in ("held-1", "held-gone", "late-1"):
             session.add(
@@ -232,9 +242,18 @@ async def test_a_held_audience_takes_no_device_registered_since(
                 "device_id": None,
                 "list_id": None,
                 "force_ring": False,
-                "device_ids": ["held-1", "held-gone"],
+                "audience": audience.hex,
             },
         )
+        if not pruned:
+            session.add(
+                AdminPreview(
+                    id=audience,
+                    action="push.custom.send",
+                    expires_at=datetime.now(UTC) + timedelta(minutes=10),
+                    subject={"anonymous_devices": ["held-1", "held-gone"]},
+                )
+            )
         session.add(bulletin)
         await session.commit()
         bulletin_id = bulletin.id
@@ -253,4 +272,4 @@ async def test_a_held_audience_takes_no_device_registered_since(
                 )
             )
         ).scalars().all()
-    assert reached == ["held-1"]
+    assert reached == ([] if pruned else ["held-1"])

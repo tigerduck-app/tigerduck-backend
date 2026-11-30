@@ -4,6 +4,7 @@ read, the audience it counts and holds, and the send to that audience."""
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
@@ -14,15 +15,19 @@ from server.academic_calendar.models import SemesterTerm
 from server.academic_calendar.terms import current_term_code
 from server.admin_audit import AdminAuditLog, AdminPreview
 from server.auth.models import DevicePushToken, PushDelivery, PushJob, User, UserDevice
-from server.bulletins.models import Bulletin
+from server.bulletins.dispatcher import dispatch_pending_bulletins
+from server.bulletins.models import Bulletin, BulletinDispatch
 from server.db import build_session_factory
 from server.models import CustomPushSend, DeviceRegistration
+from server.push.apns_client import RecordingSender
+from server.push.fcm_client import RecordingFcmSender
 from server.push.job_payloads import (
     build_apns_for_job,
     build_custom_push_payload,
     build_fcm_for_job,
 )
 from server.push.pipeline import run_push_tick
+from server.push.router import PushRouter
 from server.sync.models.courses import UserCourse
 from server.tests.test_push_pipeline import _worker
 
@@ -293,7 +298,9 @@ async def test_the_preview_counts_only_the_devices_the_pipeline_sends_to(
     assert delivered == reached
 
 
-async def test_a_send_goes_to_the_audience_held_and_no_one_since(admin_client, db_session):
+async def test_a_send_goes_to_the_audience_held_and_no_one_since(
+    admin_client, db_session, prepared_engine, test_settings
+):
     phone = await _recipients(db_session)
     record = await _hold(admin_client, target_classes=["iphone"], keeps_record=True)
     popup = await _hold(admin_client, target_classes=["iphone"])
@@ -304,10 +311,63 @@ async def test_a_send_goes_to_the_audience_held_and_no_one_since(admin_client, d
     await _send(admin_client, record["request_id"])
     await _send(admin_client, popup["request_id"])
 
+    router = PushRouter(apple=RecordingSender(), android=RecordingFcmSender())
+    try:
+        await dispatch_pending_bulletins(
+            build_session_factory(prepared_engine), router, test_settings
+        )
+    finally:
+        await router.close()
+
     jobs = (await db_session.execute(select(PushJob.device_id))).scalars().all()
-    bulletin = await db_session.scalar(select(Bulletin))
+    reached = (await db_session.execute(select(BulletinDispatch.device_id))).scalars().all()
     assert jobs == [phone.id, phone.id]
-    assert sorted(bulletin.dispatch_filter_json["device_ids"]) == ["anon-iphone", "anon-legacy"]
+    assert sorted(reached) == ["anon-iphone", "anon-legacy"]
+
+
+async def test_the_public_bulletin_row_holds_no_device_of_the_audience(
+    admin_client, db_session
+):
+    """`GET /v3/bulletins` reads every listed bulletin's row whole."""
+    await _recipients(db_session)
+    held = await _hold(admin_client, target_classes=["iphone"], keeps_record=True)
+
+    await _send(admin_client, held["request_id"])
+
+    bulletin = await db_session.scalar(select(Bulletin))
+    assert "anon-" not in json.dumps(bulletin.dispatch_filter_json)
+
+
+async def test_an_audience_holds_no_account_and_once_sent_only_its_count(
+    admin_client, db_session
+):
+    phone = await _recipients(db_session)
+    held = await _hold(admin_client, target_classes=["iphone"])
+    row = await db_session.get(AdminPreview, uuid.UUID(held["request_id"]))
+
+    assert str(phone.user_id) not in json.dumps(row.subject)
+    assert (await _send(admin_client, held["request_id"])).status_code == 200
+    await db_session.refresh(row)
+    assert str(phone.id) not in json.dumps(row.subject)
+
+
+async def test_a_send_counts_only_the_anonymous_devices_still_taking_pushes(
+    admin_client, db_session
+):
+    await _recipients(db_session)
+    held = await _hold(admin_client, target_classes=["iphone"], keeps_record=True)
+    await db_session.execute(
+        update(DeviceRegistration)
+        .where(DeviceRegistration.device_id == "anon-legacy")
+        .values(server_push_enabled=False)
+    )
+    await db_session.commit()
+
+    resp = await _send(admin_client, held["request_id"])
+
+    assert held["matched"]["total"] == 3
+    assert resp.json()["queued"] == 2
+    assert await db_session.scalar(select(CustomPushSend.total)) == 2
 
 
 async def test_a_send_skips_the_held_devices_that_stopped_taking_pushes(
@@ -387,20 +447,74 @@ async def test_two_sends_of_one_request_at_once_send_it_once(
     assert await _count(db_session, AdminAuditLog) == 1
 
 
-@pytest.mark.parametrize("target", ["user", "device", "everyone"])
-async def test_a_send_refuses_a_reason_naming_a_student_it_reaches(
+@pytest.mark.parametrize("target", ["user", "device"])
+async def test_a_send_refuses_a_reason_naming_the_student_it_targets(
     admin_client, db_session, target
 ):
     phone = await _device(db_session, "B11015001")
     await _device(db_session, "B22222222")
     await db_session.commit()
     by = {"user": {"user_id": "b11015001"}, "device": {"device_id": str(phone.id)}}
-    held = await _hold(admin_client, target_classes=["iphone"], **by.get(target, {}))
+    held = await _hold(admin_client, target_classes=["iphone"], **by[target])
 
     resp = await _send(admin_client, held["request_id"], reason="Asked by b11015001")
 
     assert (resp.status_code, resp.json()["detail"]) == (422, "reason names the student id")
     assert await _count(db_session, PushJob) == 0
+
+
+async def test_a_student_id_stored_in_lower_case_is_found_in_the_reason(
+    admin_client, db_session
+):
+    phone = await _device(db_session, "b11015001")
+    await db_session.commit()
+    held = await _hold(admin_client, target_classes=["iphone"], device_id=str(phone.id))
+
+    resp = await _send(admin_client, held["request_id"], reason="Asked by B11015001")
+
+    assert resp.status_code == 422
+
+
+async def test_a_push_to_everyone_takes_a_reason_holding_a_recipients_id(
+    admin_client, db_session
+):
+    """Every recipient's id is no part of a broadcast's reason; a short one
+    such as a test account's would refuse unrelated reasons."""
+    await _device(db_session, "TEST")
+    await db_session.commit()
+    held = await _hold(admin_client, target_classes=["iphone"])
+
+    resp = await _send(admin_client, held["request_id"], reason="Latest build")
+
+    assert resp.status_code == 200, resp.text
+
+
+async def test_the_state_of_a_request_waits_for_its_send_and_answers_it(
+    admin_client, db_session, prepared_engine
+):
+    await _recipients(db_session)
+    held = await _hold(admin_client, target_classes=["iphone"])
+    state = f"/admin/custom-push/{held['request_id']}"
+    factory = build_session_factory(prepared_engine)
+
+    before = await admin_client.get(state)
+    async with factory() as holder:
+        await holder.execute(
+            select(AdminPreview)
+            .where(AdminPreview.id == uuid.UUID(held["request_id"]))
+            .with_for_update()
+        )
+        send = asyncio.create_task(_send(admin_client, held["request_id"]))
+        await _waiting_on_locks(factory, 1)
+        during = asyncio.create_task(admin_client.get(state))
+        await _waiting_on_locks(factory, 2)
+        await holder.rollback()
+    sent, during = await asyncio.gather(send, during)
+    unknown = await admin_client.get(f"/admin/custom-push/{uuid.uuid4().hex}")
+
+    assert before.json() == {"sent": False}
+    assert during.json() == {"sent": True, **sent.json()}
+    assert unknown.status_code == 404
 
 
 async def test_an_audience_held_too_long_sends_nothing(admin_client, db_session):

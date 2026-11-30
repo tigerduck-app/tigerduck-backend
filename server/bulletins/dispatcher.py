@@ -10,7 +10,8 @@ the others, and a crash mid-fan-out leaves the DB in a recoverable state
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from itertools import batched
 
@@ -19,6 +20,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from server.admin_audit import AdminPreview
 from server.bulletins.matcher import match_device_ids
 from server.bulletins.models import (
     FAILED_BULLETIN_RETRY_DELAY,
@@ -176,13 +178,13 @@ async def _dispatch_one(
                 device_id=bulletin.dispatch_filter_json.get("device_id"),
                 list_id=bulletin.dispatch_filter_json.get("list_id"),
             )
+            audience = bulletin.dispatch_filter_json.get("audience")
+            if audience is not None:
+                # The anonymous devices the operator confirmed, less those
+                # that stopped taking pushes since; none once it is pruned.
+                held = await session.get(AdminPreview, uuid.UUID(audience))
+                filt = replace(filt, among=held.subject["anonymous_devices"] if held else [])
             device_ids = await resolve_target_device_ids(session, filt)
-            held = bulletin.dispatch_filter_json.get("device_ids")
-            if held is not None:
-                # The audience the operator confirmed, less the devices
-                # that stopped taking pushes since.
-                held = set(held)
-                device_ids = [d for d in device_ids if d in held]
         else:
             device_ids = await match_device_ids(
                 session,

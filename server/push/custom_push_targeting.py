@@ -60,8 +60,10 @@ class TargetFilter:
     # The takers of this course in `term`; anonymous devices take none.
     course_code: str | None = None
     term: str | None = None
-    # Only these signed-in devices, as of a held audience.
-    among: Sequence[uuid.UUID] | None = None
+    # Only these devices, as of a held audience: `user_devices` ids to
+    # `resolve_signed_in_targets`, anonymous device ids to
+    # `resolve_target_device_ids`.
+    among: Sequence[uuid.UUID] | Sequence[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -123,6 +125,8 @@ async def resolve_target_device_ids(
         stmt = stmt.where(DeviceRegistration.user_id == filt.user_id)
     if filt.device_id is not None:
         stmt = stmt.where(DeviceRegistration.device_id == filt.device_id)
+    if filt.among is not None:
+        stmt = stmt.where(in_array(DeviceRegistration.device_id, filt.among))
     stmt = stmt.order_by(DeviceRegistration.device_id)
 
     rows = (await session.execute(stmt)).scalars().all()
