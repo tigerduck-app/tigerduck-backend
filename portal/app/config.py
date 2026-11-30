@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     # to point at your public DNS name).
     backend_public_url: str = ""
     portal_public_url: str = ""
+    # Grafana's own root URL (GF_SERVER_ROOT_URL in docker-compose.yml), for
+    # the sidebar's link.
+    grafana_url: str = ""
 
     # Host LAN IPs threaded in by start.sh / _compose-files.sh — the
     # portal can't introspect the host network from inside the container.
@@ -74,9 +77,11 @@ class Settings(BaseSettings):
         if env_mode == "development":
             default_backend = "http://localhost:40000"
             default_portal = "http://localhost:40010"
+            default_grafana = "http://localhost:40020/"
         else:
             default_backend = "http://tigerduck-internal:40000"
             default_portal = "http://tigerduck-portal:40010"
+            default_grafana = "https://portal.tigerduck.app/grafana/"
         return cls(
             env=env_mode,
             apns_env=env.get("TIGERDUCK_APNS_ENV", ""),
@@ -113,6 +118,7 @@ class Settings(BaseSettings):
             portal_public_url=env.get(
                 "TIGERDUCK_PORTAL_PUBLIC_URL", default_portal
             ),
+            grafana_url=env.get("TIGERDUCK_GRAFANA_ROOT_URL") or default_grafana,
             host_lan_ips=[
                 ip.strip()
                 for ip in env.get("TIGERDUCK_HOST_LAN_IPS", "").split(",")
