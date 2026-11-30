@@ -58,7 +58,6 @@ export function TermStrip({
     <figure className="flex flex-col gap-2.5">
       <figcaption className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs font-medium text-ink-3">
         <span>Term</span>
-        <span className="phone:hidden">Click a class day to add a change</span>
       </figcaption>
       <div className="overflow-x-auto">
         <div

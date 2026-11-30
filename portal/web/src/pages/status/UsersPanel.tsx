@@ -11,6 +11,7 @@ import { platformLabel } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DataTable, PiiToggle, useTable, type Column } from "@/components/data-table";
+import { useReveal } from "@/lib/reveal";
 import { Dot, EmptyState, ErrorAlert, Panel, Pill } from "@/components/page";
 import type { UserRow } from "@/types/api";
 import { ACCOUNT, PLATFORM_ICON, ago } from "./format";
@@ -49,7 +50,7 @@ function Highlight({ text, term }: { text: string; term: string }) {
 
 export function UsersPanel() {
   const [query, setQuery] = React.useState("");
-  const [showPii, setShowPii] = React.useState(false);
+  const showPii = useReveal();
   const q = useQuery<{ items: UserRow[]; limit: number }>({
     queryKey: ["users"],
     queryFn: () => api("/api/users"),
@@ -184,7 +185,7 @@ export function UsersPanel() {
       title="Users"
       aside={
         <div className="flex w-[408px] max-w-full items-center gap-2 phone:w-full">
-          <PiiToggle shown={showPii} onToggle={() => setShowPii((s) => !s)} />
+          <PiiToggle />
           <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-[9px] border border-field px-3 text-ink-3">
             <Search className="h-4 w-4 shrink-0" />
             <input

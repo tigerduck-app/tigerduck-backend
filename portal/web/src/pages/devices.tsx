@@ -11,6 +11,7 @@ import { useHashTab } from "@/hooks/use-hash-tab";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DataTable, PiiToggle, useTable } from "@/components/data-table";
+import { useReveal } from "@/lib/reveal";
 import { PageHeading, Panel } from "@/components/page";
 import type { DevicesPayload } from "@/types/api";
 import { errorText } from "./lists/format";
@@ -29,7 +30,7 @@ export function DevicesPage() {
   const [hash, setView] = useHashTab("list");
   const view = hash === "stats" ? "stats" : "list";
   const [query, setQuery] = useState("");
-  const [showPii, setShowPii] = useState(false);
+  const showPii = useReveal();
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const q = useQuery<DevicesPayload>({
@@ -88,7 +89,7 @@ export function DevicesPage() {
   return (
     <>
       <PageHeading
-        group="Devices"
+       
         title="Devices"
         meta={
           q.data && (
@@ -141,7 +142,7 @@ export function DevicesPage() {
                   );
                 })}
               </div>
-              <PiiToggle shown={showPii} onToggle={() => setShowPii((v) => !v)} />
+              <PiiToggle />
               <label className="flex h-9 w-[280px] max-w-full items-center gap-2 rounded-[9px] border border-field px-3 text-ink-3 phone:w-auto phone:min-w-0 phone:flex-1">
                 <Search className="h-[15px] w-[15px] shrink-0" />
                 <input

@@ -71,7 +71,7 @@ export function StatusPage() {
   return (
     <>
       <PageHeading
-        group="Overview"
+       
         title="Status"
         actions={
           stats.dataUpdatedAt > 0 && (

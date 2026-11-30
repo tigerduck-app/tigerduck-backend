@@ -10,12 +10,10 @@ export const fieldClass =
   "h-10 w-full rounded-[9px] border border-field bg-surface px-2.5 text-sm text-ink placeholder:text-ink-3 disabled:opacity-60";
 
 export function PageHeading({
-  group,
   title,
   meta,
   actions,
 }: {
-  group: string;
   title: React.ReactNode;
   meta?: React.ReactNode;
   actions?: React.ReactNode;
@@ -23,10 +21,7 @@ export function PageHeading({
   return (
     <header className="flex flex-wrap items-end justify-between gap-4">
       <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-[13px] text-ink-3">{group}</span>
-        <h1 className="text-[28px] font-semibold leading-tight tracking-[-0.01em] phone:text-[22px]">
-          {title}
-        </h1>
+        <h1 className="text-[28px] font-semibold leading-tight tracking-[-0.01em] phone:text-[22px]">{title}</h1>
         {meta && <span className="font-mono text-[13px] text-ink-3">{meta}</span>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}

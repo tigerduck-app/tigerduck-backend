@@ -16,12 +16,6 @@ import { RetryDialog, SuspendDialog, type RetryBody } from "./moodle/SyncDialogs
 import { SyncLists } from "./moodle/SyncLists";
 import type { GlobalSyncJob, MoodleStatus, SyncStatsData } from "./moodle/types";
 
-export { DataInspectionPage } from "./moodle/Inspection";
-
-function every(seconds: number): string {
-  return seconds % 3600 === 0 ? `${seconds / 3600} h` : `${Math.round(seconds / 60)} min`;
-}
-
 function untilLabel(iso: string): string {
   const at = new Date(iso);
   return `until ${clock(at)} ${at.toDateString() === new Date().toDateString() ? "today" : "tomorrow"}`;
@@ -95,10 +89,8 @@ export function MoodlePage() {
   return (
     <>
       <PageHeading
-        group="Moodle"
-        title="Sync"
+        title="Moodle sync"
         // server/config.py's sync_job_tick_seconds and sync_job_batch_size; the portal cannot read them.
-        meta={status?.interval_seconds ? `Tick 30 s · batch 5 · every ${every(status.interval_seconds)} per student` : undefined}
         actions={
           <>
             <Button variant="line" size="form" disabled={!status} onClick={() => setDialog("retry")}>

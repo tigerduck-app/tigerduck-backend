@@ -6,7 +6,8 @@ import { Newspaper, Search } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { monthDayTime } from "@/lib/format";
-import { DataTable, Pager, PiiToggle, useTable } from "@/components/data-table";
+import { DataTable, useTable } from "@/components/data-table";
+import { Pager } from "@/components/list-table";
 import { EmptyState, ErrorAlert, Pill } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -31,7 +32,6 @@ export function AnnouncementList({
   selected,
   onSelect,
   showPii,
-  onTogglePii,
 }: {
   term: string;
   state: ListState;
@@ -40,7 +40,6 @@ export function AnnouncementList({
   selected: string | null;
   onSelect: (id: string) => void;
   showPii: boolean;
-  onTogglePii: () => void;
 }) {
   const q = state.query.trim();
   const listQ = useQuery({
@@ -102,7 +101,6 @@ export function AnnouncementList({
             className="min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-ink-3"
           />
         </label>
-        <PiiToggle shown={showPii} onToggle={onTogglePii} what="announcement text" />
       </div>
       <div
         role="radiogroup"
@@ -157,14 +155,11 @@ export function AnnouncementList({
               }
             />
             <Pager
-              table={{
-                page: state.page,
-                pages: Math.max(1, Math.ceil(total / data.per_page)),
-                perPage: data.per_page,
-                total,
-                rows,
-                setPage: (page) => onState({ ...state, page }),
-              }}
+              page={state.page}
+              perPage={data.per_page}
+              total={total}
+              onPage={(page) => onState({ ...state, page })}
+              onPerPage={() => {}}
             />
           </>
         )

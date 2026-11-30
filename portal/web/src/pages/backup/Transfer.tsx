@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ErrorAlert, FormDialog, PageHeading, Pill, fieldClass, type Tone } from "@/components/page";
+import { ErrorAlert, FormDialog, Pill, fieldClass, type Tone } from "@/components/page";
 import { useEnv } from "@/hooks/use-env";
 import { ApiError, api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -25,6 +25,8 @@ import { copyText } from "@/lib/copy";
 import { fileSize, monthDayTime } from "@/lib/format";
 
 const RESTART = "./stop.sh && ./start.sh";
+// Mock mode has no server to stream a file from; its fixture names the file instead.
+const MOCK = import.meta.env.MODE === "mock";
 const STOP = "docker stop tigerduck-internal";
 const STEPS = ["Stop the backend", "Dump the live database", "Restore the file", "Restart the stack"];
 const ACCEPTED = /\.(tar\.gz|tgz)$/i;
@@ -63,11 +65,25 @@ const OUTCOME: Record<JournalEntry["event"], [string, Tone]> = {
   started: ["Unfinished", "warning"],
 };
 
+// The browser-side click trick is the standard way to push a Blob out as a
+// download: the streaming stays on fetch(), with no anchor rewriting on the way.
+function download(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 function fileMeta(f: File): string {
   return `Portal export · ${fileSize(f.size)} · ${monthDayTime(new Date(f.lastModified).toISOString())}`;
 }
 
-export function BackupPage() {
+/** Export and restore; the Backup page holds them under its status. */
+export function Transfer() {
   const env = useEnv();
   const qc = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
@@ -84,6 +100,11 @@ export function BackupPage() {
 
   const exportMut = useMutation({
     mutationFn: async () => {
+      if (MOCK) {
+        const { filename } = await api<{ filename: string }>("/api/backup/export", { method: "POST" });
+        download(new Blob(["TigerDuck mock export\n"]), filename);
+        return filename;
+      }
       const res = await fetch("/api/backup/export", { method: "POST" });
       if (!res.ok) {
         const body = await res.text();
@@ -92,18 +113,7 @@ export function BackupPage() {
       const disposition = res.headers.get("content-disposition") ?? "";
       const match = disposition.match(/filename="?([^";]+)"?/);
       const filename = match?.[1] ?? "tigerduck-export.tar.gz";
-      const blob = await res.blob();
-      // The browser-side click trick is the standard way to push a Blob
-      // out as a download — keeps the actual streaming on fetch() and
-      // avoids any anchor-rewrite middlebox surprises.
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      download(await res.blob(), filename);
       return filename;
     },
     onSuccess: (name) => toast.success(`Downloaded ${name}`),
@@ -184,12 +194,6 @@ export function BackupPage() {
 
   return (
     <>
-      <PageHeading
-        group="System"
-        title="Backup"
-        meta="tigerduck database · pg_dump --format=custom"
-      />
-
       {restored && (
         <div
           role="status"

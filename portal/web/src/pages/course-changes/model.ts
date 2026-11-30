@@ -58,6 +58,8 @@ export type Change = {
   end: string | null;
   note_zh: string | null;
   note_en: string | null;
+  /** New: the course announcement the change came from or was added from. */
+  source_announcement_id: string | null;
   created_at: string;
   created_by: string;
   updated_at: string;

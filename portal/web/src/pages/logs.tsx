@@ -113,7 +113,7 @@ export function LogsPage() {
   return (
     <>
       <PageHeading
-        group="Overview"
+       
         title="Logs"
         actions={
           <>
