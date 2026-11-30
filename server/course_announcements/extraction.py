@@ -33,7 +33,7 @@ RULES = """# 課程公告抽取規則
 
 ## course_changes：這門課既有上課的變動
 
-- `cancelled`：停課。`room`：改教室，`room` 填新教室。`start` / `end`：上課時間提早或延後，填新的 `HH:mm`，24 小時制（晚上 7 點是 19:00）。`online`：那次課改成同步線上上課，`note_zh` 寫 40 字內的中文說明，沒有說明就 null。改為錄影授課（看預錄的影片代替上課）是 `cancelled`，不是 `online`。`note`：其他變動，`note_zh` 寫 40 字內的中文說明。
+- `cancelled`：停課。`room`：改教室，`room` 填新教室。`start` / `end`：上課時間提早或延後，填新的 `HH:mm`，24 小時制（晚上 7 點是 19:00）。`online`：那次課改成同步線上上課，`note_zh` 寫 40 字內的中文說明，沒有說明就 null。改為錄影授課（看預錄的影片代替上課）也是 `cancelled`，不是 `online`，`note_zh` 填「錄影授課」；其他 `cancelled` 的 `note_zh` 為 null。`note`：其他變動，`note_zh` 寫 40 字內的中文說明。
 - 每個受影響的日期一筆，`mode` 為 `day`，`end_date` 等於 `start_date`。原文明寫一段連續期間（「12/1 到 12/15 停課」）才用 `range`。`excluded_weekdays` 除非原文寫明，一律空陣列。
 - `periods`：原文寫了節次才填（NTUST 節次字串，如 "3"、"A"），否則 null。原文的 W2、F9-10 是星期代碼加節次，只填節次（"2"；"9"、"10"）。沒寫的欄位一律 null。
 - 補課不放這裡，放 `makeup_classes`。照常上課不放這裡，放 `held_as_usual`。

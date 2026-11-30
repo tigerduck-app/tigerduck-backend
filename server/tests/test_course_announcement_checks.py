@@ -205,6 +205,23 @@ async def test_a_ranges_periods_drop_a_weekday_letter_only_when_it_is_for_that_d
     assert change_payload(every_day)["periods"] == ["M3", "R6"]
 
 
+@pytest.mark.parametrize(
+    ("note", "names"),
+    [
+        (" 錄影授課 ", ("錄影授課", "Recorded lecture")),
+        ("老師出差", (None, None)),
+        (None, (None, None)),
+    ],
+)
+async def test_a_cancelled_class_keeps_only_the_recorded_lecture_note(
+    db_session, course, note, names
+):
+    payload = change_payload(extracted_change(note_zh=note))
+
+    assert (payload["note_zh"], payload["note_en"]) == names
+    assert passes(await _check(db_session, payload=payload))
+
+
 async def test_a_period_the_course_does_not_meet_in_breaks_the_rules(db_session, course):
     fact = extracted_change(periods=["3"])
 
@@ -618,3 +635,21 @@ async def test_a_later_online_class_contradicts_a_room_change_and_the_reverse():
     assert mark(room, online) == {"ok": False, "announcement_id": "1-1"}
     assert mark(online, room) == {"ok": False, "announcement_id": "1-1"}
     assert mark(online, online)["ok"]
+
+
+async def test_a_later_cancellation_with_or_without_the_recorded_lecture_note_agrees():
+    plain = extracted_change()
+    recorded = extracted_change(note_zh="錄影授課")
+    later = POSTED + timedelta(hours=1)
+
+    def mark(payload, stated):
+        return contradiction(
+            course_no="CS1001301",
+            payload=change_payload(payload),
+            announcement_id="0-0",
+            posted_at=POSTED,
+            statements=[_statement(1, later, changes=[stated])],
+        )
+
+    assert mark(recorded, plain)["ok"]
+    assert mark(plain, recorded)["ok"]

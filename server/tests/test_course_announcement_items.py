@@ -446,6 +446,42 @@ async def test_a_class_moved_online_is_an_online_item(announcement_course):
     assert item.passes_checks
 
 
+async def test_a_recorded_lecture_is_applied_as_a_cancellation_with_its_note(
+    announcement_course,
+):
+    text = "11/19（四）改為錄影授課"
+    await announcement_course.post(text=text)
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_cancel"],
+            course_changes=[extracted_change(note_zh="錄影授課", evidence=text)],
+        ),
+        auto_apply=True,
+    )
+
+    (item,) = await announcement_course.items()
+    assert (item.state, item.payload["kind"]) == ("applied", "cancelled")
+    (change,) = await announcement_course.changes()
+    assert (change.kind, change.note_zh, change.note_en) == (
+        "cancelled", "錄影授課", "Recorded lecture",
+    )
+
+
+async def test_a_post_restating_a_recorded_lecture_as_a_cancellation_makes_no_item(
+    announcement_course,
+):
+    await announcement_course.applied(
+        None, date(2026, 11, 19), note_zh="錄影授課", note_en="Recorded lecture"
+    )
+    await announcement_course.post()
+
+    await announcement_course.extract(CANCEL_19, auto_apply=True)
+
+    assert await announcement_course.items() == []
+    assert len(await announcement_course.changes()) == 1
+
+
 async def test_a_class_on_a_weekday_the_courses_never_meet_on_is_make_up_information(
     announcement_course,
 ):

@@ -470,7 +470,12 @@ def _pair(
 
 
 def _same(stored: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
-    return all(stored[field] == payload[field] for field in payload if field not in _UNSTATED)
+    """Whether `payload` restates `stored`. A cancellation stated without a
+    note restates one with a note."""
+    unstated = _UNSTATED
+    if payload["kind"] == "cancelled" and payload["note_zh"] is None:
+        unstated = (*_UNSTATED, "note_zh")
+    return all(stored[field] == payload[field] for field in payload if field not in unstated)
 
 
 def _removal(
