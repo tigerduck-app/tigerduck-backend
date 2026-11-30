@@ -90,14 +90,18 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   the table's rows by Taipei day with the days of the sessions still kept,
   creates `version_reporting_days`, and indexes `push_jobs`,
   `push_deliveries` and `sync_log_entries` for the purges and the metrics
-  without blocking writes. Do not deploy during the 04:30 backup or another
+  without blocking writes. Do not deploy during a backup (the nightly one
+  at 04:30 and the snapshots at 06:30, 14:30 and 22:30 Taipei) or another
   long transaction: the concurrent builds wait for it, and past the
   10-second lock timeout the upgrade fails and restarts with the container.
   Rollback: `docker compose exec backend alembic downgrade fefd80be557b`,
-  then check out 4.7.1 and run `./start.sh`. The downgrade drops the
-  indexes, the new columns and `version_reporting_days`; the days stay on
-  Taipei days, which 4.7.1 reads only for their times. Rows the purges
-  deleted stay deleted.
+  then check out 4.7.1, put back this release's `monitoring/loki/loki.yml`
+  and the `--storage.tsdb.retention.time=365d` line in
+  `docker-compose.yml`, and run `./start.sh`: with 4.7.1's 30 days,
+  Prometheus and Loki delete everything older at their next compaction.
+  The downgrade drops the indexes, the new columns and
+  `version_reporting_days`; the days stay on Taipei days, which 4.7.1
+  reads only for their times. Rows the purges deleted stay deleted.
 
 ## Upgrading to 4.7.1
 

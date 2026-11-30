@@ -96,8 +96,17 @@ async def test_upgrade_keeps_the_days_of_the_sessions_and_survives_a_rerun(
                 ),
                 {"d": NOV_3},
             )
+            # An earlier time on 3 November with another version, build and
+            # channel, each greater as text than the latest's but one.
+            await conn.execute(
+                text(
+                    "UPDATE device_active_days SET last_at = :at, app_version = '4.1.0',"
+                    " app_build = '40', channel = 'android_play' WHERE day = :d"
+                ),
+                {"d": NOV_2, "at": DAY + timedelta(hours=21)},
+            )
         expected = [
-            (*times[0], None, None, None),
+            (*times[0], "4.1.0", "40", "android_play"),
             (*times[1], "4.1.0-fdroid", "31", "android_fdroid"),
         ]
 

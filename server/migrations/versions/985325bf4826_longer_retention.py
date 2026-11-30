@@ -35,14 +35,14 @@ _INDEXES = {
 def upgrade() -> None:
     """The indexes are built without blocking writes; a second run changes
     nothing."""
-    op.execute("ALTER TABLE user_devices ADD COLUMN IF NOT EXISTS app_build varchar(32)")
     op.execute(
         "ALTER TABLE device_active_days ADD COLUMN IF NOT EXISTS app_version varchar(32),"
         " ADD COLUMN IF NOT EXISTS app_build varchar(32),"
         " ADD COLUMN IF NOT EXISTS channel varchar(16)"
     )
     # Each row's first and last time, and each session still kept, on the
-    # Taipei day it falls on. The backend writes the days as it sees the
+    # Taipei day it falls on, with the version, build and channel of the
+    # latest time that has them. The backend writes the days as it sees the
     # device from now on.
     op.execute(
         "CREATE TEMP TABLE old_active_days ON COMMIT DROP AS"
@@ -54,18 +54,23 @@ def upgrade() -> None:
         """
         INSERT INTO device_active_days
             (device_id, day, first_at, last_at, app_version, app_build, channel)
-        SELECT device_id, (at AT TIME ZONE 'Asia/Taipei')::date, min(at), max(at),
-               max(app_version), max(app_build), max(channel)
+        SELECT device_id, day, first_at, last_at, latest[1][1], latest[1][2], latest[1][3]
         FROM (
-            SELECT device_id, unnest(ARRAY[first_at, last_at]) AS at,
-                   app_version, app_build, channel
-            FROM old_active_days
-            UNION ALL
-            SELECT device_id, created_at, NULL, NULL, NULL
-            FROM auth_sessions
-            WHERE device_id IS NOT NULL
-        ) AS seen
-        GROUP BY 1, 2
+            SELECT device_id, (at AT TIME ZONE 'Asia/Taipei')::date AS day,
+                   min(at) AS first_at, max(at) AS last_at,
+                   array_agg(ARRAY[app_version, app_build, channel] ORDER BY at DESC)
+                       FILTER (WHERE app_version IS NOT NULL) AS latest
+            FROM (
+                SELECT device_id, unnest(ARRAY[first_at, last_at]) AS at,
+                       app_version, app_build, channel
+                FROM old_active_days
+                UNION ALL
+                SELECT device_id, created_at, NULL, NULL, NULL
+                FROM auth_sessions
+                WHERE device_id IS NOT NULL
+            ) AS seen
+            GROUP BY 1, 2
+        ) AS days
         """
     )
     op.execute(
@@ -81,6 +86,9 @@ def upgrade() -> None:
         )
         """
     )
+    # Last before the commit: every request reads user_devices, and this
+    # holds it locked until then.
+    op.execute("ALTER TABLE user_devices ADD COLUMN IF NOT EXISTS app_build varchar(32)")
     with op.get_context().autocommit_block():
         for name, definition in _INDEXES.items():
             # A build that failed leaves an invalid index, which IF NOT EXISTS keeps.
