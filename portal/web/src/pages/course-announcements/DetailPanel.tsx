@@ -135,7 +135,7 @@ export function DetailPanel({
       {makeups.length > 0 && (
         <Section title="Make-up classes">
           {makeups.map((m, n) => (
-            <Fact key={n} fact={m} />
+            <Fact key={n} fact={m} extra={m.note_zh} />
           ))}
         </Section>
       )}

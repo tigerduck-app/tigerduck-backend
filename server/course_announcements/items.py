@@ -385,10 +385,12 @@ def _off_day(payload: Mapping[str, Any], evidence: str, weekdays: frozenset[int]
 
 
 def _makeup(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """A change as a make-up class's information payload."""
+    """A change as a make-up class's information payload, with its
+    description when it has one."""
     return {
         "date": payload["start_date"],
         **{field: payload[field] for field in ("start_time", "end_time", "periods", "room")},
+        **{field: payload[field] for field in ("note_zh", "note_en") if payload[field]},
     }
 
 

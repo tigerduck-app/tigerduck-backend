@@ -509,6 +509,30 @@ async def test_a_make_up_naming_the_class_it_replaces_is_make_up_information(
     assert (item.kind, item.state) == ("makeup", "info")
 
 
+async def test_a_make_up_keeps_the_description_of_the_change_it_was_filed_as(
+    announcement_course,
+):
+    text = "11/21（六）線上補課，使用 Teams"
+    await announcement_course.post(text=text, scores={"class_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            course_changes=[
+                extracted_change(kind="online", start_date="2026-11-21", end_date="2026-11-21",
+                                 note_zh="使用 Teams", evidence=text)
+            ],
+        )
+    )
+
+    (item,) = await announcement_course.items()
+    assert (item.kind, item.state) == ("makeup", "info")
+    assert item.payload == {
+        "date": "2026-11-21", "start_time": None, "end_time": None, "periods": None,
+        "room": None, "note_zh": "使用 Teams",
+    }
+
+
 async def test_a_range_past_the_term_ends_on_its_last_day(announcement_course):
     text = "11/16 起到學期末改到 IB-302"
     await announcement_course.post(text=text, scores={"class_change": 0.98})
