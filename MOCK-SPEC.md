@@ -41,12 +41,13 @@ Fixture coverage today:
 | Module | Endpoints |
 | --- | --- |
 | `src/mock/index.ts` | `/api/env` (env "mock", operator `operator@example.com`), `/api/version` (4.8.0), `/api/status` |
+| `src/mock/devices.ts` | `/api/devices` (10,000 devices; `limit`, `offset`, `search`), `POST /api/devices/deregister` |
 | `src/mock/status.ts` | `/api/users/stats`, `/api/users`, proposed `/api/users/stats/versions/{family}/{version}` |
 | `src/mock/academic.ts` | `/api/academic-calendar`, `/api/course-changes/terms/{term}/courses`, `.../changes` (GET, POST), `/api/course-changes/changes/{id}` (PUT, DELETE), `/api/course-announcements/pending`, `.../terms/{term}/review`, `.../terms/{term}/announcements`, `.../announcements/{id}`, `.../items/{id}/approve`, `.../items/{id}/reject`, `.../announcements/{id}/reextract` |
 | `src/mock/home.ts` | proposed `/api/app-home` and its writes (draft, paused) |
 
 Not covered yet, so these pages show their load error in mock mode: Logs,
-Announcement, Custom push, Device lists, Devices, Deregister, Semester dates,
+Announcement, Custom push, Device lists, Deregister, Semester dates,
 Moodle sync, Data inspection, Stack, Links, TLS pins, Backup and a user's page.
 
 Fixture data is invented: student ids start with `B990`/`M990` (no real
