@@ -264,6 +264,7 @@ async def test_an_exam_whose_room_and_start_are_extracted_changes_applies(announ
 
 
 async def test_rooms_are_stored_as_the_timetable_writes_them(announcement_course):
+    await announcement_course.list_rooms("EE-503")
     text = "11/16（一）期中考改至 EE503"
     await announcement_course.post(text=text, scores={"exam_info": 0.98, "class_change": 0.98})
 
@@ -287,6 +288,27 @@ async def test_rooms_are_stored_as_the_timetable_writes_them(announcement_course
     assert items[1].checks["exam_details"] == {"ok": True}
 
 
+async def test_one_students_timetable_changes_how_no_room_is_written(announcement_course):
+    await announcement_course.list_rooms("IB-305")
+    # A longer code that starts with IB, and a room no one else lists.
+    await announcement_course.list_rooms("IB3-1", "TR-313", students=1)
+    text = "11/19 改到 IB305；11/23 改到 TR313"
+    await announcement_course.post(text=text, scores={"class_change": 0.98})
+
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_change"],
+            course_changes=[
+                extracted_change(kind="room", room="IB305", evidence="11/19 改到 IB305"),
+                extracted_change(kind="room", room="TR313", start_date="2026-11-23",
+                                 end_date="2026-11-23", evidence="11/23 改到 TR313"),
+            ],
+        )
+    )
+
+    assert [i.payload["room"] for i in await announcement_course.items()] == ["IB-305", "TR313"]
+
+
 async def test_a_later_post_writing_the_room_without_its_hyphen_does_not_contradict(
     announcement_course,
 ):
@@ -296,6 +318,7 @@ async def test_a_later_post_writing_the_room_without_its_hyphen_does_not_contrad
             course_changes=[extracted_change(kind="room", room=value, evidence=evidence)],
         )
 
+    await announcement_course.list_rooms("EE-503")
     await announcement_course.post(text="11/19 改到 EE-503", scores={"class_change": 0.98})
     await announcement_course.post(
         2, text="提醒：11/19 改到 EE503", posted=timedelta(days=1), scores={"class_change": 0.98}
@@ -318,18 +341,9 @@ async def test_a_pending_item_holding_its_room_as_extracted_is_not_contradicted_
         )
 
     await announcement_course.post(text="11/19 改到 IB302", scores={"class_change": 0.98})
-    # IB is no building of the term's timetable yet, so the item keeps IB302.
+    # No timetable lists IB-302 yet, so the item keeps IB302.
     await announcement_course.extract(room("11/19 改到 IB302"))
-    async with announcement_course.factory() as session:
-        user = await session.scalar(select(User))
-        session.add(
-            UserCourse(
-                user_id=user.id, semester="1151", course_key="client:1151:CS1001302",
-                course_no="CS1001302", course_name="資料結構", schedule_json={"2": ["3"]},
-                classroom="IB-101",
-            )
-        )
-        await session.commit()
+    await announcement_course.list_rooms("IB-302")
     await announcement_course.post(
         2, text="提醒：11/19 改到 IB302", posted=timedelta(days=1), scores={"class_change": 0.98}
     )

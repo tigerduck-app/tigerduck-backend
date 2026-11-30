@@ -19,11 +19,11 @@ from server.course_announcements.checks import (
     check_change,
     contradiction,
     exam_payload,
+    listed_rooms,
     lock_courses,
     meeting_weekdays,
     normalize_room,
     passes,
-    room_buildings,
     stated_weekdays,
 )
 from server.sync.models import UserCourse
@@ -418,7 +418,12 @@ async def test_a_course_meets_on_the_weekdays_of_its_class_times(db_session, cou
     assert await meeting_weekdays(db_session, "1151", "CS1001302") == set()
 
 
-BUILDINGS = frozenset({"AU", "E1", "E2", "EE", "HHC", "IB", "MA", "RB", "T4", "TR"})
+LISTED = frozenset(
+    {
+        "E1-137", "EE-503", "HHC-D507", "IB-101", "IB-601", "IB-601-2", "MA-405", "T4-405",
+        "TR-310-2", "TR-313", "TR-609",
+    }
+)
 
 
 @pytest.mark.parametrize(
@@ -447,68 +452,83 @@ BUILDINGS = frozenset({"AU", "E1", "E2", "EE", "HHC", "IB", "MA", "RB", "T4", "T
         ("TRA", "TRA"),
         ("HHCD507", "HHCD507"),
         ("RB B1", "RB B1"),
+        ("EE504", "EE504"),
         (None, None),
     ],
 )
 async def test_a_room_is_written_as_the_timetable_writes_rooms(room, normalized):
-    assert normalize_room(room, BUILDINGS) == normalized
+    assert normalize_room(room, LISTED) == normalized
 
 
 async def test_empty_or_long_text_is_only_stripped():
     long = ("TR" + " " * 5000 + "!", "管" + "\u0085" * 5000 + "!", "TR" + "-1" * 5000 + "-")
     for room in ("", " ", *long):
-        assert normalize_room(room, BUILDINGS) == room.strip()
+        assert normalize_room(room, LISTED) == room.strip()
 
 
-async def test_building_codes_come_from_the_terms_timetable_rooms(db_session, course):
-    user = await db_session.scalar(select(User))
-    db_session.add_all(
-        [
-            UserCourse(
-                user_id=user.id, semester="1151", course_key="client:1151:EE1001301",
-                course_no="EE1001301", course_name="電路學", classroom="TR-313",
-                classroom_map={
-                    "2-3": "e1-137", "2-4": "華夏校區", "2-5": "T4 405", "2-6": "ABCDE-1",
-                },
-            ),
-            UserCourse(
-                user_id=user.id, semester="1142", course_key="client:1142:EE1001301",
-                course_no="EE1001301", course_name="電路學", classroom="AU-101",
-            ),
-        ]
-    )
-    await db_session.commit()
+async def test_a_code_that_starts_a_longer_one_reads_as_the_listed_room():
+    listed = frozenset({"IB-305", "IB3-101"})
 
-    assert await room_buildings(db_session, "1151") == {"TR", "IB", "E1"}
-    assert normalize_room("e1137", await room_buildings(db_session, "1151")) == "E1-137"
-    assert normalize_room("EE503", frozenset()) == "EE503"
-
-
-async def test_a_code_that_starts_a_longer_one_does_not_split_it():
-    assert normalize_room("EE-503", {"E"}) == "EE-503"
-    assert normalize_room("RB-101", {"R"}) == "RB-101"
+    assert normalize_room("IB305", listed) == "IB-305"
+    assert normalize_room("ib3 101", listed) == "IB3-101"
+    assert normalize_room("IB3101", listed | {"IB-3101"}) == "IB3101"
 
 
 async def test_a_one_letter_code_is_split_only_at_its_hyphen():
-    assert normalize_room("R10", {"R"}) == "R10"
-    assert normalize_room("r 10", {"R"}) == "r 10"
-    assert normalize_room("r - 10", {"R"}) == "R-10"
+    assert normalize_room("R10", {"R-10"}) == "R10"
+    assert normalize_room("r 10", {"R-10"}) == "r 10"
+    assert normalize_room("r - 10", {"R-10"}) == "R-10"
 
 
-async def test_building_codes_are_the_most_used_ones_up_to_a_cap(db_session, course, monkeypatch):
-    monkeypatch.setattr(checks, "_MAX_BUILDINGS", 2)
-    user = await db_session.scalar(select(User))
+async def _student(db_session, course_no: str, semester: str = "1151", **rooms) -> None:
+    user = User()
+    db_session.add(user)
+    await db_session.flush()
     db_session.add(
         UserCourse(
-            user_id=user.id, semester="1151", course_key="client:1151:EE1001301",
-            course_no="EE1001301", course_name="電路學", classroom="E1-137",
-            classroom_map={"2-3": "E1-137", "2-4": "E1-138", "2-5": "E1-139"},
+            user_id=user.id, semester=semester, course_key=f"client:{semester}:{course_no}",
+            course_no=course_no, course_name="電路學", **rooms,
         )
+    )
+
+
+async def test_rooms_count_once_two_students_timetables_list_them(db_session, course):
+    await _student(
+        db_session, "EE1001301", classroom="TR-313",
+        classroom_map={"2-3": " e1-137", "2-4": "華夏校區", "2-5": "IB-201", "2-6": "ABCDE-1"},
+    )
+    await _student(db_session, "MA1001301", classroom="E1-137", classroom_map={"3-1": "AU-101"})
+    await _student(db_session, "MA1001301", "1142", classroom="AU-101")
+    await db_session.commit()
+
+    assert await listed_rooms(db_session, "1151") == {"TR-313", "IB-201", "E1-137"}
+
+
+async def test_one_students_upload_changes_how_no_room_is_written(db_session, course):
+    await _student(db_session, "EE1001301", classroom="TR-313")
+    await _student(db_session, "EE1001301", classroom="IB-305")
+    await _student(db_session, "EE1001302", classroom="IB-305")
+    # One student, with a code that starts with IB and a room no one else lists.
+    await _student(
+        db_session, "EE1001303", classroom="IB3-1", classroom_map={"2-3": "AU-101", "2-4": "IB3-05"}
     )
     await db_session.commit()
 
-    # E1 four times, TR and IB twice, a tie the code breaks.
-    assert await room_buildings(db_session, "1151") == {"E1", "IB"}
+    listed = await listed_rooms(db_session, "1151")
+    assert normalize_room("IB305", listed) == "IB-305"
+    assert normalize_room("TR313", listed) == "TR-313"
+    assert normalize_room("AU101", listed) == "AU101"
+
+
+async def test_listed_rooms_are_the_most_listed_up_to_a_cap(db_session, course, monkeypatch):
+    monkeypatch.setattr(checks, "_MAX_ROOMS", 2)
+    for course_no in ("EE1001301", "EE1001302"):
+        await _student(db_session, course_no, classroom="E1-137", classroom_map={"2-3": "AU-101"})
+    await _student(db_session, "EE1001303", classroom="E1-137", classroom_map={"2-3": "TR-313"})
+    await db_session.commit()
+
+    # E1-137 three students, AU-101 and TR-313 two each, a tie the name breaks.
+    assert await listed_rooms(db_session, "1151") == {"E1-137", "AU-101"}
 
 
 def _statement(n: int, posted: datetime, *, held=(), changes=(), codes=("CS1001301",)):

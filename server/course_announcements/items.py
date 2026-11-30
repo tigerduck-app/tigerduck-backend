@@ -40,12 +40,12 @@ from server.course_announcements.checks import (
     exam_details,
     exam_payload,
     is_class_day,
+    listed_rooms,
     lock_courses,
     meeting_weekdays,
     normalize_room,
     normalize_rooms,
     passes,
-    room_buildings,
     same_class_time,
     stated_weekdays,
     stored_payload,
@@ -85,9 +85,9 @@ async def record_items(
     term = announcement.term_code
     codes = sorted(set(announcement.course_codes))
     term_days = await lock_courses(session, term, codes)
-    buildings = await room_buildings(session, term)
-    statements = await course_statements(session, term, codes, buildings)
-    output = normalize_rooms(output, buildings)
+    listed = await listed_rooms(session, term)
+    statements = await course_statements(session, term, codes, listed)
+    output = normalize_rooms(output, listed)
     facts = _unique(
         (_within_term(change_payload(fact), term_days), fact["evidence"])
         for fact in output["course_changes"]
@@ -276,12 +276,12 @@ async def refresh_contradictions(
     ).all()
     if not rows:
         return
-    buildings = await room_buildings(session, term)
-    statements = await course_statements(session, term, codes, buildings)
+    listed = await listed_rooms(session, term)
+    statements = await course_statements(session, term, codes, listed)
     for item, announcement_id, posted_at in rows:
         # The room as statements read it; an item of an earlier extraction
         # holds it as extracted.
-        payload = {**item.payload, "room": normalize_room(item.payload["room"], buildings)}
+        payload = {**item.payload, "room": normalize_room(item.payload["room"], listed)}
         mark = contradiction(
             course_no=item.course_no,
             payload=payload,

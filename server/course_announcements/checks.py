@@ -185,68 +185,74 @@ def _strip(value: str | None) -> str | None:
 # A course's rooms by "weekday-period". The apps upload the map, so anything
 # but an object reads as none.
 _ROOM_MAP = "CASE jsonb_typeof(classroom_map) WHEN 'object' THEN classroom_map ELSE '{}' END"
-# The code before a timetable room's first hyphen: TR of TR-313, E1 of E1-137.
-# The apps upload the rooms, so a code is held to a letter and up to 3 more,
-# and a term to its most used codes.
-_MAX_BUILDINGS = 64
-_BUILDINGS = text(
+# The apps upload the rooms, so a room counts once this many students'
+# timetables list it, and a term keeps its most listed ones.
+_MIN_ROOM_STUDENTS = 2
+_MAX_ROOMS = 2000
+_LISTED_ROOMS = text(
     f"""
-SELECT upper(split_part(room, '-', 1)) AS code
-FROM term_courses
+SELECT upper(btrim(r.room)) AS room
+FROM user_courses AS u
 CROSS JOIN LATERAL (
-    SELECT classroom
+    SELECT u.classroom
     UNION ALL
     SELECT value FROM jsonb_each_text({_ROOM_MAP})
 ) AS r(room)
-WHERE semester = :term AND room ~ '^[A-Za-z][A-Za-z0-9]{{0,3}}-'
-GROUP BY code
-ORDER BY count(*) DESC, code
+WHERE u.semester = :term AND u.course_no IS NOT NULL AND u.enrollment_status = 'enrolled'
+  AND btrim(r.room) ~ '^[A-Za-z][A-Za-z0-9]{{0,3}}-'
+GROUP BY 1
+HAVING count(DISTINCT u.user_id) >= :students
+ORDER BY count(DISTINCT u.user_id) DESC, 1
 LIMIT :limit
 """
 )
 _ROOM_FACTS = ("course_changes", "makeup_classes", "exams")
-
-
-async def room_buildings(session: AsyncSession, term: str) -> frozenset[str]:
-    """The building codes of the term's timetable rooms, at most
-    `_MAX_BUILDINGS`."""
-    return frozenset(
-        await session.scalars(_BUILDINGS, {"term": term, "limit": _MAX_BUILDINGS})
-    )
-
-
-def normalize_room(room: str | None, buildings: Collection[str]) -> str | None:
-    """`room` written as the timetable writes rooms when it starts with one of
-    `buildings`, after a building's name at most: TR-313 for TR313, TR 313,
-    Tr313, ＴＲ３１３, 研揚大樓TR313 or Lab TR-313. The number starts with a
-    digit unless a hyphen leads it (HHC-D507), and a one-letter code needs
-    its hyphen (R10 stays). Two rooms (IB 305-306) and anything else are only
-    stripped."""
-    if not isinstance(room, str) or not buildings:
-        return _strip(room)
-    codes = "|".join(re.escape(code) for code in sorted(buildings, key=len, reverse=True))
-    found = re.fullmatch(
-        rf"(?:[^\x00-\x7f\s]*大樓|lab\b)?\s*({codes})(\s*[-–—]\s*|\s*(?=[0-9]))"
+# A room as a post writes it, one form per length of its building code: a
+# building's name at most, the code, then a hyphen or the number's first digit.
+_ROOM_FORMS = tuple(
+    re.compile(
+        rf"(?:[^\x00-\x7f\s]*大樓|lab\b)?\s*([a-z][a-z0-9]{{{n}}})(\s*[-–—]\s*|\s*(?=[0-9]))"
         r"([0-9a-z]+(?:-[0-9a-z]+)*)",
-        unicodedata.normalize("NFKC", room).strip(),
         re.IGNORECASE,
     )
-    if (
-        found is None
-        or not any(char.isdigit() for char in found[3])
-        or (len(found[1]) == 1 and not found[2].strip())
-        or re.fullmatch(r"[0-9]{3,}-[0-9]{3,}", found[3])
-    ):
-        return room.strip()
-    return f"{found[1]}-{found[3]}".upper()
+    for n in range(4)
+)
 
 
-def normalize_rooms(output: Mapping[str, Any], buildings: Collection[str]) -> dict[str, Any]:
+async def listed_rooms(session: AsyncSession, term: str) -> frozenset[str]:
+    """The term's timetable rooms, upper-cased, that `_MIN_ROOM_STUDENTS`
+    students' timetables list, the `_MAX_ROOMS` most listed."""
+    return frozenset(
+        await session.scalars(
+            _LISTED_ROOMS,
+            {"term": term, "students": _MIN_ROOM_STUDENTS, "limit": _MAX_ROOMS},
+        )
+    )
+
+
+def normalize_room(room: str | None, listed: Collection[str]) -> str | None:
+    """`room` written as the timetable writes it when that is a room of
+    `listed`: TR-313 for TR313, TR 313, Tr313, ＴＲ３１３, 研揚大樓TR313 or Lab
+    TR-313. A one-letter code needs its hyphen (R10 stays). A room that reads
+    as no listed room, or as two (IB305 when both IB-305 and IB3-05 are),
+    is only stripped."""
+    if not isinstance(room, str):
+        return room
+    written = unicodedata.normalize("NFKC", room).strip()
+    forms = {
+        f"{found[1]}-{found[3]}".upper()
+        for form in _ROOM_FORMS
+        if (found := form.fullmatch(written)) and (len(found[1]) > 1 or found[2].strip())
+    }.intersection(listed)
+    return forms.pop() if len(forms) == 1 else room.strip()
+
+
+def normalize_rooms(output: Mapping[str, Any], listed: Collection[str]) -> dict[str, Any]:
     """An extraction with the room of every fact normalized (`normalize_room`)."""
     return {
         **output,
         **{
-            key: [{**fact, "room": normalize_room(fact["room"], buildings)} for fact in output[key]]
+            key: [{**fact, "room": normalize_room(fact["room"], listed)} for fact in output[key]]
             for key in _ROOM_FACTS
         },
     }
@@ -522,14 +528,14 @@ WHERE a.term_code = :term AND a.course_codes && :codes
 
 
 async def course_statements(
-    session: AsyncSession, term: str, course_nos: Iterable[str], buildings: Collection[str]
+    session: AsyncSession, term: str, course_nos: Iterable[str], listed: Collection[str]
 ) -> list[Statement]:
     """The statements of every announcement of the term that names one of
     `course_nos`, their rooms normalized as an item's are."""
     rows = await session.execute(_STATEMENTS, {"term": term, "codes": sorted(set(course_nos))})
     statements = []
     for row in rows:
-        output = normalize_rooms(row.raw_output, buildings)
+        output = normalize_rooms(row.raw_output, listed)
         statements.append(
             Statement(
                 announcement_id=row.id,
