@@ -53,11 +53,10 @@ WHERE datname = current_database() AND backend_type = 'client backend'
   AND usename <> 'tigerduck_monitor'
 """
 
-_AUDIT_COLUMNS = "ts, actor, action, target_user_id, target_device_id, detail, ip"
-_INSERT_AUDIT = f"""
-INSERT INTO admin_audit_log ({_AUDIT_COLUMNS})
-VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
-"""
+_AUDIT_COLUMNS = ("ts", "actor", "action", "target_user_id", "target_device_id", "detail", "ip")
+# Added by later migrations, so a dump from before them lacks it: carried
+# only into a restored table that has it.
+_LATER_AUDIT_COLUMNS = ("reason_code",)
 
 
 def known_revisions() -> set[str]:
@@ -118,11 +117,24 @@ async def writers(conn) -> list[str]:
     return blockers
 
 
+async def _audit_columns(conn) -> list[str]:
+    """The columns of `admin_audit_log` a restore carries, as this database has them."""
+    present = {
+        r["column_name"]
+        for r in await conn.fetch(
+            "SELECT column_name FROM information_schema.columns"
+            " WHERE table_schema = 'public' AND table_name = 'admin_audit_log'"
+        )
+    }
+    return [*_AUDIT_COLUMNS, *(c for c in _LATER_AUDIT_COLUMNS if c in present)]
+
+
 async def audit_since(conn, exported_at: datetime) -> list:
     """The audit rows a restore of an export from `exported_at` could lose."""
+    columns = await _audit_columns(conn)
     try:
         return await conn.fetch(
-            f"SELECT {_AUDIT_COLUMNS} FROM admin_audit_log WHERE ts > $1 ORDER BY ts",
+            f"SELECT {', '.join(columns)} FROM admin_audit_log WHERE ts > $1 ORDER BY ts",
             exported_at - _COMMIT_MARGIN,
         )
     except asyncpg.UndefinedTableError:
@@ -131,16 +143,23 @@ async def audit_since(conn, exported_at: datetime) -> list:
 
 async def reapply(conn, carried: list, exported_at: datetime) -> int:
     """Puts back the carried audit rows the restored dump lacks, matched by
-    content rather than ts; returns how many."""
+    content rather than ts, with the columns the restored table has; returns
+    how many."""
+    columns = await _audit_columns(conn)
     restored = Counter(tuple(r) for r in await audit_since(conn, exported_at))
     missing = []
-    for row in map(tuple, carried):
+    for row in (tuple(r.get(c) for c in columns) for r in carried):
         if restored[row]:
             restored[row] -= 1
         else:
             missing.append(row)
     if missing:
-        await conn.executemany(_INSERT_AUDIT, missing)
+        values = ", ".join(
+            f"${i}::jsonb" if c == "detail" else f"${i}" for i, c in enumerate(columns, 1)
+        )
+        await conn.executemany(
+            f"INSERT INTO admin_audit_log ({', '.join(columns)}) VALUES ({values})", missing
+        )
     return len(missing)
 
 

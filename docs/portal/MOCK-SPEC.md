@@ -480,14 +480,16 @@ Sessions.
 
 - `StudentDetail.account.failure`: `{ stage, code, at, count }` from R1, cleared by a successful
   sign-in. `StudentDevice.notifications`: `"allowed" | "denied" | "provisional" | null` (R18).
-  `switches` are the stored values; `overrides` lists the switches an admin override holds, with
-  `at` and `by`.
+  `switches` are what the server acts on; `overrides` lists the switches an admin override holds,
+  with `at` and `by`.
 - `TimelineEntry`: `{ id, at, kind, title, detail, tone, status, device_id, intervention?,
   push_job_id?, link? }`, `kind` one of `sign_in, sync, push, course_change, switch, session, crash,
   intervention`. `intervention` is `{ id, action, actor, reason_code, reason, before, after, undo,
   switch }`, `undo` one of `available | released | undone | null`.
-- `InterventionBody`: `{ action, device_id?, session_id?, push_job_id?, switch?, value?,
-  reason_code, reason }`. `action`: `sync_switch, rerun_sync, clear_stuck_jobs, resend_push,
+- `InterventionBody`: `{ request_id, action, device_id?, session_id?, push_job_id?, switch?,
+  value?, reason_code, reason, expect }`; undo takes `{ request_id, reason_code, reason }`. A
+  dialog makes one `request_id`, so a repeated submit answers with the first result. `switch`:
+  `cloud_sync, server_push, bulletin_push`. `action`: `sync_switch, rerun_sync, clear_stuck_jobs, resend_push,
   test_push, end_session, deregister_device, reset_moodle_sign_in, delete_sync_data`. Reason codes:
   `student_request, support_case, bug_investigation, data_repair, test`. `reason` is one line, at
   most 200 characters.
@@ -831,8 +833,9 @@ One Alembic revision each, in this order; each ships with the backend change tha
 5. **Interventions (phase 2).**
    - `admin_sync_overrides (id bigserial, user_id uuid, device_id uuid, switch text, value bool,
      app_value_before bool, created_at, created_by, released_at null, released_by null)`, unique
-     on (`device_id`, `switch`) where `released_at is null`. `released_by` is `app_change`,
-     `app_report` or `undo`.
+     on (`device_id`, `switch`) where `released_at is null`. `switch` is `cloud_sync`,
+     `server_push` or `bulletin_push`; `released_by` is `app_change`, `app_report`, `undo`,
+     `replaced` or `signed_out`.
    - `student_interventions (id bigserial, user_id uuid FK ON DELETE CASCADE, device_id uuid null,
      action, reason_code, reason, before jsonb, after jsonb, actor, created_at, undone_by bigint
      null FK)`.
