@@ -5,7 +5,6 @@
 export const MOCK = import.meta.env.MODE === "mock";
 
 const READY = {
-  overview: false,
   review: false,
   pushOutcomes: false,
   changeSources: false,

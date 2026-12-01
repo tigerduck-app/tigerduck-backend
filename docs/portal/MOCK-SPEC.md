@@ -190,21 +190,29 @@ Grafana panel.
   - `key`: `backend | moodle_queue | push | school | reviews | backup | tls`.
   - `state`: `ok | warn | bad | no_data | stale | unknown`. `no_data` names the missing record in
     `needs` (G9, G7, R24, R10). `stale` means the newest measurement is older than
-    `stale_after_s`, and `last_state` is what it said then. `unknown` means the check itself
-    failed, with `error`.
-  - `history`: `[{ at, value }]`, oldest first, or null: push accepted per hour over 24 h, from
-    `push_deliveries`. The others have none.
+    `stale_after_s`, and `last_state` is what it said then; a light whose numbers are bad now
+    stays `bad`, since a stopped backup job is both. `unknown` means the check itself failed,
+    with `error`.
+  - `history`: `[{ at, value }]`, oldest first, or null: push accepted per hour over 24 h. The
+    others have none.
   - `ReviewStats = { pending, oldest_pending_at, reviewed_30d, approved_30d, rejected_30d }`.
-    `pending` and `oldest_pending_at` are the inbox's (announcements with an undecided item).
+    `pending` counts the undecided items, as the inbox's sidebar count does, and
+    `oldest_pending_at` is the oldest of them.
     `reviewed_30d` counts announcements with a decision in the last 30 days;
-    `approved_30d` and `rejected_30d` count the item decisions of those 30 days in
-    `course_announcement_item_decisions` (approve, and reject including `superseded`). The page
-    shows each as a share of their sum.
+    `approved_30d` and `rejected_30d` count the items approved and rejected in those 30 days,
+    by `decided_at` until `course_announcement_item_decisions` exists. A `superseded` item was
+    replaced by a newer extraction before anyone decided it, so it counts as neither. Editing or
+    deleting a change rewrites its items' state and `decided_at` to `edited` or `removed`, so
+    until that table exists such an item leaves the counts; the table keeps each decision. The page
+    shows each as a share of their sum. `reviews` is null when its query fails, and the reviews
+    light is then `unknown`.
 - `GET /api/overview/activity?interval=10|15|30|60` (new) → `{ interval_min, from, to, points:
   [{ at, active, total }] }`. Points run from `from` to the last complete interval (36 to 48 of
   them). `active` is the distinct signed-in accounts with a request in that interval (accounts,
   not devices: one student on a phone and a Mac counts once); `total` is the accounts that exist
-  at the interval's end (created by then, not deleted by then), from `users`. Optional
+  at the interval's end (created at or before it, and deleted after it or never), from `users`. Deregister
+  deletes the `users` row and its activity rows, so a deregistered account leaves every point.
+  Optional
   `family=apple|android` narrows `active`. 422 for another interval.
 - Activity record (new, migration 10): `user_activity_5m (bucket timestamptz, family text, user_id
   uuid)`, PK (`bucket`, `family`, `user_id`), one row per account, app family and 5-minute bucket
@@ -212,16 +220,22 @@ Grafana panel.
   `date_bin` of those buckets, which a sum of per-bucket counts could not give. Written on the
   signed-in request path: the first request of an account in a bucket inserts with `ON CONFLICT
   DO NOTHING`, and each worker keeps the current bucket's (`family`, `user_id`) pairs in memory
-  to skip the rest, so it costs at most one insert per active account per 5 minutes per worker.
+  to skip the rest, so it costs at most one insert per active account per 5 minutes per worker; a
+  request that finishes after its bucket has passed writes without touching that memory.
   About 1,000 accounts active in some 8 buckets a day is 8,000 rows a day, near 3 million a year.
   Kept 1 year (Q30). Before a day expires, the daily cleanup writes `active_users_daily (day date,
   family text, users int)`, PK (`day`, `family`), the distinct accounts of each Taipei day,
-  kept forever.
+  kept forever. A night whose count fails keeps the expired buckets for the next night and still
+  runs the other cleanups.
 - The backend computes every state; the page only draws it. The page shows a light's count of
   pending reviews from `GET /api/course-announcements/pending`, which it polls anyway.
-- Phase 1 lights with data today: push (`push_deliveries` sent against sent plus failed over
-  24 h, labelled accepted by Apple or Google, never delivered), reviews, backup (today's R2 daily
-  backup until `backup_runs` exists; see 6.3) and TLS. Backend and jobs, Moodle queue and school
+- Phase 1 lights with data today: push (sent against sent plus failed over 24 h, labelled
+  accepted by Apple or Google, never delivered, from the outcomes the Push page counts:
+  deliveries, failed jobs with no sent or refused delivery other than those whose deliveries were
+  all skipped, and bulletin dispatches), reviews, backup (the snapshot job in `ops.backup_status`
+  until `backup_runs` exists; see 6.3) and TLS (measured at the oldest of the hosts' last
+  successful checks, so a host failing its checks for a day turns it stale, as does a host no
+  check has reached yet, unless the light is bad). Backend and jobs, Moodle queue and school
   servers answer `no_data` until G9, G7 and R24.
 - The mock's "Today / All records / Degraded" switch (`?variant=`) exists only in mock mode, to show
   each state. The real endpoint takes no parameter.
@@ -914,8 +928,9 @@ Made to complete the mock; each is a default to confirm, not a decision.
   was written by a sign-in or register in those 7 days. The gate needs **95%** per channel.
 - The Overview thresholds and stale limits in 2.1 and the Backup thresholds in 2.13 are proposals;
   the requirements ask for written thresholds but give no numbers.
-- Overview's backup light reads today's R2 daily backup (one a day, so the 26 h and 50 h limits)
-  until `backup_runs` exists, through a record the host script would have to write (6.3).
+- Overview's backup light reads the restic snapshot job's last success and failure in
+  `ops.backup_status` (kind `snapshot`, every 8 hours) until `backup_runs` exists (6.3). The
+  table keeps no run history, so "the last two runs failed" shows as the 16 h 30 min limit.
 - The diagnostics search of Q40 is the Students list search; there is no separate search endpoint.
 - The student page is keyed by internal id (Q63 over Q19's "keyed by student id").
 - `q` on Students matches a student id by prefix and a name by substring; Logs matches a student
@@ -947,10 +962,9 @@ Made to complete the mock; each is a default to confirm, not a decision.
   device keeps its old version and a minimum would prompt users who already updated. Hence Sam's
   register after
   update and the refresh meter; until then the Play and F-Droid gates cannot be enabled safely.
-- **Q54's backup light today.** Phase 1 counts backup status among the lights with data today, but
-  the only records are the host script's log (`deploy/backup/tigerduck-backup.sh`, run by launchd)
-  and the R2 bucket, and the backend reads neither. Phase 1 needs the script to write one row (or a
-  status file the backend can read) per run, or the light shows "no data" until `backup_runs`.
+- **Q54's backup light today.** `deploy/backup/tigerduck-backup.sh` records each kind's last
+  success and failure in `ops.backup_status`, which the portal reads for the snapshot job; the
+  light shows "no data" where that table or its `snapshot` row is missing.
 - **Q63's deleted-account search.** "A deleted account shows its deletion receipt, without the
   student id" means the receipt cannot be found by student id: a search by student id finds no
   deleted account, so the receipt is reachable only from audit rows.
