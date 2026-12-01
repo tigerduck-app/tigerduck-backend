@@ -82,7 +82,7 @@ export function App() {
                   <Route index element={live("overview") ? <OverviewPage /> : framed(<StatusPage />)} />
 
                   <Route path="analytics" element={<Navigate to="/analytics/versions" replace />} />
-                  <Route path="analytics/versions" element={live("versions") ? <VersionsPage /> : <Navigate to="/" replace />} />
+                  <Route path="analytics/versions" element={<VersionsPage />} />
                   <Route path="analytics/activity" element={<ActivityPage />} />
                   <Route path="analytics/push" element={<PushPage />} />
                   <Route path="analytics/sync" element={<SyncPage />} />

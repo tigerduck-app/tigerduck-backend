@@ -9,7 +9,6 @@ const READY = {
   review: false,
   students: false,
   devices: false,
-  versions: false,
   pushOutcomes: false,
   changeSources: false,
   phase2: false,
