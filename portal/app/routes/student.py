@@ -554,9 +554,12 @@ async def sync(
             user_id,
         )
         shared = await conn.fetchrow(_SHARED_SQL, user_id)
+        # Each device's last report; the timeline keeps the rest.
         applies = await conn.fetch(
-            "SELECT device_id::text, at, result, code FROM device_sync_applies"
-            " WHERE user_id = $1 ORDER BY at DESC, id DESC LIMIT 30",
+            "SELECT device_id::text, at, result, code FROM ("
+            " SELECT DISTINCT ON (device_id) device_id, at, id, result, code FROM device_sync_applies"
+            " WHERE user_id = $1 ORDER BY device_id, at DESC, id DESC"
+            ") latest ORDER BY at DESC, id DESC LIMIT 30",
             user_id,
         )
     return {
