@@ -9,9 +9,10 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from server.push.client_versions import version_below
+from server.auth import app_minimums
 from server.auth.models import AppMinVersion, UserDevice
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
 
@@ -83,16 +84,34 @@ async def test_credentials_and_sign_out_are_never_refused(client, db_session) ->
 
 async def test_each_channel_has_its_own_minimum(client, db_session) -> None:
     await _minimum(db_session, "play", "4.2.0")
-    fdroid = await _login(client, version="4.0.0-fdroid", platform="android")
+    await _minimum(db_session, "fdroid", "4.1.0")
+    old_fdroid = await _login(client, version="4.0.0-fdroid", platform="android")
+    fdroid = await _login(client, version="4.1.0-fdroid", platform="wearos", student="B11015003")
     play = await _login(client, version="4.1.0", platform="android", student="B11015001")
     unknown = await _login(client, version=None, platform="android", student="B11015002")
 
     answers = [
         (await client.get("/v4/sync/revision", headers=h)).status_code
-        for h in (fdroid, play, unknown)
+        for h in (old_fdroid, fdroid, play, unknown)
     ]
 
-    assert answers == [200, 410, 200]
+    assert answers == [410, 200, 410, 200]
+
+
+async def test_a_minimum_set_or_cleared_reaches_the_gate_once_the_cache_expires(
+    client, db_session, monkeypatch
+) -> None:
+    monkeypatch.setattr(app_minimums, "CACHE_SECONDS", 0.0)
+    headers = await _login(client, version="4.0.3", platform="android")
+    assert (await client.get("/v4/sync/revision", headers=headers)).status_code == 200
+
+    await _minimum(db_session, "play", "4.1.0")
+    retired = await client.get("/v4/sync/revision", headers=headers)
+    await db_session.execute(update(AppMinVersion).values(min_version=None))
+    await db_session.commit()
+    back = await client.get("/v4/sync/revision", headers=headers)
+
+    assert (retired.status_code, back.status_code) == (410, 200)
 
 
 async def test_a_sign_in_and_a_register_stamp_the_version(client, db_session) -> None:
@@ -101,9 +120,18 @@ async def test_a_sign_in_and_a_register_stamp_the_version(client, db_session) ->
     stamped = await db_session.scalar(select(UserDevice.version_registered_at))
     assert stamped is not None and stamped > before
 
-    await client.post(
+    without = await client.post(
         "/v4/devices/register", headers=headers,
         json={"client_device_id": "ios-B11015000", "platform": "ios"},
     )
     db_session.expire_all()
+    assert without.status_code == 200, without.text
     assert await db_session.scalar(select(UserDevice.version_registered_at)) == stamped
+
+    newer = await client.post(
+        "/v4/devices/register", headers=headers,
+        json={"client_device_id": "ios-B11015000", "platform": "ios", "app_version": "4.0.4"},
+    )
+    db_session.expire_all()
+    assert newer.status_code == 200, newer.text
+    assert await db_session.scalar(select(UserDevice.version_registered_at)) > stamped

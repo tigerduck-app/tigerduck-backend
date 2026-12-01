@@ -16,7 +16,6 @@ from pydantic import BaseModel
 from ..audit import audit
 from ..db import get_pool
 from ..operator_text import Reason
-from .app_versions import version_key
 from .users import ACCOUNT_DEVICES, ANDROID_PLATFORMS, APPLE_PLATFORMS
 
 router = APIRouter(prefix="/api/app-versions/minimums")
@@ -26,9 +25,9 @@ FDROID_SUFFIX = "-fdroid"
 # share of the channel's devices active in 7 days to have registered their
 # version in those 7 days, unless it is at or above `safe_from`.
 THRESHOLD = 0.95
-ACTIVE = timedelta(days=30)
-NEWEST = timedelta(days=14)
-REFRESH = timedelta(days=7)
+# Taipei days, as device_active_days keeps them.
+ACTIVE_DAYS, NEWEST_DAYS, REFRESH_DAYS = 30, 14, 7
+REFRESH = timedelta(days=REFRESH_DAYS)
 _PLAIN = re.compile(r"\d{1,6}(\.\d{1,6}){0,3}", re.ASCII)
 
 
@@ -40,25 +39,32 @@ class Channel:
     # The first release that registers again after an update; None when
     # every release does.
     safe_from: str | None
+    # Whether the app takes a 410 as final only for a request sent after its
+    # own version registered (MOCK-SPEC.md 2.2); until it does, a minimum
+    # would hold an updated app on the update screen.
+    takes_minimum: bool
 
 
 _APPLE = tuple(p.strip("'") for p in APPLE_PLATFORMS.strip("()").split(", "))
 _ANDROID = tuple(p.strip("'") for p in ANDROID_PLATFORMS.strip("()").split(", "))
 CHANNELS = (
-    Channel("apple", "Apple", _APPLE, None),
-    Channel("play", "Android Play", _ANDROID, "4.2.0"),
-    Channel("fdroid", "Android F-Droid", _ANDROID, "4.2.0"),
+    Channel("apple", "Apple", _APPLE, None, takes_minimum=False),
+    Channel("play", "Android Play", _ANDROID, "4.2.0", takes_minimum=True),
+    Channel("fdroid", "Android F-Droid", _ANDROID, "4.2.0", takes_minimum=True),
 )
 
 
-def numbers(version: str) -> tuple[int, ...] | None:
-    """The leading dotted numbers, padded to four, as the gate compares
-    (`version_below`, server/push/client_versions.py); None for a version
-    the gate cannot read, which it never refuses."""
-    match = re.match(r"\d+(?:\.\d+)*", version.strip())
-    if match is None:
-        return None
-    parts = tuple(int(p) for p in match.group(0).split("."))
+def plain(version: str | None) -> str | None:
+    """The version as the gate reads it (`parse_app_version`,
+    server/push/client_versions.py): its leading dotted numbers, "4.1.9" for
+    "4.1.9+123"; None for one it cannot read, which it never refuses."""
+    match = re.match(r"\d+(?:\.\d+)*", (version or "").strip())
+    return ".".join(str(int(p)) for p in match.group(0).split(".")) if match else None
+
+
+def numbers(version: str) -> tuple[int, ...]:
+    """A plain version padded to four, as `version_below` compares."""
+    parts = tuple(int(p) for p in version.split("."))
     return parts + (0,) * (4 - len(parts))
 
 
@@ -66,17 +72,20 @@ def channel_of(platform: str, version: str) -> str | None:
     """As `app_channel()` in server/auth/activity.py, by the gate's names."""
     if platform in _APPLE:
         return "apple"
-    if platform in _ANDROID:
+    if platform in _ANDROID and version:
         return "fdroid" if version.endswith(FDROID_SUFFIX) else "play"
     return None
 
 
+# Active as the App versions chart counts it: a sign-in, refresh or sync on
+# a Taipei day (device_active_days). `days_ago` is the last such day's age.
 _DEVICES_SQL = f"""
-SELECT ud.platform, btrim(ud.app_version) AS version, ud.version_registered_at,
-       COALESCE(ud.last_seen_at, ud.created_at) AS seen
+SELECT ud.platform, COALESCE(btrim(ud.app_version), '') AS version, ud.version_registered_at,
+       (now() AT TIME ZONE 'Asia/Taipei')::date - max(d.day) AS days_ago
 {ACCOUNT_DEVICES}
-WHERE ud.deleted_at IS NULL AND NULLIF(btrim(ud.app_version), '') IS NOT NULL
-  AND COALESCE(ud.last_seen_at, ud.created_at) > $1
+JOIN device_active_days d ON d.device_id = ud.id
+WHERE ud.deleted_at IS NULL AND d.day > (now() AT TIME ZONE 'Asia/Taipei')::date - $1::int
+GROUP BY ud.id
 """
 
 _SET_SQL = "SELECT channel, min_version, updated_at, updated_by FROM app_min_versions"
@@ -89,19 +98,14 @@ GROUP BY endpoint
 
 
 def _state(channel: Channel, devices: list, saved: Any, now: datetime) -> dict:
-    own = [
-        (d["version"].removesuffix(FDROID_SUFFIX), d)
-        for d in devices
-        if channel_of(d["platform"], d["version"]) == channel.id
-        and numbers(d["version"]) is not None
-    ]
-    recent = [v for v, d in own if d["seen"] > now - NEWEST]
-    newest = max(recent, key=version_key) if recent else ""
-    seen_7d = [d for _, d in own if d["seen"] > now - REFRESH]
+    mine = [d for d in devices if channel_of(d["platform"], d["version"]) == channel.id]
+    own = [(v, d) for d in mine if (v := plain(d["version"])) is not None]
+    recent = [v for v, d in own if d["days_ago"] < NEWEST_DAYS]
+    newest = max(recent, key=numbers) if recent else ""
+    # A device whose stored version the gate cannot read is not refreshed.
+    seen_7d = [d for d in mine if d["days_ago"] < REFRESH_DAYS]
     shown = sorted(
-        {v for v, _ in own if newest and version_key(v) <= version_key(newest)},
-        key=version_key,
-        reverse=True,
+        {v for v, _ in own if newest and numbers(v) <= numbers(newest)}, key=numbers, reverse=True
     )
     return {
         "id": channel.id,
@@ -121,16 +125,19 @@ def _state(channel: Channel, devices: list, saved: Any, now: datetime) -> dict:
             "refreshed_7d": sum(
                 1
                 for d in seen_7d
-                if d["version_registered_at"] and d["version_registered_at"] > now - REFRESH
+                if d["version_registered_at"]
+                and d["version_registered_at"] > now - REFRESH
+                and plain(d["version"]) is not None
             ),
             "threshold": THRESHOLD,
             "safe_from": channel.safe_from,
         },
+        "takes_minimum": channel.takes_minimum,
     }
 
 
 async def _channels(conn, now: datetime) -> list[dict]:
-    devices = await conn.fetch(_DEVICES_SQL, now - ACTIVE)
+    devices = await conn.fetch(_DEVICES_SQL, ACTIVE_DAYS)
     saved = {r["channel"]: r for r in await conn.fetch(_SET_SQL)}
     return [_state(c, devices, saved.get(c.id), now) for c in CHANNELS]
 
@@ -162,6 +169,9 @@ async def minimums(pool: Annotated[Any, Depends(get_pool)]) -> dict:
 
 class MinimumPut(BaseModel):
     minimum: str | None
+    # The minimum the page showed, so a save from a stale page cannot undo
+    # another operator's change.
+    was: str | None
     reason: Reason
 
 
@@ -184,6 +194,11 @@ async def set_minimum(
         )
         now = datetime.now(UTC)
         state = next(c for c in await _channels(conn, now) if c["id"] == channel_id)
+        if state["minimum"] != body.was:
+            raise HTTPException(409, "The minimum changed since the page loaded.")
+        channel = next(c for c in CHANNELS if c.id == channel_id)
+        if minimum is not None and not channel.takes_minimum:
+            raise HTTPException(409, f"The {channel.name} app does not take a minimum yet.")
         if minimum is not None:
             newest = state["newest_14d"]
             if not allowed(state, minimum):
@@ -214,6 +229,5 @@ async def set_minimum(
             reason=body.reason,
         )
         saved = await conn.fetchrow(_SET_SQL + " WHERE channel = $1", channel_id)
-        channel = next(c for c in CHANNELS if c.id == channel_id)
-        devices = await conn.fetch(_DEVICES_SQL, now - ACTIVE)
+        devices = await conn.fetch(_DEVICES_SQL, ACTIVE_DAYS)
     return _state(channel, devices, saved, now)

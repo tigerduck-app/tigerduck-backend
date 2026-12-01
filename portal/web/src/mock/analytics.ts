@@ -133,13 +133,13 @@ function daily(family: AppFamily, days: number): VersionsDaily {
 }
 
 // Minimum versions: Apple, Play and F-Droid each have their own (Q59, Sam 2026-11-30).
-type ChannelSeed = { id: string; name: string; platforms: string[]; refreshed: number; safe_from: string | null; owns: (d: Device) => boolean };
+type ChannelSeed = { id: string; name: string; platforms: string[]; refreshed: number; safe_from: string | null; takes_minimum: boolean; owns: (d: Device) => boolean };
 const CHANNELS: ChannelSeed[] = [
   // iOS registers at every launch and the Mac passively, so stored versions stay current.
-  { id: "apple", name: "Apple", platforms: ["ios", "ipados", "macos", "watchos"], refreshed: 0.996, safe_from: null, owns: (d) => familyOf(d.platform) === "apple" },
+  { id: "apple", name: "Apple", platforms: ["ios", "ipados", "macos", "watchos"], refreshed: 0.996, safe_from: null, takes_minimum: false, owns: (d) => familyOf(d.platform) === "apple" },
   // Android registers again after an update only from 4.2.0 on.
-  { id: "play", name: "Android Play", platforms: ["android", "wearos"], refreshed: 0.64, safe_from: "4.2.0", owns: (d) => familyOf(d.platform) === "android" && !d.app_version?.endsWith("-fdroid") },
-  { id: "fdroid", name: "Android F-Droid", platforms: ["android"], refreshed: 0.42, safe_from: "4.2.0", owns: (d) => !!d.app_version?.endsWith("-fdroid") },
+  { id: "play", name: "Android Play", platforms: ["android", "wearos"], refreshed: 0.64, safe_from: "4.2.0", takes_minimum: true, owns: (d) => familyOf(d.platform) === "android" && !d.app_version?.endsWith("-fdroid") },
+  { id: "fdroid", name: "Android F-Droid", platforms: ["android"], refreshed: 0.42, safe_from: "4.2.0", takes_minimum: true, owns: (d) => !!d.app_version?.endsWith("-fdroid") },
 ];
 const minimums: Record<string, { minimum: string | null; set_at: string | null; set_by: string | null }> = {
   apple: { minimum: "2.6.0", set_at: "2026-10-30T10:12:00+08:00", set_by: OPERATOR },
@@ -165,6 +165,7 @@ function channelOf(c: ChannelSeed): MinimumChannel {
     active_30d: active.length,
     options: versions.map((version) => ({ version, blocked: active.filter((d) => compareVersions(plain(d.app_version!), version) < 0).length })),
     refresh: { active_7d: active7, refreshed_7d: Math.round(active7 * c.refreshed), threshold: THRESHOLD, safe_from: c.safe_from },
+    takes_minimum: c.takes_minimum,
   };
 }
 
@@ -175,6 +176,7 @@ function save(id: string, body: { minimum?: string | null; reason?: string }) {
   const c = channelOf(seed);
   const minimum = body.minimum ?? null;
   if (!body.reason?.trim()) fail(422, "A reason is required.");
+  if (minimum && !c.takes_minimum) fail(409, `The ${c.name} app does not take a minimum yet.`);
   if (minimum && !allowed(c, minimum)) fail(409, "Stored versions are not refreshed yet.");
   if (minimum && compareVersions(minimum, c.newest_14d) > 0) fail(409, `Above ${c.newest_14d}, the newest version seen in 14 days.`);
   minimums[id] = { minimum, set_at: new Date().toISOString(), set_by: OPERATOR };
