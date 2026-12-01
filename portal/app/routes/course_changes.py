@@ -154,6 +154,7 @@ def _change_to_dict(r) -> dict:
         "created_by": r["created_by"],
         "updated_at": r["updated_at"].isoformat(),
         "updated_by": r["updated_by"],
+        "source_announcement_id": r["source_announcement_id"],
     }
 
 
@@ -422,11 +423,11 @@ async def _record_on_items(conn, change_id: int, state: str, actor: str) -> None
 
 
 async def add_change(
-    conn, actor: str, term: str, course_no: str, body: dict, item=None
+    conn, actor: str, term: str, course_no: str, body: dict, item=None, announcement_id=None
 ) -> dict | JSONResponse:
     """Checks and inserts the change `body` describes, approving the add item
-    `item`, locked, when it comes from one. Returns its id, term, course and
-    columns."""
+    `item`, locked, when it comes from one, or linking `announcement_id`
+    otherwise. Returns its id, term, course and columns."""
     parsed = await _check(conn, term, course_no, body)
     if isinstance(parsed, JSONResponse):
         return parsed
@@ -439,7 +440,7 @@ async def add_change(
         course_no,
         *(parsed[f] for f in _FIELDS),
         actor,
-        item and item["announcement_id"],
+        item["announcement_id"] if item else announcement_id,
     )
     if item:
         await _approve(conn, item["id"], change_id, actor)
@@ -578,24 +579,44 @@ async def list_changes(
     return JSONResponse(content={"term": term, "changes": [_change_to_dict(r) for r in rows]})
 
 
+async def _announcement_of(conn, term: str, announcement_id) -> str | JSONResponse:
+    """`announcement_id` when it names an announcement of `term`, kept until
+    the transaction ends."""
+    if not isinstance(announcement_id, str) or not 0 < len(announcement_id) <= 64:
+        return _bad("announcement_id must be an announcement's id", 422)
+    found = await conn.fetchval(
+        "SELECT term_code FROM course_announcements WHERE id = $1 FOR KEY SHARE", announcement_id
+    )
+    if found != term:
+        return _bad("announcement_id names no announcement of this term", 422)
+    return announcement_id
+
+
 @router.post("/terms/{term}/changes")
 async def create_change(
     term: str, request: Request, pool=Depends(get_pool), body: dict = Body(...)
 ) -> JSONResponse:
-    """Adds a change; with `item_id`, the add item it approves."""
+    """Adds a change; with `item_id`, the add item it approves, or else with
+    `announcement_id`, the announcement it was taken from."""
     course_no = _text(body.get("course_no"))
     if course_no is None:
         return _bad("course_no required")
     item_id = body.get("item_id")
     async with pool.acquire() as conn, conn.transaction():
-        item = None
+        item = announcement_id = None
         if item_id is not None:
             item = await pending_item(conn, item_id)
             if isinstance(item, JSONResponse):
                 return item
             if (item["action"], item["term_code"], item["course_no"]) != ("add", term, course_no):
                 return _bad("the item does not add a change to this course", 409)
-        written = await add_change(conn, request.state.actor, term, course_no, body, item)
+        elif body.get("announcement_id") is not None:
+            announcement_id = await _announcement_of(conn, term, body["announcement_id"])
+            if isinstance(announcement_id, JSONResponse):
+                return announcement_id
+        written = await add_change(
+            conn, request.state.actor, term, course_no, body, item, announcement_id
+        )
         if isinstance(written, JSONResponse):
             return written
         change = await conn.fetchrow(_CHANGES + " AND c.id = $2", term, written["id"])
