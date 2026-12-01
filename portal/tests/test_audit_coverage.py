@@ -56,6 +56,8 @@ PERSONAL_READS = {
     ),
     ("device_lists.py", "list_members"),
     ("devices.py", "list_devices"),
+    ("device_page.py", "device_detail"),
+    ("device_page.py", "device_timeline"),
     ("moodle/inspection.py", "list_moodle_students"),
     ("moodle/inspection.py", "search_students"),
     ("moodle/inspection.py", "student_timetable"),

@@ -42,6 +42,7 @@ from .routes import (
     custom_push,
     deregister,
     device_lists,
+    device_page,
     devices,
     links,
     logs,
@@ -126,6 +127,7 @@ app.include_router(app_minimums.router)
 app.include_router(overview.router)
 app.include_router(students.router)
 app.include_router(student.router)
+app.include_router(device_page.router)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

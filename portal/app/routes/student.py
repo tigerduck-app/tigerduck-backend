@@ -70,8 +70,9 @@ WHERE action = 'user.deregister' AND target_user_id = $1
 ORDER BY ts DESC LIMIT 1
 """
 
-_DEVICES_SQL = f"""
-SELECT id, id::text AS device_id, client_device_id, platform, app_version, deleted_at,
+# A device as the Student and Device pages show it.
+DEVICE_SELECT = f"""
+SELECT id, user_id, id::text AS device_id, client_device_id, platform, app_version, deleted_at,
        COALESCE(device_model, '') AS model, NULLIF(app_build, '') AS app_build, os_version,
        COALESCE(last_seen_at, created_at) AS last_seen_at, created_at,
        sync_assignment_reminders, {", ".join(SWITCHES.values())},
@@ -90,6 +91,8 @@ SELECT id, id::text AS device_id, client_device_id, platform, app_version, delet
            WHERE o.device_id = user_devices.id AND o.released_at IS NULL
        ) AS overrides
 FROM user_devices
+"""
+_DEVICES_SQL = f"""{DEVICE_SELECT}
 WHERE user_id = $1 AND deleted_at IS NULL
 ORDER BY last_seen_at DESC NULLS LAST, created_at
 """
@@ -226,7 +229,7 @@ async def _account(conn, request: Request, user_id: uuid.UUID) -> None:
     await audit(conn, request, VIEW, user_id=user_id)
 
 
-def _device(row) -> dict:
+def device_view(row) -> dict:
     overrides = json.loads(row["overrides"]) if row["overrides"] else {}
     return {
         "device_id": row["device_id"],
@@ -287,12 +290,12 @@ async def student(
             "last_sign_in_at": user["last_login_at"],
             "failure": None,
         },
-        "devices": [_device(d) for d in devices],
+        "devices": [device_view(d) for d in devices],
         "deleted": None,
     }
 
 
-def _push_entry(d: dict) -> tuple[str, str | None, str, str]:
+def push_entry(d: dict) -> tuple[str, str | None, str, str]:
     """(title, detail, tone, status) of a push that went out, failed or was cancelled."""
     title = summary({"channel": d["channel"], "payload": payload_of(d["payload"])})["title"]
     status = d["status"]
@@ -351,7 +354,7 @@ def _entry(row) -> dict:
     if kind == "sync":
         title, detail, tone, status = _sync_entry(d)
     elif kind == "push":
-        title, detail, tone, status = _push_entry(d)
+        title, detail, tone, status = push_entry(d)
         extra["push_job_id"] = d["job_id"]
     elif kind == "course_change":
         title, detail, tone, status = (
@@ -388,7 +391,7 @@ async def timeline(
     before: Annotated[str | None, Query(max_length=100)] = None,
     kinds: Annotated[str, Query(max_length=200)] = "",
 ) -> dict:
-    at, last = _cursor(before)
+    at, last = parse_cursor(before)
     # Kinds this backend has no source for yet show nothing.
     asked = [k for k in (kinds.split(",") if kinds else KINDS) if k in KINDS]
     async with pool.acquire() as conn:
@@ -400,17 +403,21 @@ async def timeline(
     more = len(rows) > PAGE
     return {
         "entries": entries,
-        "next_before": f"{entries[-1]['at'].isoformat()}{_CURSOR}{entries[-1]['id']}" if more else None,
+        "next_before": next_cursor(entries) if more else None,
     }
 
 
 # The page's cursor is the last entry's time and id, since entries can share a time.
 _CURSOR = "~"
-# The ids _TIMELINE_SQL gives its entries.
-_ENTRY_ID = re.compile(r"a|[rcsei][0-9]+|p[0-9]+-[0-9]+")
+# The ids the Student and Device timelines give their entries.
+_ENTRY_ID = re.compile(r"a|[rcseibd][0-9]+|p[0-9]+-[0-9]+")
 
 
-def _cursor(before: str | None) -> tuple[datetime, str]:
+def next_cursor(entries: list[dict]) -> str:
+    return f"{entries[-1]['at'].isoformat()}{_CURSOR}{entries[-1]['id']}"
+
+
+def parse_cursor(before: str | None) -> tuple[datetime, str]:
     if not before:
         return datetime.max.replace(tzinfo=UTC), ""
     at, sep, last = before.partition(_CURSOR)
