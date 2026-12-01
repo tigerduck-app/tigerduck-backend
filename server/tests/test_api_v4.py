@@ -35,6 +35,8 @@ V4_ROUTES = {
     ("DELETE", "/v4/sync/courses/{course_key:path}"),
     ("POST", "/v4/sync/assignments/upload"),
     ("POST", "/v4/sync/applied"),
+    ("POST", "/v4/crashes"),
+    ("POST", "/v4/crashes/anonymous"),
     ("PATCH", "/v4/sync/assignments/{moodle_assignment_id}/override"),
     ("PATCH", "/v4/sync/courses/{course_key:path}/override"),
     ("PUT", "/v4/sync/holiday-overrides/{holiday_id}"),

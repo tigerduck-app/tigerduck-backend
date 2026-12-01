@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.admin_audit import prune_admin_audit_log
 from server.auth.retention import (
+    prune_crash_reports,
     prune_device_history,
     prune_expired_sessions,
     prune_timeline_records,
@@ -62,6 +63,7 @@ RETENTION_PURGES = (
     ("device_history_retention", prune_device_history),
     ("announcement_text_retention", clear_announcement_text),
     ("timeline_record_retention", prune_timeline_records),
+    ("crash_report_retention", prune_crash_reports),
 )
 
 
@@ -107,7 +109,8 @@ def build_scheduler(
       app version reports, retired devices and push tokens no longer active,
       `announcement_text_retention` clears the text of course
       announcements of terms long over, and `timeline_record_retention`
-      the Student page's records (`RECORD_RETENTION_DAYS`); each after its
+      the Student page's records (`RECORD_RETENTION_DAYS`), and
+      `crash_report_retention` crash reports past a year; each after its
       window in server/config.py or there.
     * `device_retirement` — deregister the devices that are gone, daily at
       04:00 Taipei.

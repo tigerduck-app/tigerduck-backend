@@ -24,7 +24,9 @@ from sqlalchemy.orm import aliased
 
 from server.academic_calendar.terms import SCHOOL_TZ
 from server.auth.models import (
+    CRASH_RETENTION_DAYS,
     RECORD_RETENTION_DAYS,
+    CrashReport,
     AuthAttempt,
     AuthSession,
     DeviceSwitchChange,
@@ -177,3 +179,16 @@ async def prune_timeline_records(
             stopped_early.append(table)
     logger.info("auth.records.retention.done", **counts, stopped_early=stopped_early)
     return sum(counts.values())
+
+
+async def prune_crash_reports(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> int:
+    """Crash reports past `CRASH_RETENTION_DAYS`."""
+    cutoff = datetime.now(UTC) - timedelta(days=CRASH_RETENTION_DAYS)
+    deleted, stopped = await delete_in_batches(
+        session_factory, CrashReport, CrashReport.occurred_at < cutoff
+    )
+    logger.info("crash_reports.retention.done", deleted=deleted, stopped_early=stopped)
+    return deleted

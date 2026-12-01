@@ -25,7 +25,7 @@ from pydantic import ValidationError
 
 from ..audit import audit
 from ..db import get_pool
-from ..lists import ListQuery, ListSpec, list_page, matching_rows
+from ..lists import ListQuery, ListSpec, list_page, matching_rows, version_order
 from ..switches import acting
 
 router = APIRouter(prefix="/api/devices")
@@ -208,9 +208,7 @@ WHERE r.linked_user_id IS NULL
 DEVICES = ListSpec(
     base_sql=f"""
 SELECT *, COALESCE(app_version, 'none') AS app_version_filter,
-       -- 4.10.0 after 4.9.0; numeric, since a stored version is whatever the app sent.
-       string_to_array(substring(app_version FROM '^[0-9]+(?:\\.[0-9]+)*'), '.')::numeric[]
-           AS app_version_order,
+       {version_order("app_version")} AS app_version_order,
        CASE WHEN cloud_sync IS NULL THEN 'none' WHEN cloud_sync THEN 'on' ELSE 'off' END
            AS cloud_sync_filter
 FROM ({_QUERY_SQL}) d

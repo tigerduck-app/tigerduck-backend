@@ -502,7 +502,7 @@ Sessions.
   (10), `queued` when pending and due, `idle` otherwise. The timeline shows sign-ins (a session no
   rotation replaced) and refused ones, session ends other than rotations, sync runs and the
   applies an app reports, settled pushes, switches an app changed, the changes to the student's
-  enrolled courses and interventions. Crashes come with migration 7.
+  enrolled courses, interventions and the crashes the account's devices reported.
 
 Behaviour the backend must keep:
 
@@ -551,13 +551,18 @@ dialog opened by `?crash=<id>` with the top frames, whether they are symbolicate
 the signature occurred in 30 days. "Since <date>" shows where the data starts.
 
 - `GET /crashes?page=&per_page=&sort=-at&platform=&app_version=&exception_type=&source=` →
-  `ListPage<CrashRow>` with `facets`.
+  `ListPage<CrashRow>` with `facets`. Each filter's values repeat (`platform=ios&platform=android`),
+  since an exception type can hold a comma.
 - `GET /crashes/summary` → `{ last_7d, devices_7d, previous_7d, top: [{ exception_type, top_frame,
   count }], starts_at }`.
 - `GET /crashes/{id}` → `CrashDetail` (`frames: [{ index, image, symbol, location }]`,
   `symbolicated`, `same_signature`).
-- Upload from the apps: `POST /v4/crashes`, signed-in or anonymous device auth, at most 20 reports
-  a call, deduplicated by a client report id. Never the exception message or reason string (Q60).
+- Upload from the apps: `POST /v4/crashes` with a session or `POST /v4/crashes/anonymous` with the
+  anonymous registration's device secret, at most 20 reports a call, deduplicated by the device and
+  a client report id (`docs/api-v4.md`). Never the exception message or reason string (Q60). A
+  report keeps the account it names only when it is the uploading session's, and a signed-out
+  upload names none. Its top frame is the
+  first in-app frame and its signature hashes the exception type and that frame.
 - Symbolication: Xcode Cloud uploads each build's dSYMs and the Android release workflow its R8
   `mapping.txt`, keyed by version and build; a worker symbolicates on arrival and again when a
   mapping lands.
@@ -856,10 +861,11 @@ One Alembic revision each, in this order; each ships with the backend change tha
    days, push attempts 14. The timeline merges these with `sync_runs`, `push_jobs`,
    `course_changes`, `auth_sessions`, `crash_reports` and `student_interventions` at read time by
    one cursor; no copy table.
-7. **Crashes (phase 2).** `crash_reports (id, client_report_id unique, device_id uuid, user_id uuid
-   null, platform, app_version, app_build, os_version, model, source, exception_type, signature,
-   frames jsonb, symbolicated bool, occurred_at, received_at)`, indexes on (`occurred_at desc`) and
-   (`user_id`, `occurred_at desc`), kept 1 year; `symbol_maps (platform, app_version, app_build,
+7. **Crashes (phase 2).** `crash_reports (id, client_device_id, client_report_id, device_id uuid
+   null, user_id uuid null, platform, app_version, app_build, os_version, model, source,
+   exception_type, top_frame, signature, frames jsonb, symbolicated bool, occurred_at,
+   received_at)`, unique (`client_device_id`, `client_report_id`), indexes on (`occurred_at desc`),
+   (`user_id`, `occurred_at desc`) and (`signature`, `occurred_at`), kept 1 year; `symbol_maps (platform, app_version, app_build,
    kind, uploaded_at, path)`.
 8. **Home (phase 2).** `home_greetings` (columns as `Greeting`, checks: weekdays 1-7, `date_from
    <= date_to`, family in (apple, android), `min_version` only with a family, weight 1-100,

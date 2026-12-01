@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from ...audit import audit
-from ...db import get_pool
+from ...db import get_pool, json_list, jsonb
 from ...student_ids import student_id_key
 from ...switches import acting
 from ._push_queue import queued
@@ -185,18 +185,12 @@ async def student_timetable(
                 "classroom": r["classroom"],
                 "color": r["color_hex"]
                 or COURSE_PALETTE_LIGHT[_course_hash_index(r["course_no"] or "")],
-                "schedule": _schedule(r["schedule_json"]),
+                "schedule": json_list(r["schedule_json"]),
             }
             for r in rows
         ],
         "changes": [dict(c) for c in changes],
     }
-
-
-def _schedule(raw) -> list:
-    """asyncpg hands JSONB back as text; a malformed upload or entry shows no meetings."""
-    value = json.loads(raw) if isinstance(raw, str) else raw
-    return [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []
 
 
 @router.get("/sync-events")
@@ -485,7 +479,7 @@ def _custom_names(raw: str | dict | None) -> dict | None:
     """The names an override renames its course to, from `custom_names`
     (text, as the pool has no JSONB codec). The backend keeps a cleared one
     as "" so the apps hear of the clear, and it is no name to show."""
-    names = json.loads(raw) if isinstance(raw, str) else raw
+    names = jsonb(raw)
     return {locale: name for locale, name in names.items() if name} if names else names
 
 

@@ -663,7 +663,8 @@ into the backend container via `docker-compose.yml`.
   `device_secret_required` is on. `POST /devices/register` links the row
   only by its secret, or, without one, by a token it stores. Every refusal
   is 403 `device_secret_invalid` and writes nothing, `updated_at` included
-  (`register_anonymous_device`).
+  (`register_anonymous_device`). `POST /v4/crashes/anonymous` takes reports
+  only with that secret, so a report's claimed account rests on it too.
 - `/v4` serves the same handlers, data and tokens as `/v3`
   (`docs/api-v4.md`); only the routes listed there are mounted
   (`_V4_SHARED` and the `v4_router`s in `main.py`). A route that differs
