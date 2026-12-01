@@ -43,6 +43,7 @@ import httpx
 import structlog
 
 from server.db import BIGINT_VALUES, storable_text
+from server.trends import count_school
 
 logger = structlog.get_logger(__name__)
 
@@ -340,6 +341,17 @@ def _without_token(exc: BaseException, token: str) -> BaseException:
     return exc
 
 
+async def _moodle_get(client: httpx.AsyncClient, url: str, params: dict) -> httpx.Response:
+    """One request to Moodle, counted for the portal's school trend."""
+    try:
+        response = await client.get(url, params=params)
+    except httpx.RequestError:
+        count_school("moodle", False)
+        raise
+    count_school("moodle", response.status_code != 429 and response.status_code < 500)
+    return response
+
+
 async def _get_moodle_userid(
     client: httpx.AsyncClient,
     base_url: str,
@@ -353,7 +365,7 @@ async def _get_moodle_userid(
         "wsfunction": "core_webservice_get_site_info",
         "moodlewsrestformat": "json",
     }
-    response = await client.get(f"{base_url}{_WS_PATH}", params=params)
+    response = await _moodle_get(client, f"{base_url}{_WS_PATH}", params)
     if response.status_code == 429:
         raise MoodleRateLimited("http_429")
     try:
@@ -383,7 +395,7 @@ async def _checked_call(
     an `answer` is refused. Raised codes are fixed strings, never the
     request."""
     try:
-        response = await client.get(url, params=params)
+        response = await _moodle_get(client, url, params)
     except httpx.RequestError as exc:
         raise MoodleUnavailable(type(exc).__name__) from exc
     if response.status_code == 429:

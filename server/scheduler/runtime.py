@@ -48,6 +48,7 @@ from server.syncjobs.executor import SyncWorker, run_sync_tick
 from server.syncjobs.retention import prune_sync_history
 from server.db import session_scope
 from server.retention_runs import run_recorded
+from server.trends import count_daily_trends, flush_school_counts
 from server.tls_pins.document import PinSigner, ensure_current_document
 from server.tls_pins.watcher import run_pin_watch
 
@@ -229,6 +230,24 @@ def build_scheduler(
         max_instances=1,
         coalesce=True,
         misfire_grace_time=3600,
+    )
+    # After midnight, before the purges at 03:00 prune what it counts.
+    scheduler.add_job(
+        count_daily_trends,
+        args=(session_factory, settings),
+        trigger=CronTrigger(hour=0, minute=30, timezone="Asia/Taipei"),
+        id="daily_trends",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+    scheduler.add_job(
+        flush_school_counts,
+        args=(session_factory, settings),
+        trigger=IntervalTrigger(minutes=1),
+        id="school_counts_flush",
+        max_instances=1,
+        coalesce=True,
     )
     # Wall-clock, as device_retirement: an interval restarts at every deploy.
     # Apart, so the purges do not all take a connection of the pool at once.

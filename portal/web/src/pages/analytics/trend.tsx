@@ -15,9 +15,9 @@ import { CHART } from "@/lib/chart";
 import { fullDate, monthDay } from "@/lib/format";
 import { Card } from "@/pages/status/Card";
 
-/** New. `since` is the first day recorded. */
+/** New. `since` is the first day recorded, null before the first count. */
 export type Trend = {
-  since: string;
+  since: string | null;
   series: { key: string; label: string }[];
   days: { day: string; values: Record<string, number> }[];
 };
@@ -73,7 +73,7 @@ function Trend({
       }
     >
       <p className="-mt-2 text-[13px] text-ink-3">
-        Since {t ? fullDate(t.since, true) : "…"}
+        Since {t?.since ? fullDate(t.since, true) : "…"}
       </p>
       {q.isError && <ErrorAlert onRetry={() => q.refetch()}>{errorText(q.error)}</ErrorAlert>}
       {t ? (

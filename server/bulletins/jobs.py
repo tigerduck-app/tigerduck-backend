@@ -42,6 +42,7 @@ from server.bulletins.scraper import fetch_list
 from server.config import Settings
 from server.db import delete_in_batches
 from server.metrics import observe_bulletin_scrape
+from server.trends import count_school
 from server.push.router import PushRouter
 from server.sync.models import BulletinUserMatch
 from server.tls_chain import (
@@ -156,6 +157,7 @@ async def scrape_job(
         try:
             rows = await fetch_list(settings.bulletin_list_url, client)
         except httpx.HTTPError as exc:
+            count_school("bulletins", False)
             # Raised on, so the scheduler counts the run as failed; with no rows
             # read, td-bulletin-scrape-empty fires within the hour.
             logger.error(
@@ -165,6 +167,7 @@ async def scrape_job(
             )
             raise
 
+    count_school("bulletins", True)
     async with session_factory() as session:
         outcome = await upsert_list_rows(session, rows, now=ts)
         await _mark_stale_deleted(session, settings, ts)
