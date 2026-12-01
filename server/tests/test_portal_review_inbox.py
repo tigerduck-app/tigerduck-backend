@@ -245,6 +245,44 @@ async def test_a_batch_reads_each_version_under_its_lock(term, pool, db_session)
     assert (await _item_row(pool, item.id))["state"] == "pending"
 
 
+async def test_a_batch_locks_its_courses_in_order_before_the_first_write(
+    term, pool, db_session,
+):
+    """Its first item's course held by another write: the batch already holds
+    the course that sorts before it, as every other writer takes them."""
+    later = "CS9001301"
+    announcement = await _announcement(db_session)
+    extraction = await _extraction(db_session, announcement)
+    first = await _item(db_session, extraction, course_no=later)
+    second = await _item(db_session, extraction)
+    await db_session.commit()
+    versions = await _versions(pool, first.id, second.id)
+    lock = "SELECT {}(hashtextextended('course_changes|1151|' || $1, 0))"
+
+    async with pool.acquire() as holder:
+        writing = holder.transaction()
+        await writing.start()
+        await holder.execute(lock.format("pg_advisory_xact_lock"), later)
+        batch = asyncio.create_task(approve_announcement(
+            announcement.id, _request(), pool=pool,
+            body={"item_ids": [first.id, second.id], "versions": versions},
+        ))
+        async with asyncio.timeout(10):
+            while True:
+                await holder.execute("SELECT pg_stat_clear_snapshot()")
+                if await holder.fetchval(
+                    "SELECT count(*) FROM pg_stat_activity"
+                    " WHERE datname = current_database() AND wait_event = 'advisory'"
+                ):
+                    break
+                await asyncio.sleep(0.01)
+        took_earlier = await holder.fetchval(lock.format("pg_try_advisory_xact_lock"), COURSE)
+        await writing.rollback()
+    await batch
+
+    assert took_earlier is False
+
+
 async def test_a_batch_names_each_item_once_with_its_version(term, pool, db_session):
     announcement = await _announcement(db_session)
     item = await _item(db_session, await _extraction(db_session, announcement))

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from datetime import date
 
 import asyncpg
@@ -250,6 +251,17 @@ def _parse(body: dict, term) -> dict | JSONResponse:
     }
 
 
+async def lock_courses(conn, courses: Iterable[tuple[str, str]]) -> None:
+    """Locks each (term, course_no) until the transaction ends, in order, as
+    every writer of `course_changes` does (server/course_announcements/checks.py
+    `lock_courses`), so two writers of several courses never wait on each other."""
+    for term, course_no in sorted(set(courses)):
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"course_changes|{term}|{course_no}",
+        )
+
+
 async def _check(
     conn, term: str, course_no: str, body: dict, change_id: int | None = None
 ) -> dict | JSONResponse:
@@ -259,10 +271,7 @@ async def _check(
     Holds a lock on the course until the transaction ends, so two writes
     cannot both pass the clash check.
     """
-    await conn.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        f"course_changes|{term}|{course_no}",
-    )
+    await lock_courses(conn, [(term, course_no)])
     term_row = await conn.fetchrow(
         # Blocks a term delete until this write commits, so the delete's
         # foreign key check sees the change and answers 409.
