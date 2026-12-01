@@ -119,23 +119,15 @@ def _limit(limiter: SlidingWindowLimiter, key: str) -> None:
 
 
 async def _accounts(
-    session: AsyncSession,
-    client_device_id: str,
-    claimed: set[uuid.UUID],
-    registered_at: datetime | None,
+    session: AsyncSession, client_device_id: str, claimed: set[uuid.UUID]
 ) -> dict[uuid.UUID, uuid.UUID]:
     """Each claimed account this device signed into, with that device row.
-    An account it never signed into is not the device's to name. A signed-out
-    upload names one only if its registration is older than that device row:
-    the id is random per install, so a registration made later for it is not
-    the app's own."""
+    An account it never signed into is not the device's to name."""
     if not claimed:
         return {}
     query = select(UserDevice.user_id, UserDevice.id).where(
         UserDevice.client_device_id == client_device_id, in_array(UserDevice.user_id, claimed)
     )
-    if registered_at is not None:
-        query = query.where(UserDevice.created_at >= registered_at)
     return {user_id: device_id for user_id, device_id in (await session.execute(query)).all()}
 
 
@@ -145,14 +137,16 @@ async def _store(
     reports: list[CrashReportIn],
     *,
     device_id: uuid.UUID | None = None,
-    registered_at: datetime | None = None,
 ) -> None:
     """Stores the new reports up to the device's daily cap; `device_id` is
-    the signed-in device row, kept for a report that names no account of it,
-    and `registered_at` a signed-out device's registration time."""
+    the signed-in device row, kept for a report that names no account of it.
+    Without one, a signed-out upload: anyone holding a registration's secret
+    could name any account, so its reports name none, and signed-out devices
+    share a daily cap."""
     now = datetime.now(UTC)
     kept_from = now - timedelta(days=CRASH_RETENTION_DAYS)
-    if registered_at is not None:
+    signed_out = device_id is None
+    if signed_out:
         await session.execute(select(func.pg_advisory_xact_lock(_UPLOAD_LOCK, _SIGNED_OUT_KEY)))
     await session.execute(
         select(func.pg_advisory_xact_lock(_UPLOAD_LOCK, func.hashtext(client_device_id)))
@@ -178,30 +172,21 @@ async def _store(
             CrashReport.received_at > now - timedelta(days=1),
         )
     )
-    accounts = await _accounts(
-        session, client_device_id, {r.user_id for r in fresh if r.user_id}, registered_at
-    )
-    kept = fresh[: DEVICE_DAILY_MAX - stored_today]
-    if registered_at is not None:
-        # The signed-out devices' shared cap is on the reports that name no account.
+    room = DEVICE_DAILY_MAX - stored_today
+    if signed_out:
         unnamed_today = await session.scalar(
             select(func.count()).where(
                 CrashReport.device_id.is_(None), CrashReport.received_at > now - timedelta(days=1)
             )
         )
-        room = ANONYMOUS_DAILY_MAX - unnamed_today
-        capped = []
-        for report in kept:
-            if report.user_id not in accounts:
-                if room <= 0:
-                    continue
-                room -= 1
-            capped.append(report)
-        kept = capped
-    if not kept:
+        room = min(room, ANONYMOUS_DAILY_MAX - unnamed_today)
+    if room <= 0:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too_many_crash_reports")
+    accounts = (
+        {} if signed_out else await _accounts(session, client_device_id, {r.user_id for r in fresh if r.user_id})
+    )
     rows = []
-    for report in kept:
+    for report in fresh[:room]:
         frames = [f.model_dump(exclude_none=True) for f in report.frames]
         top = top_frame(frames)
         claimed = accounts.get(report.user_id) if report.user_id else None
@@ -256,4 +241,4 @@ async def upload_anonymous_crashes(
         refuse_secret(upload.device_id, "crash_upload")
     # After the secret, so a wrong one cannot spend this device's uploads.
     _limit(request.app.state.crash_upload_limiter, upload.device_id)
-    await _store(session, upload.device_id, upload.reports, registered_at=row.created_at)
+    await _store(session, upload.device_id, upload.reports)

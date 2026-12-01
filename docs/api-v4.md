@@ -93,12 +93,12 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 
 - `client_report_id`: 8 to 64 of `A-Z a-z 0-9 _ -`; a device's report is stored once, so resending one is safe.
 - `app_version`: up to 32 of `A-Z a-z 0-9 . + _ -`. `exception_type`: up to 96 characters without a colon, a type and never a message.
-- `user_id`: the internal user id the app stored at the launch that crashed, or null. The server keeps it only while this device's row for that account exists: a sign-out keeps it, signing into another account removes it. An anonymous upload keeps it only when the device registered anonymously before that sign-in.
+- `user_id`: the internal user id the app stored at the launch that crashed, or null. The server keeps it only while this device's row for that account exists: a sign-out keeps it, signing into another account removes it. An anonymous upload names no account, since anyone holding a registration's secret could claim one.
 - `source`: `metrickit`, `exit_info` or `uncaught_handler`. `platform`: `ios`, `ipados`, `macos` or `android`.
 - `frames`: 1 to 64 of `{image, symbol?, offset?, build_id?, location?, in_app?}`, top first. Apple sends `offset` (into the image's text segment) and `build_id` (the image's UUID); a frame of the app's own code sets `in_app`.
 - Never the exception's message or the termination reason: a field not listed here is 422.
 
-204, also for reports older than a year, which are dropped. A device stores up to 50 reports a day, a report it already sent taking no room: the rest of a body past that is dropped, signed-out devices together store up to 1,000 a day that name no account, and once none fit the answer is 429 `too_many_crash_reports`, as past 10 calls a device in an hour, or 300 an address for signed-out ones. 400 `device_id_required` for a session without a device; 404 `device_not_found` when the session's device row is gone (the phone signed into another account). A retired app version can still upload, since its crashes are why it was retired. Not on `/v3`.
+204, also for reports older than a year, which are dropped. A device stores up to 50 reports a day, a report it already sent taking no room: the rest of a body past that is dropped, signed-out devices together store up to 1,000 a day, and once none fit the answer is 429 `too_many_crash_reports`, as past 10 calls a device in an hour, or 300 an address for signed-out ones. 400 `device_id_required` for a session without a device; 404 `device_not_found` when the session's device row is gone (the phone signed into another account). A retired app version can still upload, since its crashes are why it was retired. Not on `/v3`.
 
 ### Error envelope
 

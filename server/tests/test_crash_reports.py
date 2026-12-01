@@ -103,7 +103,7 @@ async def _register(client, device_id: str = "iphone-abc") -> None:
     assert registered.status_code == 200
 
 
-async def test_a_signed_out_device_uploads_with_its_secret(client):
+async def test_a_signed_out_device_uploads_with_its_secret_and_names_no_account(client):
     await _register(client)
     await do_login(client)
     phone = await _phone(client)
@@ -117,20 +117,6 @@ async def test_a_signed_out_device_uploads_with_its_secret(client):
 
     assert (wrong.status_code, unknown.status_code, right.status_code) == (403, 403, 204)
     assert wrong.json()["error"] == "device_secret_invalid"
-    [row] = await _stored(client)
-    assert (row.user_id, row.device_id) == (phone.user_id, phone.id)
-
-
-async def test_a_registration_made_after_the_sign_in_names_no_account(client):
-    await do_login(client)
-    phone = await _phone(client)
-    await _register(client)
-
-    sent = await client.post("/v4/crashes/anonymous", json={
-        "device_id": "iphone-abc", "device_secret": SECRET, "reports": [_report(user_id=str(phone.user_id))],
-    })
-
-    assert sent.status_code == 204
     [row] = await _stored(client)
     assert (row.user_id, row.device_id) == (None, None)
 
@@ -174,27 +160,6 @@ async def test_signed_out_devices_share_a_daily_cap(client, monkeypatch):
 
     assert (first.status_code, second.status_code) == (204, 429)
     assert [r.client_device_id for r in await _stored(client)] == ["ipad-0001"]
-
-
-async def test_the_shared_cap_leaves_a_named_report_room(client, monkeypatch):
-    monkeypatch.setattr(crashes, "ANONYMOUS_DAILY_MAX", 1)
-    await _register(client, "ipad-0002")
-    await _register(client)
-    await do_login(client)
-    phone = await _phone(client)
-    filled = await client.post("/v4/crashes/anonymous", json={
-        "device_id": "ipad-0002", "device_secret": SECRET, "reports": [_report()],
-    })
-
-    sent = await client.post("/v4/crashes/anonymous", json={
-        "device_id": "iphone-abc", "device_secret": SECRET,
-        "reports": [_report("report-0002"), _report("report-0003", user_id=str(phone.user_id))],
-    })
-
-    assert (filled.status_code, sent.status_code) == (204, 204)
-    assert [(r.client_report_id, r.user_id) for r in await _stored(client)] == [
-        ("report-0001", None), ("report-0003", phone.user_id),
-    ]
 
 
 async def test_overlapping_signed_out_uploads_share_the_daily_cap(client, monkeypatch):
