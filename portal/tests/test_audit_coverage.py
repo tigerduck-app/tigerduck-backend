@@ -45,7 +45,7 @@ PERSONAL_READS = {
     ("audit.py", "list_audit"),
     ("course_announcements.py", "get_announcement"),
     ("course_announcements.py", "list_announcements"),
-    ("course_announcements.py", "list_reviews"),
+    ("review_inbox.py", "inbox"),
     ("device_lists.py", "list_members"),
     ("devices.py", "list_devices"),
     ("moodle/inspection.py", "list_moodle_students"),
@@ -88,29 +88,47 @@ OTHER_READS = {
 }
 
 
-def _routes() -> list[tuple[str, str, str, str]]:
-    """(module path, function, HTTP method, source) for every route."""
+def _functions() -> list[tuple[str, ast.AsyncFunctionDef, str]]:
+    """(module path, node, source) for every async function of the routes."""
     found = []
     for path in sorted(ROUTES.rglob("*.py")):
         source = path.read_text()
         module = path.relative_to(ROUTES).as_posix()
         for node in ast.parse(source).body:
-            if not isinstance(node, ast.AsyncFunctionDef):
-                continue
-            for deco in node.decorator_list:
-                if isinstance(deco, ast.Call) and isinstance(deco.func, ast.Attribute):
-                    body = ast.get_source_segment(source, node)
-                    found.append((module, node.name, deco.func.attr, body))
+            if isinstance(node, ast.AsyncFunctionDef):
+                found.append((module, node, ast.get_source_segment(source, node)))
     return found
+
+
+def _routes() -> list[tuple[str, str, str, str]]:
+    """(module path, function, HTTP method, source) for every route."""
+    return [
+        (module, node.name, deco.func.attr, body)
+        for module, node, body in _functions()
+        for deco in node.decorator_list
+        if isinstance(deco, ast.Call) and isinstance(deco.func, ast.Attribute)
+    ]
+
+
+def _audits() -> re.Pattern:
+    """A call of audit() or of a function of the routes that calls it."""
+    names = {"audit", "audit_each"}
+    while True:
+        pattern = re.compile(rf"await ({'|'.join(sorted(names))})\(")
+        more = {node.name for _, node, body in _functions() if pattern.search(body)} - names
+        if not more:
+            return pattern
+        names |= more
 
 
 def test_every_write_route_calls_audit() -> None:
     writes = [r for r in _routes() if r[2] in WRITE_METHODS]
+    audits = _audits()
     missing = [
         (module, name)
         for module, name, _, body in writes
         if (module, name) not in READ_ONLY_WRITES | BACKEND_AUDITED_WRITES
-        and not re.search(r"await audit(_each)?\(", body)
+        and not audits.search(body)
     ]
     unforwarded = [
         (module, name)
