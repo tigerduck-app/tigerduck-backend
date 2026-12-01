@@ -145,6 +145,20 @@ def upgrade() -> None:
         "CREATE INDEX IF NOT EXISTS ix_course_change_history_term"
         " ON course_change_history (term_code)"
     )
+    # On a run after a rollback, a change no item wrote was edited by hand
+    # when its history holds an edit; a replacement 4.8.1 queued over it waits
+    # on the choice too.
+    op.execute(
+        f"UPDATE {_ITEMS} AS i SET reextracted_payload = i.payload,"
+        " edited_by = h.changed_by, edited_at = h.changed_at"
+        " FROM (SELECT DISTINCT ON (change_id) change_id, changed_by, changed_at"
+        " FROM course_change_history WHERE action = 'edited'"
+        " ORDER BY change_id, id DESC) AS h"
+        " WHERE i.state = 'pending' AND i.action = 'replace' AND i.reextracted_payload IS NULL"
+        " AND h.change_id = i.course_change_id AND NOT EXISTS ("
+        f" SELECT 1 FROM {_ITEMS} AS w WHERE w.course_change_id = i.course_change_id"
+        " AND w.state IN ('applied', 'approved', 'edited'))"
+    )
 
 
 def downgrade() -> None:

@@ -76,6 +76,10 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
      WHERE state = 'rejected' AND reason IS NULL`.
   4. Check out 4.8.1 (446158d) and run `./start.sh`.
 
+  4.8.1's retention clears only `reason`: roll forward again, or downgrade,
+  before a term's announcements pass their year, or that term's notes,
+  decisions and change history outlive it.
+
   `alembic downgrade 985325bf4826` instead drops the activity, decision and
   history tables and the new item columns for good.
 
