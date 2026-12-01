@@ -78,6 +78,7 @@ export function BackupStatus() {
 
 function Body({ s }: { s: Status }) {
   const copy = (id: BackupCopy["id"]) => s.copies.find((c) => c.id === id)!;
+  const r2Known = copy("r2").bytes !== null || copy("legacy_r2").bytes !== null;
   const r2Used = (copy("r2").bytes ?? 0) + (copy("legacy_r2").bytes ?? 0);
   const check = (id: BackupCheck["id"]) => s.checks.find((c) => c.id === id)!;
   const restores = [check("restore_full"), check("restore_snapshot")];
@@ -98,7 +99,13 @@ function Body({ s }: { s: Status }) {
       note: `Next ${hhmm(s.next_at)}`,
     },
     { label: "Off-site", state: copy("offsite").state, value: STATE[copy("offsite").state][0] },
-    { label: "R2", state: r2Used > s.r2_cap_bytes ? "failed" : "ok", value: fileSize(r2Used), note: `of ${fileSize(s.r2_cap_bytes)}`, bar: [r2Used, s.r2_cap_bytes] },
+    {
+      label: "R2",
+      state: !r2Known ? "not_configured" : r2Used > s.r2_cap_bytes ? "failed" : "ok",
+      value: r2Known ? fileSize(r2Used) : "—",
+      note: `of ${fileSize(s.r2_cap_bytes)}`,
+      bar: r2Known ? [r2Used, s.r2_cap_bytes] : undefined,
+    },
     { label: "Restore test", state: restoreState, value: restoreState === "ok" ? "Passed" : STATE[restoreState][0], note: day(restores[0].last_at) },
     {
       label: "restic check",
@@ -240,7 +247,7 @@ function Body({ s }: { s: Status }) {
                     <th scope="row" className={cn("py-2 pr-3 pl-6 text-left font-normal phone:pl-4", r.key === "user_change_log" && "font-mono text-xs")}>
                       {r.label}
                     </th>
-                    <td className="py-2 pr-3 whitespace-nowrap tabular-nums">{kept(r.keep_days)}</td>
+                    <td className="py-2 pr-3 whitespace-nowrap tabular-nums">{r.deleted_last_run === null ? "—" : kept(r.keep_days)}</td>
                     <td className="py-2 pr-3 text-ink-2">{r.counted_from ? FROM[r.counted_from] : "—"}</td>
                     <td className="py-2 pr-6 text-right tabular-nums phone:pr-4">{r.deleted_last_run === null ? "—" : r.deleted_last_run.toLocaleString("en-US")}</td>
                   </tr>
