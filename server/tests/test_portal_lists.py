@@ -408,6 +408,44 @@ async def test_a_row_that_changes_after_the_count_rolls_everything_back(
     assert await portal_pool.fetchval("SELECT count(*) FROM admin_audit_log") == 0
 
 
+async def test_a_device_that_stops_matching_before_the_write_rolls_everything_back(
+    db_session, portal_pool, monkeypatch
+):
+    people = await _people(db_session)
+    from portal.app.routes import devices as routes
+
+    counted = routes.matching_rows
+    reads = []
+
+    async def push_turned_off_after_the_read(*args):
+        rows = await counted(*args)
+        if not reads:
+            # The student turns push off between the read and the write.
+            await portal_pool.execute(
+                "UPDATE user_devices SET server_push_enabled = false WHERE id = $1",
+                people["a_android"].id,
+            )
+        reads.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(routes, "matching_rows", push_turned_off_after_the_read)
+    match = {"filters": {"push": ["on"]}, "q": ""}
+    expect = len(await counted(portal_pool, routes.DEVICES, ListQuery(**match), "device_id"))
+
+    with pytest.raises(HTTPException) as refused:
+        await deregister_devices(DEREGISTER, pool=portal_pool, body={"match": match, "expect": expect})
+
+    assert reads == [expect, expect - 1]
+    assert refused.value.status_code == 409
+    assert await portal_pool.fetchval("SELECT count(*) FROM user_devices WHERE deleted_at IS NOT NULL") == 0
+    assert await portal_pool.fetchval("SELECT count(*) FROM admin_audit_log") == 0
+
+
+async def test_a_filter_value_with_a_nul_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        ListQuery(filters={"app_version": ["4.1\x00"]})
+
+
 @pytest.mark.parametrize(
     "body",
     [

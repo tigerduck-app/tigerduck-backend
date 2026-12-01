@@ -12,14 +12,15 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 DEFAULT_PER_PAGE = 50
 MAX_PER_PAGE = 200
 
-# A filter's values, each as long as a search: the pages offer a facet's values
-# to pick from, so more is never a person's choice.
-FilterValues = Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=100)]
+# A search, or one value of a filter. Postgres text cannot hold a NUL.
+Text = Annotated[str, Field(max_length=128, pattern=r"^[^\x00]*$")]
+# The pages offer a facet's values to pick from, so more is never a person's choice.
+FilterValues = Annotated[list[Text], Field(max_length=100)]
 
 
 class ListQuery(BaseModel):
@@ -29,15 +30,7 @@ class ListQuery(BaseModel):
     per_page: int = DEFAULT_PER_PAGE
     sort: str = ""
     filters: dict[str, FilterValues] = Field(default_factory=dict, max_length=20)
-    q: str = Field(default="", max_length=128)
-
-    @field_validator("q")
-    @classmethod
-    def _no_nul(cls, q: str) -> str:
-        # Postgres text cannot hold one; asyncpg would fail the query.
-        if "\x00" in q:
-            raise ValueError("q holds a NUL character")
-        return q
+    q: Text = ""
 
 
 @dataclass(frozen=True)
@@ -51,7 +44,7 @@ class ListSpec:
     # Sort key -> the column it orders by.
     sorts: dict[str, str]
     default_sort: str
-    # A column unique per row, so equal sort values page in a fixed order.
+    # Columns unique per row, so equal sort values page in a fixed order.
     unique: str
 
 

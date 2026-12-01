@@ -231,7 +231,8 @@ FROM ({_QUERY_SQL}) d
         "model": "model",
     },
     default_sort="-last_seen_at",
-    unique="device_id",
+    # A signed-in device and an app that never signed in may share an id.
+    unique="device_id, user_id",
 )
 
 _ROW = (
@@ -292,8 +293,11 @@ async def deregister_devices(
         async with conn.transaction():
             if match is not None:
                 rows = await matching_rows(conn, DEVICES, match, "device_id, user_id")
-                if len(rows) != expect:
-                    raise _changed(len(rows), expect)
+                await _hold(conn, rows)
+                # Held, no row can change; one that changed or appeared since the read shows here.
+                held = await matching_rows(conn, DEVICES, match, "device_id, user_id")
+                if len(held) != expect or {tuple(r) for r in held} != {tuple(r) for r in rows}:
+                    raise _changed(len(held), expect)
                 device_ids = [r["device_id"] for r in rows if r["user_id"]]
                 registration_ids = [r["device_id"] for r in rows if not r["user_id"]]
             count = await _deregister_signed_in(conn, request, device_ids)
@@ -306,12 +310,9 @@ async def deregister_devices(
     return JSONResponse(content={"deleted": count})
 
 
-async def _deregister_signed_in(conn, request: Request, device_ids: list[str]) -> int:
-    if not device_ids:
-        return 0
-    # Signs the devices out as the app's own sign-out does
-    # (`delete_device` in server/routes/user_devices.py), taking the
-    # account locks first as every sign-in and sign-out does.
+async def _lock_accounts(conn, device_ids: list[str]) -> None:
+    """The devices' accounts, locked before anything of theirs as every
+    sign-in and sign-out locks them."""
     await conn.execute("""
         SELECT a.id FROM external_accounts a
         JOIN user_devices d ON d.user_id = a.user_id
@@ -319,6 +320,33 @@ async def _deregister_signed_in(conn, request: Request, device_ids: list[str]) -
         ORDER BY a.id
         FOR UPDATE OF a
     """, device_ids)
+
+
+async def _hold(conn, rows) -> None:
+    """Locks the matched rows, with the accounts and push tokens a device's
+    columns come from, until the transaction ends."""
+    signed_in = [r["device_id"] for r in rows if r["user_id"]]
+    anonymous = [r["device_id"] for r in rows if not r["user_id"]]
+    await _lock_accounts(conn, signed_in)
+    await conn.execute(
+        "SELECT 1 FROM user_devices WHERE id::text = ANY($1::text[]) ORDER BY id FOR UPDATE", signed_in
+    )
+    await conn.execute(
+        "SELECT 1 FROM device_push_tokens WHERE device_id::text = ANY($1::text[]) ORDER BY id FOR UPDATE",
+        signed_in,
+    )
+    await conn.execute(
+        "SELECT 1 FROM device_registrations WHERE device_id = ANY($1::text[]) ORDER BY device_id FOR UPDATE",
+        anonymous,
+    )
+
+
+async def _deregister_signed_in(conn, request: Request, device_ids: list[str]) -> int:
+    if not device_ids:
+        return 0
+    # Signs the devices out as the app's own sign-out does
+    # (`delete_device` in server/routes/user_devices.py).
+    await _lock_accounts(conn, device_ids)
     deleted = await conn.fetch("""
         UPDATE user_devices
         SET deleted_at = now()
