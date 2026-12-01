@@ -196,7 +196,8 @@ Grafana panel.
   - `history`: `[{ at, value }]`, oldest first, or null: push accepted per hour over 24 h. The
     others have none.
   - `ReviewStats = { pending, oldest_pending_at, reviewed_30d, approved_30d, rejected_30d }`.
-    `pending` and `oldest_pending_at` are the inbox's (announcements with an undecided item).
+    `pending` counts the undecided items, as the inbox's sidebar count does, and
+    `oldest_pending_at` is the oldest of them.
     `reviewed_30d` counts announcements with a decision in the last 30 days;
     `approved_30d` and `rejected_30d` count the items approved and rejected in those 30 days,
     by `decided_at` until `course_announcement_item_decisions` exists. A `superseded` item was
@@ -209,7 +210,7 @@ Grafana panel.
   [{ at, active, total }] }`. Points run from `from` to the last complete interval (36 to 48 of
   them). `active` is the distinct signed-in accounts with a request in that interval (accounts,
   not devices: one student on a phone and a Mac counts once); `total` is the accounts that exist
-  at the interval's end (created by then, not deleted by then), from `users`. Deregister
+  at the interval's end (created at or before it, and deleted after it or never), from `users`. Deregister
   deletes the `users` row and its activity rows, so a deregistered account leaves every point.
   Optional
   `family=apple|android` narrows `active`. 422 for another interval.
@@ -219,17 +220,21 @@ Grafana panel.
   `date_bin` of those buckets, which a sum of per-bucket counts could not give. Written on the
   signed-in request path: the first request of an account in a bucket inserts with `ON CONFLICT
   DO NOTHING`, and each worker keeps the current bucket's (`family`, `user_id`) pairs in memory
-  to skip the rest, so it costs at most one insert per active account per 5 minutes per worker.
+  to skip the rest, so it costs at most one insert per active account per 5 minutes per worker; a
+  request that finishes after its bucket has passed writes without touching that memory.
   About 1,000 accounts active in some 8 buckets a day is 8,000 rows a day, near 3 million a year.
   Kept 1 year (Q30). Before a day expires, the daily cleanup writes `active_users_daily (day date,
   family text, users int)`, PK (`day`, `family`), the distinct accounts of each Taipei day,
-  kept forever.
+  kept forever. A night whose count fails keeps the expired buckets for the next night and still
+  runs the other cleanups.
 - The backend computes every state; the page only draws it. The page shows a light's count of
   pending reviews from `GET /api/course-announcements/pending`, which it polls anyway.
 - Phase 1 lights with data today: push (sent against sent plus failed over 24 h, labelled
   accepted by Apple or Google, never delivered, from the outcomes the Push page counts:
-  deliveries, jobs that found no device, and bulletin dispatches), reviews, backup (the snapshot job
-  in `ops.backup_status` until `backup_runs` exists; see 6.3) and TLS. Backend and jobs, Moodle queue and school
+  deliveries, failed jobs with no sent or refused delivery other than those whose deliveries were
+  all skipped, and bulletin dispatches), reviews, backup (the snapshot job in `ops.backup_status`
+  until `backup_runs` exists; see 6.3) and TLS (measured at the oldest of the hosts' last
+  successful checks, so a host failing its checks for a day turns it stale). Backend and jobs, Moodle queue and school
   servers answer `no_data` until G9, G7 and R24.
 - The mock's "Today / All records / Degraded" switch (`?variant=`) exists only in mock mode, to show
   each state. The real endpoint takes no parameter.
