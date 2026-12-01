@@ -1,0 +1,165 @@
+"""The portal's minimum versions (docs/portal/MOCK-SPEC.md 2.2): what each
+channel's minimum would cut off, Sam's readiness rule, and setting one, run
+against the server's tables. In the server suite for the reason
+test_portal_sync_job_retry.py gives."""
+
+from __future__ import annotations
+
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from portal.app.routes import app_minimums as routes  # noqa: E402
+from server.auth.models import User, UserDevice, VersionReportingDay  # noqa: E402
+from server.tests.test_portal_app_versions import pool  # noqa: E402, F401
+from server.tests.test_portal_course_announcements import _audit, _request  # noqa: E402
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+NOW = datetime.now(UTC)
+
+
+async def _devices(db_session, *specs: tuple[str, str, int, int | None]) -> None:
+    """(platform, version, days since seen, days since the version was registered)"""
+    user = User(student_id="b1")
+    db_session.add(user)
+    await db_session.flush()
+    db_session.add_all(
+        UserDevice(
+            user_id=user.id,
+            client_device_id=f"d{i}",
+            platform=platform,
+            app_version=version,
+            last_seen_at=NOW - timedelta(days=seen),
+            version_registered_at=None if registered is None else NOW - timedelta(days=registered),
+        )
+        for i, (platform, version, seen, registered) in enumerate(specs)
+    )
+    await db_session.commit()
+
+
+def _channel(body: dict, channel_id: str) -> dict:
+    return next(c for c in body["channels"] if c["id"] == channel_id)
+
+
+async def test_each_channel_counts_what_a_minimum_cuts_off(pool, db_session) -> None:
+    await _devices(
+        db_session,
+        ("ios", "4.1.0", 1, 1),
+        ("ipados", "4.0.3", 2, 2),
+        ("macos", "3.9.0", 20, 20),
+        # Seen over 14 days ago: not the newest, still blocked by a higher minimum.
+        ("ios", "4.2.0", 20, 20),
+        # Over 30 days: not counted.
+        ("ios", "2.0.0", 40, 40),
+        ("android", "4.1.0-fdroid", 3, None),
+        ("android", "4.1.0", 3, 3),
+        ("wearos", "4.0.0", 10, None),
+    )
+    db_session.add(VersionReportingDay(
+        day=NOW.date(), endpoint="auth/login", family="android", missing=2, blank=1, present=9,
+    ))
+    await db_session.commit()
+
+    body = await routes.minimums(pool=pool)
+
+    apple = _channel(body, "apple")
+    assert (apple["newest_14d"], apple["active_30d"]) == ("4.1.0", 4)
+    assert apple["options"] == [
+        {"version": "4.1.0", "blocked": 2},
+        {"version": "4.0.3", "blocked": 1},
+        {"version": "3.9.0", "blocked": 0},
+    ]
+    assert apple["refresh"] == {
+        "active_7d": 2, "refreshed_7d": 2, "threshold": 0.95, "safe_from": None,
+    }
+    play, fdroid = _channel(body, "play"), _channel(body, "fdroid")
+    assert [o["version"] for o in play["options"]] == ["4.1.0", "4.0.0"]
+    assert (fdroid["newest_14d"], fdroid["options"]) == (
+        "4.1.0", [{"version": "4.1.0", "blocked": 0}],
+    )
+    assert (play["refresh"]["active_7d"], play["refresh"]["refreshed_7d"]) == (1, 1)
+    assert body["missing_version"] == {"sign_in": 3, "register": 0, "other": 0}
+
+
+async def test_a_minimum_is_set_with_its_reason_and_cleared(pool, db_session) -> None:
+    await _devices(db_session, ("ios", "4.1.0", 1, 1), ("ios", "4.0.3", 1, 1))
+
+    saved = await routes.set_minimum(
+        "apple", routes.MinimumPut(minimum="4.1.0", reason="Sync fix"), _request("lead"), pool=pool,
+    )
+    cleared = await routes.set_minimum(
+        "apple", routes.MinimumPut(minimum=None, reason="Rolled back"), _request(), pool=pool,
+    )
+
+    assert (saved["minimum"], saved["set_by"], saved["options"][0]["blocked"]) == ("4.1.0", "lead", 1)
+    assert (cleared["minimum"], cleared["set_by"]) == (None, "ops@example.com")
+    history = await pool.fetch(
+        "SELECT min_version, reason, by FROM min_version_history ORDER BY id"
+    )
+    assert [tuple(r) for r in history] == [
+        ("4.1.0", "Sync fix", "lead"), (None, "Rolled back", "ops@example.com"),
+    ]
+    assert [a for a in await _audit(pool) if a[0] == "app_version.minimum"] == [
+        ("app_version.minimum", {"channel": "apple", "minimum": "4.1.0", "reason": "Sync fix"}),
+        ("app_version.minimum", {"channel": "apple", "minimum": None, "reason": "Rolled back"}),
+    ]
+
+
+async def test_a_minimum_waits_for_refreshed_versions_or_a_safe_release(pool, db_session) -> None:
+    # Two of three Play devices registered in 7 days: not ready.
+    await _devices(
+        db_session,
+        ("android", "4.2.0", 1, 1), ("android", "4.1.0", 1, 1), ("android", "4.1.0", 1, 30),
+    )
+    put = routes.MinimumPut
+
+    not_ready = routes.set_minimum("play", put(minimum="4.1.0", reason="r"), _request(), pool=pool)
+    with pytest.raises(HTTPException) as refused:
+        await not_ready
+    safe = await routes.set_minimum("play", put(minimum="4.2.0", reason="r"), _request(), pool=pool)
+
+    assert (refused.value.status_code, refused.value.detail) == (
+        409, "Stored versions are not refreshed yet.",
+    )
+    assert safe["minimum"] == "4.2.0"
+
+
+@pytest.mark.parametrize(
+    ("channel", "minimum", "status"),
+    [("apple", "4.2.0", 409), ("fdroid", "4.0.0", 409), ("windows", "4.0.0", 404),
+     ("apple", "4.1.0-fdroid", 422), ("apple", "٤.١", 422)],
+)
+async def test_a_minimum_above_what_is_seen_or_malformed_is_refused(
+    pool, db_session, channel, minimum, status
+) -> None:
+    await _devices(db_session, ("ios", "4.1.0", 1, 1))
+
+    with pytest.raises(HTTPException) as refused:
+        await routes.set_minimum(
+            channel, routes.MinimumPut(minimum=minimum, reason="r"), _request(), pool=pool
+        )
+
+    assert refused.value.status_code == status
+    assert await pool.fetchval("SELECT count(*) FROM app_min_versions") == 0
+
+
+async def test_a_minimum_needs_a_reason() -> None:
+    for reason in ("", "   ", "two\nlines"):
+        with pytest.raises(ValidationError):
+            routes.MinimumPut(minimum="4.1.0", reason=reason)
+
+
+async def test_channels_cover_the_servers_platforms() -> None:
+    from server.auth.app_minimums import channel_of
+    from server.auth.models.enums import APP_FAMILIES
+
+    for platform in APP_FAMILIES:
+        for version in ("4.1.0", "4.1.0-fdroid"):
+            assert routes.channel_of(platform, version) == channel_of(platform, version)
