@@ -89,19 +89,18 @@ function Body({ s }: { s: Status }) {
       : restores.every((c) => c.state === "not_configured")
         ? "not_configured"
         : "ok";
-  const lastRun = s.runs.find((r) => r.kind === "incremental");
   const day = (iso: string | null) => (iso ? dayDate(dayOf(iso)) : undefined);
   const tiles: { label: string; state: BackupState; value: string; note?: string; bar?: [number, number] }[] = [
     {
       label: "Last backup",
-      state: !s.last_success_at ? "not_configured" : lastRun?.state === "failed" ? "failed" : "ok",
+      state: s.last_state,
       value: s.last_success_at ? when(s.last_success_at) : "—",
       note: `Next ${hhmm(s.next_at)}`,
     },
     { label: "Off-site", state: copy("offsite").state, value: STATE[copy("offsite").state][0] },
     {
       label: "R2",
-      state: !r2Known ? "not_configured" : r2Used > s.r2_cap_bytes ? "failed" : "ok",
+      state: !r2Known ? "not_configured" : r2Used > s.r2_cap_bytes ? "failed" : r2Used > s.r2_warn_bytes ? "stale" : "ok",
       value: r2Known ? fileSize(r2Used) : "—",
       note: `of ${fileSize(s.r2_cap_bytes)}`,
       bar: r2Known ? [r2Used, s.r2_cap_bytes] : undefined,

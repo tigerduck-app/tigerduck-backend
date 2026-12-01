@@ -127,11 +127,11 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   (its `/v4/crashes` and `/v4/app-home` are 404, and register ignores
   `app_icons`) and does not purge them; 4.10.0's first
   nightly purge catches up. 4.9.1's backup script logs no parts and its
-  purges record nothing, so the Backup page shows older runs until 4.10.0
-  runs again. 4.9.1 counts no trends or school requests, which leaves those
-  days out; after rolling forward the nightly count fills the push and sync
-  days again from the raw rows, but not the school days. 4.9.1's portal
-  shows the old pages.
+  purges record nothing, so after rolling forward the Backup page shows the
+  runs and purges from before the rollback until 4.10.0 runs again. 4.9.1
+  counts no trends or school requests, which leaves those days out; after
+  rolling forward the nightly count fills the push and sync days again from
+  the raw rows, but not the school days. 4.9.1's portal shows the old pages.
 
 ## Upgrading to 4.9.1
 

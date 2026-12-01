@@ -77,6 +77,12 @@ async def test_a_check_fails_on_its_last_run_and_goes_overdue_on_age(success, fa
     assert routes.check_state(row, NOW, routes.WEEKLY_STALE) == state
 
 
+async def test_every_nightly_purge_has_a_row():
+    from server.scheduler.runtime import RETENTION_PURGES
+
+    assert [key for key, _, _ in routes.RETENTION_RULES] == [job_id for job_id, _ in RETENTION_PURGES]
+
+
 async def test_the_next_run_and_the_sunday_checks_cross_midnight():
     late = datetime(2026, 12, 1, 23, 0, tzinfo=routes.TAIPEI)
     sunday = datetime(2026, 12, 6, 7, 0, tzinfo=routes.TAIPEI)
@@ -107,7 +113,8 @@ async def test_the_runs_copies_and_checks_the_host_recorded(pool, db_session, op
     status = [
         ("snapshot", 2 * H, None), ("snapshot_r2", 2 * H, None), ("full", 72 * H, None),
         ("drill_full", 72 * H, 71 * H), ("drill_snapshot_r2", 72 * H, None),
-        ("check_r2", 36 * 24 * H, None), ("backup", 27 * H, None), ("deletions_r2", 2 * H, H),
+        ("drill_snapshot_offsite", 80 * H, 72 * H),
+        ("check_r2", 37 * 24 * H, None), ("backup", 27 * H, None), ("deletions_r2", 2 * H, H),
     ]
     for kind, success, failure in status:
         await pool.execute(
@@ -118,7 +125,9 @@ async def test_the_runs_copies_and_checks_the_host_recorded(pool, db_session, op
         ("snapshot_offsite", 2 * H, 1, None),
         ("full", 72 * H, 0, '{"bytes": 131000000}'),
         ("drill_full", 71 * H, 1, None),
-        ("disk", 2 * H, 0, '{"host_free_kb": 1048576, "db_free_kb": 1048576}'),
+        ("drill_snapshot_offsite", 73 * H, 2, None),
+        ("drill_snapshot_r2", 72 * H, 0, None),
+        ("disk", 2 * H, 0, '{"host_free_kb": 104857600, "db_free_kb": 1048576}'),
     ]
     for kind, ago, status_code, detail in parts:
         await pool.execute(
@@ -146,7 +155,8 @@ async def test_the_runs_copies_and_checks_the_host_recorded(pool, db_session, op
     assert copies["legacy_r2"]["state"] == "stale"
     checks = {c["id"]: c for c in body["checks"]}
     assert (checks["restore_full"]["state"], checks["restore_full"]["error"]) == ("failed", "exit_1")
-    assert checks["restore_snapshot"]["state"] == "ok"
+    assert (checks["restore_snapshot"]["state"], checks["restore_snapshot"]["error"]) == ("failed", "exit_2")
+    assert (body["last_state"], body["r2_warn_bytes"]) == ("ok", routes.R2_WARN)
     assert checks["restic_check"]["state"] == "stale"
     runs = {(r["kind"], r["target"]): r for r in body["runs"]}
     assert runs[("incremental", "r2")]["added_bytes"] == 20000000

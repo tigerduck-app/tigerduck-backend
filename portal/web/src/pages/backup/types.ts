@@ -53,9 +53,12 @@ export type BackupStatus = {
   times: string[];
   next_at: string;
   last_success_at: string | null;
+  /** The snapshot run's state by its age and failures, as the Overview reads it. */
+  last_state: BackupState;
   copies: BackupCopy[];
   /** R2's free tier is 10 GB; both repositories there stay under this cap. */
   r2_cap_bytes: number;
+  r2_warn_bytes: number;
   checks: BackupCheck[];
   runs: BackupRun[];
   /** Account deletions appended outside the database since the last full file, replayed after a restore (Q53). */

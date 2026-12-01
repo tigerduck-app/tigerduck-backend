@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..db import get_pool
+from .backup_status import SNAPSHOT_FAILED, SNAPSHOT_STALE, backup_state
 from .users import PUSH_OUTCOMES
 
 router = APIRouter(prefix="/api/overview")
@@ -36,9 +37,8 @@ REVIEW_WINDOW = timedelta(days=30)
 REVIEW_WARN_AGE, REVIEW_BAD_AGE = timedelta(days=1), timedelta(days=3)
 REVIEW_WARN_COUNT = 20
 
-# The snapshot job runs every 8 hours (deploy/backup/README.md).
 BACKUP_KIND = "snapshot"
-BACKUP_WARN_AGE, BACKUP_BAD_AGE = timedelta(hours=8, minutes=30), timedelta(hours=16, minutes=30)
+_BACKUP_STATE = {"ok": "ok", "stale": "warn", "failed": "bad"}
 
 TLS_WARN_DAYS, TLS_BAD_DAYS = 60, 30
 
@@ -206,13 +206,7 @@ async def _backup(conn, now: datetime) -> dict:
     failure = row["last_failure_at"] and row["last_failure_at"].astimezone(TAIPEI)
     failed_last = failure is not None and (success is None or failure > success)
     since = now - success if success else None
-    state: State = (
-        "bad"
-        if since is None or since > BACKUP_BAD_AGE
-        else "warn"
-        if failed_last or since > BACKUP_WARN_AGE
-        else "ok"
-    )
+    state: State = _BACKUP_STATE[backup_state(row, now, SNAPSHOT_STALE, SNAPSHOT_FAILED)]
     detail = f"Last run failed at {failure:%H:%M}" if failed_last and failure else None
     return _measured(
         "backup",

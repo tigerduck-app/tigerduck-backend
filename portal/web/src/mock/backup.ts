@@ -83,6 +83,7 @@ function status(): BackupStatus {
     times: TIMES,
     next_at: next,
     last_success_at: new Date(Date.parse(lastOk.started_at) + lastOk.duration_s * 1000).toISOString(),
+    last_state: "ok",
     copies: [
       { id: "offsite", state: "not_configured", last_at: null, bytes: null, items: null },
       { id: "r2", state: "ok", last_at: lastOk.started_at, bytes: Math.round(3.46 * GB), items: 89 },
@@ -90,6 +91,7 @@ function status(): BackupStatus {
       { id: "legacy_r2", state: "ok", last_at: legacy[0].started_at, bytes: Math.round(3.87 * GB), items: 30 },
     ],
     r2_cap_bytes: 9 * GB,
+    r2_warn_bytes: 8 * GB,
     checks: [
       { id: "restore_full", state: "ok", last_at: at(sunday, "07:05"), due_at: at(addDays(sunday, 7), "07:00"), duration_s: 252, error: null },
       { id: "restore_snapshot", state: "ok", last_at: at(sunday, "07:11"), due_at: at(addDays(sunday, 7), "07:00"), duration_s: 228, error: null },
