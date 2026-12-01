@@ -12,7 +12,7 @@ from typing import get_args
 import pytest
 from sqlalchemy import delete, select, text
 
-from server.auth.models import CRASH_PLATFORMS, CRASH_SOURCES, CrashReport, UserDevice
+from server.auth.models import CRASH_PLATFORMS, CRASH_SOURCES, CrashReport, User, UserDevice
 from server.auth.rate_limit import SlidingWindowLimiter
 from server.auth.retention import prune_crash_reports
 from server.db import build_session_factory
@@ -73,6 +73,26 @@ async def test_a_report_is_stored_once_with_an_account_its_device_signed_into(cl
     assert (rows[0].top_frame, rows[0].app_build, rows[0].symbolicated) == ("TigerDuck + 0x1a2b", "140", False)
     assert rows[0].signature == rows[1].signature and len(rows[0].signature) == 64
     assert rows[0].client_device_id == "iphone-abc"
+
+
+async def test_another_account_sharing_the_device_string_is_not_named(client):
+    login = await do_login(client)
+    phone = await _phone(client)
+    async with build_session_factory(client.app.state.engine)() as s:
+        other = User(student_id="B11000002")
+        s.add(other)
+        await s.flush()
+        s.add(UserDevice(user_id=other.id, client_device_id=phone.client_device_id, platform="ios"))
+        await s.commit()
+        other_id = other.id
+
+    sent = await client.post(
+        "/v4/crashes", headers=bearer(login), json={"reports": [_report(user_id=str(other_id))]}
+    )
+
+    assert sent.status_code == 204
+    [row] = await _stored(client)
+    assert (row.user_id, row.device_id) == (None, phone.id)
 
 
 async def test_a_message_or_reason_is_refused(client):
