@@ -22,7 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from portal.app.db import _asyncpg_dsn
 from portal.app.routes import overview as routes
 from server.auth.models import PushJob, User, UserActivityBucket
-from server.course_announcements.models import CourseAnnouncementItem
+from server.course_announcements.models import (
+    CourseAnnouncementItem,
+    CourseAnnouncementItemDecision,
+)
 from server.tests.conftest import (
     AnnouncementCourse,
     extracted_change,
@@ -169,12 +172,15 @@ async def test_reviews_turn_on_the_oldest_wait_and_the_count(pending, waited, st
 async def test_review_stats_count_the_inbox_and_the_last_30_days(
     pool, announcement_course: AnnouncementCourse
 ) -> None:
+    # Each announcement's item state and its decisions, newest last.
     decided = {
-        1: ("pending", None),
-        2: ("approved", NOW - timedelta(days=29)),
-        3: ("superseded", None),
-        4: ("rejected", NOW - timedelta(days=31)),
-        5: ("rejected", NOW - timedelta(days=1)),
+        1: ("pending", [("reextracted", 1)]),
+        2: ("approved", [("approved_batch", 29)]),
+        3: ("superseded", []),
+        4: ("rejected", [("rejected", 31)]),
+        5: ("rejected", [("kept_edited", 1)]),
+        # Approved, then its change edited by hand: still an approval.
+        6: ("edited", [("approved", 3), ("edited", 2)]),
     }
     # The pending announcement holds two items, and the inbox counts both.
     second = extracted_change(start_date="2026-11-26", end_date="2026-11-26")
@@ -190,11 +196,18 @@ async def test_review_stats_count_the_inbox_and_the_last_30_days(
     }
     assert len(ids[1]) == 2
     async with announcement_course.factory() as session:
-        for n, (state, at) in decided.items():
+        for n, (state, decisions) in decided.items():
             await session.execute(
                 update(CourseAnnouncementItem)
                 .where(CourseAnnouncementItem.id.in_(ids[n]))
-                .values(state=state, decided_at=at, created_at=NOW - timedelta(days=n))
+                .values(state=state, created_at=NOW - timedelta(days=n))
+            )
+            session.add_all(
+                CourseAnnouncementItemDecision(
+                    item_id=ids[n][0], decided_by="ops", action=action,
+                    decided_at=NOW - timedelta(days=days),
+                )
+                for action, days in decisions
             )
         await session.commit()
     async with pool.acquire() as conn:
@@ -202,8 +215,8 @@ async def test_review_stats_count_the_inbox_and_the_last_30_days(
     assert stats == {
         "pending": 2,
         "oldest_pending_at": NOW - timedelta(days=1),
-        "reviewed_30d": 2,
-        "approved_30d": 1,
+        "reviewed_30d": 3,
+        "approved_30d": 2,
         "rejected_30d": 1,
     }
 

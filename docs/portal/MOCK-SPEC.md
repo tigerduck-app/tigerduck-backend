@@ -198,12 +198,12 @@ Grafana panel.
   - `ReviewStats = { pending, oldest_pending_at, reviewed_30d, approved_30d, rejected_30d }`.
     `pending` counts the undecided items, as the inbox's sidebar count does, and
     `oldest_pending_at` is the oldest of them.
-    `reviewed_30d` counts announcements with a decision in the last 30 days;
-    `approved_30d` and `rejected_30d` count the items approved and rejected in those 30 days,
-    by `decided_at` until `course_announcement_item_decisions` exists. A `superseded` item was
-    replaced by a newer extraction before anyone decided it, so it counts as neither. Editing or
-    deleting a change rewrites its items' state and `decided_at` to `edited` or `removed`, so
-    until that table exists such an item leaves the counts; the table keeps each decision. The page
+    `reviewed_30d` counts announcements with an approval or a rejection in the last 30 days;
+    `approved_30d` and `rejected_30d` count those decisions in
+    `course_announcement_item_decisions`: an approval alone, with the announcement or by a
+    choice, and a rejection, keeping an edit or a deletion included. A `superseded` item was
+    replaced by a newer extraction before anyone decided it, so it counts as neither, and an item
+    whose change is later edited or deleted keeps its decision. The page
     shows each as a share of their sum. `reviews` is null when its query fails, and the reviews
     light is then `unknown`.
 - `GET /api/overview/activity?interval=10|15|30|60` (new) → `{ interval_min, from, to, points:

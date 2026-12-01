@@ -139,23 +139,31 @@ async def _push(conn, now: datetime) -> dict:
 
 # `pending` counts items, as GET /api/course-announcements/pending does for the
 # sidebar and the card.
-_REVIEWS_SQL = """
-SELECT count(*) FILTER (WHERE i.state = 'pending') AS pending,
-       min(i.created_at) FILTER (WHERE i.state = 'pending') AS oldest_pending_at,
-       count(DISTINCT e.announcement_id) FILTER (WHERE i.state <> 'pending') AS reviewed_30d,
-       count(*) FILTER (WHERE i.state = 'approved') AS approved_30d,
-       count(*) FILTER (WHERE i.state = 'rejected') AS rejected_30d
-FROM course_announcement_items AS i
+# The review decisions an operator makes (portal/app/routes/review_inbox.py):
+# approving an item alone, with its announcement or by a choice, and
+# rejecting one, keeping an edit or a deletion included.
+_APPROVALS = "('approved', 'approved_batch', 'took_reextracted', 'recreated')"
+_REJECTIONS = "('rejected', 'kept_edited', 'kept_deleted')"
+
+_REVIEWS_SQL = f"""
+SELECT (SELECT count(*) FROM course_announcement_items WHERE state = 'pending') AS pending,
+       (SELECT min(created_at) FROM course_announcement_items WHERE state = 'pending')
+           AS oldest_pending_at,
+       count(DISTINCT e.announcement_id) AS reviewed_30d,
+       count(*) FILTER (WHERE d.action IN {_APPROVALS}) AS approved_30d,
+       count(*) FILTER (WHERE d.action IN {_REJECTIONS}) AS rejected_30d
+FROM course_announcement_item_decisions AS d
+JOIN course_announcement_items AS i ON i.id = d.item_id
 JOIN course_announcement_extractions AS e ON e.id = i.extraction_id
-WHERE i.state = 'pending'
-   OR (i.state IN ('approved', 'rejected') AND i.decided_at >= $1)
+WHERE d.decided_at >= $1 AND (d.action IN {_APPROVALS} OR d.action IN {_REJECTIONS})
 """
 
 
 async def _review_stats(conn, now: datetime) -> dict:
-    """The inbox and the operators' decisions of the last 30 days. A
-    superseded item is one a newer extraction replaced before anyone
-    decided it (server/course_announcements/ingest.py), so it is neither."""
+    """The inbox and the operators' decisions of the last 30 days, kept
+    when the change an item wrote is later edited or deleted. A superseded
+    item is one a newer extraction replaced before anyone decided it
+    (server/course_announcements/ingest.py), so it has none."""
     return dict(await conn.fetchrow(_REVIEWS_SQL, now - REVIEW_WINDOW))
 
 
