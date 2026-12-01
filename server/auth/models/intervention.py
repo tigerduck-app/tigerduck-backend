@@ -22,7 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from server.db import Base, foreign_key_index
+from server.db import Base, among, foreign_key_index
 
 # A device's switch an operator may override, and its column on user_devices.
 SWITCH_COLUMNS = {
@@ -42,10 +42,6 @@ OVERRIDABLE_SWITCHES = ("cloud_sync", "server_push", "bulletin_push")
 REASON_CODES = ("student_request", "support_case", "bug_investigation", "data_repair", "test")
 
 
-def _among(column: str, values) -> str:
-    return f"{column} IN ({', '.join(repr(v) for v in values)})"
-
-
 class AdminSyncOverride(Base):
     """An operator's value for a device's switch. It holds until the app
     changes or reports that switch (`released_by` app_change or app_report),
@@ -55,10 +51,10 @@ class AdminSyncOverride(Base):
     __tablename__ = "admin_sync_overrides"
     __table_args__ = (
         CheckConstraint(
-            _among("switch", OVERRIDABLE_SWITCHES), name="chk_admin_sync_overrides_switch"
+            among("switch", OVERRIDABLE_SWITCHES), name="chk_admin_sync_overrides_switch"
         ),
         CheckConstraint(
-            _among("released_by", ("app_change", "app_report", "undo", "replaced", "signed_out")),
+            among("released_by", ("app_change", "app_report", "undo", "replaced", "signed_out")),
             name="chk_admin_sync_overrides_released_by",
         ),
         CheckConstraint(
@@ -102,7 +98,7 @@ class StudentIntervention(Base):
     __tablename__ = "student_interventions"
     __table_args__ = (
         CheckConstraint(
-            _among("reason_code", REASON_CODES), name="chk_student_interventions_reason_code"
+            among("reason_code", REASON_CODES), name="chk_student_interventions_reason_code"
         ),
         Index(
             "idx_student_interventions_user",

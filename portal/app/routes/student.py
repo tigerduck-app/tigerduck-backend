@@ -4,9 +4,8 @@ the tables that record what happened, the timetable, and the Sync, Push queue
 and Sessions tabs. Each read writes `student.view`, once per operator and
 account in 10 minutes. A deleted account answers its deregister receipt only.
 
-Sources the spec adds later are empty until their tables exist: sign-in
-failures (R1), applies (R3), notification permission (R18), send attempts
-(R20), admin overrides, crashes and interventions."""
+Crashes come with their table (docs/portal/MOCK-SPEC.md 4, item 7); until
+then the timeline has none."""
 from __future__ import annotations
 
 import json
@@ -33,7 +32,6 @@ from .users import (
     NOTIFICATION_DOC,
     PUSH_AT,
     PUSH_OUTCOME_ROWS,
-    SETTLED_DELIVERIES,
     TERM_SQL,
     WEEK_SQL,
     json_list,
@@ -43,7 +41,7 @@ router = APIRouter(prefix="/api/students/{user_id}")
 
 VIEW = "student.view"
 PAGE = 40
-KINDS = ("sign_in", "sync", "push", "course_change", "session", "intervention")
+KINDS = ("sign_in", "sync", "push", "course_change", "switch", "session", "intervention")
 SWITCHES = {
     **OVERRIDABLE,
     "sync_courses": "sync_courses",
@@ -74,7 +72,7 @@ DEVICE_SELECT = f"""
 SELECT id, user_id, id::text AS device_id, client_device_id, platform, app_version, deleted_at,
        COALESCE(device_model, '') AS model, NULLIF(app_build, '') AS app_build, os_version,
        COALESCE(last_seen_at, created_at) AS last_seen_at, created_at,
-       sync_assignment_reminders,
+       sync_assignment_reminders, notification_permission,
        {", ".join(f"{acting(k)} AS {c}" if k in OVERRIDABLE else c for k, c in SWITCHES.items())},
        (
            SELECT json_build_object('provider', t.provider, 'environment', t.environment)
@@ -161,8 +159,63 @@ UNION ALL
  LEFT JOIN admin_sync_overrides o ON o.id = i.override_id
  WHERE i.user_id = $1 AND (i.created_at, 'i' || i.id) < ($2, $5) AND 'intervention' = ANY($3)
  ORDER BY 3 DESC, 2 DESC LIMIT $4)
+UNION ALL
+(SELECT 'sign_in', 'f' || a.id, a.at, a.device_id::text,
+        jsonb_build_object('refused', a.stage, 'code', a.code)
+ FROM auth_attempts a
+ WHERE a.user_id = $1 AND (a.at, 'f' || a.id) < ($2, $5) AND 'sign_in' = ANY($3)
+ ORDER BY 3 DESC, 2 DESC LIMIT $4)
+UNION ALL
+(SELECT 'switch', 'w' || w.id, w.at, w.device_id::text,
+        jsonb_build_object('switch', w.switch, 'value', w.value)
+ FROM device_switch_changes w
+ WHERE w.user_id = $1 AND (w.at, 'w' || w.id) < ($2, $5) AND 'switch' = ANY($3)
+ ORDER BY 3 DESC, 2 DESC LIMIT $4)
+UNION ALL
+(SELECT 'sync', 'y' || y.id, y.at, y.device_id::text,
+        jsonb_build_object('apply', y.result, 'code', y.code)
+ FROM device_sync_applies y
+ WHERE y.user_id = $1 AND (y.at, 'y' || y.id) < ($2, $5) AND 'sync' = ANY($3)
+ ORDER BY 3 DESC, 2 DESC LIMIT $4)
 ORDER BY at DESC, id DESC
 LIMIT $4
+"""
+
+# A refused request's entry by its stage (`auth_attempts`).
+_REFUSED = {
+    "login": "Sign-in refused",
+    "refresh": "Session refresh refused",
+    "credentials": "Moodle token refused",
+}
+# An app switch by its `user_devices` column (`device_switch_changes`).
+_SWITCH_LABEL = {
+    "cloud_sync_enabled": "Cloud sync",
+    "server_push_enabled": "Server push",
+    "bulletin_push_enabled": "Bulletin push",
+    "sync_courses": "Sync courses",
+    "sync_course_colors": "Sync course colors",
+    "sync_course_names": "Sync course names",
+    "sync_assignments": "Sync assignments",
+    "sync_assignment_reminders": "Assignment reminders",
+    "sync_live_activity": "Live Activities",
+}
+
+# The refusals no later success of their stage answered: a sign-in, a session
+# issued by a sign-in or refresh, a Moodle token stored. A duplicate refresh
+# within the grace period is routine.
+_FAILURE_SQL = """
+SELECT a.stage, a.code, a.at, count(*) OVER () AS count
+FROM auth_attempts a
+WHERE a.user_id = $1 AND a.at > COALESCE($2, '-infinity'::timestamptz)
+  AND a.code <> 'refresh_duplicate'
+  AND NOT (a.stage = 'refresh' AND EXISTS (
+      SELECT 1 FROM auth_sessions s WHERE s.user_id = $1 AND s.issued_at > a.at))
+  AND NOT (a.stage = 'credentials' AND EXISTS (
+      SELECT 1 FROM external_accounts e
+      JOIN external_account_credentials c ON c.external_account_id = e.id
+      WHERE e.user_id = $1 AND COALESCE(c.rotated_at, c.created_at) > a.at))
+ORDER BY a.at DESC, a.id DESC
+LIMIT 1
 """
 
 _SESSION_ENDS = {
@@ -185,13 +238,12 @@ SELECT (SELECT count(*) FROM user_courses WHERE user_id = $1) AS courses,
        (SELECT count(*) FROM user_course_tombstones WHERE user_id = $1) AS tombstones
 """
 
-_ATTEMPTS_SQL = f"""
-SELECT pd.id, COALESCE(pd.sent_at, pd.updated_at) AS at, pj.channel, pj.payload,
-       pd.device_id::text, pd.provider, pd.status, pd.failure_code
-FROM push_deliveries pd
-JOIN push_jobs pj ON pj.id = pd.push_job_id
-WHERE pd.user_id = $1 AND pd.status IN {SETTLED_DELIVERIES}
-ORDER BY at DESC, pd.id DESC
+_ATTEMPTS_SQL = """
+SELECT a.id, a.at, pj.channel, pj.payload, a.device_id::text, a.provider, a.result, a.code
+FROM push_attempts a
+JOIN push_jobs pj ON pj.id = a.push_job_id
+WHERE a.user_id = $1
+ORDER BY a.at DESC, a.id DESC
 LIMIT 50
 """
 
@@ -240,7 +292,7 @@ def device_view(row) -> dict:
         "app_build": row["app_build"],
         "os_version": row["os_version"] or None,
         "push_token": json.loads(row["push_token"]) if row["push_token"] else None,
-        "notifications": None,
+        "notifications": row["notification_permission"],
         "last_seen_at": row["last_seen_at"],
         "created_at": row["created_at"],
         # What the server acts on (`acting` in the query), with the held overrides marked.
@@ -274,6 +326,8 @@ async def student(
                 },
             }
         devices = await conn.fetch(_DEVICES_SQL, user_id)
+        # Refused since the last sign-in; that sign-in clears them.
+        failure = await conn.fetchrow(_FAILURE_SQL, user_id, user["last_login_at"])
         await audit(conn, request, VIEW, user_id=user_id)
     return {
         "id": user["id"],
@@ -285,7 +339,7 @@ async def student(
         "account": {
             "state": user["account"],
             "last_sign_in_at": user["last_login_at"],
-            "failure": None,
+            "failure": dict(failure) if failure else None,
         },
         "devices": [device_view(d) for d in devices],
         "deleted": None,
@@ -356,8 +410,18 @@ def _entry(row) -> dict:
     d = json.loads(row["d"]) if isinstance(row["d"], str) else row["d"]
     kind = row["kind"]
     extra: dict[str, Any] = {}
-    if kind == "sync":
+    if kind == "sync" and "apply" in d:
+        title, detail, tone, status = (
+            ("Applied on the device", None, "ok", "Applied")
+            if d["apply"] == "applied"
+            else ("Apply failed on the device", d["code"], "bad", "Failed")
+        )
+    elif kind == "sync":
         title, detail, tone, status = _sync_entry(d)
+    elif kind == "switch":
+        label = _SWITCH_LABEL.get(d["switch"], d["switch"])
+        title = f"{label} {'On' if d['value'] else 'Off'}"
+        detail, tone, status = None, "ok" if d["value"] else "off", "Changed in the app"
     elif kind == "push":
         title, detail, tone, status = push_entry(d)
         extra["push_job_id"] = d["job_id"]
@@ -373,6 +437,8 @@ def _entry(row) -> dict:
         title, detail, tone, status, extra["intervention"] = _intervention_entry(d)
     elif d.get("created"):
         title, detail, tone, status = "Account created", None, "ok", "Created"
+    elif "refused" in d:
+        title, detail, tone, status = _REFUSED[d["refused"]], d["code"], "bad", "Refused"
     else:
         title, detail, tone, status = "Signed in", None, "ok", "OK"
     return {
@@ -415,7 +481,7 @@ async def timeline(
 # The page's cursor is the last entry's time and id, since entries can share a time.
 _CURSOR = "~"
 # The ids the Student and Device timelines give their entries.
-_ENTRY_ID = re.compile(r"a|[rcseibd][0-9]+|p[0-9]+-[0-9]+")
+_ENTRY_ID = re.compile(r"a|[rcseibdfwy][0-9]+|p[0-9]+-[0-9]+")
 
 
 def next_cursor(entries: list[dict]) -> str:
@@ -488,6 +554,14 @@ async def sync(
             user_id,
         )
         shared = await conn.fetchrow(_SHARED_SQL, user_id)
+        # Each device's last report; the timeline keeps the rest.
+        applies = await conn.fetch(
+            "SELECT device_id::text, at, result, code FROM ("
+            " SELECT DISTINCT ON (device_id) device_id, at, id, result, code FROM device_sync_applies"
+            " WHERE user_id = $1 ORDER BY device_id, at DESC, id DESC"
+            ") latest ORDER BY at DESC, id DESC LIMIT 30",
+            user_id,
+        )
     return {
         "jobs": [
             {
@@ -518,7 +592,10 @@ async def sync(
             }
             for r in runs
         ],
-        "applies": [],
+        "applies": [
+            {"device_id": a["device_id"], "at": a["at"], "result": a["result"], "error_code": a["code"]}
+            for a in applies
+        ],
         "shared": dict(shared),
     }
 
@@ -550,8 +627,9 @@ async def push_queue(
                 "kind": payload_of(a["payload"]).get("kind") or a["channel"],
                 "device_id": a["device_id"],
                 "provider": a["provider"],
-                "result": "accepted" if a["status"] == "sent" else "rejected",
-                "code": a["failure_code"],
+                # A send that raised answers nothing from the provider.
+                "result": "error" if a["code"] == "exception" else a["result"],
+                "code": a["code"],
             }
             for a in attempts
         ],

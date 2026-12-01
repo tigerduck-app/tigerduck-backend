@@ -66,6 +66,18 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `student_interventions` (both deleted with the account) and
   `admin_audit_log.reason_code`. Audit rows were already kept 3 years
   (`admin_audit_retention_days`).
+- **Student page records** (`docs/portal/MOCK-SPEC.md` 4, item 6): the
+  backend records refused sign-ins, refreshes and Moodle token updates of an
+  existing account (`auth_attempts`), each APNs or FCM send
+  (`push_attempts`), each switch an app changes on register or preferences
+  (`device_switch_changes`), and the sync results an app reports on the new
+  `POST /v4/sync/applied` (`device_sync_applies`). Register and preferences
+  take `notification_permission`. Neither app sends the last two yet. The
+  nightly `timeline_record_retention` (03:40 Taipei) keeps them 30 days,
+  push attempts 14.
+- **Migration `b5e2d7c4a1f8`** adds those four tables (deleted with the
+  account) and `user_devices.notification_permission` and
+  `notification_permission_at`.
 - Rollback keeps the schema: stop the backend, run
   `docker compose run --rm --no-deps backend alembic stamp c7e5a1f3d9b2` on
   4.10.0, check out 4.9.1 and run `./start.sh`. 4.9.1's portal leaves
@@ -75,7 +87,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   until devices register again.
   4.9.1 ignores the overrides, so the app's own switches apply; an override
   still held when 4.10.0 returns applies again until the app reports that
-  switch.
+  switch. 4.9.1 writes none of the Student page records and does not purge
+  them; 4.10.0's first nightly purge catches up.
 
 ## Upgrading to 4.9.1
 

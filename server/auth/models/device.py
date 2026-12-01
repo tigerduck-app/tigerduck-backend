@@ -21,8 +21,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from server.db import Base, foreign_key_index
+from server.db import Base, among, foreign_key_index
 from .enums import PushTokenStatus
+from .records import NOTIFICATION_PERMISSIONS
 
 # User and UserDevice reference each other, so a runtime import here
 # would be a cycle. Both references are annotations, and with
@@ -121,6 +122,12 @@ class UserDevice(Base):
     sync_live_activity: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=sa.text("true")
     )
+    # The system's notification permission as the app last reported it
+    # (`NOTIFICATION_PERMISSIONS`), and when; null until an app reports it.
+    notification_permission: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    notification_permission_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     last_seen_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -154,7 +161,17 @@ class UserDevice(Base):
             "'watchos', 'wearos', 'android', 'web')",
             name="chk_device_platform",
         ),
+        CheckConstraint(
+            among("notification_permission", NOTIFICATION_PERMISSIONS),
+            name="chk_user_devices_notification_permission",
+        ),
     )
+
+    def report_notification_permission(self, permission: str | None, at: datetime) -> None:
+        """Store the notification permission an app reported, when it sent one."""
+        if permission is not None:
+            self.notification_permission = permission
+            self.notification_permission_at = at
 
     def report_version(self, version: str, build: str | None, at: datetime) -> None:
         """Store the app version and build a sign-in or register sent."""

@@ -49,6 +49,9 @@ _JOBS: dict[str, tuple[str, str | None]] = {
     "sync_wake": ("system", "sync_trigger"),
 }
 assert set(_JOBS) == set(Kind.__args__)
+# The kinds that show a notification, which the system's permission can block;
+# a Live Activity and a sync wake show none.
+_SHOWN = {"class_reminder", "assignment_reminder", "bulletin"}
 # Pending jobs looked at past the ones the pipeline would cancel: a day of
 # class starts at most.
 _JOBS_LOOKED_AT = 50
@@ -140,6 +143,16 @@ async def push_check(
             )
         )
         checks.append(_check(rule.id, rule.label, bool(met), "Yes" if met else "No"))
+    if body.kind in _SHOWN:
+        permission = device.notification_permission
+        checks.append(
+            _check(
+                "notifications",
+                "Notifications allowed",
+                permission != "denied",
+                (permission or "not reported").capitalize(),
+            )
+        )
     if body.kind == "assignment_reminder":
         # The pipeline leaves out a device that schedules its own reminders.
         local = schedules_reminders_locally(device.platform, device.app_version)

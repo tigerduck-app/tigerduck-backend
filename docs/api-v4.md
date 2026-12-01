@@ -83,6 +83,12 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 
 **Schedule sync.** No wire change. The client skips a post whose canonical body hash equals its last 2xx in this session. The backend's half already holds: an identical list is a no-op (`server/routes/schedule_v3.py` keeps a job whose key and fire time match). A device's pending starts change only by its own post, by firing, by device deletion or by server cancels, and a resend restores none of these.
 
+### Added on `/v4`
+
+**Notification permission.** Register and preferences take `notification_permission`: `allowed`, `denied` or `provisional`, as `UNUserNotificationCenter` or `NotificationManagerCompat` reports it. Send it at register and when it changes; null keeps the stored value. The portal's Student page and push check read it (`docs/portal/MOCK-SPEC.md` 3.3).
+
+**`POST /sync/applied`.** Body `{result: "applied" | "failed", code?}`, sent after the client applies a `GET /sync` or `/sync/full` answer, or fails to. `code` is the client's reason for a failure, at most 64 of `a-z 0-9 _ . -`. 204; 400 `device_id_required` for a session without a device; 429 `too_many_sync_reports` past 30 a device in an hour. Not on `/v3`.
+
 ### Error envelope
 
 Every non-2xx JSON body on `/v4`, including unknown routes and 500s:
@@ -103,7 +109,7 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 | 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions) |
 | 410 | `api_retired` (+`current_api`), `app_version_retired` |
 | 422 | `invalid_request` (+`fields[{type, loc, msg}]`), `hlc_required`, `add_not_in_courses`, `activity_id_mismatch`, `unknown_namespace` |
-| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts` |
+| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts`, `too_many_sync_reports` |
 | 500 | `internal_error` |
 | 503 | `auth_not_configured`, `moodle_unreachable` |
 

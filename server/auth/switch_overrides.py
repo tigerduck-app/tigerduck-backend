@@ -13,7 +13,7 @@ from datetime import datetime
 from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.auth.models import SWITCH_COLUMNS, AdminSyncOverride, UserDevice
+from server.auth.models import SWITCH_COLUMNS, AdminSyncOverride, DeviceSwitchChange, UserDevice
 from server.db import in_array
 
 
@@ -30,6 +30,51 @@ def effective(switch: str) -> ColumnElement[bool]:
         .scalar_subquery()
     )
     return func.coalesce(held, getattr(UserDevice, SWITCH_COLUMNS[switch]))
+
+
+# The switches an app reports on preferences, by `user_devices` column.
+APP_SWITCH_COLUMNS = (
+    "cloud_sync_enabled",
+    "server_push_enabled",
+    "bulletin_push_enabled",
+    "sync_courses",
+    "sync_course_colors",
+    "sync_course_names",
+    "sync_assignments",
+    "sync_assignment_reminders",
+    "sync_live_activity",
+)
+
+
+async def apply_app_switches(
+    session: AsyncSession,
+    device: UserDevice,
+    reported: dict[str, bool | None],
+    now: datetime,
+    *,
+    is_new: bool = False,
+) -> None:
+    """Stores each switch the app sent, by its `user_devices` column; records
+    each that changed (`device_switch_changes`), except on a device this
+    request adds; and releases the overrides of the switches it reported."""
+    sent = [column for column, value in reported.items() if value is not None]
+    if not is_new and sent:
+        # Read again under the row's lock, so overlapping requests that report
+        # one change record it once.
+        await session.refresh(device, attribute_names=sent, with_for_update=True)
+    for column, value in reported.items():
+        if value is None:
+            continue
+        if not is_new and getattr(device, column) != value:
+            session.add(
+                DeviceSwitchChange(
+                    user_id=device.user_id, device_id=device.id, switch=column, value=value, at=now
+                )
+            )
+        setattr(device, column, value)
+    await release_reported(
+        session, device, {s: reported.get(c) for s, c in SWITCH_COLUMNS.items()}, now
+    )
 
 
 async def release_reported(

@@ -60,6 +60,7 @@ from server.auth.models import (
     PushDelivery,
     PushDeliveryStatus,
     PushJob,
+    PushAttempt,
     PushJobStatus,
     PushTokenKind,
     PushTokenStatus,
@@ -1160,6 +1161,15 @@ async def _activity_already_registered(
     )
 
 
+def _attempt_code(provider: str, result: SendResult) -> str:
+    """APNs' reason, such as `Unregistered`, over its HTTP status; FCM's
+    status is its code already and its description free text."""
+    reason = result.description
+    if provider == "apns" and str(result.status).isdigit() and reason and reason.isalnum():
+        return reason[:64]
+    return str(result.status)[:64]
+
+
 async def send_cancel_reason(
     session: AsyncSession,
     job: PushJob,
@@ -1537,6 +1547,18 @@ async def _send_one(
             error=type(exc).__name__,
         )
         result = SendResult(success=False, status="exception", description=str(exc))
+    session.add(
+        PushAttempt(
+            push_job_id=job.id,
+            user_id=delivery.user_id,
+            device_id=delivery.device_id,
+            provider=delivery.provider,
+            attempt=delivery.attempts,
+            result="accepted" if result.success else "rejected",
+            code=None if result.success else _attempt_code(delivery.provider, result),
+            at=datetime.now(UTC),
+        )
+    )
 
     if result.success:
         delivery.status = PushDeliveryStatus.sent.value

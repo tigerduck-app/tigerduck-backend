@@ -65,6 +65,7 @@ from server.routes import schedule_v3 as schedule_v3_routes
 from server.routes import settings_docs as settings_docs_routes
 from server.routes import overrides as overrides_routes
 from server.routes import sync as sync_routes
+from server.routes.sync import applies as sync_applies
 from server.routes.sync import assignments as sync_assignments
 from server.routes.sync import courses as sync_courses
 from server.routes.sync import snapshot as sync_snapshot
@@ -657,6 +658,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_attempts=_ANON_IP_MAX_ATTEMPTS,
         window_seconds=_ANON_IP_WINDOW_SECONDS,
     )
+    from server.routes.sync.applies import APPLY_MAX_REPORTS, APPLY_WINDOW_SECONDS
+
+    app.state.sync_apply_limiter = SlidingWindowLimiter(
+        max_attempts=APPLY_MAX_REPORTS, window_seconds=APPLY_WINDOW_SECONDS
+    )
     try:
         app.state.credential_cipher = CredentialCipher.from_settings(settings)
     except CredentialCipherError:
@@ -749,6 +755,7 @@ def _mount_api_v4(app: FastAPI, prefix: str) -> None:
         (sync_uploads.v4_router, ""),
         (_shared(sync_courses.router), ""),
         (_shared(sync_assignments.router), ""),
+        (sync_applies.router, ""),
         (overrides_routes.v4_router, "/sync"),
         (_shared(settings_docs_routes.router), ""),
         (_shared(academic_calendar_routes.router), ""),
