@@ -10,6 +10,7 @@ student, as the preview says.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -17,7 +18,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.encoders import jsonable_encoder
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -600,6 +600,18 @@ async def _commit(session: AsyncSession) -> None:
         ) from e
 
 
+async def _entry_of(session: AsyncSession, intervention_id: int) -> dict:
+    """The entry of an intervention as it stands now."""
+    row = await session.get(StudentIntervention, intervention_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "intervention not found")
+    override = await session.get(AdminSyncOverride, row.override_id) if row.override_id else None
+    undo = None
+    if override is not None:
+        undo = "undone" if row.undone_by else ("available" if override.released_at is None else "released")
+    return _entry(row, undo=undo)
+
+
 def _saw_the_same(expect: dict, plan: Plan) -> bool:
     shown = plan.shown()
     said = [r.get("before") for r in expect.get("rows") or []]
@@ -632,11 +644,12 @@ async def intervene(
     held = await session.get(AdminPreview, body.request_id, with_for_update=True)
     if held is None or held.action != PREVIEW_ACTION or held.subject["user_id"] != str(user_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "preview not found")
-    why = {"reason_code": body.reason_code, "reason": body.reason}
+    # The reason's text stays in student_interventions, which goes with the account.
+    why = [body.reason_code, hashlib.sha256(body.reason.encode()).hexdigest()]
     if held.result is not None:
         if held.result["why"] != why:
             raise HTTPException(status.HTTP_409_CONFLICT, "already run with a different reason")
-        return {"entry": held.result["entry"]}
+        return {"entry": await _entry_of(session, held.result["intervention_id"])}
     if held.expires_at <= datetime.now(UTC):
         raise HTTPException(status.HTTP_410_GONE, "preview expired")
     action = InterventionBody.model_validate(held.subject["body"])
@@ -661,8 +674,8 @@ async def intervene(
             status.HTTP_409_CONFLICT, "This changed since the preview. Nothing was changed."
         ) from e
     await session.refresh(row)
-    entry = jsonable_encoder(_entry(row, undo="available" if row.override_id else None))
-    held.result = {"entry": entry, "why": why}
+    entry = _entry(row, undo="available" if row.override_id else None)
+    held.result = {"intervention_id": row.id, "why": why}
     await _commit(session)
     return {"entry": entry}
 
