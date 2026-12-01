@@ -161,7 +161,7 @@ async def register_anonymous_device(
     token = payload.push_token or None
     required = request.app.state.settings.device_secret_required
     if secret is None and required:
-        _refuse_secret(payload.device_id, "secret_required")
+        refuse_secret(payload.device_id, "secret_required")
 
     # Apple alert pushes consume `device_token_hex`; Android goes via FCM,
     # whose token lives in `pts_token_hex`. Mirrors the gate in
@@ -210,7 +210,7 @@ async def register_anonymous_device(
         ).scalar_one()
         access = _anonymous_access(existing, payload, token, required=required)
         if access not in _ANONYMOUS_GRANTS:
-            _refuse_secret(payload.device_id, access)
+            refuse_secret(payload.device_id, access)
         if access == "claim":
             existing.secret_hash = _secret_hash(secret)
             logger.info("device.secret_bound", device_id=payload.device_id, reason="claimed")
@@ -305,7 +305,7 @@ def _may_link(row: DeviceRegistration, payload: DeviceRegisterV3Request) -> bool
     return token is not None and _holds_token(row, token.token_value)
 
 
-def _refuse_secret(device_id: str, reason: str) -> NoReturn:
+def refuse_secret(device_id: str, reason: str) -> NoReturn:
     logger.info("device.secret_refused", device_id=device_id, reason=reason)
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="device_secret_invalid")
 
