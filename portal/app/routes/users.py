@@ -309,7 +309,7 @@ ORDER BY ud.last_seen_at DESC NULLS LAST, ud.created_at
 
 # The term the apps take as current (server/academic_calendar/terms.py), or
 # while none is published the semester server/push/course_reminders.py falls back on.
-_TERM_SQL = f"""
+TERM_SQL = f"""
 SELECT COALESCE(
     (SELECT code FROM semester_terms WHERE start_date <= {_TODAY}
      ORDER BY start_date DESC, code DESC LIMIT 1),
@@ -323,10 +323,10 @@ SELECT COALESCE(
 )
 """
 
-_WEEK_SQL = f"SELECT {_TODAY} - (extract(isodow FROM {_TODAY})::int - 1)"
+WEEK_SQL = f"SELECT {_TODAY} - (extract(isodow FROM {_TODAY})::int - 1)"
 
 # Enrolled courses of the term, each meeting as course_meetings reads it.
-_COURSES_SQL = """
+COURSES_SQL = """
 SELECT c.id, c.course_no, c.course_name AS name, c.classroom,
        (SELECT coalesce(jsonb_agg(jsonb_build_object('day', weekday, 'periods', periods)
                                  ORDER BY weekday), '[]')
@@ -346,7 +346,7 @@ ORDER BY c.course_name, c.id
 
 # The school's changes to those courses still reaching a class day this week,
 # in the shape of moodle/inspection.py's, which counts from today instead.
-_CHANGES_SQL = """
+CHANGES_SQL = """
 SELECT ch.course_no, ch.kind, ch.mode, ch.start_date, ch.end_date,
        ch.excluded_weekdays, ch.periods, ch.room, ch.start_time, ch.end_time,
        ch.note_zh, ch.note_en,
@@ -363,14 +363,14 @@ WHERE ch.term_code = $2 AND ch.end_date >= $3
 ORDER BY ch.start_date, ch.id
 """
 
-_PUSH_AT = "COALESCE(pd.sent_at, pd.updated_at, j.cancelled_at, j.updated_at)"
+PUSH_AT = "COALESCE(pd.sent_at, pd.updated_at, j.cancelled_at, j.updated_at)"
 # One row per delivery that settled, or per job that ended without one. Reminders
 # are filed ahead of time, so the window follows when a push went out.
 _PUSH_OUTCOMES = f"""
 FROM push_jobs j
 LEFT JOIN push_deliveries pd ON pd.push_job_id = j.id AND pd.status IN ('sent', 'failed')
 WHERE j.user_id = $1
-  AND {_PUSH_AT} > now() - interval '7 days'
+  AND {PUSH_AT} > now() - interval '7 days'
   AND (pd.id IS NOT NULL OR j.status IN ('failed', 'cancelled'))
 """
 
@@ -378,7 +378,7 @@ _PUSHES_SQL = f"""
 SELECT j.id AS job_id, pd.id AS delivery_id, j.channel, j.scenario, j.payload,
        COALESCE(pd.device_id, j.device_id) AS device_id,
        COALESCE(pd.status, j.status) AS status,
-       {_PUSH_AT} AS at
+       {PUSH_AT} AS at
 {_PUSH_OUTCOMES}
 ORDER BY at DESC, j.id DESC
 LIMIT $2
@@ -421,10 +421,10 @@ async def get_user(request: Request, user_id: uuid.UUID, pool=Depends(get_pool))
         if user is None:
             raise HTTPException(404, "User not found")
         devices = await conn.fetch(_DEVICES_SQL, user_id)
-        term = await conn.fetchval(_TERM_SQL, user_id)
-        week_start = await conn.fetchval(_WEEK_SQL)
-        courses = await conn.fetch(_COURSES_SQL, user_id, term, week_start) if term else []
-        changes = await conn.fetch(_CHANGES_SQL, user_id, term, week_start) if term else []
+        term = await conn.fetchval(TERM_SQL, user_id)
+        week_start = await conn.fetchval(WEEK_SQL)
+        courses = await conn.fetch(COURSES_SQL, user_id, term, week_start) if term else []
+        changes = await conn.fetch(CHANGES_SQL, user_id, term, week_start) if term else []
         pushes = await conn.fetch(_PUSHES_SQL, user_id, _PUSH_ROWS)
         counts = {r["status"]: r["pushes"] for r in await conn.fetch(_PUSH_COUNTS_SQL, user_id)}
         last_upload = await conn.fetchrow(_LAST_UPLOAD_SQL, user_id)
@@ -438,7 +438,7 @@ async def get_user(request: Request, user_id: uuid.UUID, pool=Depends(get_pool))
         "term": term,
         "week_start": week_start,
         "courses": [
-            {**dict(c), "schedule": _json_list(c["schedule"])} for c in courses
+            {**dict(c), "schedule": json_list(c["schedule"])} for c in courses
         ],
         "changes": [dict(c) for c in changes],
         "pushes": [_push(p) for p in pushes],
@@ -447,7 +447,7 @@ async def get_user(request: Request, user_id: uuid.UUID, pool=Depends(get_pool))
     }
 
 
-def _json_list(raw) -> list:
+def json_list(raw) -> list:
     """asyncpg hands JSONB back as text; a malformed upload or entry shows as no meeting."""
     value = json.loads(raw) if isinstance(raw, str) else raw
     return [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []
