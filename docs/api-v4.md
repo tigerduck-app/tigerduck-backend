@@ -99,6 +99,10 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 
 204, also for reports older than a year, which are dropped. 400 `device_id_required` for a session without a device; 429 `too_many_crash_reports` past 10 calls a device in an hour, or 300 an address for signed-out ones. Not on `/v3`.
 
+**`GET /app-home?platform=&app_version=`**, without a sign-in, since a signed-out device greets too. `platform` is `ios`, `ipados`, `macos` or `android`; `app_version` the app's version. Answers `{greetings: [{id, start, end, weekdays, date_from, date_to, weight, text_zh, text_en}], icon_order, fetched_at}`: the enabled greeting rules for the caller's app and version, and the default icon order, first choice first. `start` and `end` are Taipei `HH:MM` (an end before the start runs past midnight, equal is all day), `weekdays` ISO 1 to 7 (empty for every day), dates inclusive Taipei days or null. With an `ETag`; `If-None-Match` answers 304. Not on `/v3`. The app's matching and draw are `docs/portal/MOCK-SPEC.md` 3.4.
+
+**Register's `app_icons`.** `POST /devices/register` takes `app_icons: [String]`, the alternate icons the build ships by asset or alias name, at most 32 of `A-Z a-z 0-9 _ . -`. The portal's default icon list chooses among them.
+
 ### Error envelope
 
 Every non-2xx JSON body on `/v4`, including unknown routes and 500s:

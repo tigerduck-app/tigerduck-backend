@@ -63,7 +63,7 @@ async def test_versions_order_numerically_with_fdroid_after_play() -> None:
 async def test_families_are_the_servers(pool) -> None:
     platforms = [p.value for p in UserDevicePlatform]
     rows = await pool.fetch(
-        f"SELECT ud.platform, {routes._FAMILY} AS family FROM unnest($1::text[]) AS ud(platform)",
+        f"SELECT ud.platform, {routes.FAMILY_SQL} AS family FROM unnest($1::text[]) AS ud(platform)",
         platforms,
     )
     assert {r["platform"]: r["family"] for r in rows} == {p: APP_FAMILIES.get(p) for p in platforms}
