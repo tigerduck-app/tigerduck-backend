@@ -46,15 +46,17 @@ FDROID_SUFFIX = "-fdroid"
 #: The device's app version, a blank one read as unknown.
 APP_VERSION = func.nullif(func.btrim(UserDevice.app_version), "")
 
+#: The device's app family (APP_FAMILIES), or `other`.
+APP_FAMILY = case(APP_FAMILIES, value=UserDevice.platform, else_="other")
+
 
 def app_channel() -> ColumnElement[str]:
     """Where a device's app came from, from its `user_devices` row: its
     family (APP_FAMILIES), with Android split into `android_play` and
     `android_fdroid` by the version, or `android` while the version is
     unknown."""
-    family = case(APP_FAMILIES, value=UserDevice.platform, else_="other")
     return case(
-        (family != "android", family),
+        (APP_FAMILY != "android", APP_FAMILY),
         (APP_VERSION.endswith(FDROID_SUFFIX), "android_fdroid"),
         (APP_VERSION.is_not(None), "android_play"),
         else_="android",
@@ -165,9 +167,9 @@ def activity_bucket(at: datetime) -> datetime:
 
 
 @dataclass
-class _QueuedActivity:
-    """The (account, device) pairs this worker has queued a row for in the
-    current bucket, so a pair costs one write per bucket."""
+class _RecordedActivity:
+    """The (account, device) pairs this worker has written a row for in the
+    current bucket, or is writing, so a pair costs one write per bucket."""
 
     bucket: datetime | None = None
     pairs: set[tuple[uuid.UUID, uuid.UUID | None]] = field(default_factory=set)
@@ -185,7 +187,7 @@ class _QueuedActivity:
             self.pairs.discard(pair)
 
 
-_QUEUED = _QueuedActivity()
+_RECORDED = _RecordedActivity()
 
 
 def note_signed_in_request(
@@ -197,20 +199,20 @@ def note_signed_in_request(
 ) -> None:
     """Record the account active in `at`'s bucket once the response is out,
     in a transaction of its own: the request's may be rolled back, and an
-    insert racing another worker's would wait for it to commit."""
-    bucket = activity_bucket(at)
-    if _QUEUED.claim(bucket, (user_id, device_id)):
-        background_tasks.add_task(_record_activity, app_state, bucket, user_id, device_id)
+    insert racing another worker's would wait for it to commit. A request
+    whose handler fails sends no response and runs no task, so the pair is
+    claimed only by the task."""
+    background_tasks.add_task(
+        _record_activity, app_state, activity_bucket(at), user_id, device_id
+    )
 
 
 async def _record_activity(
     app_state: Any, bucket: datetime, user_id: uuid.UUID, device_id: uuid.UUID | None
 ) -> None:
-    family = (
-        select(case(APP_FAMILIES, value=UserDevice.platform, else_="other"))
-        .where(UserDevice.id == device_id)
-        .scalar_subquery()
-    )
+    if not _RECORDED.claim(bucket, (user_id, device_id)):
+        return
+    family = select(APP_FAMILY).where(UserDevice.id == device_id).scalar_subquery()
     stmt = (
         insert(UserActivityBucket)
         .values(bucket=bucket, family=func.coalesce(family, "other"), user_id=user_id)
@@ -220,7 +222,7 @@ async def _record_activity(
         async with session_scope(app_state.session_factory) as session:
             await session.execute(stmt)
     except SQLAlchemyError as exc:
-        _QUEUED.release(bucket, (user_id, device_id))
+        _RECORDED.release(bucket, (user_id, device_id))
         logger.warning(
             "auth.activity.write_failed",
             table=UserActivityBucket.__tablename__,

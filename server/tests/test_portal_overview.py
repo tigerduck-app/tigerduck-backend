@@ -93,6 +93,14 @@ async def test_push_is_the_accepted_share_of_the_last_day(
     assert light["detail"] == f"{100 - failed} of 100 accepted"
 
 
+async def test_push_rounds_its_share_down(pool, db_session) -> None:
+    job = await _job(db_session)
+    await _deliveries(pool, job, "sent", 197, NOW - timedelta(minutes=5))
+    await _deliveries(pool, job, "failed", 2, NOW - timedelta(minutes=5))
+    light = await _light(pool, routes._push)
+    assert (light["state"], light["value"]) == ("warn", "98.9%")
+
+
 async def test_push_counts_only_accepted_and_failed_of_the_last_day(pool, db_session) -> None:
     job = await _job(db_session)
     await _deliveries(pool, job, "sent", 3, NOW - timedelta(minutes=70))
@@ -120,8 +128,11 @@ async def test_push_without_deliveries_has_no_data_and_goes_stale(pool, db_sessi
     [
         (0, None, "ok", None),
         (3, timedelta(hours=23), "ok", "Oldest waiting 23 h"),
+        (3, timedelta(days=1), "ok", "Oldest waiting 1 d"),
         (3, timedelta(hours=25), "warn", "Oldest waiting 1 d"),
+        (20, timedelta(minutes=5), "ok", "Oldest waiting 5 min"),
         (21, timedelta(minutes=5), "warn", "Oldest waiting 5 min"),
+        (3, timedelta(days=3), "warn", "Oldest waiting 3 d"),
         (3, timedelta(days=3, minutes=1), "bad", "Oldest waiting 3 d"),
     ],
 )
@@ -134,18 +145,19 @@ async def test_reviews_turn_on_the_oldest_wait_and_the_count(pending, waited, st
 async def test_review_stats_count_the_inbox_and_the_last_30_days(
     pool, announcement_course: AnnouncementCourse
 ) -> None:
-    for n in (1, 2, 3, 4):
+    decided = {
+        1: ("pending", None),
+        2: ("approved", NOW - timedelta(days=29)),
+        3: ("superseded", None),
+        4: ("rejected", NOW - timedelta(days=31)),
+        5: ("rejected", NOW - timedelta(days=1)),
+    }
+    for n in decided:
         await announcement_course.post(n)
         await announcement_course.extract(
             extraction_answer(labels=["class_cancel"], course_changes=[extracted_change()])
         )
-    ids = {n: (await announcement_course.items(f"{100 + n}-{900 + n}"))[0].id for n in (1, 2, 3, 4)}
-    decided = {
-        1: ("pending", None),
-        2: ("approved", NOW - timedelta(days=29)),
-        3: ("superseded", NOW - timedelta(days=1)),
-        4: ("rejected", NOW - timedelta(days=31)),
-    }
+    ids = {n: (await announcement_course.items(f"{100 + n}-{900 + n}"))[0].id for n in decided}
     async with announcement_course.factory() as session:
         for n, (state, at) in decided.items():
             await session.execute(
@@ -173,6 +185,7 @@ async def test_backup_without_its_table_or_a_run_has_no_data(pool, db_session) -
     ("success", "failure", "state", "value"),
     [
         (timedelta(hours=8, minutes=29), None, "ok", "8 h ago"),
+        (timedelta(hours=16, minutes=29), timedelta(hours=1), "warn", "16 h ago"),
         (timedelta(hours=8, minutes=31), None, "warn", "8 h ago"),
         (timedelta(hours=2), timedelta(hours=1), "warn", "2 h ago"),
         (timedelta(hours=2), timedelta(hours=3), "ok", "2 h ago"),
@@ -201,6 +214,14 @@ async def test_backup_goes_stale_when_no_run_is_recorded(pool, db_session, backu
     )
     light = await _light(pool, routes._backup)
     assert (light["state"], light["last_state"]) == ("stale", "warn")
+
+
+async def test_a_backup_job_that_stopped_is_bad_not_stale(pool, db_session, backup_status) -> None:
+    await pool.execute(
+        "INSERT INTO ops.backup_status VALUES ('snapshot', $1, NULL)", NOW - timedelta(hours=17)
+    )
+    light = await _light(pool, routes._backup)
+    assert (light["state"], light["value"]) == ("bad", "17 h ago")
 
 
 async def _pin_set(pool, name: str, expires: timedelta, results: dict) -> None:
@@ -257,6 +278,16 @@ async def test_the_overview_lists_every_light_and_a_failed_check_is_unknown(
     assert lights["backend"]["needs"] == "G9, job results"
     assert (lights["tls"]["state"], lights["tls"]["error"]) == ("unknown", "UndefinedTableError")
     assert body["reviews"]["pending"] == 0
+
+
+async def test_a_failed_review_query_leaves_the_card_unknown(pool, db_session, monkeypatch) -> None:
+    async def broken(conn, now):
+        raise asyncpg.QueryCanceledError("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(routes, "_review_stats", broken)
+    body = await routes.overview(pool)
+    reviews = next(light for light in body["lights"] if light["key"] == "reviews")
+    assert (reviews["state"], body["reviews"]) == ("unknown", None)
 
 
 async def _active(db_session, user: User, family: str, *buckets: datetime) -> None:

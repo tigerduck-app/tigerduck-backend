@@ -42,14 +42,14 @@ async def test_buckets_start_on_five_minute_marks() -> None:
 
 async def test_a_signed_in_request_marks_its_account_once_per_bucket(client, monkeypatch) -> None:
     writes = []
-    record = activity._record_activity
+    scope = activity.session_scope
 
-    async def counted(*args) -> None:
-        writes.append(args)
-        await record(*args)
+    def counted(factory):
+        writes.append(factory)
+        return scope(factory)
 
     bucket = datetime(2026, 12, 1, 9, 10, tzinfo=UTC)
-    monkeypatch.setattr(activity, "_record_activity", counted)
+    monkeypatch.setattr(activity, "session_scope", counted)
     monkeypatch.setattr(activity, "activity_bucket", lambda at: bucket)
     tokens = await do_login(client)
     assert await _rows(client, UserActivityBucket.family) == []
@@ -73,6 +73,17 @@ async def test_each_family_of_an_account_is_marked(client) -> None:
     users = {user for (user,) in await _rows(client, UserActivityBucket.user_id)}
     assert len(users) == 1
     assert [f for (f,) in await _rows(client, UserActivityBucket.family)] == ["android", "apple"]
+
+
+async def test_a_request_whose_handler_fails_leaves_the_next_to_mark_it(client) -> None:
+    tokens = await do_login(client)
+    refused = await client.post(
+        "/v3/sync/courses/upload", json={"courses": "none"}, headers=_bearer(tokens)
+    )
+    assert refused.status_code == 422, refused.text
+    assert await _rows(client, UserActivityBucket.family) == []
+    await _poll(client, tokens)
+    assert await _rows(client, UserActivityBucket.family) == [("apple",)]
 
 
 async def test_a_failed_write_answers_the_request_and_tries_again(client, monkeypatch) -> None:
@@ -110,8 +121,15 @@ async def test_daily_counts_are_kept_before_the_buckets_go(db_session, prepared_
     )
     # Written by a night whose purge stopped early.
     db_session.add(ActiveUsersDay(day=gone_day - timedelta(days=1), family="all", users=9))
-    db_session.add(
-        UserActivityBucket(bucket=gone - timedelta(days=1), family="apple", user_id=ann.id)
+    # Ten minutes apart on one UTC date, on either side of Taipei's midnight.
+    midnight = datetime.combine(gone_day, time(), SCHOOL_TZ)
+    db_session.add_all(
+        UserActivityBucket(bucket=bucket, family="apple", user_id=user.id)
+        for bucket, user in [
+            (gone - timedelta(days=1), ann),
+            (midnight - timedelta(minutes=5), ben),
+            (midnight + timedelta(minutes=5), ben),
+        ]
     )
     await db_session.commit()
 
@@ -128,9 +146,9 @@ async def test_daily_counts_are_kept_before_the_buckets_go(db_session, prepared_
     earlier = gone_day - timedelta(days=1)
     assert days == [
         (earlier, "all", 9),
-        (earlier, "apple", 1),
+        (earlier, "apple", 2),
         (gone_day, "all", 2),
         (gone_day, "android", 2),
-        (gone_day, "apple", 1),
+        (gone_day, "apple", 2),
     ]
     assert kept == [cutoff]

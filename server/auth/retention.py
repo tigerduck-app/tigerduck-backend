@@ -33,7 +33,7 @@ from server.auth.models import (
     VersionReportingDay,
 )
 from server.config import Settings
-from server.db import delete_in_batches, session_scope
+from server.db import delete_in_batches, lift_timeouts, session_scope
 from server.push.session_reauth import GIVE_UP_AFTER
 
 logger = structlog.get_logger(__name__)
@@ -110,6 +110,7 @@ async def prune_device_history(
         today - timedelta(days=settings.user_activity_retention_days), time(), SCHOOL_TZ
     )
     async with session_scope(session_factory) as session:
+        await lift_timeouts(session)
         await session.execute(_COUNT_ACTIVE_USERS, {"tz": SCHOOL_TZ.key, "before": activity})
     purges = (
         (DeviceActiveDay, [DeviceActiveDay.day < days]),

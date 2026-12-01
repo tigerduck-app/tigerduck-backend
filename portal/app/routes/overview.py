@@ -75,8 +75,9 @@ def _light(key: str, state: str, **fields) -> dict:
 
 def _measured(key: str, state: State, as_of: datetime | None, now: datetime, **fields) -> dict:
     """A light from a measurement taken at `as_of`, `stale` once that is
-    older than the light allows."""
-    if as_of is not None and now - as_of > STALE_AFTER[key]:
+    older than the light allows, unless its numbers are bad now: the backup
+    light's job stopping is what makes it both."""
+    if state != "bad" and as_of is not None and now - as_of > STALE_AFTER[key]:
         return _light(key, "stale", as_of=as_of, last_state=state, **fields)
     return _light(key, state, as_of=as_of, **fields)
 
@@ -119,6 +120,8 @@ async def _push(conn, now: datetime) -> dict:
     if not row["finished"]:
         return _no_data("push", "Push deliveries in the last 24 h")
     share = row["accepted"] / row["finished"]
+    # Rounded down, so an amber 98.99% never reads 99.0%.
+    permille = row["accepted"] * 1000 // row["finished"]
     state: State = "ok" if share >= PUSH_OK else "warn" if share >= PUSH_WARN else "bad"
     hourly = await conn.fetch(_PUSH_HOURLY_SQL, now)
     return _measured(
@@ -126,7 +129,7 @@ async def _push(conn, now: datetime) -> dict:
         state,
         row["newest"],
         now,
-        value=f"{share:.1%}",
+        value=f"{permille / 10:.1f}%",
         detail=f"{row['accepted']:,} of {row['finished']:,} accepted",
         history=[{"at": r["at"], "value": r["value"]} for r in hourly],
     )
@@ -137,15 +140,18 @@ SELECT count(DISTINCT e.announcement_id) FILTER (WHERE i.state = 'pending') AS p
        min(i.created_at) FILTER (WHERE i.state = 'pending') AS oldest_pending_at,
        count(DISTINCT e.announcement_id) FILTER (WHERE i.state <> 'pending') AS reviewed_30d,
        count(*) FILTER (WHERE i.state = 'approved') AS approved_30d,
-       count(*) FILTER (WHERE i.state IN ('rejected', 'superseded')) AS rejected_30d
+       count(*) FILTER (WHERE i.state = 'rejected') AS rejected_30d
 FROM course_announcement_items AS i
 JOIN course_announcement_extractions AS e ON e.id = i.extraction_id
 WHERE i.state = 'pending'
-   OR (i.state IN ('approved', 'rejected', 'superseded') AND i.decided_at >= $1)
+   OR (i.state IN ('approved', 'rejected') AND i.decided_at >= $1)
 """
 
 
 async def _review_stats(conn, now: datetime) -> dict:
+    """The inbox and the operators' decisions of the last 30 days. A
+    superseded item is one a newer extraction replaced before anyone
+    decided it (server/course_announcements/ingest.py), so it is neither."""
     return dict(await conn.fetchrow(_REVIEWS_SQL, now - REVIEW_WINDOW))
 
 
@@ -249,10 +255,17 @@ async def _checked(key: str, check: Callable[[], Awaitable[dict]]) -> dict:
 async def overview(pool: Annotated[Any, Depends(get_pool)]) -> dict:
     now = datetime.now(UTC)
     async with pool.acquire() as conn:
-        stats = await _review_stats(conn, now)
+        # Null when its query fails, which the reviews light then shows.
+        stats: dict | None = None
+
+        async def reviews() -> dict:
+            nonlocal stats
+            stats = await _review_stats(conn, now)
+            return _reviews(stats, now)
+
         lights = {key: _no_data(key, needs) for key, needs in NOT_YET.items()}
         lights["push"] = await _checked("push", lambda: _push(conn, now))
-        lights["reviews"] = _reviews(stats, now)
+        lights["reviews"] = await _checked("reviews", reviews)
         lights["backup"] = await _checked("backup", lambda: _backup(conn, now))
         lights["tls"] = await _checked("tls", lambda: _tls(conn, now))
     order = ("backend", "moodle_queue", "push", "school", "reviews", "backup", "tls")

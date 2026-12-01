@@ -190,21 +190,26 @@ Grafana panel.
   - `key`: `backend | moodle_queue | push | school | reviews | backup | tls`.
   - `state`: `ok | warn | bad | no_data | stale | unknown`. `no_data` names the missing record in
     `needs` (G9, G7, R24, R10). `stale` means the newest measurement is older than
-    `stale_after_s`, and `last_state` is what it said then. `unknown` means the check itself
-    failed, with `error`.
+    `stale_after_s`, and `last_state` is what it said then; a light whose numbers are bad now
+    stays `bad`, since a stopped backup job is both. `unknown` means the check itself failed,
+    with `error`.
   - `history`: `[{ at, value }]`, oldest first, or null: push accepted per hour over 24 h, from
     `push_deliveries`. The others have none.
   - `ReviewStats = { pending, oldest_pending_at, reviewed_30d, approved_30d, rejected_30d }`.
     `pending` and `oldest_pending_at` are the inbox's (announcements with an undecided item).
     `reviewed_30d` counts announcements with a decision in the last 30 days;
-    `approved_30d` and `rejected_30d` count the item decisions of those 30 days in
-    `course_announcement_item_decisions` (approve, and reject including `superseded`). The page
-    shows each as a share of their sum.
+    `approved_30d` and `rejected_30d` count the items approved and rejected in those 30 days,
+    by `decided_at` until `course_announcement_item_decisions` exists. A `superseded` item was
+    replaced by a newer extraction before anyone decided it, so it counts as neither. The page
+    shows each as a share of their sum. `reviews` is null when its query fails, and the reviews
+    light is then `unknown`.
 - `GET /api/overview/activity?interval=10|15|30|60` (new) → `{ interval_min, from, to, points:
   [{ at, active, total }] }`. Points run from `from` to the last complete interval (36 to 48 of
   them). `active` is the distinct signed-in accounts with a request in that interval (accounts,
   not devices: one student on a phone and a Mac counts once); `total` is the accounts that exist
-  at the interval's end (created by then, not deleted by then), from `users`. Optional
+  at the interval's end (created by then, not deleted by then), from `users`. Deregister
+  deletes the `users` row and its activity rows, so a deregistered account leaves every point.
+  Optional
   `family=apple|android` narrows `active`. 422 for another interval.
 - Activity record (new, migration 10): `user_activity_5m (bucket timestamptz, family text, user_id
   uuid)`, PK (`bucket`, `family`, `user_id`), one row per account, app family and 5-minute bucket
