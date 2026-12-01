@@ -588,6 +588,21 @@ async def test_saving_a_change_with_its_add_item_approves_it(term, pool, db_sess
     assert (await _audit(pool))[0][1]["item_id"] == item.id
 
 
+async def test_saving_with_an_item_takes_its_announcement_over_one_named(term, pool, db_session):
+    announcement = await _announcement(db_session)
+    item = await _item(db_session, await _extraction(db_session, announcement))
+    await db_session.commit()
+
+    response = await create_change(
+        "1151", _request(), pool=pool,
+        body={"course_no": COURSE, "kind": "cancelled", "mode": "day", "day": THU,
+              "item_id": item.id, "announcement_id": "missing"},
+    )
+
+    assert response.status_code == 200, _body(response)
+    assert _body(response)["source_announcement_id"] == announcement.id
+
+
 async def test_saving_with_an_item_of_another_course_writes_nothing(term, pool, db_session):
     announcement = await _announcement(db_session)
     item = await _item(

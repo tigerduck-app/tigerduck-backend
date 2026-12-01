@@ -700,6 +700,7 @@ async def create_change(
             conn, request, "course_change.create",
             change_id=written["id"], term=term, course_no=course_no, kind=written["kind"],
             **_item_detail(item_id),
+            **({"announcement_id": announcement_id} if announcement_id else {}),
         )
     return JSONResponse(content=_change_to_dict(change))
 

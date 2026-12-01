@@ -359,6 +359,7 @@ async def test_a_change_added_from_an_announcement_links_it(term, pool) -> None:
 
     assert (status, change["source_announcement_id"]) == (200, "a-1151")
     assert _body(await list_changes("1151", pool=pool))["changes"] == [change]
+    assert (await _audit(pool))[-1][2]["announcement_id"] == "a-1151"
 
 
 @pytest.mark.parametrize("announcement_id", ["a-1152", "a-ee", "missing", 7, "", "a" * 65])

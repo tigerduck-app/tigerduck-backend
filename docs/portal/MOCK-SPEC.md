@@ -600,11 +600,12 @@ A custom push records what became of it (Q21):
 
 A course change links its announcement (Q21):
 
-- `course_changes.source_announcement_id` exists and approval fills it; the course change routes
-  do not return it. Add `source_announcement_id` to every change they return.
+- `course_changes.source_announcement_id` exists and approval fills it; every change the course
+  change routes return carries it.
 - `POST /api/course-changes/terms/{term}/changes` accepts `announcement_id` (checked to exist and
   be of the same term and course, 422 otherwise); `item_id`, when given, wins.
-- Both change tables gain a Source column: an icon link "Source announcement" to
+- Both change tables gain a Source column, shown with the review page (2.6), which opens an
+  announcement by its id: an icon link "Source announcement" to
   `/course-announcements/<id>`, or a dash.
 
 Follow-ups these pages need, not in the mock:
