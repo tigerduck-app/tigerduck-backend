@@ -124,6 +124,9 @@ export type InterventionPreview = {
   rows: { label: string; before: string; after: string }[];
   removes: { label: string; count: number }[] | null;
   notifies: boolean;
+  /** The held preview a run takes, once, until `expires_at`. Absent from an undo's local preview. */
+  request_id?: string;
+  expires_at?: string;
 };
 
 export type Session = {

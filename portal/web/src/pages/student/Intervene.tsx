@@ -31,8 +31,6 @@ function Form({ studentId, request, onClose }: { studentId: string; request: Req
   const [code, setCode] = useState("");
   const [reason, setReason] = useState("");
   const [tried, setTried] = useState(false);
-  // One per dialog: the server answers a repeated submit with the first result.
-  const [requestId] = useState(() => crypto.randomUUID());
 
   const preview = useQuery({
     queryKey: ["student", studentId, "preview", body],
@@ -47,8 +45,8 @@ function Form({ studentId, request, onClose }: { studentId: string; request: Req
   const run = useMutation({
     mutationFn: () =>
       iv
-        ? api(`/api/students/${studentId}/interventions/${iv.id}/undo`, { method: "POST", json: { request_id: requestId, reason_code: code, reason: reason.trim() } })
-        : api(`/api/students/${studentId}/interventions`, { method: "POST", json: { ...body, request_id: requestId, reason_code: code, reason: reason.trim(), expect: shown } }),
+        ? api(`/api/students/${studentId}/interventions/${iv.id}/undo`, { method: "POST", json: { reason_code: code, reason: reason.trim() } })
+        : api(`/api/students/${studentId}/interventions`, { method: "POST", json: { request_id: shown?.request_id, reason_code: code, reason: reason.trim() } }),
     onSuccess: async () => {
       toast.success(shown ? `${shown.title}: done` : "Done");
       onClose();

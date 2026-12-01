@@ -14,15 +14,16 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.admin_audit import AdminAuditLog
+from server.admin_audit import AdminAuditLog, AdminPreview
 from server.auth.models import (
     OVERRIDABLE_SWITCHES,
     REASON_CODES,
@@ -30,11 +31,9 @@ from server.auth.models import (
     AdminSyncOverride,
     AuthSession,
     CredentialStatus,
-    DevicePushToken,
     ExternalAccount,
     ExternalAccountCredential,
     PushJob,
-    PushTokenKind,
     SessionRevokedReason,
     StudentIntervention,
     User,
@@ -44,7 +43,12 @@ from server.auth.service import lock_accounts, lock_contest, revoke_contest
 from server.db import SessionDep, storable_text
 from server.push.dedupe import SCHEDULE_CHANNEL
 from server.push.job_payloads import build_custom_push_payload
-from server.push.pipeline import deliverable
+from server.push.custom_push_targeting import (
+    TargetClass,
+    TargetFilter,
+    custom_push_job,
+    resolve_signed_in_targets,
+)
 from server.routes.user_devices import sign_out_device
 from server.security import AdminActor, require_shared_secret
 from server.sync.shared_data import count_shared_data, delete_shared_data
@@ -89,6 +93,9 @@ AUDIT_ACTION = {
     "delete_sync_data": "sync_data.delete",
 }
 UNDO_AUDIT_ACTION = "sync_switch.undo"
+# The held preview a run takes (`AdminPreview`), and how long it holds.
+PREVIEW_ACTION = "student.intervene"
+PREVIEW_TTL = timedelta(minutes=15)
 # A Live Activity update or a sync trigger is not a message a student reads.
 _NOT_RESENT = {SCHEDULE_CHANNEL}
 _NOT_RESENT_SCENARIOS = {"sync_trigger"}
@@ -123,17 +130,11 @@ class UndoBody(BaseModel):
 
     reason_code: ReasonCode
     reason: Reason
-    # The portal's id for this confirmation: a retried request answers the
-    # first run instead of running again.
-    request_id: uuid.UUID
 
 
-class RunBody(InterventionBody):
-    reason_code: ReasonCode
-    reason: Reason
+class RunBody(UndoBody):
+    # The preview's id: the run takes the intervention it holds.
     request_id: uuid.UUID
-    # The preview the operator confirmed; its before values must still hold.
-    expect: dict
 
 
 @dataclass
@@ -363,36 +364,24 @@ async def _resend_push(ctx: Context) -> Plan:
 
 async def _test_push(ctx: Context) -> Plan:
     device = await _device(ctx)
-    reachable = await ctx.session.scalar(
-        select(
-            select(DevicePushToken.id)
-            .join(UserDevice, UserDevice.id == DevicePushToken.device_id)
-            .where(UserDevice.id == device.id, *deliverable(PushTokenKind.standard.value, ctx.now))
-            .exists()
-        )
+    # As the portal's custom push to this one device would find it.
+    targets = await resolve_signed_in_targets(
+        ctx.session,
+        TargetFilter(target_classes=list(get_args(TargetClass)), device_id=str(device.id)),
+        ctx.now,
     )
-    if not reachable:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "this device has no push token to send to")
+    if not targets:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "this device takes no custom push: no push token, or server push is off",
+        )
 
     async def run() -> None:
         request_id = uuid.uuid4().hex
-        ctx.session.add(
-            PushJob(
-                user_id=ctx.user.id,
-                device_id=device.id,
-                dedupe_key=f"custom:test-{request_id}:{device.id}",
-                channel="custom",
-                scenario="custom",
-                fire_at=ctx.now,
-                available_at=ctx.now,
-                payload=build_custom_push_payload(
-                    title=TEST_PUSH_TITLE,
-                    body=TEST_PUSH_BODY,
-                    force_ring=False,
-                    notification_id=request_id,
-                ),
-            )
+        payload = build_custom_push_payload(
+            title=TEST_PUSH_TITLE, body=TEST_PUSH_BODY, force_ring=False, notification_id=request_id
         )
+        ctx.session.add(PushJob(**custom_push_job(targets[0], f"test-{request_id}", payload, ctx.now)))
 
     return Plan(
         title="Send a test push",
@@ -545,7 +534,6 @@ def _record(
     reason: str,
     *,
     override_id: int | None,
-    request_id: uuid.UUID,
 ) -> StudentIntervention:
     after: dict = {"value": plan.rows[0][2], "rows": plan.shown()["rows"], "removes": plan.shown()["removes"]}
     if "switch" in plan.made:
@@ -560,7 +548,6 @@ def _record(
         before={"title": plan.title, "target": plan.target, "value": plan.rows[0][1]},
         after=after,
         actor=ctx.actor,
-        request_id=request_id,
     )
     ctx.session.add(row)
     return row
@@ -602,29 +589,11 @@ def _entry(row: StudentIntervention, *, undo: str | None) -> dict:
     }
 
 
-async def _answered(session: AsyncSession, user_id: uuid.UUID, request_id: uuid.UUID) -> dict | None:
-    """The entry of the run this request already made, if it made one."""
-    done = (
-        await session.execute(
-            select(StudentIntervention).where(StudentIntervention.request_id == request_id)
-        )
-    ).scalar_one_or_none()
-    if done is None:
-        return None
-    if done.user_id != user_id:
-        raise HTTPException(status.HTTP_409_CONFLICT, "request_id was used for another student")
-    override = await session.get(AdminSyncOverride, done.override_id) if done.override_id else None
-    undo = None
-    if override is not None:
-        undo = "undone" if done.undone_by else ("available" if override.released_at is None else "released")
-    return _entry(done, undo=undo)
-
-
 async def _commit(session: AsyncSession) -> None:
     try:
         await session.commit()
     except IntegrityError as e:
-        # Another run on the same device's switch, or the same request, won the race.
+        # Another run on the same device's switch won the race.
         await session.rollback()
         raise HTTPException(
             status.HTTP_409_CONFLICT, "This changed since the preview. Nothing was changed."
@@ -641,31 +610,49 @@ def _saw_the_same(expect: dict, plan: Plan) -> bool:
 async def preview(
     user_id: uuid.UUID, body: InterventionBody, request: Request, actor: AdminActor, session: SessionDep
 ) -> dict:
+    """The intervention's before and after, held for one run as `request_id`."""
     ctx = await _context(request, session, user_id, body, actor)
-    plan = await PLANS[body.action](ctx)
+    shown = (await PLANS[body.action](ctx)).shown()
     await session.rollback()
-    return plan.shown()
+    held = AdminPreview(
+        id=uuid.uuid4(),
+        action=PREVIEW_ACTION,
+        expires_at=ctx.now + PREVIEW_TTL,
+        subject={"user_id": str(user_id), "body": body.model_dump(mode="json"), "shown": shown},
+    )
+    session.add(held)
+    return {**shown, "request_id": held.id.hex, "expires_at": held.expires_at}
 
 
 @admin_router.post("/interventions")
 async def intervene(
     user_id: uuid.UUID, body: RunBody, request: Request, actor: AdminActor, session: SessionDep
 ) -> dict:
-    ctx = await _context(request, session, user_id, body, actor)
-    if (first := await _answered(session, user_id, body.request_id)) is not None:
-        return {"entry": first}
-    plan = await PLANS[body.action](ctx)
-    if not _saw_the_same(body.expect, plan):
+    """Runs the held preview once; a repeat answers with the first run."""
+    held = await session.get(AdminPreview, body.request_id, with_for_update=True)
+    if held is None or held.action != PREVIEW_ACTION or held.subject["user_id"] != str(user_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "preview not found")
+    why = {"reason_code": body.reason_code, "reason": body.reason}
+    if held.result is not None:
+        if held.result["why"] != why:
+            raise HTTPException(status.HTTP_409_CONFLICT, "already run with a different reason")
+        return {"entry": held.result["entry"]}
+    if held.expires_at <= datetime.now(UTC):
+        raise HTTPException(status.HTTP_410_GONE, "preview expired")
+    action = InterventionBody.model_validate(held.subject["body"])
+    ctx = await _context(request, session, user_id, action, actor)
+    plan = await PLANS[action.action](ctx)
+    if not _saw_the_same(held.subject["shown"], plan):
         raise HTTPException(
             status.HTTP_409_CONFLICT, "This changed since the preview. Nothing was changed."
         )
     if plan.run is not None:
         await plan.run()
     row = _record(
-        ctx, plan, body.action, body.reason_code, body.reason,
-        override_id=plan.made.get("override_id"), request_id=body.request_id,
+        ctx, plan, action.action, body.reason_code, body.reason,
+        override_id=plan.made.get("override_id"),
     )
-    _audit(ctx, AUDIT_ACTION[body.action], body.reason_code, plan.device_id)
+    _audit(ctx, AUDIT_ACTION[action.action], body.reason_code, plan.device_id)
     try:
         await session.flush()
     except IntegrityError as e:
@@ -674,7 +661,8 @@ async def intervene(
             status.HTTP_409_CONFLICT, "This changed since the preview. Nothing was changed."
         ) from e
     await session.refresh(row)
-    entry = _entry(row, undo="available" if row.override_id else None)
+    entry = jsonable_encoder(_entry(row, undo="available" if row.override_id else None))
+    held.result = {"entry": entry, "why": why}
     await _commit(session)
     return {"entry": entry}
 
@@ -689,8 +677,6 @@ async def undo(
     session: SessionDep,
 ) -> dict:
     ctx = await _context(request, session, user_id, InterventionBody(action="sync_switch"), actor)
-    if (first := await _answered(session, user_id, body.request_id)) is not None:
-        return {"entry": first}
     done = await session.get(StudentIntervention, intervention_id, with_for_update=True)
     if done is None or done.user_id != ctx.user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "intervention not found")
@@ -721,7 +707,7 @@ async def undo(
         device_id=override.device_id,
     )
     row = _record(
-        ctx, plan, "sync_switch", body.reason_code, body.reason, override_id=None, request_id=body.request_id
+        ctx, plan, "sync_switch", body.reason_code, body.reason, override_id=None
     )
     _audit(ctx, UNDO_AUDIT_ACTION, body.reason_code, override.device_id)
     await session.flush()

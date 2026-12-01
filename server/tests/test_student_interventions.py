@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import func, select
 
-from server.admin_audit import AdminAuditLog
+from server.admin_audit import AdminAuditLog, AdminPreview
 from server.auth.models import (
     AdminSyncOverride,
     AuthSession,
@@ -58,21 +58,29 @@ async def _student(admin_client) -> tuple[uuid.UUID, uuid.UUID]:
         return user.id, phone.id
 
 
-async def _run(admin_client, user_id, body: dict):
-    path = f"/admin/students/{user_id}/interventions"
-    shown = await admin_client.post(f"{path}/preview", json=body, headers=ACTOR)
+async def _preview(admin_client, user_id, body: dict) -> dict:
+    shown = await admin_client.post(
+        f"/admin/students/{user_id}/interventions/preview", json=body, headers=ACTOR
+    )
     assert shown.status_code == 200, shown.text
-    return shown.json(), await admin_client.post(
-        path,
-        json={**body, **WHY, "expect": shown.json(), "request_id": str(uuid.uuid4())},
-        headers=ACTOR,
+    return shown.json()
+
+
+async def _take(admin_client, user_id, shown: dict, why: dict = WHY):
+    return await admin_client.post(
+        f"/admin/students/{user_id}/interventions",
+        json={"request_id": shown["request_id"], **why}, headers=ACTOR,
     )
 
 
-async def _undo(admin_client, user_id, intervention_id, request_id: str | None = None):
+async def _run(admin_client, user_id, body: dict):
+    shown = await _preview(admin_client, user_id, body)
+    return shown, await _take(admin_client, user_id, shown)
+
+
+async def _undo(admin_client, user_id, intervention_id):
     return await admin_client.post(
-        f"/admin/students/{user_id}/interventions/{intervention_id}/undo",
-        json={**WHY, "request_id": request_id or str(uuid.uuid4())}, headers=ACTOR,
+        f"/admin/students/{user_id}/interventions/{intervention_id}/undo", json=WHY, headers=ACTOR
     )
 
 
@@ -125,14 +133,11 @@ async def test_an_override_is_undone_while_it_holds(admin_client):
     })
     done = ran.json()["entry"]["intervention"]["id"]
 
-    request_id = str(uuid.uuid4())
-    undone = await _undo(admin_client, user_id, done, request_id)
-    repeated = await _undo(admin_client, user_id, done, request_id)
+    undone = await _undo(admin_client, user_id, done)
     again = await _undo(admin_client, user_id, done)
 
     assert undone.status_code == 200, undone.text
     assert undone.json()["entry"]["title"] == "Override undone"
-    assert repeated.json() == undone.json()
     assert again.status_code == 409
     override = (await _one(admin_client, select(AdminSyncOverride)))[0]
     assert override.released_by == "undo"
@@ -145,15 +150,12 @@ async def test_an_override_is_undone_while_it_holds(admin_client):
 async def test_a_run_is_refused_when_what_the_operator_saw_changed(admin_client):
     user_id, phone = await _student(admin_client)
     body = {"action": "sync_switch", "device_id": str(phone), "switch": "cloud_sync", "value": False}
-    shown = (await admin_client.post(
-        f"/admin/students/{user_id}/interventions/preview", json=body, headers=ACTOR
-    )).json()
-    shown["rows"][0]["before"] = "Off (app)"
+    shown = await _preview(admin_client, user_id, body)
+    async with admin_client.app.state.session_factory() as s:
+        (await s.get(UserDevice, phone)).cloud_sync_enabled = False
+        await s.commit()
 
-    ran = await admin_client.post(
-        f"/admin/students/{user_id}/interventions",
-        json={**body, **WHY, "expect": shown, "request_id": str(uuid.uuid4())}, headers=ACTOR,
-    )
+    ran = await _take(admin_client, user_id, shown)
 
     assert ran.status_code == 409
     assert await _one(admin_client, select(func.count()).select_from(StudentIntervention)) == [0]
@@ -308,25 +310,34 @@ async def test_an_unknown_student_or_another_students_device_is_refused(admin_cl
         json={**body, "device_id": str(uuid.uuid4())}, headers=ACTOR,
     )
     unreasoned = await admin_client.post(
-        f"/admin/students/{user_id}/interventions", json=body, headers=ACTOR
+        f"/admin/students/{user_id}/interventions",
+        json={"request_id": str(uuid.uuid4())}, headers=ACTOR,
     )
 
     assert (unknown.status_code, other.status_code, unreasoned.status_code) == (404, 422, 422)
 
 
-async def test_a_repeated_submit_answers_with_the_first_run(admin_client):
+async def test_a_preview_runs_once_and_only_while_it_holds(admin_client):
     user_id, phone = await _student(admin_client)
-    body = {"action": "deregister_device", "device_id": str(phone)}
-    shown = (await admin_client.post(
-        f"/admin/students/{user_id}/interventions/preview", json=body, headers=ACTOR
-    )).json()
-    run = {**body, **WHY, "expect": shown, "request_id": str(uuid.uuid4())}
+    shown = await _preview(admin_client, user_id, {"action": "deregister_device", "device_id": str(phone)})
+    late = await _preview(admin_client, user_id, {"action": "rerun_sync"})
+    async with admin_client.app.state.session_factory() as s:
+        held = await s.get(AdminPreview, uuid.UUID(late["request_id"]))
+        held.expires_at = NOW - timedelta(minutes=1)
+        await s.commit()
 
-    first = await admin_client.post(f"/admin/students/{user_id}/interventions", json=run, headers=ACTOR)
-    again = await admin_client.post(f"/admin/students/{user_id}/interventions", json=run, headers=ACTOR)
+    first = await _take(admin_client, user_id, shown)
+    again = await _take(admin_client, user_id, shown)
+    other_reason = await _take(admin_client, user_id, shown, {**WHY, "reason": "Another"})
+    other_student = await admin_client.post(
+        f"/admin/students/{uuid.uuid4()}/interventions",
+        json={"request_id": shown["request_id"], **WHY}, headers=ACTOR,
+    )
+    expired = await _take(admin_client, user_id, late)
 
     assert first.status_code == 200, first.text
     assert again.json() == first.json()
+    assert (other_reason.status_code, other_student.status_code, expired.status_code) == (409, 404, 410)
     assert await _one(admin_client, select(func.count()).select_from(StudentIntervention)) == [1]
     assert await _one(admin_client, select(func.count()).select_from(AdminAuditLog)) == [1]
 
@@ -343,19 +354,27 @@ async def test_only_the_switches_the_server_acts_on_take_an_override(admin_clien
     assert refused.status_code == 422
 
 
-async def test_a_test_push_needs_a_token_the_device_can_take(admin_client):
+async def test_a_test_push_goes_only_where_a_custom_push_would(admin_client):
     user_id, phone = await _student(admin_client)
     async with admin_client.app.state.session_factory() as s:
         token = (await s.execute(select(DevicePushToken))).scalars().one()
         token.status = "invalidated"
         await s.commit()
 
-    refused = await admin_client.post(
+    no_token = await admin_client.post(
+        f"/admin/students/{user_id}/interventions/preview",
+        json={"action": "test_push", "device_id": str(phone)}, headers=ACTOR,
+    )
+    async with admin_client.app.state.session_factory() as s:
+        (await s.execute(select(DevicePushToken))).scalars().one().status = "active"
+        (await s.get(UserDevice, phone)).server_push_enabled = False
+        await s.commit()
+    push_off = await admin_client.post(
         f"/admin/students/{user_id}/interventions/preview",
         json={"action": "test_push", "device_id": str(phone)}, headers=ACTOR,
     )
 
-    assert refused.status_code == 422
+    assert (no_token.status_code, push_off.status_code) == (422, 422)
 
 
 async def test_a_server_push_override_takes_the_device_out_of_custom_pushes(admin_client):

@@ -134,6 +134,20 @@ async def resolve_target_device_ids(
     return list(rows)
 
 
+def custom_push_job(target: SignedInTarget, request_id: str, payload: dict, now: datetime) -> dict:
+    """The `push_jobs` row of a custom push `request_id` to one signed-in device."""
+    return {
+        "user_id": target.user_id,
+        "device_id": target.device_id,
+        "dedupe_key": f"custom:{request_id}:{target.device_id}",
+        "channel": "custom",
+        "scenario": "custom",
+        "fire_at": now,
+        "available_at": now,
+        "payload": payload,
+    }
+
+
 async def resolve_signed_in_targets(
     session: AsyncSession, filt: TargetFilter, now: datetime
 ) -> list[SignedInTarget]:

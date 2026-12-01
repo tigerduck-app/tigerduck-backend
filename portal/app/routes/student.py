@@ -45,12 +45,10 @@ VIEW = "student.view"
 PAGE = 40
 KINDS = ("sign_in", "sync", "push", "course_change", "session", "intervention")
 SWITCHES = {
-    "cloud_sync": "cloud_sync_enabled",
+    **OVERRIDABLE,
     "sync_courses": "sync_courses",
     "sync_assignments": "sync_assignments",
     "sync_live_activity": "sync_live_activity",
-    "server_push": "server_push_enabled",
-    "bulletin_push": "bulletin_push_enabled",
 }
 # sync_job_stale_lock_minutes in server/config.py: a running job locked this
 # long is one the worker takes back.
@@ -245,7 +243,7 @@ def device_view(row) -> dict:
         "notifications": None,
         "last_seen_at": row["last_seen_at"],
         "created_at": row["created_at"],
-        # What the server acts on (DEVICE_SELECT), with the held overrides marked.
+        # What the server acts on (`acting` in the query), with the held overrides marked.
         "switches": {key: row[column] for key, column in SWITCHES.items()},
         "overrides": overrides,
     }
@@ -595,11 +593,13 @@ async def preview_intervention(user_id: uuid.UUID, request: Request, body: JsonB
 
 @router.post("/interventions")
 async def intervene(user_id: uuid.UUID, request: Request, body: InterventionRequest) -> JSONResponse:
-    sent = body.model_dump()
-    answer = await forward_to_backend(request, "POST", _admin_path(user_id, "interventions"), sent)
+    answer = await forward_to_backend(
+        request, "POST", _admin_path(user_id, "interventions"), body.model_dump()
+    )
+    action = json.loads(answer.body)["entry"]["intervention"]["action"] if answer.status_code == 200 else None
     # The push goes now rather than at the next scheduled tick.
-    if answer.status_code == 200 and sent.get("action") in ("resend_push", "test_push"):
-        await run_pipeline_now(request, what=f"student {sent['action']}")
+    if action in ("resend_push", "test_push"):
+        await run_pipeline_now(request, what=f"student {action}")
     return answer
 
 
