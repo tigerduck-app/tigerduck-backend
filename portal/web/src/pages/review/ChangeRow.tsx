@@ -208,7 +208,7 @@ export function ChangeRow({
           initDay={null}
           pending={run.isPending}
           error={error}
-          onClose={() => open("view")}
+          onClose={() => !run.isPending && open("view")}
           onSave={send}
         />
       ) : editFields && (
