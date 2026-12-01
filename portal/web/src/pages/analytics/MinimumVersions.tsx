@@ -125,9 +125,11 @@ function Readiness({ channel: c }: { channel: MinimumChannel }) {
 
 function ConfirmDialog({ channel: c, minimum, blocked, onClose }: { channel: MinimumChannel; minimum: string | null; blocked: string; onClose: () => void }) {
   const [reason, setReason] = React.useState("");
+  // The minimum the operator saw when opening, kept through a refetch.
+  const [was] = React.useState(c.minimum);
   const qc = useQueryClient();
   const save = useMutation({
-    mutationFn: () => api(`/api/app-versions/minimums/${c.id}`, { method: "PUT", json: { minimum, reason, was: c.minimum } }),
+    mutationFn: () => api(`/api/app-versions/minimums/${c.id}`, { method: "PUT", json: { minimum, reason, was } }),
     onSuccess: async () => {
       toast.success(`${c.name}: ${minimum ?? "None"}`);
       await qc.invalidateQueries({ queryKey: KEY });
@@ -139,7 +141,7 @@ function ConfirmDialog({ channel: c, minimum, blocked, onClose }: { channel: Min
       open
       onOpenChange={(o) => !o && !save.isPending && onClose()}
       title={`${c.name} minimum`}
-      meta={`${c.minimum ?? "None"} → ${blocked}`}
+      meta={`${was ?? "None"} → ${blocked}`}
       width={480}
       footer={
         <>
