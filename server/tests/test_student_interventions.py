@@ -232,13 +232,32 @@ async def test_a_resent_popup_shows_again(admin_client):
         await s.commit()
         sent_id = sent.id
 
-    _, ran = await _run(admin_client, user_id, {"action": "resend_push", "push_job_id": sent_id})
+    shown, ran = await _run(admin_client, user_id, {"action": "resend_push", "push_job_id": sent_id})
 
+    assert shown["target"] == "iPhone17,1 C-1"
     assert ran.status_code == 200, ran.text
     [again] = await _one(admin_client, select(PushJob).where(PushJob.status == "pending"))
     resend = again.payload["notification_id"]
     assert resend != shown_once and len(resend) == 32
     assert again.dedupe_key == f"custom:{shown_once}:{phone}:resend:{resend}"
+
+    _, twice = await _run(admin_client, user_id, {"action": "resend_push", "push_job_id": again.id})
+
+    assert twice.status_code == 200, twice.text
+    last = (await _one(admin_client, select(PushJob).order_by(PushJob.id.desc())))[0]
+    assert last.dedupe_key == f"custom:{shown_once}:{phone}:resend:{last.payload['notification_id']}"
+
+
+async def test_an_id_past_bigint_is_refused(admin_client):
+    user_id, _ = await _student(admin_client)
+
+    resend = await admin_client.post(
+        f"/admin/students/{user_id}/interventions/preview",
+        json={"action": "resend_push", "push_job_id": 2**63}, headers=ACTOR,
+    )
+    undo = await _undo(admin_client, user_id, 2**63)
+
+    assert (resend.status_code, undo.status_code) == (422, 422)
 
 
 async def test_ending_a_session_ends_its_live_rival_too(admin_client):
