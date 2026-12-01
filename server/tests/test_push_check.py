@@ -217,6 +217,34 @@ async def test_a_moved_class_start_is_due_when_its_class_begins(admin_client, mo
     assert datetime.fromisoformat(result["next_at"]) == fire_at + timedelta(minutes=30)
 
 
+async def test_a_start_held_past_a_later_one_is_not_the_next(admin_client, monkeypatch):
+    user_id, device_id = await _device(admin_client)
+    held, later = NOW - timedelta(minutes=1), NOW + timedelta(hours=1)
+
+    async def meets(session, **_):
+        return None
+
+    async def moved(session, job, **_):
+        return job.payload, timedelta(hours=2) if job.fire_at == held else timedelta(0)
+
+    monkeypatch.setattr(pipeline, "_classes_quiet", meets)
+    monkeypatch.setattr(pipeline, "_rechecked", moved)
+    async with admin_client.app.state.session_factory() as s:
+        s.add_all([
+            PushJob(
+                user_id=user_id, device_id=device_id, dedupe_key=f"schedule:start:{name}", channel="schedule",
+                scenario=ScheduleScenario.class_preparing.value, fire_at=at, available_at=at,
+                payload={"kind": "live_activity_start", "activity_id": name},
+            )
+            for name, at in (("c1", held), ("c2", later))
+        ])
+        await s.commit()
+
+    result = await _check(admin_client, user_id, device_id, "live_activity")
+
+    assert datetime.fromisoformat(result["next_at"]) == later
+
+
 async def test_an_assignment_reminder_its_rows_or_its_grace_cancel_is_named(admin_client):
     user_id, device_id = await _device(admin_client)
     async with admin_client.app.state.session_factory() as s:

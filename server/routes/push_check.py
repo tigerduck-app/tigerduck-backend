@@ -98,14 +98,20 @@ async def _next_job(
         # The device whose change filed the wake is not woken.
         query = query.where(PushJob.payload["source_device_id"].astext.is_distinct_from(str(device_id)))
     skipped = None
+    soonest = None
     for job, at in (await session.execute(query.limit(_JOBS_LOOKED_AT))).all():
+        if soonest is not None and at >= soonest:
+            break
         reason, held_until = await send_cancel_reason(
             session, job, device_id=device_id, settings=settings, now=now
         )
-        if reason is None:
-            return max(at, held_until) if held_until else at, None
-        skipped = skipped or reason
-    return None, skipped
+        if reason is not None:
+            skipped = skipped or reason
+            continue
+        # A held start can go out after a later job.
+        when = max(at, held_until) if held_until else at
+        soonest = when if soonest is None else min(soonest, when)
+    return soonest, None if soonest else skipped
 
 
 @admin_router.post("/push-check")
