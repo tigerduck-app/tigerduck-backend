@@ -33,6 +33,7 @@ from server.academic_calendar.schemas import (
 )
 from server.academic_calendar.terms import current_term_code
 from server.db import SessionDep
+from server.http_cache import not_modified
 
 logger = structlog.get_logger(__name__)
 
@@ -90,7 +91,7 @@ async def get_academic_calendar(
     etag = f'W/"{tag}"'
     cache_control = _CACHE_CONTROL
 
-    if request.headers.get("if-none-match") == etag:
+    if not_modified(request.headers.get("if-none-match"), etag):
         return Response(
             status_code=status.HTTP_304_NOT_MODIFIED,
             headers={"ETag": etag, "Cache-Control": cache_control},
@@ -160,7 +161,7 @@ async def get_course_changes(
         days = ",".join(day.isoformat() for day in row.class_days)
         digest.update(f"|{row.id}:{row.updated_at.isoformat()}:{days}".encode())
     etag = f'W/"{digest.hexdigest()[:32]}"'
-    if request.headers.get("if-none-match") == etag:
+    if not_modified(request.headers.get("if-none-match"), etag):
         return Response(
             status_code=status.HTTP_304_NOT_MODIFIED,
             headers={"ETag": etag, "Cache-Control": _CACHE_CONTROL},
