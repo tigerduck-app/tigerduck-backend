@@ -44,7 +44,6 @@ const LegacyCourseAnnouncementsPage = page(() => import("@/pages/course-announce
 const LegacyDevicesPage = page(() => import("@/pages/devices"), "DevicesPage");
 const LegacyLogsPage = page(() => import("@/pages/logs"), "LogsPage");
 const DataInspectionPage = page(() => import("@/pages/moodle/Inspection"), "DataInspectionPage");
-const StatusPage = page(() => import("@/pages/status"), "StatusPage");
 const UserDetailPage = page(() => import("@/pages/user-detail"), "UserDetailPage");
 const ListDetailPage = page(() => import("@/pages/lists"), "ListDetailPage");
 const ListsPage = page(() => import("@/pages/lists"), "ListsPage");
@@ -79,7 +78,7 @@ export function App() {
             <PageBoundary pathname={pathname}>
               <Suspense fallback={null}>
                 <Routes>
-                  <Route index element={live("overview") ? <OverviewPage /> : framed(<StatusPage />)} />
+                  <Route index element={<OverviewPage />} />
 
                   <Route path="analytics" element={<Navigate to="/analytics/versions" replace />} />
                   <Route path="analytics/versions" element={live("versions") ? <VersionsPage /> : <Navigate to="/" replace />} />

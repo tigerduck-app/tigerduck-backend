@@ -220,8 +220,8 @@ Grafana panel.
 - The backend computes every state; the page only draws it. The page shows a light's count of
   pending reviews from `GET /api/course-announcements/pending`, which it polls anyway.
 - Phase 1 lights with data today: push (`push_deliveries` sent against sent plus failed over
-  24 h, labelled accepted by Apple or Google, never delivered), reviews, backup (today's R2 daily
-  backup until `backup_runs` exists; see 6.3) and TLS. Backend and jobs, Moodle queue and school
+  24 h, labelled accepted by Apple or Google, never delivered), reviews, backup (the snapshot job
+  in `ops.backup_status` until `backup_runs` exists; see 6.3) and TLS. Backend and jobs, Moodle queue and school
   servers answer `no_data` until G9, G7 and R24.
 - The mock's "Today / All records / Degraded" switch (`?variant=`) exists only in mock mode, to show
   each state. The real endpoint takes no parameter.
@@ -904,8 +904,9 @@ Made to complete the mock; each is a default to confirm, not a decision.
   was written by a sign-in or register in those 7 days. The gate needs **95%** per channel.
 - The Overview thresholds and stale limits in 2.1 and the Backup thresholds in 2.13 are proposals;
   the requirements ask for written thresholds but give no numbers.
-- Overview's backup light reads today's R2 daily backup (one a day, so the 26 h and 50 h limits)
-  until `backup_runs` exists, through a record the host script would have to write (6.3).
+- Overview's backup light reads the restic snapshot job's last success and failure in
+  `ops.backup_status` (kind `snapshot`, every 8 hours) until `backup_runs` exists (6.3). The
+  table keeps no run history, so "the last two runs failed" shows as the 16 h 30 min limit.
 - The diagnostics search of Q40 is the Students list search; there is no separate search endpoint.
 - The student page is keyed by internal id (Q63 over Q19's "keyed by student id").
 - `q` on Students matches a student id by prefix and a name by substring; Logs matches a student
@@ -937,10 +938,9 @@ Made to complete the mock; each is a default to confirm, not a decision.
   device keeps its old version and a minimum would prompt users who already updated. Hence Sam's
   register after
   update and the refresh meter; until then the Play and F-Droid gates cannot be enabled safely.
-- **Q54's backup light today.** Phase 1 counts backup status among the lights with data today, but
-  the only records are the host script's log (`deploy/backup/tigerduck-backup.sh`, run by launchd)
-  and the R2 bucket, and the backend reads neither. Phase 1 needs the script to write one row (or a
-  status file the backend can read) per run, or the light shows "no data" until `backup_runs`.
+- **Q54's backup light today.** `deploy/backup/tigerduck-backup.sh` records each kind's last
+  success and failure in `ops.backup_status`, which the portal reads for the snapshot job; the
+  light shows "no data" where that table or its `snapshot` row is missing.
 - **Q63's deleted-account search.** "A deleted account shows its deletion receipt, without the
   student id" means the receipt cannot be found by student id: a search by student id finds no
   deleted account, so the receipt is reachable only from audit rows.
