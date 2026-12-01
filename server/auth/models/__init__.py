@@ -41,6 +41,12 @@ from .intervention import (
     AdminSyncOverride,
     StudentIntervention,
 )
+from .crashes import (
+    CRASH_PLATFORMS,
+    CRASH_RETENTION_DAYS,
+    CRASH_SOURCES,
+    CrashReport,
+)
 from .records import (
     AUTH_STAGES,
     NOTIFICATION_PERMISSIONS,
@@ -66,6 +72,10 @@ from .push import (
 )
 
 __all__ = [
+    "CRASH_PLATFORMS",
+    "CRASH_RETENTION_DAYS",
+    "CRASH_SOURCES",
+    "CrashReport",
     "AUTH_STAGES",
     "AuthAttempt",
     "DeviceSwitchChange",

@@ -1,0 +1,185 @@
+"""Crash reports from the apps (docs/portal/MOCK-SPEC.md 3.2), on `/v4` only:
+a signed-in app's with its session, a signed-out one's with the secret its
+anonymous registration bound. A report keeps its exception type and top
+frames; a field the body does not name, such as a message or a reason, is
+refused (Q60)."""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from server.auth.dependencies import AnyAppVersionDep
+from server.auth.models import CRASH_RETENTION_DAYS, CrashReport, UserDevice
+from server.auth.rate_limit import SlidingWindowLimiter
+from server.auth.schemas import AppBuild, DeviceSecret
+from server.db import SessionDep, in_array
+from server.models import DeviceRegistration
+from server.routes.auth import _client_ip
+from server.routes.user_devices import secret_matches
+
+router = APIRouter(prefix="/crashes", tags=["crashes"])
+
+MAX_REPORTS = 20
+MAX_FRAMES = 64
+# Uploads per device, and per address for signed-out ones, in
+# `UPLOAD_WINDOW_SECONDS`. An app sends what it kept once a launch, and a
+# campus shares a few addresses.
+UPLOAD_MAX_CALLS = 10
+UPLOAD_IP_MAX_CALLS = 300
+UPLOAD_WINDOW_SECONDS = 3600
+
+# One line of text: Postgres text cannot hold a NUL.
+Line = Annotated[str, StringConstraints(pattern=r"^[^\x00-\x1f\x7f]*$")]
+
+
+class CrashFrame(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    image: Line = Field(min_length=1, max_length=128)
+    symbol: Line | None = Field(default=None, max_length=256)
+    # Apple's offset into the image's text segment and the image's UUID,
+    # which symbolication reads with the build's dSYM.
+    offset: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    build_id: str | None = Field(default=None, max_length=64, pattern=r"^[0-9A-Fa-f-]+$")
+    location: Line | None = Field(default=None, max_length=256)
+    in_app: bool = False
+
+
+class CrashReportIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_report_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    # The account the app stored at the launch that crashed.
+    user_id: uuid.UUID | None = None
+    source: Literal["metrickit", "exit_info", "uncaught_handler"]
+    platform: Literal["ios", "ipados", "macos", "android"]
+    app_version: Line = Field(min_length=1, max_length=32)
+    app_build: AppBuild | None = None
+    os_version: Line = Field(max_length=32)
+    model: Line = Field(max_length=64)
+    exception_type: Line = Field(min_length=1, max_length=128)
+    occurred_at: AwareDatetime
+    frames: list[CrashFrame] = Field(min_length=1, max_length=MAX_FRAMES)
+
+
+class CrashUpload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reports: list[CrashReportIn] = Field(min_length=1, max_length=MAX_REPORTS)
+
+
+class AnonymousCrashUpload(CrashUpload):
+    # As `AnonymousDeviceRequest.device_id`.
+    device_id: str = Field(min_length=8, max_length=59)
+    device_secret: DeviceSecret
+
+
+def frame_text(frame: dict) -> str:
+    if frame.get("symbol"):
+        return frame["symbol"]
+    if frame.get("offset") is not None:
+        return f"{frame['image']} + 0x{frame['offset']:x}"
+    return frame["image"]
+
+
+def top_frame(frames: list[dict]) -> str:
+    """The first frame in the app's own code, or the first frame."""
+    return frame_text(next((f for f in frames if f.get("in_app")), frames[0]))[:400]
+
+
+def signature(exception_type: str, top: str) -> str:
+    return hashlib.sha256(f"{exception_type}\n{top}".encode()).hexdigest()
+
+
+def _limit(limiter: SlidingWindowLimiter, key: str) -> None:
+    if not limiter.allow(key):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too_many_crash_reports")
+    limiter.record(key)
+
+
+async def _accounts(
+    session: AsyncSession, client_device_id: str, claimed: set[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """Each claimed account this device signed into, with that device row.
+    An account it never signed into is not the device's to name."""
+    if not claimed:
+        return {}
+    rows = await session.execute(
+        select(UserDevice.user_id, UserDevice.id).where(
+            UserDevice.client_device_id == client_device_id, in_array(UserDevice.user_id, claimed)
+        )
+    )
+    return {user_id: device_id for user_id, device_id in rows.all()}
+
+
+async def _store(session: AsyncSession, client_device_id: str, reports: list[CrashReportIn]) -> None:
+    now = datetime.now(UTC)
+    kept_from = now - timedelta(days=CRASH_RETENTION_DAYS)
+    accounts = await _accounts(session, client_device_id, {r.user_id for r in reports if r.user_id})
+    rows = []
+    for report in reports:
+        if report.occurred_at < kept_from:
+            continue
+        frames = [f.model_dump(exclude_none=True) for f in report.frames]
+        top = top_frame(frames)
+        device_id = accounts.get(report.user_id) if report.user_id else None
+        rows.append({
+            "client_device_id": client_device_id,
+            "client_report_id": report.client_report_id,
+            "user_id": report.user_id if device_id else None,
+            "device_id": device_id,
+            "platform": report.platform,
+            "app_version": report.app_version,
+            "app_build": report.app_build or None,
+            "os_version": report.os_version,
+            "model": report.model,
+            "source": report.source,
+            "exception_type": report.exception_type,
+            "top_frame": top,
+            "signature": signature(report.exception_type, top),
+            "frames": frames,
+            # A clock ahead of the server's would sort a crash into the future.
+            "occurred_at": min(report.occurred_at, now),
+        })
+    if rows:
+        await session.execute(
+            pg_insert(CrashReport).values(rows).on_conflict_do_nothing(
+                constraint="uq_crash_reports_report"
+            )
+        )
+
+
+@router.post("", status_code=status.HTTP_204_NO_CONTENT)
+async def upload_crashes(
+    upload: CrashUpload, auth: AnyAppVersionDep, request: Request, session: SessionDep
+) -> None:
+    if auth.device_id is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "device_id_required")
+    client_device_id = await session.scalar(
+        select(UserDevice.client_device_id).where(UserDevice.id == auth.device_id)
+    )
+    _limit(request.app.state.crash_upload_limiter, client_device_id)
+    await _store(session, client_device_id, upload.reports)
+
+
+@router.post("/anonymous", status_code=status.HTTP_204_NO_CONTENT)
+async def upload_anonymous_crashes(
+    upload: AnonymousCrashUpload, request: Request, session: SessionDep
+) -> None:
+    """A signed-out device's reports, owned by the `device_secret` its
+    anonymous registration bound; a row with none takes no reports."""
+    _limit(request.app.state.crash_ip_limiter, _client_ip(request))
+    _limit(request.app.state.crash_upload_limiter, upload.device_id)
+    row = await session.get(DeviceRegistration, upload.device_id)
+    if row is None or row.secret_hash is None or not secret_matches(row, upload.device_secret):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "device_secret_invalid")
+    await _store(session, upload.device_id, upload.reports)

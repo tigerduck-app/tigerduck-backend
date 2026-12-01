@@ -259,7 +259,7 @@ def _anonymous_access(
     if row.secret_hash is not None:
         if secret is None:
             return "secret_missing"
-        return "owner" if _secret_matches(row, secret) else "secret_mismatch"
+        return "owner" if secret_matches(row, secret) else "secret_mismatch"
     if secret is not None and not _delivery_token(row):
         return "claim"
     if secret is not None and token is not None:
@@ -275,7 +275,7 @@ def _secret_hash(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
-def _secret_matches(row: DeviceRegistration, secret: str | None) -> bool:
+def secret_matches(row: DeviceRegistration, secret: str | None) -> bool:
     return secret is not None and hmac.compare_digest(row.secret_hash, _secret_hash(secret))
 
 
@@ -300,7 +300,7 @@ def _holds_token(row: DeviceRegistration, token: str) -> bool:
 
 def _may_link(row: DeviceRegistration, payload: DeviceRegisterV3Request) -> bool:
     if row.secret_hash is not None:
-        return _secret_matches(row, payload.device_secret)
+        return secret_matches(row, payload.device_secret)
     token = payload.push_token
     return token is not None and _holds_token(row, token.token_value)
 
