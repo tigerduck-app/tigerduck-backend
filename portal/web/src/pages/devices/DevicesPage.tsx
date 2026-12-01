@@ -108,6 +108,7 @@ export function DevicesPage() {
   // (Back included); paging keeps it.
   const selectionKey = JSON.stringify({ ...body, page: 1, per_page: 0 });
   const [picked, setPicked] = useState<{ key: string; selection: Selection }>({ key: selectionKey, selection: NO_SELECTION });
+  if (picked.key !== selectionKey) setPicked({ key: selectionKey, selection: NO_SELECTION });
   const selection = picked.key === selectionKey ? picked.selection : NO_SELECTION;
   const setSelection = (s: Selection) => setPicked({ key: selectionKey, selection: s });
   const devices = useQuery({
@@ -122,7 +123,7 @@ export function DevicesPage() {
     sort: list.query.sort,
     onSort: list.setSort,
     getRowId: rowId,
-    selection: selection.kind === "ids" ? selection.ids : Object.fromEntries((devices.data?.items ?? []).map((d) => [d.device_id, true])),
+    selection: selection.kind === "ids" ? selection.ids : Object.fromEntries((devices.data?.items ?? []).map((d) => [rowId(d), true])),
     // Rows kept from the previous query while the next loads are not what a bulk action would reach.
     onSelectionChange: devices.isPlaceholderData ? undefined : (ids) => setSelection({ kind: "ids", ids }),
     hidden: { model: false, created_at: false },
