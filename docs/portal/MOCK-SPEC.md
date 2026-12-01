@@ -491,7 +491,14 @@ Sessions.
   test_push, end_session, deregister_device, reset_moodle_sign_in, delete_sync_data`. Reason codes:
   `student_request, support_case, bug_investigation, data_repair, test`. `reason` is one line, at
   most 200 characters.
-- Opening the page writes an audit row `student.view` (target internal id, no search text).
+- Opening the page writes an audit row `student.view` (target internal id, no search text), as each tab's read
+  does, once per operator and account in 10 minutes.
+- Until the tables of migrations 5 to 7 land, the reads answer from what exists:
+  `account.failure`, `notifications`, `overrides` and `applies` are empty, and `attempts` lists
+  settled deliveries (`push_deliveries`). A job is `stuck` while running with a lock older than
+  `sync_job_stale_lock_minutes` (10), `queued` when pending and due, `idle` otherwise. The timeline
+  shows sign-ins (a session no rotation replaced), session ends other than rotations, sync runs,
+  settled pushes and the changes to the student's enrolled courses.
 
 Behaviour the backend must keep:
 

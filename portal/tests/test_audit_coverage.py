@@ -46,6 +46,10 @@ PERSONAL_READS = {
     ("course_announcements.py", "get_announcement"),
     ("course_announcements.py", "list_announcements"),
     ("review_inbox.py", "inbox"),
+    *(
+        ("student.py", name)
+        for name in ("student", "timeline", "timetable", "sync", "push_queue", "sessions")
+    ),
     ("device_lists.py", "list_members"),
     ("devices.py", "list_devices"),
     ("moodle/inspection.py", "list_moodle_students"),
@@ -151,5 +155,6 @@ def test_every_read_route_is_classified_and_personal_reads_call_audit() -> None:
 
     unclassified = set(reads) - PERSONAL_READS - OTHER_READS
     assert not unclassified, f"add these GET routes to PERSONAL_READS or OTHER_READS: {unclassified}"
-    missing = [key for key in PERSONAL_READS if "await audit(" not in reads[key]]
+    audits = _audits()
+    missing = [key for key in PERSONAL_READS if not audits.search(reads[key])]
     assert not missing, f"personal reads without an audit() call: {missing}"

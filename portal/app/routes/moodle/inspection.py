@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from ...audit import audit
 from ...db import get_pool
 from ...student_ids import student_id_key
-from ._push_queue import payload_of, recipients, summary
+from ._push_queue import queued
 from ._shared import logger
 
 router = APIRouter(prefix="/api/moodle")
@@ -297,29 +297,14 @@ async def sync_events(
             uid, [pj["id"] for pj in push_jobs],
         )
 
-        # Everything still due to go out, soonest first, plus every usable
-        # token on the account, so each device panel can say what the server
-        # has planned for it. _push_queue holds the recipient rules.
-        queued_rows = await conn.fetch(
-            "SELECT pj.id, pj.channel, pj.scenario, pj.status, pj.device_id, "
-            "pj.fire_at, pj.attempts, pj.max_attempts, pj.last_error, pj.payload "
-            "FROM push_jobs pj "
-            "WHERE pj.user_id = $1 AND pj.status IN ('pending', 'processing') "
-            "ORDER BY pj.fire_at, pj.id LIMIT 300",
-            uid,
-        )
+        # Everything still due to go out, so each device panel can say what
+        # the server has planned for it. _push_queue holds the recipient rules.
+        device_rows = [dict(d) for d in devices]
+        queued_jobs = await queued(conn, uid, device_rows, 300)
         # Every queued push, which the 300 listed may fall short of.
         queued_total = await conn.fetchval(
             "SELECT count(*) FROM push_jobs "
             "WHERE user_id = $1 AND status IN ('pending', 'processing')",
-            uid,
-        )
-        tokens = await conn.fetch(
-            "SELECT t.device_id, t.token_kind, t.scope_key "
-            "FROM device_push_tokens t "
-            "JOIN user_devices d ON d.id = t.device_id "
-            "WHERE d.user_id = $1 AND t.status = 'active' "
-            "AND (t.expires_at IS NULL OR t.expires_at > now())",
             uid,
         )
 
@@ -331,26 +316,6 @@ async def sync_events(
             "  (SELECT courses_reset_at FROM users WHERE id = $1) AS courses_reset_at",
             uid,
         )
-
-    device_rows = [dict(d) for d in devices]
-    token_rows = [dict(t) for t in tokens]
-    queued_jobs = []
-    for row in queued_rows:
-        job = dict(row)
-        job["payload"] = payload_of(job["payload"])
-        queued_jobs.append({
-            "id": job["id"],
-            "channel": job["channel"],
-            "scenario": job["scenario"],
-            "kind": job["payload"].get("kind"),
-            "status": job["status"],
-            "fire_at": job["fire_at"],
-            "attempts": job["attempts"],
-            "max_attempts": job["max_attempts"],
-            "last_error": job["last_error"],
-            **summary(job),
-            "recipients": recipients(job, device_rows, token_rows),
-        })
 
     return {
         "student_id": student_id,
