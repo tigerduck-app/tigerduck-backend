@@ -36,8 +36,8 @@ END
 """
 
 # The apps' platforms by family; a watch counts with its phone's.
-_ANDROID = "('android', 'wearos')"
-_APPLE = "('ios', 'ipados', 'macos', 'watchos')"
+ANDROID_PLATFORMS = "('android', 'wearos')"
+APPLE_PLATFORMS = "('ios', 'ipados', 'macos', 'watchos')"
 
 # One row per account: its devices' platforms and newest activity, and the
 # value of each filter of the Students list (docs/portal/MOCK-SPEC.md 2.4).
@@ -70,8 +70,8 @@ LEFT JOIN LATERAL (
            bool_or(cloud_sync_enabled) AS cloud_sync,
            count(*) AS devices,
            array_agg(id::text) || array_agg(lower(client_device_id)) AS device_ids,
-           bool_or(platform IN {_ANDROID}) AS android,
-           bool_or(platform IN {_APPLE}) AS apple
+           bool_or(platform IN {ANDROID_PLATFORMS}) AS android,
+           bool_or(platform IN {APPLE_PLATFORMS}) AS apple
     FROM user_devices WHERE user_id = u.id AND deleted_at IS NULL
     HAVING count(*) > 0
 ) d ON true

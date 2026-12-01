@@ -12,7 +12,13 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path
 
 from ..db import get_pool
-from .users import ACCOUNT_DEVICES, FEATURE_COUNTS, NOTIFICATION_DOC
+from .users import (
+    ACCOUNT_DEVICES,
+    ANDROID_PLATFORMS,
+    APPLE_PLATFORMS,
+    FEATURE_COUNTS,
+    NOTIFICATION_DOC,
+)
 
 router = APIRouter(prefix="/api/analytics/app-versions")
 
@@ -22,8 +28,8 @@ DAILY_RANGES = (7, 30, 90)
 
 # As APP_FAMILIES in server/auth/models/enums.py.
 _FAMILY = (
-    "CASE WHEN ud.platform IN ('android', 'wearos') THEN 'android'"
-    " WHEN ud.platform IN ('ios', 'ipados', 'macos', 'watchos') THEN 'apple' END"
+    f"CASE WHEN ud.platform IN {ANDROID_PLATFORMS} THEN 'android'"
+    f" WHEN ud.platform IN {APPLE_PLATFORMS} THEN 'apple' END"
 )
 _VERSION = "NULLIF(btrim(ud.app_version), '')"
 _BUILD = "NULLIF(btrim(ud.app_build), '')"
