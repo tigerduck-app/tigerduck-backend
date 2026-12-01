@@ -66,18 +66,22 @@ const status = (s: string) => (
 );
 const time = (iso: string | null) => (iso ? <span title={monthDayTime(iso)}>{when(iso)}</span> : <span className="text-ink-3">—</span>);
 const code = (c: string | null) => (c ? <span className="font-mono text-xs">{c}</span> : <span className="text-ink-3">—</span>);
+// A device removed after its sessions or sends were recorded has no id left.
+const device = (name: (id: string) => string | null, id: string | null) => (id ? (name(id) ?? id.slice(0, 8)) : <span className="text-ink-3">Removed</span>);
 
 export function TimetableTab({ studentId }: { studentId: string }) {
-  const q = useTab<Week & { term: string }>(studentId, "timetable");
+  const q = useTab<Week & { term: string | null }>(studentId, "timetable");
   return (
     <Loaded q={q}>
       {(week) => (
         <Card
-          title={`This week in ${termLabel(week.term)}`}
+          title={week.term ? `This week in ${termLabel(week.term)}` : "This week"}
           aside={
-            <Link to={changesLink(week.term)} className="text-[13px] text-link hover:underline">
-              Course changes
-            </Link>
+            week.term && (
+              <Link to={changesLink(week.term)} className="text-[13px] text-link hover:underline">
+                Course changes
+              </Link>
+            )
           }
         >
           <Timetable user={week} />
@@ -104,7 +108,7 @@ export function SyncTabView({ studentId, deviceName }: { studentId: string; devi
             <Grid
               label="Recent sync runs"
               head={["Started", "Job", "Result", "Seconds", "Fetched", "Changed", "Error"]}
-              rows={s.runs.map((r) => [time(r.started_at), r.job_type, status(r.status), r.seconds ?? "—", r.fetched, r.changed, code(r.error_code)])}
+              rows={s.runs.map((r) => [time(r.started_at), r.job_type, status(r.status), r.seconds ?? "—", r.fetched ?? "—", r.changed ?? "—", code(r.error_code)])}
             />
           </Card>
           <div className="flex flex-wrap gap-6">
@@ -170,7 +174,7 @@ export function PushQueueView({ studentId, deviceName }: { studentId: string; de
             <Grid
               label="Send attempts"
               head={["Time", "Kind", "Device", "Provider", "Result", "Code"]}
-              rows={p.attempts.map((a) => [time(a.at), kind(a.kind), deviceName(a.device_id) ?? a.device_id.slice(0, 8), a.provider.toUpperCase(), status(a.result), code(a.code)])}
+              rows={p.attempts.map((a) => [time(a.at), kind(a.kind), device(deviceName, a.device_id), a.provider.toUpperCase(), status(a.result), code(a.code)])}
             />
           </Card>
         </div>
@@ -189,7 +193,7 @@ export function SessionsView({ studentId, deviceName, onEnd }: { studentId: stri
             label="Sessions"
             head={["Device", "Signed in", "Last refresh", "Expires", "Refresh token", ""]}
             rows={d.sessions.map((s) => [
-              deviceName(s.device_id) ?? s.device_id.slice(0, 8),
+              device(deviceName, s.device_id),
               time(s.created_at),
               time(s.refreshed_at),
               monthDayTime(s.expires_at),

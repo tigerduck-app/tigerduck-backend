@@ -11,7 +11,7 @@ from sqlalchemy import select, text, update
 
 from server.admin_audit import AdminAuditLog
 from server.auth import service
-from server.auth.models import AuthSession, DevicePushToken, User, UserDevice
+from server.auth.models import AdminSyncOverride, AuthSession, DevicePushToken, User, UserDevice
 from server.auth.retirement import SYSTEM_ACTOR, retire_dead_devices
 from server.db import build_session_factory
 from server.models import DeviceRegistration
@@ -127,12 +127,20 @@ async def test_a_device_silent_for_a_week_without_a_live_session_is_deregistered
 ):
     device = await _device(db_session, "iphone-1", **fields)
     tokens = await _token_statuses(db_session, device)
+    db_session.add(AdminSyncOverride(
+        user_id=device.user_id, device_id=device.id, switch="cloud_sync", value=False,
+        app_value_before=True, created_by="ops",
+    ))
+    await db_session.commit()
     factory = build_session_factory(prepared_engine)
 
     assert await retire_dead_devices(factory, now=NOW) == 1
 
     await db_session.refresh(device)
     assert device.deleted_at == NOW
+    # A later sign-in on it starts from the app's own switches.
+    released = (await db_session.execute(select(AdminSyncOverride.released_by))).scalars().all()
+    assert released == ["signed_out"]
     assert [status for _, status in await _token_statuses(db_session, device)] == [
         "invalidated"
     ] * 3

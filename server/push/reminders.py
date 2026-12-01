@@ -36,7 +36,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.academic_calendar.terms import current_term_code
 from server.auth.models import (
-    APPLE_HANDHELD_PLATFORMS,
     PUSH_JOB_PENDING_WHERE,
     REMINDER_DUE_EPOCH,
     SENT_REMINDER_WHERE,
@@ -44,7 +43,6 @@ from server.auth.models import (
     PushJob,
     PushJobStatus,
     PushTokenKind,
-    PushTokenStatus,
     UserDevice,
 )
 from server.config import Settings
@@ -256,9 +254,9 @@ async def _users_with_a_recipient(
     would deliver an assignment reminder to. With `token_required=False`,
     a device that passes every condition but the token.
 
-    The conditions `push.pipeline._materialize` applies on this channel: an
-    iPhone or iPad with both sync switches on, an app new enough not to
-    schedule its own reminders, and an active standard token. The pipeline
+    The pipeline's `recipient_rules` for this channel: an iPhone or iPad with
+    both sync switches on and an active standard token, and an app new enough
+    not to schedule its own reminders. The pipeline
     checks them again at send time and stays the authority, since a device
     can change before the fire time; this only keeps the scan from filing
     jobs nothing could receive. Every Android-only account is one (Android
@@ -268,24 +266,19 @@ async def _users_with_a_recipient(
     """
     if not user_ids:
         return set()
+    # The pipeline imports this module.
+    from server.push.pipeline import recipient_conditions
+
     query = select(
         UserDevice.user_id, UserDevice.platform, UserDevice.app_version
     ).where(
         in_array(UserDevice.user_id, user_ids),
-        UserDevice.deleted_at.is_(None),
-        UserDevice.cloud_sync_enabled.is_(True),
-        UserDevice.sync_assignment_reminders.is_(True),
-        UserDevice.platform.in_(APPLE_HANDHELD_PLATFORMS),
+        *recipient_conditions(
+            CHANNEL, None, PushTokenKind.standard.value, now, token=token_required
+        ),
     )
     if token_required:
-        query = query.join(
-            DevicePushToken, DevicePushToken.device_id == UserDevice.id
-        ).where(
-            DevicePushToken.token_kind == PushTokenKind.standard.value,
-            DevicePushToken.status == PushTokenStatus.active.value,
-            (DevicePushToken.expires_at.is_(None))
-            | (DevicePushToken.expires_at > now),
-        )
+        query = query.join(DevicePushToken, DevicePushToken.device_id == UserDevice.id)
     rows = (await session.execute(query)).all()
     # The version gate stays in Python, as in the pipeline: app_version is
     # VARCHAR, and "2.10.0" sorts below "2.9.0" as a string.

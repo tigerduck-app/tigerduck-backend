@@ -33,6 +33,7 @@ from server.push.custom_push_targeting import (
     TargetFilter,
     anonymous_classes,
     by_class,
+    custom_push_job,
     resolve_signed_in_targets,
     resolve_target_device_ids,
 )
@@ -292,21 +293,7 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
     for chunk in batched(devices, INSERT_CHUNK_ROWS):
         await session.execute(
             pg_insert(PushJob)
-            .values(
-                [
-                    {
-                        "user_id": target.user_id,
-                        "device_id": target.device_id,
-                        "dedupe_key": f"custom:{request_id}:{target.device_id}",
-                        "channel": "custom",
-                        "scenario": "custom",
-                        "fire_at": now,
-                        "available_at": now,
-                        "payload": payload,
-                    }
-                    for target in chunk
-                ]
-            )
+            .values([custom_push_job(target, request_id, payload, now) for target in chunk])
             .on_conflict_do_nothing()
         )
     target_user_id, target_device_id = audience["target_user_id"], audience["target_device_id"]

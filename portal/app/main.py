@@ -32,15 +32,20 @@ from .db import close_pool, open_pool
 from .restore import journal_deletions
 from .routes import (
     academic_calendar,
+    app_home,
     announcement,
+    app_minimums,
     app_versions,
     audit,
     backup,
+    backup_status,
     course_announcements,
     course_changes,
+    crashes,
     custom_push,
     deregister,
     device_lists,
+    device_page,
     devices,
     links,
     logs,
@@ -48,8 +53,10 @@ from .routes import (
     overview,
     review_inbox,
     status,
+    student,
     students,
     tls_pins,
+    trends,
     users,
 )
 
@@ -109,6 +116,7 @@ app.include_router(status.router)
 app.include_router(status.liveness_router)
 app.include_router(logs.router)
 app.include_router(backup.router)
+app.include_router(backup_status.router)
 app.include_router(announcement.router)
 app.include_router(custom_push.router)
 app.include_router(deregister.router)
@@ -120,8 +128,14 @@ app.include_router(audit.router)
 app.include_router(tls_pins.router)
 app.include_router(users.router)
 app.include_router(app_versions.router)
+app.include_router(app_minimums.router)
 app.include_router(overview.router)
 app.include_router(students.router)
+app.include_router(student.router)
+app.include_router(device_page.router)
+app.include_router(crashes.router)
+app.include_router(app_home.router)
+app.include_router(trends.router)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

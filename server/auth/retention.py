@@ -24,7 +24,14 @@ from sqlalchemy.orm import aliased
 
 from server.academic_calendar.terms import SCHOOL_TZ
 from server.auth.models import (
+    CRASH_RETENTION_DAYS,
+    RECORD_RETENTION_DAYS,
+    CrashReport,
+    AuthAttempt,
     AuthSession,
+    DeviceSwitchChange,
+    DeviceSyncApply,
+    PushAttempt,
     DeviceActiveDay,
     DevicePushToken,
     PushTokenStatus,
@@ -154,3 +161,34 @@ async def prune_device_history(
         retired_device_retention_days=settings.retired_device_retention_days,
     )
     return sum(counts.values())
+
+
+async def prune_timeline_records(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> int:
+    """The Student page's records past `RECORD_RETENTION_DAYS`."""
+    now = datetime.now(UTC)
+    counts: dict[str, int] = {}
+    stopped_early: list[str] = []
+    for model in (AuthAttempt, PushAttempt, DeviceSwitchChange, DeviceSyncApply):
+        table = model.__tablename__
+        cutoff = now - timedelta(days=RECORD_RETENTION_DAYS[table])
+        counts[table], stopped = await delete_in_batches(session_factory, model, model.at < cutoff)
+        if stopped:
+            stopped_early.append(table)
+    logger.info("auth.records.retention.done", **counts, stopped_early=stopped_early)
+    return sum(counts.values())
+
+
+async def prune_crash_reports(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> int:
+    """Crash reports past `CRASH_RETENTION_DAYS`."""
+    cutoff = datetime.now(UTC) - timedelta(days=CRASH_RETENTION_DAYS)
+    deleted, stopped = await delete_in_batches(
+        session_factory, CrashReport, CrashReport.occurred_at < cutoff
+    )
+    logger.info("crash_reports.retention.done", deleted=deleted, stopped_early=stopped)
+    return deleted

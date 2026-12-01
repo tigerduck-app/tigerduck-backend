@@ -394,7 +394,7 @@ function preview(studentId: string, b: InterventionBody): InterventionPreview {
       return { title: "Send a test push", target: deviceLabel(d), rows: [{ label: "Test push", before: "—", after: "Sent now" }], removes: null, notifies: true };
     case "end_session": {
       const ses = sessionsOf(studentId).find((x) => x.id === b.session_id) ?? fail(422, "session_id is not this student's session");
-      const dev = deviceById(ses.device_id);
+      const dev = ses.device_id ? deviceById(ses.device_id) : undefined;
       return { title: "End session", target: dev ? deviceLabel(dev) : ses.id, rows: [{ label: "Session", before: `Active, expires ${ses.expires_at.slice(0, 10)}`, after: "Ended; the app signs in again" }], removes: null, notifies: false };
     }
     case "deregister_device":
@@ -420,6 +420,28 @@ function preview(studentId: string, b: InterventionBody): InterventionPreview {
         notifies: false,
       };
   }
+}
+
+// Held previews, as the server keeps them (PREVIEW_TTL): a run takes one by
+// its request_id and a repeat answers with the first run.
+const PREVIEW_TTL_MS = 15 * 60_000;
+const held = new Map<string, { studentId: string; body: InterventionBody; expiresAt: number; result?: { entry: TimelineEntry } }>();
+
+function holdPreview(studentId: string, b: InterventionBody): InterventionPreview {
+  const shown = preview(studentId, b);
+  const request_id = crypto.randomUUID().replaceAll("-", "");
+  const expiresAt = Date.now() + PREVIEW_TTL_MS;
+  held.set(request_id, { studentId, body: b, expiresAt });
+  return { ...shown, request_id, expires_at: new Date(expiresAt).toISOString() };
+}
+
+function runHeld(studentId: string, run: { request_id?: string; reason_code?: string; reason?: string }) {
+  const h = (run.request_id && held.get(run.request_id)) || undefined;
+  if (!h || h.studentId !== studentId) fail(404, "preview not found");
+  if (h.result) return h.result;
+  if (h.expiresAt <= Date.now()) fail(410, "preview expired");
+  h.result = intervene(studentId, { ...h.body, reason_code: run.reason_code, reason: run.reason } as InterventionBody);
+  return h.result;
 }
 
 function intervene(studentId: string, b: InterventionBody) {
@@ -584,8 +606,8 @@ export const studentRoutes: Route[] = [
   ["GET", at(""), ([id]) => detail(id)],
   ["GET", at("/timeline"), ([id], _, url) => timelinePage(timelineOf(id), url)],
   ["POST", at("/push-check"), ([id], body) => pushCheck(id, body as { device_id?: string; kind?: PushKind })],
-  ["POST", at("/interventions/preview"), ([id], body) => preview(id, body as InterventionBody)],
-  ["POST", at("/interventions"), ([id], body) => intervene(id, body as InterventionBody)],
+  ["POST", at("/interventions/preview"), ([id], body) => holdPreview(id, body as InterventionBody)],
+  ["POST", at("/interventions"), ([id], body) => runHeld(id, body as { request_id?: string; reason_code?: string; reason?: string })],
   ["POST", at("/interventions/(iv\\d+)/undo"), ([id, iid], body) => undo(id, iid, body as { reason_code?: string; reason?: string })],
   ["GET", at("/timetable"), () => timetable()],
   ["GET", at("/sync"), ([id]) => syncTab(id)],

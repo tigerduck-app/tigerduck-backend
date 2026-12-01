@@ -60,6 +60,7 @@ from server.auth.models import (
     PushDelivery,
     PushDeliveryStatus,
     PushJob,
+    PushAttempt,
     PushJobStatus,
     PushTokenKind,
     PushTokenStatus,
@@ -106,6 +107,7 @@ from server.push.router import PushRouter
 from server.push.session_reauth import announced_while_sessionless, send_after
 from server.push.sync_trigger import MIN_GAP as SYNC_TRIGGER_GAP
 from server.syncjobs.moodle_client import SubmissionStatusChecker
+from server.auth.switch_overrides import effective
 
 logger = structlog.get_logger(__name__)
 
@@ -452,6 +454,90 @@ async def _process_job(
                 )
 
 
+@dataclass(frozen=True)
+class RecipientRule:
+    """One condition a device and its token meet to get a job, on
+    `device_push_tokens` joined to `user_devices`, named for the portal's
+    push check (portal Student page, docs/portal/MOCK-SPEC.md 2.7)."""
+
+    id: str
+    label: str
+    where: tuple[ColumnElement[bool], ...]
+
+
+def token_kind_for(channel: str, kind: str | None) -> str:
+    """On the schedule channel the job's `kind` decides: a start goes to the
+    device's push-to-start token, an end to the running activity's own update
+    token. Every other channel goes to standard tokens."""
+    if channel != SCHEDULE_CHANNEL:
+        return PushTokenKind.standard.value
+    return "live_activity_update" if kind == "live_activity_end" else "push_to_start"
+
+
+def recipient_rules(channel: str, scenario: str | None, token_kind: str, now: datetime) -> list[RecipientRule]:
+    """What a device meets, in this order, to get a job of `channel` and
+    `scenario`. `_materialize` applies every rule to its token query; the
+    push check names the first one a device fails."""
+    rules = [
+        # A Mac takes no background push.
+        RecipientRule(
+            "device",
+            "Registered device that takes pushes",
+            (
+                UserDevice.deleted_at.is_(None),
+                UserDevice.platform != UserDevicePlatform.macos.value,
+            ),
+        ),
+        RecipientRule(
+            "token",
+            "Push token" if token_kind == PushTokenKind.standard.value else f"Push token ({token_kind})",
+            (
+                DevicePushToken.token_kind == token_kind,
+                DevicePushToken.status == PushTokenStatus.active.value,
+                (DevicePushToken.expires_at.is_(None)) | (DevicePushToken.expires_at > now),
+            ),
+        ),
+    ]
+    if channel in (REMINDER_CHANNEL, COURSE_CHANNEL):
+        # iPhone and iPad only, listed so a client added later fails closed.
+        # Android schedules assignment reminders and posts class reminders
+        # itself (spec 4.2), and its FcmService has no handler for the
+        # server's class reminders, so there a delivery is a high-priority
+        # message that shows nothing, which FCM demotes once enough of them
+        # do. macOS takes no notifications at all.
+        rules.append(
+            RecipientRule(
+                "platform",
+                "iPhone or iPad",
+                (UserDevice.platform.in_(APPLE_HANDHELD_PLATFORMS),),
+            )
+        )
+    if channel == REMINDER_CHANNEL or scenario == "sync_trigger":
+        # A user who turned sync off has no expectation of server-driven
+        # reminders or sync wakes.
+        rules.append(RecipientRule("cloud_sync", "Cloud sync on", (effective("cloud_sync").is_(True),)))
+    if channel == REMINDER_CHANNEL:
+        # The row the settings screen actually renders.
+        rules.append(
+            RecipientRule(
+                "assignment_reminders",
+                "Assignment reminders on",
+                (UserDevice.sync_assignment_reminders.is_(True),),
+            )
+        )
+    if channel == BULLETIN_CHANNEL:
+        # The bulletin opt-out. Per-device, not per-user: matching
+        # (server/bulletins/user_dispatch.py Pass A) and the push_jobs it
+        # writes (Pass B) never look at this column, so an opted-out device
+        # still gets its bulletin_user_matches row stamped and does not
+        # receive a backlog replay the day it opts back in. Deliberately
+        # independent of server_push_enabled, which this job never consults.
+        rules.append(
+            RecipientRule("bulletin_push", "Bulletin push on", (effective("bulletin_push").is_(True),))
+        )
+    return rules
+
+
 def deliverable(token_kind: str, now: datetime) -> tuple[ColumnElement[bool], ...]:
     """The tokens of `token_kind` a delivery can go to, on `device_push_tokens`
     joined to `user_devices`: active and unexpired, on a registered device
@@ -460,12 +546,25 @@ def deliverable(token_kind: str, now: datetime) -> tuple[ColumnElement[bool], ..
     The portal's custom push counts its audience by it
     (`push/custom_push_targeting.py`).
     """
-    return (
-        UserDevice.deleted_at.is_(None),
-        UserDevice.platform != UserDevicePlatform.macos.value,
-        DevicePushToken.token_kind == token_kind,
-        DevicePushToken.status == PushTokenStatus.active.value,
-        (DevicePushToken.expires_at.is_(None)) | (DevicePushToken.expires_at > now),
+    return recipient_conditions("custom", None, token_kind, now, rules=("device", "token"))
+
+
+def recipient_conditions(
+    channel: str,
+    scenario: str | None,
+    token_kind: str,
+    now: datetime,
+    *,
+    rules: tuple[str, ...] | None = None,
+    token: bool = True,
+) -> tuple[ColumnElement[bool], ...]:
+    """The clauses of `recipient_rules`, or of those named in `rules`; with
+    `token=False`, all but the token's, for a query not joined to tokens."""
+    return tuple(
+        clause
+        for rule in recipient_rules(channel, scenario, token_kind, now)
+        if (rules is None or rule.id in rules) and (token or rule.id != "token")
+        for clause in rule.where
     )
 
 
@@ -512,16 +611,18 @@ async def _materialize(
         return False
     is_activity_job = job.channel == SCHEDULE_CHANNEL
     is_activity_end = is_activity_job and payload.get("kind") == "live_activity_end"
-    if is_activity_end:
-        target_token_kind = "live_activity_update"
-    elif is_activity_job:
-        target_token_kind = "push_to_start"
-    else:
-        target_token_kind = "standard"
+    target_token_kind = token_kind_for(job.channel, payload.get("kind"))
     token_query = (
         select(DevicePushToken, UserDevice)
         .join(UserDevice, UserDevice.id == DevicePushToken.device_id)
-        .where(UserDevice.user_id == job.user_id, *deliverable(target_token_kind, now))
+        .where(
+            UserDevice.user_id == job.user_id,
+            *(
+                clause
+                for rule in recipient_rules(job.channel, job.scenario, target_token_kind, now)
+                for clause in rule.where
+            ),
+        )
     )
     if job.device_id is not None:
         token_query = token_query.where(UserDevice.id == job.device_id)
@@ -675,41 +776,11 @@ async def _materialize(
             job.locked_at = None
             logger.info("push.sync_trigger_paced", job_id=job.id)
             return False
-        token_query = token_query.where(UserDevice.cloud_sync_enabled.is_(True))
         source_device_id = (job.payload or {}).get("source_device_id")
 
     is_assignment_reminder = job.channel == REMINDER_CHANNEL
-    if is_assignment_reminder:
-        # iPhone and iPad only. Android schedules these locally (spec 4.2)
-        # and macOS takes no notifications at all, so a delivery row for
-        # either is a duplicate at best. Both device switches must be on:
-        # the parent one because a user who turned sync off has no
-        # expectation of server-driven reminders, and the child one
-        # because that is the row the settings screen actually renders.
-        token_query = token_query.where(
-            UserDevice.cloud_sync_enabled.is_(True),
-            UserDevice.sync_assignment_reminders.is_(True),
-            UserDevice.platform.in_(APPLE_HANDHELD_PLATFORMS),
-        )
-
-    if job.channel == COURSE_CHANNEL:
-        # iPhone and iPad only, listed so a client added later fails closed.
-        # Android posts its own class reminders and FcmService has no
-        # handler for the server's, so there a delivery is a high-priority
-        # message that shows nothing — and FCM demotes an app's
-        # high-priority messages once enough of them show nothing.
-        token_query = token_query.where(
-            UserDevice.platform.in_(APPLE_HANDHELD_PLATFORMS)
-        )
 
     if job.channel == BULLETIN_CHANNEL:
-        # The bulletin opt-out. Per-device, not per-user: matching
-        # (server/bulletins/user_dispatch.py Pass A) and the push_jobs it
-        # writes (Pass B) never look at this column, so an opted-out device
-        # still gets its bulletin_user_matches row stamped and does not
-        # receive a backlog replay the day it opts back in. Deliberately
-        # independent of server_push_enabled, which this job never consults.
-        token_query = token_query.where(UserDevice.bulletin_push_enabled.is_(True))
         # Subscriptions are per device, so the job names the devices whose
         # own rules matched. A job written before that names none and goes
         # to every device, as it always did.
@@ -858,19 +929,10 @@ async def _held_by_course_changes(
     (`class_changed`). A start whose class begins later waits as long.
     """
     now = datetime.now(UTC)
-    delay = timedelta(0)
     try:
-        # A savepoint, so a failed query leaves the job's transaction usable.
-        async with session.begin_nested():
-            tz = ZoneInfo(school_tz)
-            if job.channel == COURSE_CHANNEL:
-                payload = await recheck_class_reminder(
-                    session, job.payload or {}, tz=tz, period_times=period_times
-                )
-            else:
-                payload, delay = await recheck_class_start(
-                    session, job.payload or {}, tz=tz
-                )
+        payload, delay = await _rechecked(
+            session, job, school_tz=school_tz, period_times=period_times
+        )
     except Exception:
         logger.exception("push.course_changes_check_failed", job_id=job.id)
         _settle(
@@ -894,6 +956,23 @@ async def _held_by_course_changes(
         return True
     job.payload = payload
     return False
+
+
+async def _rechecked(
+    session: AsyncSession, job: PushJob, *, school_tz: str, period_times: dict[str, str]
+) -> tuple[dict | None, timedelta]:
+    """A class reminder's or class start's payload with the school's course
+    changes applied, None when its class no longer meets, and how long a
+    start's class moved later."""
+    # A savepoint, so a failed query leaves the job's transaction usable.
+    async with session.begin_nested():
+        tz = ZoneInfo(school_tz)
+        if job.channel == COURSE_CHANNEL:
+            payload = await recheck_class_reminder(
+                session, job.payload or {}, tz=tz, period_times=period_times
+            )
+            return payload, timedelta(0)
+        return await recheck_class_start(session, job.payload or {}, tz=tz)
 
 
 def _settle(job: PushJob, *, status: PushJobStatus, error: str, now: datetime) -> None:
@@ -1080,6 +1159,73 @@ async def _activity_already_registered(
             now=now,
         )
     )
+
+
+def _attempt_code(provider: str, result: SendResult) -> str:
+    """APNs' reason, such as `Unregistered`, over its HTTP status; FCM's
+    status is its code already and its description free text."""
+    reason = result.description
+    if provider == "apns" and str(result.status).isdigit() and reason and reason.isalnum():
+        return reason[:64]
+    return str(result.status)[:64]
+
+
+async def send_cancel_reason(
+    session: AsyncSession,
+    job: PushJob,
+    *,
+    device_id: uuid.UUID,
+    settings: Settings,
+    now: datetime,
+) -> tuple[str | None, datetime | None]:
+    """Why the pipeline would cancel this job, or leave `device_id` out of
+    it, before its first delivery, by its read-only checks in its order; else
+    when a moved class start holds it until. For the portal's push check,
+    which does not ask Moodle."""
+    school_tz = settings.course_reminder_timezone
+    class_job = job.channel == COURSE_CHANNEL
+    if job.channel == SCHEDULE_CHANNEL and not (job.payload or {}).get("activity_id"):
+        return "missing_activity_id", None
+    if await _has_deliveries(session, job):
+        return None, None
+    if job.channel == SCHEDULE_CHANNEL and job.scenario in _CLASS_SCENARIOS:
+        if quiet := await _classes_quiet(
+            session, user_id=job.user_id, day=_class_day(job, school_tz)
+        ):
+            return quiet, None
+        class_job = True
+    held_until = None
+    if class_job:
+        try:
+            payload, delay = await _rechecked(
+                session, job, school_tz=school_tz, period_times=settings.course_period_start_times
+            )
+        except Exception:
+            return "unverified_before_send", None
+        if payload is None:
+            return "class_changed", None
+        if delay:
+            held_until = job.fire_at + delay
+    if job.channel == SCHEDULE_CHANNEL and await _activity_already_registered(
+        session, job=job, activity_id=job.payload["activity_id"], now=now
+    ):
+        return "activity_already_running", None
+    if needs_check(job):
+        if now >= job.fire_at + timedelta(minutes=settings.push_presend_grace_minutes):
+            return "past_grace", None
+        if (rows := await recheck_rows(session, job, now)) is not None:
+            return ("submitted" if rows.verdict == "submitted" else rows.reason), None
+    if job.channel == REMINDER_CHANNEL:
+        covered, _ = await _countdown_starts(
+            session,
+            job,
+            {device_id},
+            window=timedelta(seconds=settings.push_countdown_dedupe_window_seconds),
+            now=now,
+        )
+        if device_id in covered:
+            return "countdown_already_rang", None
+    return None, held_until
 
 
 async def _registered(
@@ -1401,6 +1547,18 @@ async def _send_one(
             error=type(exc).__name__,
         )
         result = SendResult(success=False, status="exception", description=str(exc))
+    session.add(
+        PushAttempt(
+            push_job_id=job.id,
+            user_id=delivery.user_id,
+            device_id=delivery.device_id,
+            provider=delivery.provider,
+            attempt=delivery.attempts,
+            result="accepted" if result.success else "rejected",
+            code=None if result.success else _attempt_code(delivery.provider, result),
+            at=datetime.now(UTC),
+        )
+    )
 
     if result.success:
         delivery.status = PushDeliveryStatus.sent.value

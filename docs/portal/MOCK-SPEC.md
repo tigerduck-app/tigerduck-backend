@@ -353,6 +353,17 @@ accounts, cloud sync). Each page ends with a phase 2 trend card.
   rule, cancelled. Sync (R12): succeeded, partly, failed, needed sign-in. School (R24): success
   percent per day for Moodle, the course system and bulletins. Read from the daily aggregate tables
   of R11, R12 and R24, kept forever.
+- As built: one table, `daily_trends (metric, day, key, value)`, counted each night at 00:30
+  Taipei from push_deliveries, push_jobs, bulletin_dispatches and sync_runs (the last three finished
+  days again, the raw rows' year on the first night), and from `school_checks_15m (bucket, target,
+  ok, failed)`, kept 90 days, which the event hooks of the backend's Moodle, course system and
+  bulletin clients fill (`school_hooks` in `server/trends.py`), one count per request sent, retries
+  included. A request counts as failed when it cannot connect, times out or answers 429 or 5xx; a
+  refusal of one account is the server answering. Sync has no partly series: a run that saved part
+  of its data records success. `since` is null before the first night; the days are the
+  last finished Taipei days the nightly count has reached (a `counted` row per metric), a count's
+  missing day 0 and a percentage's missing day absent. One metric that fails to count leaves the
+  others counted.
 
 ### 2.4 Students `/students`, phase 1 (Q6, Q40, Q44, Q63, Q68)
 
@@ -470,8 +481,8 @@ Sessions.
 | `GET /students/{id}` | | `StudentDetail`; `DeletedStudent` for a deleted account; 404 for none |
 | `GET /students/{id}/timeline?before=&kinds=` | `before` ISO cursor, `kinds` comma list | `{ entries: TimelineEntry[], next_before }`, 40 a page, newest first |
 | `POST /students/{id}/push-check` | `{ device_id, kind }` | `{ verdict: "would_send" \| "blocked", blocked_by, checks: [{ id, label, ok, detail }], next_at }` |
-| `POST /students/{id}/interventions/preview` | `InterventionBody` without the reason | `{ title, target, rows: [{ label, before, after }], removes: [{ label, count }] \| null, notifies }` |
-| `POST /students/{id}/interventions` | `InterventionBody` | `{ entry: TimelineEntry }`; 422 without `reason_code` or `reason` |
+| `POST /students/{id}/interventions/preview` | `InterventionBody` | `{ title, target, rows: [{ label, before, after }], removes: [{ label, count }] \| null, notifies, request_id, expires_at }` |
+| `POST /students/{id}/interventions` | `{ request_id, reason_code, reason }` | `{ entry: TimelineEntry }`; 422 without `reason_code` or `reason`, 410 once the preview expired |
 | `POST /students/{id}/interventions/{intervention_id}/undo` | `{ reason_code, reason }` | `{ entry }`; 409 unless a sync override that still holds |
 | `GET /students/{id}/timetable` | | `{ term, week_start, courses, changes }` (today's `UserDetail` shape) |
 | `GET /students/{id}/sync` | | `{ jobs, runs, applies, shared }` |
@@ -480,24 +491,41 @@ Sessions.
 
 - `StudentDetail.account.failure`: `{ stage, code, at, count }` from R1, cleared by a successful
   sign-in. `StudentDevice.notifications`: `"allowed" | "denied" | "provisional" | null` (R18).
-  `switches` are the stored values; `overrides` lists the switches an admin override holds, with
-  `at` and `by`.
+  `switches` are what the server acts on; `overrides` lists the switches an admin override holds,
+  with `at` and `by`.
 - `TimelineEntry`: `{ id, at, kind, title, detail, tone, status, device_id, intervention?,
   push_job_id?, link? }`, `kind` one of `sign_in, sync, push, course_change, switch, session, crash,
   intervention`. `intervention` is `{ id, action, actor, reason_code, reason, before, after, undo,
   switch }`, `undo` one of `available | released | undone | null`.
-- `InterventionBody`: `{ action, device_id?, session_id?, push_job_id?, switch?, value?,
-  reason_code, reason }`. `action`: `sync_switch, rerun_sync, clear_stuck_jobs, resend_push,
+- `InterventionBody`: `{ action, device_id?, session_id?, push_job_id?, switch?, value? }`; undo
+  takes `{ reason_code, reason }`. The preview is held as an `admin_previews` row for 15 minutes,
+  and the run takes it once: a repeat answers with the first result, or 409 with another reason.
+  `switch`: `cloud_sync, server_push, bulletin_push`. `action`: `sync_switch, rerun_sync, clear_stuck_jobs, resend_push,
   test_push, end_session, deregister_device, reset_moodle_sign_in, delete_sync_data`. Reason codes:
   `student_request, support_case, bug_investigation, data_repair, test`. `reason` is one line, at
   most 200 characters.
-- Opening the page writes an audit row `student.view` (target internal id, no search text).
+- Opening the page writes an audit row `student.view` (target internal id, no search text), as each tab's read
+  does, once per operator and account in 10 minutes.
+- `account.failure` is the newest of the account's `auth_attempts` since its last sign-in, with
+  their count, leaving out duplicate refreshes, a refused refresh a later session answered and a
+  refused Moodle token a later stored one answered. Only 4xx refusals are recorded, not an outage. `attempts` lists `push_attempts`, one per APNs or FCM send; a send that raised is
+  `error`. A job is `stuck` while running with a lock older than `sync_job_stale_lock_minutes`
+  (10), `queued` when pending and due, `idle` otherwise. The timeline shows sign-ins (a session no
+  rotation replaced) and refused ones, session ends other than rotations, sync runs and the
+  applies an app reports, settled pushes, switches an app changed, the changes to the student's
+  enrolled courses, interventions and the crashes the account's devices reported.
 
 Behaviour the backend must keep:
 
+- `switches` are what the server acts on: an override's value while it holds, else the app's;
+  `overrides` marks the held ones. An override replaced by a later one is released as `replaced`.
+- `test_push` goes to a device only as a custom push to it would (`resolve_signed_in_targets`):
+  with a push token and server push on. `resend_push` refuses Live Activity updates
+  and sync triggers. `reset_moodle_sign_in` refuses (409) when no Moodle token is stored, since
+  the next sync would fail at once; the student signs in again in the app instead.
 - Each intervention runs in one transaction that also writes the audit row and the
-  `student_interventions` row. Preview and run compute before and after the same way; the run
-  sends the preview's before values back and is refused (409) when they changed.
+  `student_interventions` row. Preview and run compute before and after the same way; the run is
+  refused (409) when the before values the held preview showed changed.
 - No intervention sends its own notice (Q9, Q56). `resend_push` and `test_push` do reach the
   student, and the preview says so (`notifies: true`).
 - `sync_switch` writes an admin override, never the device's column: it holds until the student
@@ -507,6 +535,10 @@ Behaviour the backend must keep:
 - `delete_sync_data` is separate; its preview counts what it deletes (courses, colours, custom
   names, assignments, skipped dates, tombstones) live.
 - `end_session` revokes the refresh token; `deregister_device` is today's soft delete.
+- The push check's kinds are `class_reminder`, `assignment_reminder`, `bulletin`, `live_activity`
+  and `sync_wake`; no course change push exists (a change holds or rewrites class reminders). It
+  evaluates `recipient_rules` (server/push/pipeline.py), which the pipeline applies to its token
+  query, and adds the notification permission once migration 6 stores it.
 - The push check calls the push pipeline's own predicates in order (account, token, platform
   support, server push switch, the kind's switch, the reported notification permission, something
   due) and names the first that fails. It must import the pipeline's code, not copy it (G8).
@@ -530,13 +562,18 @@ dialog opened by `?crash=<id>` with the top frames, whether they are symbolicate
 the signature occurred in 30 days. "Since <date>" shows where the data starts.
 
 - `GET /crashes?page=&per_page=&sort=-at&platform=&app_version=&exception_type=&source=` →
-  `ListPage<CrashRow>` with `facets`.
+  `ListPage<CrashRow>` with `facets`. Each filter's values repeat (`platform=ios&platform=android`),
+  since an exception type can hold a comma.
 - `GET /crashes/summary` → `{ last_7d, devices_7d, previous_7d, top: [{ exception_type, top_frame,
   count }], starts_at }`.
 - `GET /crashes/{id}` → `CrashDetail` (`frames: [{ index, image, symbol, location }]`,
   `symbolicated`, `same_signature`).
-- Upload from the apps: `POST /v4/crashes`, signed-in or anonymous device auth, at most 20 reports
-  a call, deduplicated by a client report id. Never the exception message or reason string (Q60).
+- Upload from the apps: `POST /v4/crashes` with a session or `POST /v4/crashes/anonymous` with the
+  anonymous registration's device secret, at most 20 reports a call, deduplicated by the device and
+  a client report id (`docs/api-v4.md`). Never the exception message or reason string (Q60). A
+  report keeps the account it names only when it is the uploading session's, and a signed-out
+  upload names none. Its top frame is the
+  first in-app frame and its signature hashes the exception type and that frame.
 - Symbolication: Xcode Cloud uploads each build's dSYMs and the Android release workflow its R8
   `mapping.txt`, keyed by version and build; a worker symbolicates on arrival and again when a
   mapping lands.
@@ -547,16 +584,27 @@ Range (15 minutes to one year, Loki's retention), Contains, a student-or-device 
 level and service menus; Live, polling every 2 seconds for lines newer than the newest; a
 virtualized list (TanStack Virtual, 1,000 lines at most, newest first); a Grafana Explore link on
 the same range and labels. Range, levels and services are in the URL; the contains text and the
-student or device text only in the POST body. Today's `/api/logs/tabs` and `/api/logs/data`
-(docker tails) go.
+student or device text only in the POST body. Services are the compose services Alloy labels
+lines with; levels map onto Loki's `detected_level` (a line without one shows as info). The
+portal joins `tigerduck-monitoring` to reach Loki. The docker tails (`/api/logs/tabs`,
+`/api/logs/data`) are gone.
 
 - `POST /logs/query { from, to, levels, services, contains, subject: { kind: "student" | "device",
-  text } | null, limit, after? }` → `{ lines: [{ ts, level, service, event, kv: [[key, value]] }],
+  text } | null, limit, after? }` → `{ lines: [{ id, ts, level, service, event, kv: [[key, value]] }],
   truncated, subject: { kind, found } | null, facets: { level, service } }`.
-- The backend resolves the subject to internal ids (student id or exact name; either device id)
-  and filters on the `user` or `device` fields the lines already carry; no new ids go into logs. A
-  student search writes an audit row `logs.search_by_student` with the internal id and no text.
-  422 when `from` is older than one year or not before `to`.
+- The backend resolves the subject to internal ids and filters, by equality, on the `user_id` and
+  `device_id` fields the backend's lines already carry; no new ids go into logs. A student (student
+  id or exact name) matches their `users.id` and their devices' `user_devices.id`, not the client
+  ids, which a phone keeps across accounts; a device matches either id, or an anonymous device's
+  `device_registrations.device_id`. Finding a student writes an audit row
+  `logs.search_by_student` with the internal id and no text, whatever Loki answers, once per
+  operator and account in 10 minutes as `user.view` does, since Live polls. 422 when `from` is
+  older than one year or not before `to`; a `to` ahead of now ends now.
+- `facets` count each level within the chosen services and each service within the chosen levels,
+  over the whole range, or over the lines returned when that count fails. A Live poll sends the
+  newest line shown as `after` and gets the lines from 30 seconds before it, since Alloy ships
+  each container's lines in batches; each line's `id` stays the same across answers, so the page
+  drops those it shows already. A Live poll's facets are empty.
 
 ### 2.10 Audit log `/audit`, phase 2 (Q21, Q57)
 
@@ -652,8 +700,8 @@ Portal API (all new, every write audited):
 - `PUT /api/app-home/icon-order { order, expected_updated_at }` → the whole `AppHome`. 422 for a
   name no reporting version ships or more than 10; 409 when `expected_updated_at` is stale.
 
-App API: `GET /v4/app-home`, no sign-in (anonymous devices show greetings too), with the version
-headers. It drops disabled rules, the other family's and those above the caller's version, and
+App API: `GET /v4/app-home?platform=&app_version=`, no sign-in (anonymous devices show greetings
+too). It drops disabled rules, the other family's and those above the caller's version, and
 answers `{ greetings: [{ id, start, end, weekdays, date_from, date_to, weight, text_zh, text_en }],
 icon_order, fetched_at }` with an `ETag`. Device register gains `app_icons: [String]`.
 
@@ -682,13 +730,21 @@ Status (phase 2, marked) above today's Export and Restore cards, which move unch
 
 `GET /api/backup/status` (new, read only) → `{ checked_at, times, next_at, last_success_at,
 copies: [{ id, state, last_at, bytes, items }], r2_cap_bytes, checks: [{ id, state, last_at,
-due_at, duration_s, error }], runs: [{ id, kind, started_at, duration_s, state, failed_stage,
-error, dump_bytes, added_bytes }], deletion_log: { state, entries, since, last_at }, disk: {
-budget_bytes, reserve_bytes, parts }, retention: { last_run_at, rules: [{ key, label, keep_days,
-counted_from, deleted_last_run }] } }`. States: `ok | stale | failed | not_configured`.
+due_at, duration_s, error }], runs: [{ id, kind, target, started_at, duration_s, state,
+failed_stage, error, dump_bytes, added_bytes }], deletion_log: { state, entries, since, last_at },
+disk: { budget_bytes, reserve_bytes, free_bytes, state, parts }, retention: { last_run_at, rules:
+[{ key, label, keep_days, counted_from, deleted_last_run }] } }`. States: `ok | stale | failed |
+not_configured`.
 
-The host's backup scripts write the rows (they already hold the database connection; restic and
-GPG secrets stay on the host, Q52). The backend only reads. Thresholds, shared with the Overview:
+The host's backup script writes the rows (it already holds the database connection; restic and
+GPG secrets stay on the host, Q52): each kind's last success and failure in `ops.backup_status`,
+each restic snapshot's size in `ops.backup_snapshots`, and each part of a run (start, exit status,
+numbers such as the full file's size or the host's free space) in `ops.backup_parts`, which
+monitor-role creates beside the other two. A failed run's `error` is its exit status
+(`exit_1`), and `failed_stage` names the restic repository of an incremental run; the script
+does not tell a full file's stages apart, nor record dump sizes, so `dump_bytes` is null and the
+disk lists only Postgres. Each nightly purge records what it deleted in `retention_runs`; the
+rules are the backend's purges. The backend only reads. Thresholds, shared with the Overview:
 
 | Item | OK | Overdue | Failed |
 | --- | --- | --- | --- |
@@ -808,32 +864,37 @@ One Alembic revision each, in this order; each ships with the backend change tha
 5. **Interventions (phase 2).**
    - `admin_sync_overrides (id bigserial, user_id uuid, device_id uuid, switch text, value bool,
      app_value_before bool, created_at, created_by, released_at null, released_by null)`, unique
-     on (`device_id`, `switch`) where `released_at is null`. `released_by` is `app_change`,
-     `app_report` or `undo`.
+     on (`device_id`, `switch`) where `released_at is null`. `switch` is `cloud_sync`,
+     `server_push` or `bulletin_push`; `released_by` is `app_change`, `app_report`, `undo`,
+     `replaced` or `signed_out`.
    - `student_interventions (id bigserial, user_id uuid FK ON DELETE CASCADE, device_id uuid null,
      action, reason_code, reason, before jsonb, after jsonb, actor, created_at, undone_by bigint
      null FK)`.
    - `admin_audit_log.reason_code text null`; audit retention 365 days to 3 years.
 6. **Timeline sources (phase 2, with R1, R3, R15, R18, R20, R21).** `auth_attempts` (user,
-   device, stage, code, at), `device_sync_applies` (device, at, result, error code), `push_attempts`
-   (job, device, provider, result, provider code), `device_switch_changes` (device, switch, value,
-   at), `user_devices.notification_permission text null` and `notification_permission_at`. The
-   timeline merges these with `sync_runs`, `push_jobs`, `course_changes`, `auth_sessions`,
-   `crash_reports` and `student_interventions` at read time by one cursor; no copy table.
-7. **Crashes (phase 2).** `crash_reports (id, client_report_id unique, device_id uuid, user_id uuid
-   null, platform, app_version, app_build, os_version, model, source, exception_type, signature,
-   frames jsonb, symbolicated bool, occurred_at, received_at)`, indexes on (`occurred_at desc`) and
-   (`user_id`, `occurred_at desc`), kept 1 year; `symbol_maps (platform, app_version, app_build,
+   device, stage `login | refresh | credentials`, code, at; a refused refresh of a rotated token is
+   `refresh_duplicate` or `refresh_reuse`, R15), `device_sync_applies` (device, at, result, error
+   code; `POST /v4/sync/applied`), `push_attempts` (job, device, provider, attempt, result, provider
+   code), `device_switch_changes` (device, switch as its `user_devices` column, value, at),
+   `user_devices.notification_permission text null` and `notification_permission_at`. Kept 30
+   days, push attempts 14. The timeline merges these with `sync_runs`, `push_jobs`,
+   `course_changes`, `auth_sessions`, `crash_reports` and `student_interventions` at read time by
+   one cursor; no copy table.
+7. **Crashes (phase 2).** `crash_reports (id, client_device_id, client_report_id, device_id uuid
+   null, user_id uuid null, platform, app_version, app_build, os_version, model, source,
+   exception_type, top_frame, signature, frames jsonb, symbolicated bool, occurred_at,
+   received_at)`, unique (`client_device_id`, `client_report_id`), indexes on (`occurred_at desc`),
+   (`user_id`, `occurred_at desc`) and (`signature`, `occurred_at`), kept 1 year; `symbol_maps (platform, app_version, app_build,
    kind, uploaded_at, path)`.
 8. **Home (phase 2).** `home_greetings` (columns as `Greeting`, checks: weekdays 1-7, `date_from
    <= date_to`, family in (apple, android), `min_version` only with a family, weight 1-100,
    `text_zh` varchar(24), `text_en` varchar(48)); `home_settings` (one row: `icon_order text[]` of
    at most 10, `updated_at`, `updated_by`); `app_version_icons ((family, app_version) PK, icons
    text[], first_seen_at, last_seen_at)`, upserted at register.
-9. **Backup status (phase 2, with Q42's backup change).** `backup_runs (id, kind, target,
-   started_at, finished_at, state, failed_stage, error_code, dump_bytes, added_bytes, snapshot_id)`
-   and `backup_checks (id, kind, started_at, finished_at, state, error_code, detail jsonb)`, kept 3
-   years; `retention_runs (rule_key, ran_at, deleted)`, kept 1 year. The retention rules stay
+9. **Backup status (phase 2, with Q42's backup change).** `ops.backup_parts (id, kind,
+   started_at, finished_at, exit_status, detail jsonb)`, one row per part of a run (runs and
+   checks alike), kept 3 years by the script, outside Alembic like `ops.backup_status`;
+   `retention_runs (rule_key, ran_at, deleted, keep_days)`, kept 1 year. The retention rules stay
    constants in the cleanup job.
 
 10. **Students activity (phase 1, with the Overview).** `user_activity_5m (bucket timestamptz,

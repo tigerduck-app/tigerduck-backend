@@ -130,3 +130,43 @@ def summary(job: dict[str, Any]) -> dict[str, str]:
         "title": str(p.get("title") or p.get("course_name") or ""),
         "body": str(p.get("body") or p.get("subtitle") or ""),
     }
+
+
+async def queued(conn: Any, user_id: Any, devices: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """The account's pushes still due to go out, soonest first, each with
+    its title and the devices it is addressed to. `devices` are the
+    account's `user_devices` rows with the columns `recipients` reads."""
+    rows = await conn.fetch(
+        "SELECT pj.id, pj.channel, pj.scenario, pj.status, pj.device_id, "
+        "pj.fire_at, pj.attempts, pj.max_attempts, pj.last_error, pj.payload "
+        "FROM push_jobs pj "
+        "WHERE pj.user_id = $1 AND pj.status IN ('pending', 'processing') "
+        "ORDER BY pj.fire_at, pj.id LIMIT $2",
+        user_id, limit,
+    )
+    tokens = [dict(t) for t in await conn.fetch(
+        "SELECT t.device_id, t.token_kind, t.scope_key "
+        "FROM device_push_tokens t "
+        "JOIN user_devices d ON d.id = t.device_id "
+        "WHERE d.user_id = $1 AND t.status = 'active' "
+        "AND (t.expires_at IS NULL OR t.expires_at > now())",
+        user_id,
+    )]
+    out = []
+    for row in rows:
+        job = dict(row)
+        job["payload"] = payload_of(job["payload"])
+        out.append({
+            "id": job["id"],
+            "channel": job["channel"],
+            "scenario": job["scenario"],
+            "kind": job["payload"].get("kind"),
+            "status": job["status"],
+            "fire_at": job["fire_at"],
+            "attempts": job["attempts"],
+            "max_attempts": job["max_attempts"],
+            "last_error": job["last_error"],
+            **summary(job),
+            "recipients": recipients(job, devices, tokens),
+        })
+    return out

@@ -89,12 +89,23 @@ async def test_deregistering_a_device_signs_it_out(db_session, portal_pool):
     """tigerduck-backend#96: with its sessions live, the app's next request
     brought the device back (`require_user`)."""
     phone, mac = await _student(db_session)
+    for device in (phone, mac):
+        await portal_pool.execute(
+            "INSERT INTO admin_sync_overrides (user_id, device_id, switch, value,"
+            " app_value_before, created_by) VALUES ($1, $2, 'cloud_sync', false, true, 'ops')",
+            device.user_id, device.id,
+        )
 
     result = await deregister_devices(
         _REQUEST, pool=portal_pool, body={"device_ids": [str(phone.id)]}
     )
 
     assert result.status_code == 200
+    overrides = await portal_pool.fetch("SELECT device_id, released_by FROM admin_sync_overrides")
+    assert {(row["device_id"], row["released_by"]) for row in overrides} == {
+        (phone.id, "signed_out"),
+        (mac.id, None),
+    }
     sessions = await portal_pool.fetch(
         "SELECT device_id, revoked_reason FROM auth_sessions"
     )

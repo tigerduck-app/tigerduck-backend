@@ -32,13 +32,11 @@ from server.academic_calendar.terms import (
     outside_term,
 )
 from server.auth.models import (
-    APPLE_HANDHELD_PLATFORMS,
     PUSH_JOB_PENDING_WHERE,
     DevicePushToken,
     PushJob,
     PushJobStatus,
     PushTokenKind,
-    PushTokenStatus,
     UserDevice,
 )
 from server.config import Settings
@@ -354,28 +352,25 @@ async def _users_with_a_recipient(
     iPhone or iPad. With `token_required=False`, the iPhone or iPad alone,
     whatever its tokens.
 
-    Mirrors `reminders._users_with_a_recipient`, for the same reason. The
-    pipeline checks again at send time and stays the authority; this only
+    The pipeline's `recipient_rules` for this channel, for the reason
+    `reminders._users_with_a_recipient` gives. The pipeline checks again at send time and stays the authority; this only
     keeps the scan from filing jobs nothing could receive. Filed anyway,
     every reminder of an Android-only account would settle as
     `failed`/`no_active_tokens`, a failed row per reminder.
     """
     if not user_ids:
         return set()
+    # The pipeline imports this module.
+    from server.push.pipeline import recipient_conditions
+
     query = select(UserDevice.user_id).where(
         in_array(UserDevice.user_id, user_ids),
-        UserDevice.deleted_at.is_(None),
-        UserDevice.platform.in_(APPLE_HANDHELD_PLATFORMS),
+        *recipient_conditions(
+            CHANNEL, None, PushTokenKind.standard.value, now, token=token_required
+        ),
     )
     if token_required:
-        query = query.join(
-            DevicePushToken, DevicePushToken.device_id == UserDevice.id
-        ).where(
-            DevicePushToken.token_kind == PushTokenKind.standard.value,
-            DevicePushToken.status == PushTokenStatus.active.value,
-            (DevicePushToken.expires_at.is_(None))
-            | (DevicePushToken.expires_at > now),
-        )
+        query = query.join(DevicePushToken, DevicePushToken.device_id == UserDevice.id)
     rows = await session.execute(query.distinct())
     return set(rows.scalars().all())
 

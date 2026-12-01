@@ -29,6 +29,8 @@ DeviceClass = Literal["iphone", "ipad", "mac", "android", "android_tablet"]
 # unpadded base64url.
 DeviceSecret = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
 
+IconName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]
+
 # The build number the app reports beside its version: Android's versionCode,
 # Apple's CFBundleVersion. A string or a JSON number, kept as printable ASCII
 # text; blank is the same as absent.
@@ -154,6 +156,11 @@ class PushTokenIn(BaseModel):
         return self
 
 
+# What the app reads from `UNUserNotificationCenter` or
+# `NotificationManagerCompat`; null leaves the stored value.
+NotificationPermission = Literal["allowed", "denied", "provisional"]
+
+
 class DeviceRegisterV3Request(DeviceInfo):
     push_token: PushTokenIn | None = None
     # Links the anonymous registration of `client_device_id` to the caller
@@ -176,6 +183,9 @@ class DeviceRegisterV3Request(DeviceInfo):
     # UserDevice.locale for why. Optional so older clients keep working.
     # max_length mirrors UserDevice.locale's String(35) column.
     locale: str | None = Field(default=None, max_length=35)
+    notification_permission: NotificationPermission | None = None
+    # The alternate icons this build ships, by asset or alias name.
+    app_icons: list[IconName] | None = Field(default=None, max_length=32)
 
 
 class DeviceRegisterV3Response(BaseModel):
@@ -198,6 +208,8 @@ class DeviceListV3Response(BaseModel):
 
 
 class DevicePreferencesV3Request(BaseModel):
+    # The system's permission when it changed between register calls.
+    notification_permission: NotificationPermission | None = None
     server_push_enabled: bool | None = None
     # None leaves the stored value unchanged, same as every other switch
     # on this request -- an old client that has never heard of this field

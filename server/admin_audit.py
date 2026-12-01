@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import structlog
-from sqlalchemy import BigInteger, DateTime, Index, Text, cast, delete, exists, func, text
+from sqlalchemy import BigInteger, DateTime, Index, String, Text, cast, delete, exists, func, text
 from sqlalchemy.dialects.postgresql import INET, JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
@@ -38,6 +38,9 @@ class AdminAuditLog(Base):
     target_device_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     detail: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     ip: Mapped[str | None] = mapped_column(INET)
+    # Why an operator changed a student (Q57); the free text stays in
+    # student_interventions, which goes with the account.
+    reason_code: Mapped[str | None] = mapped_column(String(32))
 
     __table_args__ = (
         Index("idx_admin_audit_ts", text("ts DESC")),

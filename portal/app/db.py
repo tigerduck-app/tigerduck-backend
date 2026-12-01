@@ -14,6 +14,7 @@ the same database, so they agree on schema — the v3 tables (`users`,
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -118,3 +119,15 @@ async def own_transaction(database_url: str, command_timeout: float) -> AsyncIte
             yield conn
     finally:
         await conn.close()
+
+
+def jsonb(raw):
+    """A JSONB value, which asyncpg hands back as text: the pool has no codec."""
+    return json.loads(raw) if isinstance(raw, str) else raw
+
+
+def json_list(raw) -> list:
+    """A JSONB list of objects; a malformed value or entry is left out, as an
+    upload's meeting the page cannot show."""
+    value = jsonb(raw)
+    return [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []

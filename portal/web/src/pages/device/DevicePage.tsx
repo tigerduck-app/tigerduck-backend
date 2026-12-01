@@ -39,7 +39,7 @@ export function DevicePage() {
       <PageHeading
         title={d ? `${platformLabel(d.platform)} ${d.client_device_id}` : "Device"}
         meta={d ? d.device_id : undefined}
-        actions={d && <DeregisterButton device={d} />}
+        actions={d && !q.data?.user_id && <DeregisterButton device={d} />}
       />
       {q.isPending && <Skeleton className="h-80 w-full rounded-[14px]" />}
       {missing && (

@@ -32,6 +32,108 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.10.0
+
+- **Minimum app versions** (`docs/portal/MOCK-SPEC.md` 2.2): App versions
+  gains Minimum versions, where an operator sets the oldest version Apple,
+  Play and F-Droid still serve, with a reason. A signed-in request from a
+  device whose stored version is older answers 410 `app_version_retired`;
+  sign-in, register, credentials, sign-out and device delete never do. No
+  channel has a minimum until one is set. Apple's is refused until the iOS
+  app takes a 410 as final only for a request sent after its own version
+  registered (`takes_minimum` in `portal/app/routes/app_minimums.py`), since
+  today's latches on the first one.
+- **Migration `2c1b9aad09e0`** adds `app_min_versions`, `min_version_history`
+  and `user_devices.version_registered_at`, which every sign-in and register
+  that sends a version now stamps; the readiness meter counts it against the
+  devices active in 7 days (`device_active_days`), so it starts low and fills
+  over the first 7 days.
+- **The portal's Logs page** searches Loki (`docs/portal/MOCK-SPEC.md`
+  2.9) instead of tailing containers, so the portal joins
+  `tigerduck-monitoring`; `./start.sh` recreates it on the new network.
+  Searching by student writes `logs.search_by_student` audit rows.
+- **Student interventions** (`docs/portal/MOCK-SPEC.md` 2.7): the
+  Student page's actions run on the admin listener
+  (`server/routes/student_interventions.py`). Each previews its before and
+  after, runs only on the before values the operator saw (409 otherwise),
+  and writes a `student_interventions` row with the reason and an audit row
+  with only `reason_code`. A sync switch change is an override in
+  `admin_sync_overrides`, never the device's column. The server acts on it
+  (sync claims, reminders, sync triggers, bulletins, custom push targeting,
+  reauth pushes) until the app sends that switch again on register or
+  preferences, which releases it.
+- **Migration `8d4f1b6e2a90`** adds `admin_sync_overrides`,
+  `student_interventions` (both deleted with the account) and
+  `admin_audit_log.reason_code`. Audit rows were already kept 3 years
+  (`admin_audit_retention_days`).
+- **Student page records** (`docs/portal/MOCK-SPEC.md` 4, item 6): the
+  backend records refused sign-ins, refreshes and Moodle token updates of an
+  existing account (`auth_attempts`), each APNs or FCM send
+  (`push_attempts`), each switch an app changes on register or preferences
+  (`device_switch_changes`), and the sync results an app reports on the new
+  `POST /v4/sync/applied` (`device_sync_applies`). Register and preferences
+  take `notification_permission`. Neither app sends the last two yet. The
+  nightly `timeline_record_retention` (03:40 Taipei) keeps them 30 days,
+  push attempts 14.
+- **Migration `b5e2d7c4a1f8`** adds those four tables (deleted with the
+  account) and `user_devices.notification_permission` and
+  `notification_permission_at`.
+- **Crash reports** (`docs/portal/MOCK-SPEC.md` 2.8 and 3.2): the apps can
+  upload crash reports to the new `POST /v4/crashes` and
+  `POST /v4/crashes/anonymous`; neither app does yet. The portal's Recent
+  crashes page and the Student and Device timelines read them, unsymbolicated
+  until a release's dSYM or R8 mapping is uploaded. The nightly
+  `crash_report_retention` (03:45 Taipei) keeps them a year.
+- **Migration `c7d2e9a4f1b3`** adds `crash_reports` (deleted with the account
+  it names).
+- **The audit log** (`docs/portal/MOCK-SPEC.md` 2.10) is server-paged with
+  filters. A row names its target by kind and internal id and whether it
+  still exists, and no longer returns a student id or `detail`. Reading it
+  writes `audit.list` rows instead of `user.list`.
+- **Home** (`docs/portal/MOCK-SPEC.md` 2.12): the portal's Home page edits
+  greeting rules and the default icon order, which the new unauthenticated
+  `GET /v4/app-home` serves. Register takes `app_icons`, stored per app
+  version in `app_version_icons`. Neither app reads or sends them yet.
+- **Migration `e4b8c1d6a9f2`** adds `home_greetings`, `home_settings` (one
+  row) and `app_version_icons`.
+- **Backup status** (`docs/portal/MOCK-SPEC.md` 2.13): the Backup page reads
+  `GET /api/backup/status`. `deploy/backup/tigerduck-backup.sh` now logs each
+  part of a run (its start, exit status and numbers such as the full file's
+  size) in `ops.backup_parts`, which `./start.sh`'s monitor-role creates; a
+  run before that logs an error and goes on. Each nightly purge records what
+  it deleted in `retention_runs`, kept a year.
+- **Migration `f1a6c3e8b2d4`** adds `retention_runs`.
+- **Trends** (`docs/portal/MOCK-SPEC.md` 2.3): each night at 00:30 Taipei
+  the backend counts the last finished days of push outcomes and sync runs
+  into `daily_trends`, kept forever; the first night reaches back over the
+  raw rows' year, so the Push and Sync trend cards start with history. The
+  school servers' card starts empty: Moodle, course system and bulletin
+  requests are counted from this version on, into `school_checks_15m`,
+  which the nightly `school_check_retention` (03:50 Taipei) keeps 90 days,
+  and its first day appears after the first night.
+- **Migration `a3d8f2c6e1b7`** adds `daily_trends` and `school_checks_15m`.
+- **The redesigned portal pages are live**: the Student and Device pages,
+  Recent crashes, the audit log, Home, the Backup status and the trend
+  cards (`phase2` in `portal/web/src/shell/live.ts`).
+- Rollback keeps the schema: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic stamp c7e5a1f3d9b2` on
+  4.10.0, check out 4.9.1 and run `./start.sh`. 4.9.1's portal leaves
+  `tigerduck-monitoring` and tails containers again; the
+  `logs.search_by_student` rows stay in its audit log. 4.9.1 ignores the minimums
+  and stamps no version, so after rolling forward again the meter reads low
+  until devices register again.
+  4.9.1 ignores the overrides, so the app's own switches apply; an override
+  still held when 4.10.0 returns applies again until the app reports that
+  switch. 4.9.1 writes none of the Student page records or crash reports
+  (its `/v4/crashes` and `/v4/app-home` are 404, and register ignores
+  `app_icons`) and does not purge them; 4.10.0's first
+  nightly purge catches up. 4.9.1's backup script logs no parts and its
+  purges record nothing, so after rolling forward the Backup page shows the
+  runs and purges from before the rollback until 4.10.0 runs again. 4.9.1
+  counts no trends or school requests, which leaves those days out; after
+  rolling forward the nightly count fills the push and sync days again from
+  the raw rows, but not the school days. 4.9.1's portal shows the old pages.
+
 ## Upgrading to 4.9.1
 
 - **No migration.** The portal's Overview Students card offers 10m, 30m,

@@ -55,6 +55,8 @@ CODES = {
     "too_many_refresh_attempts": "Too many refresh attempts; try again later.",
     "too_many_credential_updates": "Too many credential updates; try again later.",
     "too_many_registration_attempts": "Too many registrations; try again later.",
+    "too_many_sync_reports": "Too many sync reports; try again later.",
+    "too_many_crash_reports": "Too many crash reports; try again later.",
     "internal_error": "Internal server error.",
     "auth_not_configured": "Sign-in is not configured on this server.",
     "moodle_unreachable": "Moodle did not answer.",

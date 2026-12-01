@@ -24,6 +24,10 @@ export type StudentDevice = {
 
 export type SwitchKey = "cloud_sync" | "sync_courses" | "sync_assignments" | "sync_live_activity" | "server_push" | "bulletin_push";
 
+/** The switches an admin override can change; the server acts on the rest only as the app sets them. */
+export const OVERRIDABLE_SWITCHES = ["cloud_sync", "server_push", "bulletin_push"] as const satisfies readonly SwitchKey[];
+export type OverridableSwitch = (typeof OVERRIDABLE_SWITCHES)[number];
+
 export type StudentDetail = {
   id: string;
   student_id: string;
@@ -80,7 +84,7 @@ export type TimelineEntry = {
 
 export type TimelinePage = { entries: TimelineEntry[]; next_before: string | null };
 
-export type PushKind = "class_reminder" | "assignment_reminder" | "course_change" | "bulletin" | "live_activity" | "sync_wake";
+export type PushKind = "class_reminder" | "assignment_reminder" | "bulletin" | "live_activity" | "sync_wake";
 
 export type PushCheck = {
   verdict: "would_send" | "blocked";
@@ -107,7 +111,7 @@ export type InterventionBody = {
   device_id?: string;
   session_id?: string;
   push_job_id?: number;
-  switch?: SwitchKey;
+  switch?: OverridableSwitch;
   value?: boolean;
   reason_code: string;
   reason: string;
@@ -120,11 +124,14 @@ export type InterventionPreview = {
   rows: { label: string; before: string; after: string }[];
   removes: { label: string; count: number }[] | null;
   notifies: boolean;
+  /** The held preview a run takes, once, until `expires_at`. Absent from an undo's local preview. */
+  request_id?: string;
+  expires_at?: string;
 };
 
 export type Session = {
   id: string;
-  device_id: string;
+  device_id: string | null;
   created_at: string;
   refreshed_at: string;
   expires_at: string;
@@ -143,7 +150,7 @@ export type SyncTab = {
     error_code: string | null;
     run_after: string | null;
   }[];
-  runs: { id: number; job_type: string; started_at: string; seconds: number | null; status: "ok" | "partial" | "failed"; fetched: number; changed: number; error_code: string | null }[];
+  runs: { id: number; job_type: string; started_at: string; seconds: number | null; status: "ok" | "partial" | "failed" | "running"; fetched: number | null; changed: number | null; error_code: string | null }[];
   /** R3: each device's last apply of synced data. */
   applies: { device_id: string; at: string; result: "applied" | "failed"; error_code: string | null }[];
   shared: { courses: number; assignments: number; colors: number; names: number; tombstones: number };
@@ -152,7 +159,7 @@ export type SyncTab = {
 export type PushQueueTab = {
   queued: { id: number; kind: string; title: string; fire_at: string; recipients: { device_id: string; token_ready: boolean }[] }[];
   /** R20: each send attempt. */
-  attempts: { id: number; at: string; kind: string; device_id: string; provider: string; result: "accepted" | "rejected" | "error"; code: string | null }[];
+  attempts: { id: number; at: string; kind: string; device_id: string | null; provider: string; result: "accepted" | "rejected" | "error"; code: string | null }[];
 };
 
 export const SWITCH_LABEL: Record<SwitchKey, string> = {
@@ -167,7 +174,6 @@ export const SWITCH_LABEL: Record<SwitchKey, string> = {
 export const PUSH_KIND_LABEL: Record<PushKind, string> = {
   class_reminder: "Class reminder",
   assignment_reminder: "Assignment reminder",
-  course_change: "Course change",
   bulletin: "Bulletin",
   live_activity: "Live Activity",
   sync_wake: "Sync wake",

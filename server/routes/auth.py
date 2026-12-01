@@ -6,18 +6,17 @@ from datetime import UTC, datetime
 
 import structlog
 from fastapi import APIRouter, HTTPException, Request, status
-from sqlalchemy import exists, select, update
+from sqlalchemy import exists, select
 
 from server.auth.crypto import CredentialCipher, build_credential_aad
-from server.auth.dependencies import CurrentAuthDep
+from server.auth.dependencies import AnyAppVersionDep
 from server.auth.models import (
-    CredentialStatus,
     ExternalAccount,
     ExternalAccountCredential,
     UserDevice,
 )
 
-from server.auth import service
+from server.auth import refusals, service
 from server.auth.moodle import display_name_from
 from server.auth.schemas import (
     LoginRequest,
@@ -29,7 +28,7 @@ from server.auth.schemas import (
     UserOut,
 )
 from server.db import SessionDep
-from server.syncjobs.models import SyncJob, SyncJobStatus
+from server.syncjobs.credentials import revive_credentials
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 logger = structlog.get_logger(__name__)
@@ -57,18 +56,29 @@ async def login(
     payload: LoginRequest, request: Request, session: SessionDep
 ) -> LoginResponse:
     state = request.app.state
-    result = await service.login(
-        session,
-        state.settings,
-        state.moodle_verifier,
-        state.login_limiter,
-        state.credential_cipher,
-        student_id=payload.student_id,
-        moodle_token=payload.moodle_token,
-        moodle_private_token=payload.moodle_private_token,
-        device_info=payload.device_info,
-        client_ip=_client_ip(request),
-    )
+    try:
+        result = await service.login(
+            session,
+            state.settings,
+            state.moodle_verifier,
+            state.login_limiter,
+            state.credential_cipher,
+            student_id=payload.student_id,
+            moodle_token=payload.moodle_token,
+            moodle_private_token=payload.moodle_private_token,
+            device_info=payload.device_info,
+            client_ip=_client_ip(request),
+        )
+    except HTTPException as refused:
+        if refusals.is_refusal(refused.status_code):
+            await session.rollback()
+            await refusals.record_login_refusal(
+                state.session_factory,
+                str(refused.detail),
+                student_id=payload.student_id,
+                client_device_id=payload.device_info.client_device_id,
+            )
+        raise
     # The sign-in is stored first, so a failed name write cannot cost it.
     await session.commit()
     stored = await service.try_store_display_name(
@@ -102,11 +112,19 @@ async def refresh(
             detail="too many refresh attempts, try again later",
         )
     limiter.record(ip)
-    result = await service.refresh(
-        session,
-        request.app.state.settings,
-        refresh_token=payload.refresh_token,
-    )
+    settings = request.app.state.settings
+    try:
+        result = await service.refresh(session, settings, refresh_token=payload.refresh_token)
+    except HTTPException as refused:
+        if settings.auth_refresh_hmac_key and refusals.is_refusal(refused.status_code):
+            await session.rollback()
+            await refusals.record_refresh_refusal(
+                request.app.state.session_factory,
+                settings.auth_refresh_hmac_key,
+                str(refused.detail),
+                refresh_token=payload.refresh_token,
+            )
+        raise
     return RefreshResponse(
         access_token=result.access_token,
         refresh_token=result.refresh_token,
@@ -117,7 +135,7 @@ async def refresh(
 @router.patch("/credentials", response_model=UpdateCredentialsResponse)
 async def update_credentials(
     payload: UpdateCredentialsRequest,
-    auth: CurrentAuthDep,
+    auth: AnyAppVersionDep,
     request: Request,
     session: SessionDep,
 ) -> UpdateCredentialsResponse:
@@ -162,6 +180,14 @@ async def update_credentials(
             user_id=str(auth.user_id),
             error=verify.error,
         )
+        if verify.error != "unreachable":
+            await refusals.record_refusal(
+                request.app.state.session_factory,
+                "credentials",
+                f"moodle_{verify.error or 'rejected'}",
+                user_id=auth.user_id,
+                device_id=auth.device_id,
+            )
         return UpdateCredentialsResponse(updated=False)
 
     # Read again, locked: the account may have changed, or gone, while Moodle
@@ -210,27 +236,8 @@ async def update_credentials(
         credential.aad = encrypted.aad
         credential.rotated_at = now
 
-    was_invalid = account.credential_status != CredentialStatus.active.value
-    account.credential_status = CredentialStatus.active.value
     account.last_auth_success_at = now
-    account.last_auth_error = None
-
-    if was_invalid:
-        await session.execute(
-            update(SyncJob)
-            .where(
-                SyncJob.user_id == auth.user_id,
-                SyncJob.status == SyncJobStatus.disabled.value,
-            )
-            .values(
-                status=SyncJobStatus.pending.value,
-                run_after=now,
-                attempts=0,
-                locked_by=None,
-                locked_at=None,
-                last_error=None,
-            )
-        )
+    await revive_credentials(session, account)
     # The token is stored first, so a failed name write cannot cost it.
     await session.commit()
     await service.try_store_display_name(
@@ -240,6 +247,6 @@ async def update_credentials(
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def logout(auth: CurrentAuthDep, session: SessionDep) -> None:
+async def logout(auth: AnyAppVersionDep, session: SessionDep) -> None:
     """Revoke the calling session. Idempotent — repeated logouts 204."""
     await service.logout(session, session_id=auth.session_id)

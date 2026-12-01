@@ -25,12 +25,37 @@ from .user import (
 from .device import (
     PUSH_TOKEN_ACTIVE_WHERE,
     ActiveUsersDay,
+    AppMinVersion,
     AuthSession,
     DeviceActiveDay,
     DevicePushToken,
+    MinVersionHistory,
     UserActivityBucket,
     UserDevice,
     VersionReportingDay,
+)
+from .intervention import (
+    OVERRIDABLE_SWITCHES,
+    REASON_CODES,
+    SWITCH_COLUMNS,
+    AdminSyncOverride,
+    StudentIntervention,
+)
+from .crashes import (
+    CRASH_PLATFORMS,
+    CRASH_RETENTION_DAYS,
+    CRASH_SOURCES,
+    CrashReport,
+)
+from .records import (
+    AUTH_STAGES,
+    NOTIFICATION_PERMISSIONS,
+    RECORD_RETENTION_DAYS,
+    SYNC_APPLY_RESULTS,
+    AuthAttempt,
+    DeviceSwitchChange,
+    DeviceSyncApply,
+    PushAttempt,
 )
 from .push import (
     PUSH_JOB_DEDUPE_ACTIVE_STATUSES,
@@ -47,14 +72,33 @@ from .push import (
 )
 
 __all__ = [
+    "CRASH_PLATFORMS",
+    "CRASH_RETENTION_DAYS",
+    "CRASH_SOURCES",
+    "CrashReport",
+    "AUTH_STAGES",
+    "AuthAttempt",
+    "DeviceSwitchChange",
+    "DeviceSyncApply",
+    "NOTIFICATION_PERMISSIONS",
+    "PushAttempt",
+    "RECORD_RETENTION_DAYS",
+    "SYNC_APPLY_RESULTS",
     "APPLE_HANDHELD_PLATFORMS",
+    "AdminSyncOverride",
+    "OVERRIDABLE_SWITCHES",
+    "REASON_CODES",
+    "SWITCH_COLUMNS",
+    "StudentIntervention",
     "AuthSession",
     "CredentialStatus",
     "ActiveUsersDay",
+    "AppMinVersion",
     "DeviceActiveDay",
     "DevicePushToken",
     "ExternalAccount",
     "ExternalAccountCredential",
+    "MinVersionHistory",
     "PushDelivery",
     "PushDeliveryStatus",
     "PUSH_JOB_DEDUPE_ACTIVE_STATUSES",

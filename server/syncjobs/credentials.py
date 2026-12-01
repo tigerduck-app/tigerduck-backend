@@ -30,6 +30,7 @@ from server.auth.models import (
     UserDevice,
 )
 from server.auth.service import PROVIDER_NTUST_SSO
+from server.auth.switch_overrides import effective
 from server.push.notification_copy import REAUTH_SCENARIO
 from server.syncjobs.models import SyncJob, SyncJobStatus
 
@@ -144,6 +145,31 @@ def moodle_token_of(blob: dict) -> str:
     return token
 
 
+async def revive_credentials(session: AsyncSession, account: ExternalAccount) -> None:
+    """Marks the account's stored Moodle token usable again and revives the
+    sync jobs its failure disabled (`mark_credentials_invalid`), due now."""
+    was_invalid = account.credential_status != CredentialStatus.active.value
+    account.credential_status = CredentialStatus.active.value
+    account.last_auth_error = None
+    if not was_invalid:
+        return
+    await session.execute(
+        update(SyncJob)
+        .where(
+            SyncJob.user_id == account.user_id,
+            SyncJob.status == SyncJobStatus.disabled.value,
+        )
+        .values(
+            status=SyncJobStatus.pending.value,
+            run_after=datetime.now(UTC),
+            attempts=0,
+            locked_by=None,
+            locked_at=None,
+            last_error=None,
+        )
+    )
+
+
 async def mark_credentials_invalid(
     session: AsyncSession,
     *,
@@ -184,7 +210,7 @@ async def mark_credentials_invalid(
             .where(
                 UserDevice.user_id == user_id,
                 UserDevice.deleted_at.is_(None),
-                UserDevice.cloud_sync_enabled.is_(True),
+                effective("cloud_sync").is_(True),
                 UserDevice.platform.in_(_REAUTH_CAPABLE_PLATFORMS),
             )
             .limit(1)

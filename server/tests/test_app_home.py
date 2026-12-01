@@ -1,0 +1,107 @@
+"""What the apps' Home tab reads (docs/portal/MOCK-SPEC.md 2.12 and 5.1):
+`/v4/app-home` drops disabled rules, the other family's and those above the
+caller's version, and register stores the icons a version ships."""
+
+from __future__ import annotations
+
+from datetime import time
+
+import pytest
+from sqlalchemy import select
+
+from server.app_home.models import AppVersionIcons, HomeGreeting, HomeSettings
+from server.db import build_session_factory
+from server.tests.test_user_devices_v3 import bearer, do_login
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+def _rule(text: str, **fields) -> HomeGreeting:
+    return HomeGreeting(
+        start_time=time(6), end_time=time(11), weight=fields.pop("weight", 10),
+        text_zh=text, text_en=text, updated_by="ops", **fields,
+    )
+
+
+async def test_the_rules_for_the_callers_app_and_version(client):
+    async with build_session_factory(client.app.state.engine)() as s:
+        s.add_all([
+            _rule("both"),
+            _rule("off", enabled=False),
+            _rule("android", family="android"),
+            _rule("apple new", family="apple", min_version="4.3"),
+            _rule("apple old", family="apple", min_version="4.2.0", weekdays=[5, 1]),
+        ])
+        s.add(HomeSettings(id=1, icon_order=["Night", "Classic"]))
+        await s.commit()
+
+    answer = await client.get("/v4/app-home", params={"platform": "ios", "app_version": "4.2.1"})
+    again = await client.get(
+        "/v4/app-home", params={"platform": "ios", "app_version": "4.2.1"},
+        headers={"If-None-Match": answer.headers["etag"]},
+    )
+    android = await client.get("/v4/app-home", params={"platform": "android", "app_version": "4.1.1"})
+
+    assert answer.status_code == 200
+    body = answer.json()
+    assert [g["text_zh"] for g in body["greetings"]] == ["both", "apple old"]
+    assert body["greetings"][1] == {
+        "id": body["greetings"][1]["id"], "start": "06:00", "end": "11:00", "weekdays": [1, 5],
+        "date_from": None, "date_to": None, "weight": 10, "text_zh": "apple old", "text_en": "apple old",
+    }
+    assert (body["icon_order"], "fetched_at" in body) == (["Night", "Classic"], True)
+    assert again.status_code == 304
+    assert [g["text_zh"] for g in android.json()["greetings"]] == ["both", "android"]
+
+
+async def test_no_settings_yet_is_an_empty_home(client):
+    answer = await client.get("/v4/app-home", params={"platform": "macos", "app_version": "x"})
+
+    assert (answer.status_code, answer.json()["greetings"], answer.json()["icon_order"]) == (200, [], [])
+
+
+async def test_register_stores_the_icons_a_version_ships(client):
+    login = await do_login(client)
+    body = {"client_device_id": "iphone-abc", "platform": "ios", "app_version": "4.2.0",
+            "app_icons": ["Classic", "Night"]}
+
+    first = await client.post("/v3/devices/register", headers=bearer(login), json=body)
+    async with build_session_factory(client.app.state.engine)() as s:
+        seen = (await s.execute(select(AppVersionIcons))).scalars().one()
+    same = await client.post("/v3/devices/register", headers=bearer(login), json=body)
+    changed = await client.post(
+        "/v3/devices/register", headers=bearer(login), json={**body, "app_icons": ["Classic"]}
+    )
+    bad = await client.post(
+        "/v3/devices/register", headers=bearer(login), json={**body, "app_icons": ["a b"]}
+    )
+
+    assert [r.status_code for r in (first, same, changed, bad)] == [200, 200, 200, 422]
+    async with build_session_factory(client.app.state.engine)() as s:
+        stored = (await s.execute(select(AppVersionIcons))).scalars().one()
+    assert (stored.family, stored.app_version, stored.icons) == ("apple", "4.2.0", ["Classic"])
+    assert stored.first_seen_at == seen.first_seen_at
+
+
+async def test_only_a_phone_app_s_release_number_stores_icons_and_a_family_keeps_its_latest_few(
+    client, monkeypatch
+):
+    from server.app_home import icons as icon_store
+
+    login = await do_login(client)
+    monkeypatch.setattr(icon_store, "FAMILY_VERSIONS_MAX", 2)
+
+    async def register(platform: str, version: str):
+        answer = await client.post("/v3/devices/register", headers=bearer(login), json={
+            "client_device_id": "iphone-abc", "platform": platform, "app_version": version,
+            "app_icons": ["Classic"],
+        })
+        assert answer.status_code == 200, answer.text
+
+    for platform, version in (("watchos", "4.2.0"), ("ios", "4.2.0 "), ("ios", "9.x"), ("ios", "4.2.0"),
+                              ("android", "4.2.0-fdroid"), ("ios", "4.3.0"), ("ios", "4.4.0")):
+        await register(platform, version)
+
+    async with build_session_factory(client.app.state.engine)() as s:
+        stored = {(r.family, r.app_version) for r in (await s.execute(select(AppVersionIcons))).scalars()}
+    assert stored == {("apple", "4.3.0"), ("apple", "4.4.0"), ("android", "4.2.0-fdroid")}

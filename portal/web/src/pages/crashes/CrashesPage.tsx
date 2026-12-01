@@ -58,7 +58,8 @@ export function CrashesPage() {
   const list = useListQuery(FILTERS, "-at");
   const [params, setParams] = useSearchParams();
   const shown = useReveal();
-  const qs = new URLSearchParams({ page: String(list.query.page), per_page: String(list.query.per_page), sort: list.query.sort, ...Object.fromEntries(Object.entries(list.query.filters).map(([k, v]) => [k, v.join(",")])) });
+  const qs = new URLSearchParams({ page: String(list.query.page), per_page: String(list.query.per_page), sort: list.query.sort });
+  for (const [key, values] of Object.entries(list.query.filters)) for (const value of values) qs.append(key, value);
   const crashes = useQuery({
     queryKey: ["crashes", qs.toString()],
     queryFn: () => api<ListPage<CrashRow>>(`/api/crashes?${qs}`),

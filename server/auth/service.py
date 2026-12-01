@@ -354,7 +354,7 @@ async def _rotate(
 # Revoked by being replaced with a newer token of the same lineage, so
 # presenting one again is a reuse. A token revoked for any other reason is
 # only dead.
-_REPLACED_REASONS = frozenset(
+REPLACED_REASONS = frozenset(
     {SessionRevokedReason.rotated.value, SessionRevokedReason.superseded.value}
 )
 
@@ -385,7 +385,7 @@ async def _handle_revoked_reuse(
     reuse signed phones out, some for good, while no reuse looked like an
     attack (#123).
     """
-    if auth_session.revoked_reason not in _REPLACED_REASONS:
+    if auth_session.revoked_reason not in REPLACED_REASONS:
         # Logged out or ended by a sign-in on its device, removed with its
         # device, expired or revoked with its family by an earlier release:
         # revoking the device's sessions would end the one a relogin made.
@@ -465,7 +465,7 @@ def _refusal_cause(token: AuthSession, successor: AuthSession | None) -> str:
         return "superseded"
     if successor is not None and (
         successor.first_used_at is not None
-        or successor.revoked_reason in _REPLACED_REASONS
+        or successor.revoked_reason in REPLACED_REASONS
     ):
         return "successor_used"
     return "successor_revoked"
@@ -561,6 +561,23 @@ async def lock_contest(session: AsyncSession, session_id: int) -> None:
             .with_for_update()
         )
         locked |= missing
+
+
+async def revoke_contest(
+    session: AsyncSession, session_id: int, now: datetime, reason: SessionRevokedReason
+) -> None:
+    """Revoke `session_id` and the live sessions linked to it
+    (`_linked_ids`): a refresh retried within its grace leaves rivals live
+    beside it, and any of them would keep the device signed in. The caller
+    holds them (`lock_contest`)."""
+    await session.execute(
+        update(AuthSession)
+        .where(
+            in_array(AuthSession.id, list(await _linked_ids(session, session_id))),
+            AuthSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=now, revoked_reason=reason.value)
+    )
 
 
 async def settle_contest(
@@ -877,8 +894,7 @@ async def _upsert_device(
         session.add(device)
     device.platform = info.platform
     if info.app_version is not None:
-        device.app_version = info.app_version
-        device.app_build = info.app_build or None
+        device.report_version(info.app_version, info.app_build, now)
     if info.os_version is not None:
         device.os_version = info.os_version
     if info.device_model is not None:

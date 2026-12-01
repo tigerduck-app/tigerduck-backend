@@ -16,7 +16,13 @@ from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.admin_audit import prune_admin_audit_log
-from server.auth.retention import prune_device_history, prune_expired_sessions
+from server.auth.retention import (
+    prune_crash_reports,
+    prune_device_history,
+    prune_expired_sessions,
+    prune_timeline_records,
+)
+from server.auth.models import CRASH_RETENTION_DAYS, RECORD_RETENTION_DAYS
 from server.auth.retirement import retire_dead_devices
 from server.bulletins import jobs as bulletin_jobs
 from server.bulletins.llm.base import LLMProvider
@@ -41,6 +47,8 @@ from server.sync.retention import purge_expired_changelog
 from server.syncjobs.executor import SyncWorker, run_sync_tick
 from server.syncjobs.retention import prune_sync_history
 from server.db import session_scope
+from server.retention_runs import run_recorded
+from server.trends import SCHOOL_RETENTION, count_daily_trends, flush_school_counts, prune_school_checks
 from server.tls_pins.document import PinSigner, ensure_current_document
 from server.tls_pins.watcher import run_pin_watch
 
@@ -57,7 +65,37 @@ RETENTION_PURGES = (
     ("auth_session_retention", prune_expired_sessions),
     ("device_history_retention", prune_device_history),
     ("announcement_text_retention", clear_announcement_text),
+    ("timeline_record_retention", prune_timeline_records),
+    ("crash_report_retention", prune_crash_reports),
+    ("school_check_retention", prune_school_checks),
 )
+
+# Each purge's window, recorded with what it deleted for the portal; a purge of
+# several tables records the shortest, so nothing is kept less than it shows.
+RETENTION_DAYS = {
+    "bulletin_retention": lambda s: s.bulletin_retention_days,
+    "sync_changelog_retention": lambda s: s.sync_changelog_retention_days,
+    "push_job_retention": lambda s: s.push_job_retention_days,
+    "admin_audit_retention": lambda s: s.admin_audit_retention_days,
+    "sync_history_retention": lambda s: s.sync_history_retention_days,
+    "auth_session_retention": lambda s: s.auth_session_retention_days,
+    "device_history_retention": lambda s: min(
+        s.device_active_day_retention_days, s.version_report_retention_days, s.push_token_retention_days,
+        s.retired_device_retention_days, s.user_activity_retention_days,
+    ),
+    "announcement_text_retention": lambda s: s.announcement_text_retention_days,
+    "timeline_record_retention": lambda s: min(RECORD_RETENTION_DAYS.values()),
+    "crash_report_retention": lambda s: CRASH_RETENTION_DAYS,
+    "school_check_retention": lambda s: SCHOOL_RETENTION.days,
+}
+assert set(RETENTION_DAYS) == {job_id for job_id, _ in RETENTION_PURGES}
+
+
+async def run_purge(
+    session_factory: async_sessionmaker[AsyncSession], settings: Settings, job_id: str, purge
+) -> int:
+    days = RETENTION_DAYS.get(job_id)
+    return await run_recorded(session_factory, settings, job_id, purge, days(settings) if days else None)
 
 
 async def run_retention_purges(
@@ -68,7 +106,7 @@ async def run_retention_purges(
     is logged and left to its nightly run, as the scheduler does."""
     for job_id, purge in RETENTION_PURGES:
         try:
-            await purge(session_factory, settings)
+            await run_purge(session_factory, settings, job_id, purge)
         except Exception:
             logger.exception("retention.startup_failed", job_id=job_id)
 
@@ -100,9 +138,13 @@ def build_scheduler(
       the sync log and finished sync runs, `auth_session_retention` sessions
       past their expiry, `device_history_retention` device active days, the
       app version reports, retired devices and push tokens no longer active,
-      and `announcement_text_retention` clears the text of course
-      announcements of terms long over; each after its window in
-      server/config.py.
+      `announcement_text_retention` clears the text of course
+      announcements of terms long over, and `timeline_record_retention`
+      the Student page's records (`RECORD_RETENTION_DAYS`),
+      `crash_report_retention` crash reports past a year, and
+      `school_check_retention` the 15-minute school request counts past 90
+      days; each after its
+      window in server/config.py or there.
     * `device_retirement` — deregister the devices that are gone, daily at
       04:00 Taipei.
     * `sync_jobs_tick` — server-side academic sync executor every 30s
@@ -198,12 +240,30 @@ def build_scheduler(
         coalesce=True,
         misfire_grace_time=3600,
     )
+    # After midnight, before the purges at 03:00 prune what it counts.
+    scheduler.add_job(
+        count_daily_trends,
+        args=(session_factory, settings),
+        trigger=CronTrigger(hour=0, minute=30, timezone="Asia/Taipei"),
+        id="daily_trends",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+    scheduler.add_job(
+        flush_school_counts,
+        args=(session_factory, settings),
+        trigger=IntervalTrigger(minutes=1),
+        id="school_counts_flush",
+        max_instances=1,
+        coalesce=True,
+    )
     # Wall-clock, as device_retirement: an interval restarts at every deploy.
     # Apart, so the purges do not all take a connection of the pool at once.
     for order, (job_id, purge) in enumerate(RETENTION_PURGES):
         scheduler.add_job(
-            purge,
-            args=(session_factory, settings),
+            run_purge,
+            args=(session_factory, settings, job_id, purge),
             trigger=CronTrigger(hour=3, minute=5 * order, timezone="Asia/Taipei"),
             id=job_id,
             max_instances=1,

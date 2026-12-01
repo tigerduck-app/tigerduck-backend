@@ -48,6 +48,12 @@ def parse_app_version(raw: str | None) -> tuple[int, ...] | None:
     return tuple(int(part) for part in match.group(1).split("."))
 
 
+def version_below(version: tuple[int, ...], minimum: tuple[int, ...]) -> bool:
+    """`version` older than `minimum`, `4.1` and `4.1.0` being the same."""
+    width = max(len(version), len(minimum))
+    return version + (0,) * (width - len(version)) < minimum + (0,) * (width - len(minimum))
+
+
 def schedules_reminders_locally(platform: str, app_version: str | None) -> bool:
     """True when the backend must NOT send this device an assignment
     reminder: it schedules its own (Android, Wear OS, iOS before 2.1.0),

@@ -1420,6 +1420,26 @@ async def test_a_room_changed_after_filing_reaches_the_reminder_at_send(
     assert request.message["aps"]["alert"]["body"] == f"{local:%H:%M} · IB-302"
 
 
+async def test_the_push_check_names_a_reminder_whose_class_was_cancelled(
+    db_session, prepared_engine, test_settings
+):
+    from server.push.pipeline import send_cancel_reason
+
+    local, schedule = _occurrence_in(0.5)
+    user = await _course_with_change(db_session, local, schedule)
+    factory = build_session_factory(prepared_engine)
+    settings = _scan_settings(test_settings, local)
+    assert await scan_course_reminders(factory, settings) == 1
+    (job,) = await _jobs(db_session, user.id)
+    before = await send_cancel_reason(db_session, job, device_id=job.device_id, settings=settings, now=local)
+    db_session.add(_course_change(local, kind="cancelled"))
+    await db_session.commit()
+
+    after = await send_cancel_reason(db_session, job, device_id=job.device_id, settings=settings, now=local)
+
+    assert (before, after) == ((None, None), ("class_changed", None))
+
+
 @pytest.mark.parametrize(
     "fields",
     [{"kind": "cancelled"}, {"kind": "start", "start_time": None}],

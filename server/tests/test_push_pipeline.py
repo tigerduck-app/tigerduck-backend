@@ -18,6 +18,7 @@ from server.academic_calendar.models import (
 from server.auth.crypto import CredentialCipher
 from server.auth.models import (
     DevicePushToken,
+    PushAttempt,
     PushDelivery,
     PushJob,
     User,
@@ -573,6 +574,19 @@ async def test_fanout_to_all_devices_and_partial_failed(
         .all()
     )
     assert {d.status for d in deliveries} == {"sent", "failed"}
+    # Each provider send, for the Student page's push queue.
+    attempts = (
+        await db_session.execute(
+            select(PushAttempt.provider, PushAttempt.attempt, PushAttempt.result, PushAttempt.code)
+            .where(PushAttempt.push_job_id == job.id)
+        )
+    ).all()
+    assert sorted(attempts, key=lambda a: (a.provider, a.attempt)) == [
+        ("apns", 1, "accepted", None),
+        ("fcm", 1, "rejected", "UNKNOWN"),
+        ("fcm", 2, "rejected", "UNKNOWN"),
+        ("fcm", 3, "rejected", "UNKNOWN"),
+    ]
 
 
 async def test_unregistered_token_invalidated(
@@ -599,6 +613,10 @@ async def test_unregistered_token_invalidated(
         )
     ).scalar_one()
     assert delivery.failure_code == "unregistered"
+    attempt = await db_session.scalar(
+        select(PushAttempt.code).where(PushAttempt.push_job_id == job.id)
+    )
+    assert attempt == "Unregistered"
 
 
 @pytest.mark.parametrize(

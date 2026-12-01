@@ -22,24 +22,28 @@ INSERT INTO admin_audit_log (actor, action, target_user_id, target_device_id, de
 VALUES ($1, $2, $3::uuid, $4::uuid, $5::jsonb)
 """
 
-# Data Inspection polls every few seconds; one view per actor and account per 10 min.
-_INSERT_VIEW = """
+# Data Inspection, the Student page's tabs and the Logs page's live mode read
+# again every few seconds; one row per action, actor and account per 10 min.
+PER_ACCOUNT_ONCE = {"user.view", "student.view", "logs.search_by_student"}
+_INSERT_PER_ACCOUNT = """
 INSERT INTO admin_audit_log (actor, action, target_user_id)
-SELECT $1::text, 'user.view', $2::uuid
+SELECT $1::text, $3::text, $2::uuid
 WHERE NOT EXISTS (
     SELECT 1 FROM admin_audit_log
     WHERE target_user_id = $2::uuid AND actor = $1::text
-      AND action = 'user.view' AND ts > now() - interval '10 minutes'
+      AND action = $3::text AND ts > now() - interval '10 minutes'
 )
 """
 
-# Lists are polled as well; one per actor and route per 10 min.
+# Lists are polled as well; one per actor, action and route per 10 min.
+# `user.list` lists students or devices, `audit.list` the audit log.
+LIST_ACTIONS = {"user.list", "audit.list"}
 _INSERT_LIST = """
 INSERT INTO admin_audit_log (actor, action, detail)
-SELECT $1::text, 'user.list', $2::jsonb
+SELECT $1::text, $4::text, $2::jsonb
 WHERE NOT EXISTS (
     SELECT 1 FROM admin_audit_log
-    WHERE actor = $1::text AND action = 'user.list'
+    WHERE actor = $1::text AND action = $4::text
       AND detail->>'route' = $3::text AND ts > now() - interval '10 minutes'
 )
 """
@@ -67,16 +71,16 @@ async def audit(
     **detail: Any,
 ) -> None:
     actor = request.state.actor
-    if action == "user.view":
-        key = f"user.view|{actor}|{user_id}"
-        await _insert_once(conn, key, _INSERT_VIEW, actor, str(user_id))
+    if action in PER_ACCOUNT_ONCE:
+        key = f"{action}|{actor}|{user_id}"
+        await _insert_once(conn, key, _INSERT_PER_ACCOUNT, actor, str(user_id), action)
         return
-    if action == "user.list":
+    if action in LIST_ACTIONS:
         # The path only: a search string stays in the query.
         route = request.url.path
-        key = f"user.list|{actor}|{route}"
+        key = f"{action}|{actor}|{route}"
         await _insert_once(
-            conn, key, _INSERT_LIST, actor, json.dumps({"route": route, **detail}), route
+            conn, key, _INSERT_LIST, actor, json.dumps({"route": route, **detail}), route, action
         )
         return
     await conn.execute(

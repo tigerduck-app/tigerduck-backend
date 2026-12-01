@@ -15,14 +15,17 @@ from typing import NoReturn
 
 import structlog
 from fastapi import APIRouter, HTTPException, Request, status
-from sqlalchemy import delete as sa_delete, func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.models import DevicePlatform, DeviceRegistration
 
+from server.app_home.icons import report_icons
 from server.auth.activity import count_version_report, device_seen
-from server.auth.dependencies import CurrentAuthDep
+from server.auth.dependencies import AnyAppVersionDep, CurrentAuthDep
 from server.auth.service import forget_credentials_once_signed_out, lock_accounts
+from server.auth.switch_overrides import APP_SWITCH_COLUMNS, apply_app_switches, release_signed_out
 from server.auth.models import (
     AuthSession,
     DevicePushToken,
@@ -159,7 +162,7 @@ async def register_anonymous_device(
     token = payload.push_token or None
     required = request.app.state.settings.device_secret_required
     if secret is None and required:
-        _refuse_secret(payload.device_id, "secret_required")
+        refuse_secret(payload.device_id, "secret_required")
 
     # Apple alert pushes consume `device_token_hex`; Android goes via FCM,
     # whose token lives in `pts_token_hex`. Mirrors the gate in
@@ -208,7 +211,7 @@ async def register_anonymous_device(
         ).scalar_one()
         access = _anonymous_access(existing, payload, token, required=required)
         if access not in _ANONYMOUS_GRANTS:
-            _refuse_secret(payload.device_id, access)
+            refuse_secret(payload.device_id, access)
         if access == "claim":
             existing.secret_hash = _secret_hash(secret)
             logger.info("device.secret_bound", device_id=payload.device_id, reason="claimed")
@@ -257,7 +260,7 @@ def _anonymous_access(
     if row.secret_hash is not None:
         if secret is None:
             return "secret_missing"
-        return "owner" if _secret_matches(row, secret) else "secret_mismatch"
+        return "owner" if secret_matches(row, secret) else "secret_mismatch"
     if secret is not None and not _delivery_token(row):
         return "claim"
     if secret is not None and token is not None:
@@ -273,7 +276,7 @@ def _secret_hash(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
-def _secret_matches(row: DeviceRegistration, secret: str | None) -> bool:
+def secret_matches(row: DeviceRegistration, secret: str | None) -> bool:
     return secret is not None and hmac.compare_digest(row.secret_hash, _secret_hash(secret))
 
 
@@ -298,19 +301,19 @@ def _holds_token(row: DeviceRegistration, token: str) -> bool:
 
 def _may_link(row: DeviceRegistration, payload: DeviceRegisterV3Request) -> bool:
     if row.secret_hash is not None:
-        return _secret_matches(row, payload.device_secret)
+        return secret_matches(row, payload.device_secret)
     token = payload.push_token
     return token is not None and _holds_token(row, token.token_value)
 
 
-def _refuse_secret(device_id: str, reason: str) -> NoReturn:
+def refuse_secret(device_id: str, reason: str) -> NoReturn:
     logger.info("device.secret_refused", device_id=device_id, reason=reason)
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="device_secret_invalid")
 
 
 @router.post("/register", response_model=DeviceRegisterV3Response)
 async def register_device(
-    payload: DeviceRegisterV3Request, auth: CurrentAuthDep, session: SessionDep
+    payload: DeviceRegisterV3Request, auth: AnyAppVersionDep, session: SessionDep
 ) -> DeviceRegisterV3Response:
     """Upsert the calling user's device (and optionally one push token).
     Idempotent — called on every app launch."""
@@ -341,8 +344,7 @@ async def register_device(
     if payload.device_class is not None:
         device.device_class = payload.device_class
     if payload.app_version is not None:
-        device.app_version = payload.app_version
-        device.app_build = payload.app_build or None
+        device.report_version(payload.app_version, payload.app_build, now)
     if payload.os_version is not None:
         device.os_version = payload.os_version
     if payload.device_model is not None:
@@ -352,21 +354,22 @@ async def register_device(
     # UserDevice.locale.
     if payload.locale is not None:
         device.locale = payload.locale
-    if payload.cloud_sync_enabled is not None:
-        if not is_new and device.cloud_sync_enabled != payload.cloud_sync_enabled:
-            logger.info(
-                "device.cloud_sync_reconciled",
-                device_id=str(device.id),
-                old=device.cloud_sync_enabled,
-                new=payload.cloud_sync_enabled,
-            )
-        device.cloud_sync_enabled = payload.cloud_sync_enabled
-    if payload.bulletin_push_enabled is not None:
-        device.bulletin_push_enabled = payload.bulletin_push_enabled
-    if payload.server_push_enabled is not None:
-        device.server_push_enabled = payload.server_push_enabled
+    device.report_notification_permission(payload.notification_permission, now)
+    if payload.app_icons is not None:
+        await report_icons(session, device.platform, device.app_version, payload.app_icons, now)
     device.deleted_at = None
     await session.flush()
+    await apply_app_switches(
+        session,
+        device,
+        {
+            "cloud_sync_enabled": payload.cloud_sync_enabled,
+            "bulletin_push_enabled": payload.bulletin_push_enabled,
+            "server_push_enabled": payload.server_push_enabled,
+        },
+        now,
+        is_new=is_new,
+    )
     await device_seen(session, auth.user_id, device.id, now)
 
     push_token_id: int | None = None
@@ -518,33 +521,14 @@ async def list_devices(
     )
 
 
-@router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_device(
-    device_id: str, auth: CurrentAuthDep, session: SessionDep
-) -> None:
-    """Soft-delete a device and cut its access: revoke its auth sessions
-    and invalidate its push tokens — a removed device must not keep
-    working tokens.
-
-    `device_id` is the client-owned `client_device_id` (the app's persistent
-    UUID) — the identifier the clients hold — scoped to the authed user, not
-    the server-side row PK.
-    """
-    await lock_accounts(session, auth.user_id)
-    device = (
-        await session.execute(
-            select(UserDevice).where(
-                UserDevice.client_device_id == device_id,
-                UserDevice.user_id == auth.user_id,
-                UserDevice.deleted_at.is_(None),
-            )
-        )
-    ).scalar_one_or_none()
-    if device is None:
-        raise HTTPException(status_code=404, detail="device not found")
-
-    now = datetime.now(UTC)
+async def sign_out_device(session: AsyncSession, device: UserDevice, now: datetime) -> None:
+    """Soft-deletes `device` and cuts its access: revokes its auth sessions,
+    invalidates its push tokens, releases its switch overrides, forgets the
+    Moodle token once no device of the student is left, and unlinks its
+    anonymous registration. The caller holds the account's lock
+    (`lock_accounts`)."""
     device.deleted_at = now
+    await release_signed_out(session, [device.id], now)
 
     # Locked in id order, as a refresh locks its sessions (`lock_contest`), so
     # the two cannot deadlock. A refresh holding its locks when a pass starts
@@ -578,7 +562,7 @@ async def delete_device(
     for token in tokens:
         token.status = PushTokenStatus.invalidated.value
 
-    await forget_credentials_once_signed_out(session, auth.user_id)
+    await forget_credentials_once_signed_out(session, device.user_id)
 
     # Unlink the matching anonymous registration (if any) so the device
     # falls back to the anonymous bulletin pipeline after sign-out.
@@ -586,10 +570,39 @@ async def delete_device(
         update(DeviceRegistration)
         .where(
             DeviceRegistration.device_id == device.client_device_id,
-            DeviceRegistration.linked_user_id == auth.user_id,
+            DeviceRegistration.linked_user_id == device.user_id,
         )
         .values(linked_user_id=None)
     )
+
+
+@router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_device(
+    device_id: str, auth: AnyAppVersionDep, session: SessionDep
+) -> None:
+    """Soft-delete a device and cut its access: revoke its auth sessions
+    and invalidate its push tokens — a removed device must not keep
+    working tokens.
+
+    `device_id` is the client-owned `client_device_id` (the app's persistent
+    UUID) — the identifier the clients hold — scoped to the authed user, not
+    the server-side row PK.
+    """
+    await lock_accounts(session, auth.user_id)
+    device = (
+        await session.execute(
+            select(UserDevice).where(
+                UserDevice.client_device_id == device_id,
+                UserDevice.user_id == auth.user_id,
+                UserDevice.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if device is None:
+        raise HTTPException(status_code=404, detail="device not found")
+
+    now = datetime.now(UTC)
+    await sign_out_device(session, device, now)
 
     logger.info(
         "device.v3.deleted",
@@ -626,28 +639,18 @@ async def update_device_preferences(
     from server.sync.changelog import lock_sync_state
 
     await lock_sync_state(session, auth.user_id)
-    if payload.server_push_enabled is not None:
-        device.server_push_enabled = payload.server_push_enabled
-    if payload.bulletin_push_enabled is not None:
-        device.bulletin_push_enabled = payload.bulletin_push_enabled
+    now = datetime.now(UTC)
     # Lets a device push a system-language change between register calls.
     # See UserDevice.locale.
     if payload.locale is not None:
         device.locale = payload.locale
-    if payload.sync_courses is not None:
-        device.sync_courses = payload.sync_courses
-    if payload.sync_course_colors is not None:
-        device.sync_course_colors = payload.sync_course_colors
-    if payload.sync_course_names is not None:
-        device.sync_course_names = payload.sync_course_names
-    if payload.sync_assignments is not None:
-        device.sync_assignments = payload.sync_assignments
-    if payload.cloud_sync_enabled is not None:
-        device.cloud_sync_enabled = payload.cloud_sync_enabled
-    if payload.sync_assignment_reminders is not None:
-        device.sync_assignment_reminders = payload.sync_assignment_reminders
-    if payload.sync_live_activity is not None:
-        device.sync_live_activity = payload.sync_live_activity
+    device.report_notification_permission(payload.notification_permission, now)
+    await apply_app_switches(
+        session,
+        device,
+        payload.model_dump(include=set(APP_SWITCH_COLUMNS)),
+        now,
+    )
 
     await session.flush()
     await _cleanup_orphaned_sync_data(session, auth.user_id)
@@ -667,32 +670,17 @@ async def update_device_preferences(
 
 
 async def _cleanup_orphaned_sync_data(
-    session: "AsyncSession", user_id
+    session: AsyncSession, user_id
 ) -> None:
     """Delete user sync data when no active device needs it.
 
     Called after a device preference update (post-flush). Checks ALL
-    active cloud-enabled devices for the user — the current device's
-    updated values are already flushed to the DB at this point.
-
-    Each deleted course/assignment gets a per-entity `delete` changelog
-    entry (same shape as DELETE /sync/courses) so clients that later poll
-    /changes drop their stale local copies. Overrides ride along via the
-    ON DELETE CASCADE on their parent rows and the client-side cascade,
-    and tombstones are server-side bookkeeping with no changelog type.
-    Assignment marks dropped on their own get no entry either: both apps
-    read marks from /sync/full only.
+    active cloud-enabled devices for the user, by their own switches: an
+    operator's override (`admin_sync_overrides`) never counts here (Q56).
+    The current device's updated values are already flushed to the DB at
+    this point.
     """
-    from server.sync.changelog import append_change, lock_sync_state
-    from server.sync.models import (
-        UserAssignment,
-        UserAssignmentOverride,
-        UserCourse,
-        UserCourseOverride,
-        UserCourseRoster,
-        UserCourseTombstone,
-        UserSemesterReset,
-    )
+    from server.sync.shared_data import delete_shared_data
 
     active_devices = (
         await session.execute(
@@ -708,68 +696,10 @@ async def _cleanup_orphaned_sync_data(
     any_assignments = any(d.sync_assignments for d in active_devices)
     # The assignment switch covers the marks; the list also feeds reminders.
     any_reminders = any(d.sync_assignment_reminders for d in active_devices)
-    # (entity_type, entity_id, payload) for the per-row delete entries
-    deleted_entries: list[tuple[str, str, dict | None]] = []
-    # Before any row it deletes, as every writer of the user's sync data
-    # takes it, so two writers never wait on each other's rows.
-    if not (any_courses and any_assignments):
-        state = await lock_sync_state(session, user_id)
-
-    if not any_courses:
-        await session.execute(
-            sa_delete(UserCourseOverride).where(
-                UserCourseOverride.user_id == user_id
-            )
-        )
-        await session.execute(
-            sa_delete(UserCourseTombstone).where(
-                UserCourseTombstone.user_id == user_id
-            )
-        )
-        await session.execute(
-            sa_delete(UserSemesterReset).where(UserSemesterReset.user_id == user_id)
-        )
-        await session.execute(
-            sa_delete(UserCourseRoster).where(UserCourseRoster.user_id == user_id)
-        )
-        rows = (
-            await session.execute(
-                sa_delete(UserCourse)
-                .where(UserCourse.user_id == user_id)
-                .returning(UserCourse.id, UserCourse.course_key)
-            )
-        ).all()
-        deleted_entries.extend(
-            ("course", str(row.id), {"course_key": row.course_key})
-            for row in rows
-        )
-
-    if not any_assignments:
-        await session.execute(
-            sa_delete(UserAssignmentOverride).where(
-                UserAssignmentOverride.user_id == user_id
-            )
-        )
-    if not any_assignments and not any_reminders:
-        rows = (
-            await session.execute(
-                sa_delete(UserAssignment)
-                .where(UserAssignment.user_id == user_id)
-                .returning(UserAssignment.id)
-            )
-        ).all()
-        deleted_entries.extend(
-            ("assignment", str(row.id), None) for row in rows
-        )
-
-    if deleted_entries:
-        for entity_type, entity_id, payload in deleted_entries:
-            await append_change(
-                session,
-                user_id=user_id,
-                entity_type=entity_type,
-                entity_id=entity_id,
-                operation="delete",
-                payload=payload,
-                locked_state=state,
-            )
+    await delete_shared_data(
+        session,
+        user_id,
+        courses=not any_courses,
+        assignment_marks=not any_assignments,
+        assignments=not any_assignments and not any_reminders,
+    )

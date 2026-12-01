@@ -54,7 +54,11 @@ from server.routes import auth as auth_routes
 from server.routes import academic_calendar as academic_calendar_routes
 from server.routes import bulletins_feed as bulletins_feed_routes
 from server.routes import course_catalog as course_catalog_routes
+from server.routes import app_home as app_home_routes
+from server.routes import crashes as crashes_routes
 from server.routes import custom_push as custom_push_routes
+from server.routes import student_interventions as student_interventions_routes
+from server.routes import push_check as push_check_routes
 from server.routes import holiday_overrides as holiday_overrides_routes
 from server.routes import links as links_routes
 from server.routes import bulletins_v3 as bulletins_v3_routes
@@ -63,6 +67,7 @@ from server.routes import schedule_v3 as schedule_v3_routes
 from server.routes import settings_docs as settings_docs_routes
 from server.routes import overrides as overrides_routes
 from server.routes import sync as sync_routes
+from server.routes.sync import applies as sync_applies
 from server.routes.sync import assignments as sync_assignments
 from server.routes.sync import courses as sync_courses
 from server.routes.sync import snapshot as sync_snapshot
@@ -82,6 +87,7 @@ from server.tls_pins.document import (
     refresh_gauges,
 )
 from server.tls_pins.watcher import restore_host_gauges
+from server.trends import flush_school_counts
 
 logger = structlog.get_logger(__name__)
 
@@ -438,6 +444,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await retention_purges
         await stop_admin_server(admin_server)
         await _finish_running_ticks(_SHUTDOWN_TICK_WAIT_SECONDS)
+        # After the ticks, whose school requests are counted as they answer.
+        try:
+            await flush_school_counts(jobs_session_factory, settings)
+        except Exception:
+            logger.exception("trends.school_flush_failed")
         # shutdown() blocks until the server thread's poll loop notices,
         # up to half a second; keep the event loop free while it does.
         await asyncio.to_thread(metrics.stop_metrics_server, metrics_server)
@@ -655,6 +666,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_attempts=_ANON_IP_MAX_ATTEMPTS,
         window_seconds=_ANON_IP_WINDOW_SECONDS,
     )
+    from server.routes.sync.applies import APPLY_MAX_REPORTS, APPLY_WINDOW_SECONDS
+
+    app.state.sync_apply_limiter = SlidingWindowLimiter(
+        max_attempts=APPLY_MAX_REPORTS, window_seconds=APPLY_WINDOW_SECONDS
+    )
+    from server.routes.crashes import UPLOAD_IP_MAX_CALLS, UPLOAD_MAX_CALLS, UPLOAD_WINDOW_SECONDS
+
+    app.state.crash_upload_limiter = SlidingWindowLimiter(
+        max_attempts=UPLOAD_MAX_CALLS, window_seconds=UPLOAD_WINDOW_SECONDS
+    )
+    app.state.crash_ip_limiter = SlidingWindowLimiter(
+        max_attempts=UPLOAD_IP_MAX_CALLS, window_seconds=UPLOAD_WINDOW_SECONDS
+    )
     try:
         app.state.credential_cipher = CredentialCipher.from_settings(settings)
     except CredentialCipherError:
@@ -665,6 +689,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     admin.include_router(links_routes.admin_router)
     admin.include_router(course_announcement_routes.admin_router)
     admin.include_router(custom_push_routes.admin_router)
+    admin.include_router(student_interventions_routes.admin_router)
+    admin.include_router(push_check_routes.admin_router)
 
     if settings.api_v3_base_path:
         _mount_api_v3(app, settings.api_v3_base_path)
@@ -745,6 +771,9 @@ def _mount_api_v4(app: FastAPI, prefix: str) -> None:
         (sync_uploads.v4_router, ""),
         (_shared(sync_courses.router), ""),
         (_shared(sync_assignments.router), ""),
+        (sync_applies.router, ""),
+        (crashes_routes.router, ""),
+        (app_home_routes.router, ""),
         (overrides_routes.v4_router, "/sync"),
         (_shared(settings_docs_routes.router), ""),
         (_shared(academic_calendar_routes.router), ""),

@@ -4,7 +4,7 @@ import { ErrorAlert, FormDialog, Switch, fieldClass } from "@/components/page";
 import { WEEKDAYS } from "@/lib/academic";
 import { cn } from "@/lib/cn";
 import { FAMILY } from "./format";
-import type { AppFamily, AppVersion, Greeting, GreetingBody } from "./types";
+import { bodyOf, type AppFamily, type AppVersion, type Greeting, type GreetingBody } from "./types";
 
 const VERSION = /^\d+\.\d+(\.\d+)?$/;
 const EMPTY: GreetingBody = {
@@ -44,7 +44,7 @@ export function RuleDialog({
   onSave: (body: GreetingBody) => void;
 }) {
   const id = useId();
-  const [f, setF] = useState<GreetingBody>(rule ?? EMPTY);
+  const [f, setF] = useState<GreetingBody>(rule ? bodyOf(rule) : EMPTY);
   const set = <K extends keyof GreetingBody>(key: K, value: GreetingBody[K]) => setF((old) => ({ ...old, [key]: value }));
   const badDates = !!(f.date_from && f.date_to && f.date_from > f.date_to);
   const badVersion = !!f.min_version && !VERSION.test(f.min_version);

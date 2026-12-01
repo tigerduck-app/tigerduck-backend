@@ -12,10 +12,12 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 DEFAULT_PER_PAGE = 50
 MAX_PER_PAGE = 200
+# Values a facet lists, most rows first; a list fed free text could hold thousands.
+FACET_MAX = 100
 
 # A search, or one value of a filter. Postgres text cannot hold a NUL.
 Text = Annotated[str, Field(max_length=128, pattern=r"^[^\x00]*$")]
@@ -31,6 +33,27 @@ class ListQuery(BaseModel):
     sort: str = ""
     filters: dict[str, FilterValues] = Field(default_factory=dict, max_length=20)
     q: Text = ""
+
+
+def list_query(page: int, per_page: int, sort: str, filters: dict[str, str | list[str]]) -> ListQuery:
+    """A GET list's query, each filter's values repeated or comma-joined."""
+    try:
+        return ListQuery(
+            page=page, per_page=per_page, sort=sort,
+            filters={
+                key: value if isinstance(value, list) else value.split(",")
+                for key, value in filters.items()
+                if value
+            },
+        )
+    except ValidationError as error:
+        raise HTTPException(422, "Invalid list query") from error
+
+
+def version_order(column: str) -> str:
+    """`column`'s app version as numbers, so 4.10.0 sorts after 4.9.0; a stored
+    version is whatever the app sent."""
+    return f"string_to_array(substring({column} FROM '^[0-9]+(?:\\.[0-9]+)*'), '.')::numeric[]"
 
 
 @dataclass(frozen=True)
@@ -94,7 +117,8 @@ async def _read_page(conn, spec: ListSpec, query: ListQuery, sort: str) -> dict:
     # An out-of-range page answers the last one.
     page = min(max(1, query.page), max(1, math.ceil(total / per_page)))
     direction = "DESC" if sort.startswith("-") else "ASC"
-    order = f"{spec.sorts[sort.removeprefix('-')]} {direction} NULLS LAST, {spec.unique}"
+    ties = ", ".join(f"{c.strip()} {direction}" for c in spec.unique.split(","))
+    order = f"{spec.sorts[sort.removeprefix('-')]} {direction} NULLS LAST, {ties}"
     rows = await conn.fetch(
         f"SELECT * FROM ({spec.base_sql}) r WHERE {where} ORDER BY {order}"
         f" LIMIT {per_page} OFFSET {(page - 1) * per_page}",
@@ -105,7 +129,7 @@ async def _read_page(conn, spec: ListSpec, query: ListQuery, sort: str) -> dict:
         others, other_args = _where(spec, query, skip=key)
         counted = await conn.fetch(
             f"SELECT {column} AS value, count(*) AS count FROM ({spec.base_sql}) r"
-            f" WHERE {others} GROUP BY 1 ORDER BY 2 DESC, 1",
+            f" WHERE {others} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT {FACET_MAX}",
             q, *other_args,
         )
         facets[key] = [{"value": r["value"], "count": r["count"]} for r in counted]

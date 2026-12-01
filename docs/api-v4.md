@@ -83,6 +83,27 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 
 **Schedule sync.** No wire change. The client skips a post whose canonical body hash equals its last 2xx in this session. The backend's half already holds: an identical list is a no-op (`server/routes/schedule_v3.py` keeps a job whose key and fire time match). A device's pending starts change only by its own post, by firing, by device deletion or by server cancels, and a resend restores none of these.
 
+### Added on `/v4`
+
+**Notification permission.** Register and preferences take `notification_permission`: `allowed`, `denied` or `provisional`, as `UNUserNotificationCenter` or `NotificationManagerCompat` reports it. Send it at register and when it changes; null keeps the stored value. The portal's Student page and push check read it (`docs/portal/MOCK-SPEC.md` 3.3).
+
+**`POST /sync/applied`.** Body `{result: "applied" | "failed", code?}`, sent after the client applies a `GET /sync` or `/sync/full` answer, or fails to. `code` is the client's reason for a failure, at most 64 of `a-z 0-9 _ . -`. 204; 400 `device_id_required` for a session without a device; 429 `too_many_sync_reports` past 30 a device in an hour. Not on `/v3`.
+
+**`POST /crashes`** with a session, and **`POST /crashes/anonymous`** with `{device_id, device_secret}` from a signed-out device whose anonymous registration bound that secret (403 `device_secret_invalid` otherwise, a registration with no secret included). Body `{reports: [...]}`, 1 to 20 reports, each `{client_report_id, user_id?, source, platform, app_version, app_build?, os_version, model, exception_type, occurred_at, frames}`:
+
+- `client_report_id`: 8 to 64 of `A-Z a-z 0-9 _ -`; a device's report is stored once, so resending one is safe.
+- `app_version`: up to 32 of `A-Z a-z 0-9 . + _ -`. `exception_type`: up to 96 characters without a colon, a type and never a message.
+- `user_id`: the internal user id the app stored at the launch that crashed, or null. The server keeps it only when it is the uploading session's account, since another account's device row can share the device id. An anonymous upload names no account, since anyone holding a registration's secret could claim one.
+- `source`: `metrickit`, `exit_info` or `uncaught_handler`. `platform`: `ios`, `ipados`, `macos` or `android`.
+- `frames`: 1 to 64 of `{image, symbol?, offset?, build_id?, location?, in_app?}`, top first. Apple sends `offset` (into the image's text segment) and `build_id` (the image's UUID); a frame of the app's own code sets `in_app`.
+- Never the exception's message or the termination reason: a field not listed here is 422.
+
+204, also for reports older than a year, which are dropped. A device stores up to 50 reports a day, a report it already sent taking no room: the rest of a body past that is dropped, signed-out devices together store up to 1,000 a day, and once none fit the answer is 429 `too_many_crash_reports`, as past 10 calls a device in an hour, or 300 an address for signed-out ones. 400 `device_id_required` for a session without a device; 404 `device_not_found` when the session's device row is gone (the phone signed into another account). A retired app version can still upload, since its crashes are why it was retired. Not on `/v3`.
+
+**`GET /app-home?platform=&app_version=`**, without a sign-in, since a signed-out device greets too. `platform` is `ios`, `ipados`, `macos` or `android`; `app_version` the app's version. Answers `{greetings: [{id, start, end, weekdays, date_from, date_to, weight, text_zh, text_en}], icon_order, fetched_at}`: the enabled greeting rules for the caller's app and version, and the default icon order, first choice first. `start` and `end` are Taipei `HH:MM` (an end before the start runs past midnight, equal is all day), `weekdays` ISO 1 to 7 (empty for every day), dates inclusive Taipei days or null. With an `ETag`; `If-None-Match` answers 304, which counts as a fetch for the 7 days the app keeps the last answer. Not on `/v3`. The app's matching and draw are `docs/portal/MOCK-SPEC.md` 3.4.
+
+**Register's `app_icons`.** `POST /devices/register` takes `app_icons: [String]`, the alternate icons the build ships by asset or alias name, at most 32 of `A-Z a-z 0-9 _ . -`. The server keeps them from `ios`, `ipados` and `android` for a release number such as `4.2.0` or `4.2.0-fdroid`, up to 100 versions an app family. The portal's default icon list chooses among them.
+
 ### Error envelope
 
 Every non-2xx JSON body on `/v4`, including unknown routes and 500s:
@@ -103,7 +124,7 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 | 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions) |
 | 410 | `api_retired` (+`current_api`), `app_version_retired` |
 | 422 | `invalid_request` (+`fields[{type, loc, msg}]`), `hlc_required`, `add_not_in_courses`, `activity_id_mismatch`, `unknown_namespace` |
-| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts` |
+| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts`, `too_many_sync_reports`, `too_many_crash_reports` |
 | 500 | `internal_error` |
 | 503 | `auth_not_configured`, `moodle_unreachable` |
 
@@ -120,6 +141,9 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 - Fields may be added within `/v4`, and clients ignore unknown ones. A removal or rename needs `/v5`.
 - A retired API gives 410 `{"error":"api_retired","message":…,"current_api":…}` on every path.
 - A device below the minimum supported app version gets 410 `{"error":"app_version_retired","message":…}`.
+  The gate reads the version the device's last sign-in or register stored, on every Bearer route
+  but register, credentials and sign-out, and each channel (Apple, Play, F-Droid) has its own
+  minimum, which the portal sets.
 - The v4 client latches the update screen only on those two codes.
 - When `/v3` retires, its 410 keeps today's `detail` and `current_api` and adds `"error":"api_retired"`.
 

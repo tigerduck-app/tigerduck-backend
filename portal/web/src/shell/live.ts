@@ -5,7 +5,8 @@
 export const MOCK = import.meta.env.MODE === "mock";
 
 const READY = {
-  phase2: false,
+  minimums: true,
+  phase2: true,
 } as const;
 
 export type Feature = keyof typeof READY;

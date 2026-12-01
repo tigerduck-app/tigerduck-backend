@@ -17,6 +17,7 @@ from sqlalchemy import exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.admin_audit import AdminAuditLog
+from server.auth.switch_overrides import release_signed_out
 from server.auth.models import (
     AuthSession,
     DevicePushToken,
@@ -94,6 +95,7 @@ async def retire_dead_devices(
         ).all()
         if not retired:
             return 0
+        await release_signed_out(session, [r.id for r in retired], now)
         invalidated = (
             await session.execute(
                 update(DevicePushToken)

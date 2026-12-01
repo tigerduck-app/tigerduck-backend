@@ -43,6 +43,7 @@ import httpx
 import structlog
 
 from server.db import BIGINT_VALUES, storable_text
+from server.trends import school_hooks
 
 logger = structlog.get_logger(__name__)
 
@@ -484,7 +485,7 @@ class HttpAssignmentFetcher:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
                 transport=self._transport,
-                event_hooks=self._event_hooks,
+                event_hooks=school_hooks("moodle", self._event_hooks),
             ) as client:
                 response = await client.get(
                     f"{self._base_url}{_WS_PATH}", params=params
@@ -626,7 +627,7 @@ class HttpAssignmentFetcher:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
                 transport=self._transport,
-                event_hooks=self._event_hooks,
+                event_hooks=school_hooks("moodle", self._event_hooks),
             ) as client:
                 if userid is None:
                     userid = await _get_moodle_userid(
@@ -815,7 +816,7 @@ class HttpAssignmentFetcher:
         async with httpx.AsyncClient(
             timeout=timeout_seconds,
             transport=self._transport,
-            event_hooks=self._event_hooks,
+            event_hooks=school_hooks("moodle", self._event_hooks),
         ) as client:
             userid = self._userids.get(key)
             if userid is None:
@@ -874,7 +875,7 @@ class HttpCourseFetcher:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
                 transport=self._transport,
-                event_hooks=self._event_hooks,
+                event_hooks=school_hooks("moodle", self._event_hooks),
             ) as client:
                 userid = await _get_moodle_userid(
                     client, self._base_url, token, on_fullname
@@ -995,7 +996,7 @@ class HttpForumFetcher:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
                 transport=self._transport,
-                event_hooks=self._event_hooks,
+                event_hooks=school_hooks("moodle", self._event_hooks),
             ) as client:
                 return await _checked_call(
                     client,

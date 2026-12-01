@@ -20,6 +20,7 @@ READ_ONLY_WRITES = {
     ("backup.py", "stage_upload"),
     ("custom_push.py", "preview"),
     ("custom_push.py", "hold_audience"),
+    ("student.py", "preview_intervention"),
 }
 # Writes the backend's admin listener records in admin_audit_log itself, in
 # the change's transaction, with the operator `forward_to_backend` names in
@@ -31,6 +32,9 @@ BACKEND_AUDITED_WRITES = {
     ("links.py", "create_link"),
     ("links.py", "test_link"),
     ("links.py", "update_link"),
+    ("student.py", "intervene"),
+    ("student.py", "undo_intervention"),
+    ("student.py", "push_check"),
     *(
         ("tls_pins.py", name)
         for name in (
@@ -46,8 +50,16 @@ PERSONAL_READS = {
     ("course_announcements.py", "get_announcement"),
     ("course_announcements.py", "list_announcements"),
     ("review_inbox.py", "inbox"),
+    *(
+        ("student.py", name)
+        for name in ("student", "timeline", "timetable", "sync", "push_queue", "sessions")
+    ),
     ("device_lists.py", "list_members"),
     ("devices.py", "list_devices"),
+    ("device_page.py", "device_detail"),
+    ("device_page.py", "device_timeline"),
+    ("crashes.py", "crashes"),
+    ("crashes.py", "crash"),
     ("moodle/inspection.py", "list_moodle_students"),
     ("moodle/inspection.py", "search_students"),
     ("moodle/inspection.py", "student_timetable"),
@@ -62,13 +74,18 @@ PERSONAL_READS = {
 # GETs that return neither.
 OTHER_READS = {
     ("academic_calendar.py", "get_calendar"),
+    ("crashes.py", "summary"),
+    ("app_home.py", "app_home"),
     ("announcement.py", "get_bulletin"),
     ("announcement.py", "list_bulletins"),
     ("announcement.py", "taxonomy"),
+    ("app_minimums.py", "minimums"),
     ("app_versions.py", "app_versions"),
     ("app_versions.py", "daily"),
     ("app_versions.py", "version_detail"),
     ("backup.py", "list_restores"),
+    ("backup_status.py", "backup_status"),
+    ("trends.py", "trend"),
     ("course_announcements.py", "pending_count"),
     ("course_changes.py", "list_changes"),
     ("course_changes.py", "list_courses"),
@@ -77,8 +94,6 @@ OTHER_READS = {
     ("device_lists.py", "get_list"),
     ("device_lists.py", "list_lists"),
     ("links.py", "list_links"),
-    ("logs.py", "data"),
-    ("logs.py", "tabs"),
     ("moodle/status.py", "moodle_status"),
     ("overview.py", "activity"),
     ("overview.py", "overview"),
@@ -152,5 +167,6 @@ def test_every_read_route_is_classified_and_personal_reads_call_audit() -> None:
 
     unclassified = set(reads) - PERSONAL_READS - OTHER_READS
     assert not unclassified, f"add these GET routes to PERSONAL_READS or OTHER_READS: {unclassified}"
-    missing = [key for key in PERSONAL_READS if "await audit(" not in reads[key]]
+    audits = _audits()
+    missing = [key for key in PERSONAL_READS if not audits.search(reads[key])]
     assert not missing, f"personal reads without an audit() call: {missing}"
