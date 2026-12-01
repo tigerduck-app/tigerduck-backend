@@ -15,9 +15,9 @@ import { CHART } from "@/lib/chart";
 import { fullDate, monthDay } from "@/lib/format";
 import { Card } from "@/pages/status/Card";
 
-/** New. `since` is the first day recorded. */
+/** New. `since` is the first day recorded, null before the first count. */
 export type Trend = {
-  since: string;
+  since: string | null;
   series: { key: string; label: string }[];
   days: { day: string; values: Record<string, number> }[];
 };
@@ -53,7 +53,7 @@ function Trend({
     <>
       <CartesianGrid vertical={false} />
       <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={32} tickFormatter={(v: string) => monthDay(v, true)} />
-      <YAxis tickLine={false} axisLine={false} width={44} domain={percent ? [85, 100] : undefined} unit={percent ? "%" : undefined} />
+      <YAxis tickLine={false} axisLine={false} width={44} domain={percent ? [(low: number) => Math.min(85, Math.floor(low)), 100] : undefined} unit={percent ? "%" : undefined} />
       <ChartTooltip content={<ChartTooltipContent indicator="dot" labelFormatter={(v) => monthDay(String(v), true)} />} />
     </>
   );
@@ -73,11 +73,11 @@ function Trend({
       }
     >
       <p className="-mt-2 text-[13px] text-ink-3">
-        Since {t ? fullDate(t.since, true) : "…"}
+        {t && !t.since ? "No data yet" : `Since ${t?.since ? fullDate(t.since, true) : "…"}`}
       </p>
       {q.isError && <ErrorAlert onRetry={() => q.refetch()}>{errorText(q.error)}</ErrorAlert>}
       {t ? (
-        <ChartContainer config={config} className="aspect-auto h-[240px] w-full" role="img" aria-label={`${title}, ${t.days.length} days since ${t.days[0]?.day}`}>
+        <ChartContainer config={config} className="aspect-auto h-[240px] w-full" role="img" aria-label={t.days.length ? `${title}, ${t.days.length} days since ${t.days[0].day}` : `${title}, no data`}>
           {percent ? (
             <LineChart data={data} margin={{ left: 0, right: 8, top: 8 }}>
               {axis}

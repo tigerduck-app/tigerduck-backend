@@ -58,6 +58,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from server.academic_calendar.terms import current_term_code, is_term_code
 from server.course_catalog.models import CourseCatalogEnglish, CourseCatalogSnapshot
 from server.db import session_scope
+from server.trends import school_hooks
 
 logger = structlog.get_logger(__name__)
 
@@ -438,7 +439,10 @@ async def refresh_course_catalog(
     failed: list[str] = []
     english_failed: list[str] = []
     async with httpx.AsyncClient(
-        transport=transport, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT}
+        transport=transport,
+        timeout=REQUEST_TIMEOUT,
+        headers={"User-Agent": USER_AGENT},
+        event_hooks=school_hooks("courses"),
     ) as client:
         semesters = await _target_semesters(client, current)
         lists = await _option_lists(client)

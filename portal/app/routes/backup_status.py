@@ -47,6 +47,7 @@ RETENTION_RULES = (
     ("announcement_text_retention", "Course announcement text", "term_end"),
     ("timeline_record_retention", "Student page records", "created"),
     ("crash_report_retention", "Crash reports", "created"),
+    ("school_check_retention", "School server request counts", "created"),
 )
 
 _ORDER = {"ok": 0, "not_configured": 1, "stale": 2, "failed": 3}

@@ -56,6 +56,7 @@ from .routes import (
     student,
     students,
     tls_pins,
+    trends,
     users,
 )
 
@@ -134,6 +135,7 @@ app.include_router(student.router)
 app.include_router(device_page.router)
 app.include_router(crashes.router)
 app.include_router(app_home.router)
+app.include_router(trends.router)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

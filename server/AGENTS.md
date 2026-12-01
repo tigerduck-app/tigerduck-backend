@@ -43,6 +43,7 @@ server/
 │                              #   (the only code that signs), watcher, routes
 ├── tls_chain.py               # completes a chain sent without its intermediates
 │                              #   through AIA; the pin watcher and link checker use it
+├── trends.py                  # the portal's daily trends and the school request counts
 ├── logging_setup.py           # structlog console/JSON
 ├── i18n.py                    # localized push copy from the app-translation bundles;
 │                              #   units such as hours in the bundle's language (Babel)

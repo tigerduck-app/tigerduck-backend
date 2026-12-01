@@ -85,6 +85,7 @@ OTHER_READS = {
     ("app_versions.py", "version_detail"),
     ("backup.py", "list_restores"),
     ("backup_status.py", "backup_status"),
+    ("trends.py", "trend"),
     ("course_announcements.py", "pending_count"),
     ("course_changes.py", "list_changes"),
     ("course_changes.py", "list_courses"),

@@ -54,6 +54,7 @@ from server.tls_chain import (
     verify_code,
 )
 from server.tls_pins.targets import resolve as resolve_public
+from server.trends import school_hooks
 
 logger = structlog.get_logger(__name__)
 
@@ -140,6 +141,7 @@ def default_http_client_factory() -> httpx.AsyncClient:
         transport=AiaTransport(_default_context()),
         follow_redirects=True,
         headers={"User-Agent": "TigerDuckBulletinBot/0.1"},
+        event_hooks=school_hooks("bulletins"),
     )
 
 

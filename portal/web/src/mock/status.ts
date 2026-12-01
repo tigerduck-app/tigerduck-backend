@@ -81,11 +81,10 @@ const TRENDS: Record<string, { series: [string, string][]; day: (rand: () => num
   sync: {
     series: [
       ["ok", "Succeeded"],
-      ["partial", "Partly succeeded"],
       ["failed", "Failed"],
       ["sign_in", "Needed sign-in"],
     ],
-    day: (r, w, i) => [Math.round((w ? 9100 : 12400) + r() * 800), Math.round(120 + r() * 90), Math.round((i === 23 ? 640 : 35) + r() * 40), Math.round(60 + r() * 30)],
+    day: (r, w, i) => [Math.round((w ? 9100 : 12400) + r() * 800), Math.round((i === 23 ? 640 : 35) + r() * 40), Math.round(60 + r() * 30)],
   },
   // R24: school servers, success per day in percent.
   school: {

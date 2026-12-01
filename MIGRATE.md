@@ -103,6 +103,18 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   run before that logs an error and goes on. Each nightly purge records what
   it deleted in `retention_runs`, kept a year.
 - **Migration `f1a6c3e8b2d4`** adds `retention_runs`.
+- **Trends** (`docs/portal/MOCK-SPEC.md` 2.3): each night at 00:30 Taipei
+  the backend counts the last finished days of push outcomes and sync runs
+  into `daily_trends`, kept forever; the first night reaches back over the
+  raw rows' year, so the Push and Sync trend cards start with history. The
+  school servers' card starts empty: Moodle, course system and bulletin
+  requests are counted from this version on, into `school_checks_15m`,
+  which the nightly `school_check_retention` (03:50 Taipei) keeps 90 days,
+  and its first day appears after the first night.
+- **Migration `a3d8f2c6e1b7`** adds `daily_trends` and `school_checks_15m`.
+- **The redesigned portal pages are live**: the Student and Device pages,
+  Recent crashes, the audit log, Home, the Backup status and the trend
+  cards (`phase2` in `portal/web/src/shell/live.ts`).
 - Rollback keeps the schema: stop the backend, run
   `docker compose run --rm --no-deps backend alembic stamp c7e5a1f3d9b2` on
   4.10.0, check out 4.9.1 and run `./start.sh`. 4.9.1's portal leaves
@@ -117,7 +129,10 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `app_icons`) and does not purge them; 4.10.0's first
   nightly purge catches up. 4.9.1's backup script logs no parts and its
   purges record nothing, so after rolling forward the Backup page shows the
-  runs and purges from before the rollback until 4.10.0 runs again.
+  runs and purges from before the rollback until 4.10.0 runs again. 4.9.1
+  counts no trends or school requests, which leaves those days out; after
+  rolling forward the nightly count fills the push and sync days again from
+  the raw rows, but not the school days. 4.9.1's portal shows the old pages.
 
 ## Upgrading to 4.9.1
 

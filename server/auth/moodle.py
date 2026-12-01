@@ -17,6 +17,8 @@ from typing import Protocol
 import httpx
 import structlog
 
+from server.trends import school_hooks
+
 logger = structlog.get_logger(__name__)
 
 _WS_PATH = "/webservice/rest/server.php"
@@ -78,7 +80,7 @@ class HttpMoodleVerifier:
         }
         try:
             async with httpx.AsyncClient(
-                timeout=self._timeout, transport=self._transport
+                timeout=self._timeout, transport=self._transport, event_hooks=school_hooks("moodle")
             ) as client:
                 response = await client.get(
                     f"{self._base_url}{_WS_PATH}", params=params
