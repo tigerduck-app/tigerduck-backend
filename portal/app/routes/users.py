@@ -21,7 +21,7 @@ router = APIRouter(prefix="/api/users")
 _TODAY = "(now() AT TIME ZONE 'Asia/Taipei')::date"
 
 # For an NTUST account `ea`: signed out, a sync job that gave up, or fine.
-_ACCOUNT_STATE = """
+ACCOUNT_STATE = """
 CASE
     WHEN ea.id IS NULL THEN NULL
     WHEN ea.credential_status <> 'active' THEN 'needs_sign_in'
@@ -140,7 +140,7 @@ ORDER BY d
 _ANONYMOUS_SQL = "SELECT count(*) FROM device_registrations WHERE linked_user_id IS NULL"
 
 _ACCOUNTS_SQL = f"""
-SELECT {_ACCOUNT_STATE} AS state, count(*) AS users
+SELECT {ACCOUNT_STATE} AS state, count(*) AS users
 FROM external_accounts ea
 JOIN users u ON u.id = ea.user_id AND u.deleted_at IS NULL
 WHERE ea.provider = 'ntust_sso'
@@ -233,7 +233,7 @@ _LIST_LIMIT = 5000
 _LIST_SQL = f"""
 SELECT u.id, u.student_id, u.display_name, u.created_at,
        COALESCE(d.platforms, '{{}}') AS platforms, d.last_active_at, d.cloud_sync,
-       {_ACCOUNT_STATE} AS account
+       {ACCOUNT_STATE} AS account
 FROM users u
 LEFT JOIN LATERAL (
     SELECT array_agg(platform ORDER BY created_at, id) AS platforms,
@@ -258,7 +258,7 @@ async def list_users(request: Request, pool=Depends(get_pool)) -> dict:
 
 _USER_SQL = f"""
 SELECT u.id, u.student_id, u.display_name, u.locale, u.created_at,
-       {_ACCOUNT_STATE} AS account, {_CLASS_REMINDERS_ON} AS class_reminders
+       {ACCOUNT_STATE} AS account, {_CLASS_REMINDERS_ON} AS class_reminders
 FROM users u
 LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso'
 {_NOTIFICATION_DOC}

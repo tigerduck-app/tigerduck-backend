@@ -1,0 +1,387 @@
+"""The portal's server-paged Students and Devices lists and the Devices
+page's deregister by filter (docs/portal/MOCK-SPEC.md 1.2, 2.4, 2.5), run
+against the server's tables. In the server suite for the reason
+test_portal_sync_job_retry.py gives."""
+
+from __future__ import annotations
+
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import asyncpg
+import pytest
+import pytest_asyncio
+from fastapi import HTTPException
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from portal.app.db import _asyncpg_dsn  # noqa: E402
+from portal.app.lists import ListQuery  # noqa: E402
+from portal.app.routes.devices import deregister_devices, query_devices  # noqa: E402
+from portal.app.routes.students import query_students  # noqa: E402
+from server.auth.models import (  # noqa: E402
+    DevicePushToken,
+    ExternalAccount,
+    ExternalAccountCredential,
+    User,
+    UserDevice,
+)
+from server.models import DeviceRegistration  # noqa: E402
+from server.syncjobs.models import SyncJob  # noqa: E402
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+def _request(path: str) -> SimpleNamespace:
+    return SimpleNamespace(state=SimpleNamespace(actor="ops@example.com"), url=SimpleNamespace(path=path))
+
+
+STUDENTS = _request("/api/students/query")
+DEVICES = _request("/api/devices/query")
+DEREGISTER = _request("/api/devices/deregister")
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def portal_pool(test_settings, db_session):
+    pool = await asyncpg.create_pool(
+        _asyncpg_dsn(test_settings.database_url), min_size=1, max_size=2
+    )
+    yield pool
+    await pool.close()
+
+
+async def _student(db_session, student_id: str, name: str, *, account: str = "active", failing: bool = False) -> User:
+    user = User(student_id=student_id, display_name=name)
+    db_session.add(user)
+    await db_session.flush()
+    ea = ExternalAccount(
+        user_id=user.id, provider="ntust_sso", external_user_id=student_id, credential_status=account
+    )
+    db_session.add(ea)
+    await db_session.flush()
+    db_session.add(
+        ExternalAccountCredential(
+            external_account_id=ea.id, encryption_key_id="v1", ciphertext=b"c", nonce=b"n", aad="a"
+        )
+    )
+    if failing:
+        db_session.add(
+            SyncJob(user_id=user.id, external_account_id=ea.id, job_type="moodle_assignments", status="failed")
+        )
+    return user
+
+
+async def _device(
+    db_session, user: User, client_id: str, platform: str, *, seen: timedelta, token: bool = True, **fields
+) -> UserDevice:
+    device = UserDevice(
+        user_id=user.id,
+        client_device_id=client_id,
+        platform=platform,
+        last_seen_at=datetime.now(UTC) - seen,
+        **fields,
+    )
+    db_session.add(device)
+    await db_session.flush()
+    if token:
+        db_session.add(
+            DevicePushToken(
+                device_id=device.id,
+                provider="fcm" if platform == "android" else "apns",
+                token_kind="standard",
+                token_hash=f"h-{client_id}",
+                token_value=f"v-{client_id}",
+                environment="production",
+            )
+        )
+    return device
+
+
+async def _people(db_session) -> dict:
+    """Four students and one app that never signed in:
+    - a (B11000001, 王小明): an iPhone seen now with cloud sync and an Android
+      phone seen an hour ago;
+    - b (B11000002, 李大華): an iPhone seen 3 days ago, signed out;
+    - c (M11000003, 陳美玲): no device;
+    - d (B11000004, 林志豪): an Android phone seen 10 days ago without a push
+      token, a sync job that gave up.
+    """
+    a = await _student(db_session, "B11000001", "王小明")
+    b = await _student(db_session, "B11000002", "李大華", account="expired")
+    c = await _student(db_session, "M11000003", "陳美玲")
+    d = await _student(db_session, "B11000004", "林志豪", failing=True)
+    a_phone = await _device(db_session, a, "IPHONE-A", "ios", seen=timedelta(0), cloud_sync_enabled=True, app_version="4.1.0")
+    a_android = await _device(db_session, a, "android-a", "android", seen=timedelta(hours=1), app_version="4.0.3", cloud_sync_enabled=False)
+    b_phone = await _device(db_session, b, "iphone-b", "ios", seen=timedelta(days=3), app_version="4.1.0", cloud_sync_enabled=False)
+    d_android = await _device(
+        db_session, d, "android-d", "android", seen=timedelta(days=10), token=False, server_push_enabled=False, cloud_sync_enabled=False
+    )
+    db_session.add(
+        DeviceRegistration(
+            device_id="anon-1",
+            user_id="anon-user-1",
+            platform="apple",
+            device_class="ipad",
+            pts_token_hex="",
+            device_token_hex="ab" * 32,
+            bundle_id="",
+            attrs_type="",
+            apns_env="",
+            created_at=datetime.now(UTC) - timedelta(days=30),
+            updated_at=datetime.now(UTC) - timedelta(days=20),
+        )
+    )
+    await db_session.commit()
+    return {
+        "a": a, "b": b, "c": c, "d": d,
+        "a_phone": a_phone, "a_android": a_android, "b_phone": b_phone, "d_android": d_android,
+    }
+
+
+async def _students(pool, **query) -> dict:
+    return await query_students(STUDENTS, ListQuery(**query), pool=pool)
+
+
+async def _devices(pool, **query) -> dict:
+    return await query_devices(DEVICES, ListQuery(**query), pool=pool)
+
+
+def _facet(page: dict, key: str) -> dict[str, int]:
+    return {f["value"]: f["count"] for f in page["facets"][key]}
+
+
+async def test_students_newest_active_first_with_each_row_and_facet(db_session, portal_pool):
+    p = await _people(db_session)
+
+    page = await _students(portal_pool)
+
+    assert [r["student_id"] for r in page["items"]] == ["B11000001", "B11000002", "B11000004", "M11000003"]
+    first = page["items"][0]
+    assert first["id"] == str(p["a"].id)
+    assert sorted(first["platforms"]) == ["android", "ios"]
+    assert (first["account"], first["cloud_sync"]) == ("signed_in", True)
+    assert page["items"][-1]["account"] is None
+    assert (page["total"], page["page"], page["per_page"]) == (4, 1, 50)
+    assert _facet(page, "account") == {"signed_in": 1, "needs_sign_in": 1, "failing": 1, "no_device": 1}
+    assert _facet(page, "family") == {"both": 1, "apple": 1, "android": 1, "none": 1}
+    assert _facet(page, "active") == {"today": 1, "week": 1, "older": 1, "never": 1}
+    assert _facet(page, "cloud_sync") == {"on": 1, "off": 2, "none": 1}
+
+
+async def test_students_facets_count_under_the_other_filters(db_session, portal_pool):
+    await _people(db_session)
+
+    page = await _students(portal_pool, filters={"family": ["apple", "both"]})
+
+    assert [r["student_id"] for r in page["items"]] == ["B11000001", "B11000002"]
+    # Its own filter's values stay countable; the others narrow to the two.
+    assert _facet(page, "family") == {"both": 1, "apple": 1, "android": 1, "none": 1}
+    assert _facet(page, "account") == {"signed_in": 1, "needs_sign_in": 1}
+
+
+@pytest.mark.parametrize(
+    ("sort", "expected"),
+    [
+        ("student_id", ["B11000001", "B11000002", "B11000004", "M11000003"]),
+        ("-student_id", ["M11000003", "B11000004", "B11000002", "B11000001"]),
+        ("last_active_at", ["B11000004", "B11000002", "B11000001", "M11000003"]),
+    ],
+)
+async def test_students_sort_both_ways(db_session, portal_pool, sort, expected):
+    await _people(db_session)
+
+    page = await _students(portal_pool, sort=sort)
+
+    assert [r["student_id"] for r in page["items"]] == expected
+
+
+@pytest.mark.parametrize(
+    ("q", "expected"),
+    [
+        ("b1100000", ["B11000001", "B11000002", "B11000004"]),
+        ("1100000", []),
+        ("美玲", ["M11000003"]),
+        ("iphone-a", ["B11000001"]),
+        ("IPHONE", []),
+        ("%", []),
+    ],
+)
+async def test_students_search_by_id_prefix_name_or_whole_device_id(db_session, portal_pool, q, expected):
+    await _people(db_session)
+
+    page = await _students(portal_pool, q=q)
+
+    assert [r["student_id"] for r in page["items"]] == expected
+
+
+async def test_students_search_by_the_server_device_id(db_session, portal_pool):
+    p = await _people(db_session)
+
+    page = await _students(portal_pool, q=str(p["d_android"].id).upper())
+
+    assert [r["student_id"] for r in page["items"]] == ["B11000004"]
+
+
+async def test_a_page_past_the_end_answers_the_last_and_per_page_is_capped(db_session, portal_pool):
+    await _people(db_session)
+
+    capped = await _students(portal_pool, per_page=500)
+    last = await _students(portal_pool, per_page=3, page=9)
+
+    assert capped["per_page"] == 200
+    assert (last["page"], [r["student_id"] for r in last["items"]]) == (2, ["M11000003"])
+
+
+@pytest.mark.parametrize(("field", "value"), [("filters", {"school": ["x"]}), ("sort", "-name")])
+async def test_an_unknown_filter_or_sort_is_refused(db_session, portal_pool, field, value):
+    await _people(db_session)
+
+    with pytest.raises(HTTPException) as refused:
+        await _students(portal_pool, **{field: value})
+
+    assert refused.value.status_code == 422
+
+
+async def test_the_search_text_reaches_no_audit_row(db_session, portal_pool):
+    await _people(db_session)
+
+    await _students(portal_pool, q="B11000001")
+    await _devices(portal_pool, q="王小明")
+
+    rows = await portal_pool.fetch("SELECT action, detail::text AS detail FROM admin_audit_log")
+    assert {r["action"] for r in rows} == {"user.list"}
+    assert not any("B11000001" in r["detail"] or "王小明" in r["detail"] for r in rows)
+
+
+async def test_devices_list_signed_in_devices_and_apps_that_never_signed_in(db_session, portal_pool):
+    p = await _people(db_session)
+
+    page = await _devices(portal_pool)
+
+    rows = {r["client_device_id"]: r for r in page["items"]}
+    assert list(rows) == ["IPHONE-A", "android-a", "iphone-b", "android-d", "anon-1"]
+    assert rows["IPHONE-A"]["user_id"] == str(p["a"].id)
+    assert (rows["IPHONE-A"]["push"], rows["android-d"]["push"]) == ("on", "no_token")
+    anonymous = rows["anon-1"]
+    assert (anonymous["user_id"], anonymous["platform"], anonymous["push"], anonymous["cloud_sync"]) == (
+        None, "ipados", "on", None,
+    )
+    assert _facet(page, "account") == {"signed_in": 4, "none": 1}
+    assert _facet(page, "app_version") == {"4.1.0": 2, "4.0.3": 1, "none": 2}
+    assert _facet(page, "push") == {"on": 4, "no_token": 1}
+    assert _facet(page, "cloud_sync") == {"on": 1, "off": 3, "none": 1}
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ({"filters": {"platform": ["android"]}}, ["android-a", "android-d"]),
+        ({"filters": {"account": ["none"]}}, ["anon-1"]),
+        ({"filters": {"push": ["no_token"]}}, ["android-d"]),
+        ({"q": "李大"}, ["iphone-b"]),
+        ({"q": "phone-"}, ["IPHONE-A", "iphone-b"]),
+    ],
+)
+async def test_devices_filter_search_and_sort(db_session, portal_pool, query, expected):
+    await _people(db_session)
+
+    page = await _devices(portal_pool, **query)
+
+    assert [r["client_device_id"] for r in page["items"]] == expected
+
+
+async def test_deregister_by_filter_takes_every_matching_device(db_session, portal_pool):
+    p = await _people(db_session)
+    match = {"filters": {"platform": ["ios", "ipados"]}, "q": ""}
+
+    result = await deregister_devices(DEREGISTER, pool=portal_pool, body={"match": match, "expect": 3})
+
+    assert result.status_code == 200
+    assert result.body == b'{"deleted":3}'
+    left = await portal_pool.fetch("SELECT client_device_id FROM user_devices WHERE deleted_at IS NULL")
+    assert {r["client_device_id"] for r in left} == {"android-a", "android-d"}
+    assert await portal_pool.fetchval("SELECT count(*) FROM device_registrations WHERE device_id = 'anon-1'") == 0
+    tokens = await portal_pool.fetch(
+        "SELECT status FROM device_push_tokens WHERE device_id = ANY($1::uuid[])",
+        [p["a_phone"].id, p["b_phone"].id],
+    )
+    assert {r["status"] for r in tokens} == {"invalidated"}
+    summary = await portal_pool.fetchval(
+        "SELECT detail::text FROM admin_audit_log WHERE action = 'device.deregister_matching'"
+    )
+    assert '"count": 3' in summary and '"platform"' in summary
+
+
+async def test_deregister_by_filter_refuses_a_changed_count(db_session, portal_pool):
+    await _people(db_session)
+    match = {"filters": {"platform": ["android"]}, "q": ""}
+
+    with pytest.raises(HTTPException) as refused:
+        await deregister_devices(DEREGISTER, pool=portal_pool, body={"match": match, "expect": 3})
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail == "The filters now match 2 devices, not 3. Nothing was deregistered."
+    assert await portal_pool.fetchval("SELECT count(*) FROM user_devices WHERE deleted_at IS NOT NULL") == 0
+    assert await portal_pool.fetchval("SELECT count(*) FROM admin_audit_log") == 0
+
+
+async def test_deregister_by_filter_never_stores_the_search_text(db_session, portal_pool):
+    await _people(db_session)
+    match = {"filters": {}, "q": "李大華"}
+
+    await deregister_devices(DEREGISTER, pool=portal_pool, body={"match": match, "expect": 1})
+
+    details = await portal_pool.fetch("SELECT detail::text AS detail FROM admin_audit_log")
+    assert details and not any("李大華" in (r["detail"] or "") for r in details)
+
+
+async def test_deregister_picked_ids_takes_only_those(db_session, portal_pool):
+    p = await _people(db_session)
+
+    result = await deregister_devices(
+        DEREGISTER, pool=portal_pool, body={"device_ids": [str(p["b_phone"].id), "anon-1"]}
+    )
+
+    assert result.body == b'{"deleted":2}'
+    left = await portal_pool.fetch("SELECT client_device_id FROM user_devices WHERE deleted_at IS NULL")
+    assert {r["client_device_id"] for r in left} == {"IPHONE-A", "android-a", "android-d"}
+    assert await portal_pool.fetchval("SELECT count(*) FROM device_registrations") == 0
+
+
+@pytest.mark.parametrize("body", [{"match": {"sort": 3}, "expect": 1}, {"match": {}, "expect": "1"}])
+async def test_deregister_by_filter_refuses_a_malformed_body(db_session, portal_pool, body):
+    await _people(db_session)
+
+    with pytest.raises(HTTPException) as refused:
+        await deregister_devices(DEREGISTER, pool=portal_pool, body=body)
+
+    assert refused.value.status_code == 422
+
+
+# Ties order by the random internal id, so these compare the sorted value.
+@pytest.mark.parametrize(("sort", "expected"), [("devices", [0, 1, 1, 2]), ("-devices", [2, 1, 1, 0])])
+async def test_students_sort_by_device_count(db_session, portal_pool, sort, expected):
+    await _people(db_session)
+
+    page = await _students(portal_pool, sort=sort)
+
+    assert [len(r["platforms"]) for r in page["items"]] == expected
+
+
+@pytest.mark.parametrize(
+    ("sort", "field", "expected"),
+    [
+        ("app_version", "app_version", ["4.0.3", "4.1.0", "4.1.0", None, None]),
+        ("-app_version", "app_version", ["4.1.0", "4.1.0", "4.0.3", None, None]),
+        ("-platform", "platform", ["ipados", "ios", "ios", "android", "android"]),
+        ("created_at", "client_device_id", ["anon-1"]),
+    ],
+)
+async def test_devices_sort_both_ways(db_session, portal_pool, sort, field, expected):
+    await _people(db_session)
+
+    page = await _devices(portal_pool, sort=sort)
+
+    assert [r[field] for r in page["items"]][: len(expected)] == expected
