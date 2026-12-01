@@ -106,7 +106,7 @@ function DeregisterButton({ device }: { device: StudentDevice }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const m = useMutation({
-    mutationFn: () => api<{ deleted: number }>("/api/devices/deregister", { method: "POST", json: { device_ids: [device.device_id] } }),
+    mutationFn: () => api<{ deleted: number }>("/api/devices/deregister", { method: "POST", json: { registration_ids: [device.device_id] } }),
     onSuccess: async () => {
       toast.success(`Deregistered ${deviceName(device)}`);
       setOpen(false);
