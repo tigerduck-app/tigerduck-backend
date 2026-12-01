@@ -31,8 +31,10 @@ export function Adoption() {
   });
   const d = daily.data;
   const minors = d ? Object.keys(d.days[0]?.minors ?? {}).sort((a, b) => compareVersions(b, a)) : [];
-  const config = Object.fromEntries(minors.map((m, i) => [m, { label: m, color: minorColor(family, i, minors.length, dark) }])) satisfies ChartConfig;
-  const data = d?.days.map((x) => ({ day: x.day, ...x.minors })) ?? [];
+  // Keyed by position: a minor is whatever an app reported.
+  const key = (i: number) => `m${i}`;
+  const config = Object.fromEntries(minors.map((m, i) => [key(i), { label: m, color: minorColor(family, i, minors.length, dark) }])) satisfies ChartConfig;
+  const data = d?.days.map((x) => ({ day: x.day, ...Object.fromEntries(minors.map((m, i) => [key(i), x.minors[m] ?? 0])) })) ?? [];
   const last = d?.days.at(-1);
   const total = last ? Object.values(last.minors).reduce((s, n) => s + n, 0) : 0;
 
@@ -71,8 +73,8 @@ export function Adoption() {
             <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={32} tickFormatter={(v: string) => monthDay(v, true)} />
             <YAxis tickLine={false} axisLine={false} width={40} />
             <ChartTooltip content={<ChartTooltipContent indicator="dot" labelFormatter={(v) => monthDay(String(v), true)} />} />
-            {[...minors].reverse().map((m) => (
-              <Area key={m} dataKey={m} stackId="v" type="monotone" fill={config[m].color} stroke={config[m].color} fillOpacity={0.85} isAnimationActive={false} />
+            {minors.map((_, i) => key(i)).reverse().map((k) => (
+              <Area key={k} dataKey={k} stackId="v" type="monotone" fill={config[k].color} stroke={config[k].color} fillOpacity={0.85} isAnimationActive={false} />
             ))}
           </AreaChart>
         </ChartContainer>
@@ -81,9 +83,9 @@ export function Adoption() {
       )}
       {d && (
         <ul aria-label="Legend" className="flex flex-wrap gap-x-3.5 gap-y-1.5 text-xs text-ink-2">
-          {minors.map((m) => (
+          {minors.map((m, i) => (
             <li key={m} className="flex items-center gap-1.5">
-              <span aria-hidden="true" className="size-3 rounded-[3px]" style={{ background: config[m].color }} />
+              <span aria-hidden="true" className="size-3 rounded-[3px]" style={{ background: config[key(i)].color }} />
               {m}
               <span className="tabular-nums text-ink-3">{last?.minors[m]?.toLocaleString("en-US")}</span>
             </li>

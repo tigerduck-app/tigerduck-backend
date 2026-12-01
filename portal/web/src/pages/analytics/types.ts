@@ -46,6 +46,7 @@ export type VersionDetail = {
   builds: { build: string | null; devices: number }[];
   os_versions: { platform: string; os_version: string | null; devices: number }[];
   models: { model: string | null; devices: number }[];
+  /** Devices with each switch on; `class_reminders` counts the devices of users who have them on. */
   features: Record<FeatureKey, number>;
   last_seen: { day: number; week: number; month: number; older: number };
 };

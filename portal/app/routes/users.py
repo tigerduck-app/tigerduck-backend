@@ -36,8 +36,8 @@ END
 """
 
 # The apps' platforms by family; a watch counts with its phone's.
-_ANDROID = "('android', 'wearos')"
-_APPLE = "('ios', 'ipados', 'macos', 'watchos')"
+ANDROID_PLATFORMS = "('android', 'wearos')"
+APPLE_PLATFORMS = "('ios', 'ipados', 'macos', 'watchos')"
 
 # One row per account: its devices' platforms and newest activity, and the
 # value of each filter of the Students list (docs/portal/MOCK-SPEC.md 2.4).
@@ -70,8 +70,8 @@ LEFT JOIN LATERAL (
            bool_or(cloud_sync_enabled) AS cloud_sync,
            count(*) AS devices,
            array_agg(id::text) || array_agg(lower(client_device_id)) AS device_ids,
-           bool_or(platform IN {_ANDROID}) AS android,
-           bool_or(platform IN {_APPLE}) AS apple
+           bool_or(platform IN {ANDROID_PLATFORMS}) AS android,
+           bool_or(platform IN {APPLE_PLATFORMS}) AS apple
     FROM user_devices WHERE user_id = u.id AND deleted_at IS NULL
     HAVING count(*) > 0
 ) d ON true
@@ -81,13 +81,13 @@ WHERE u.deleted_at IS NULL
 
 # server/push/course_reminders.py `_course_prefs`: on unless the user's
 # notification document turns `courses.enabled` falsy.
-_CLASS_REMINDERS_ON = """
+CLASS_REMINDERS_ON = """
 COALESCE(
     n.document #> '{courses,enabled}' NOT IN ('false', 'null', '0', '""'), true
 )
 """
 
-_NOTIFICATION_DOC = """
+NOTIFICATION_DOC = """
 LEFT JOIN user_settings_documents n
     ON n.user_id = u.id AND n.namespace = 'notification' AND n.deleted_at IS NULL
 """
@@ -139,9 +139,15 @@ SELECT count(DISTINCT s.user_id) {_RENEWALS}
 WHERE s.issued_at > now() - interval '7 days'
 """
 
-_LIVE_DEVICES = """
+# The devices of accounts not deleted, as `ud` and `u`; a reader adds its
+# joins, then `ud.deleted_at IS NULL`.
+ACCOUNT_DEVICES = """
 FROM user_devices ud
 JOIN users u ON u.id = ud.user_id AND u.deleted_at IS NULL
+"""
+
+_LIVE_DEVICES = f"""
+{ACCOUNT_DEVICES}
 WHERE ud.deleted_at IS NULL
 """
 
@@ -152,19 +158,22 @@ GROUP BY 1, 2
 ORDER BY 1, 2
 """
 
-# Class reminders are a user's setting, so they count users with a device.
-_FEATURES_SQL = f"""
-SELECT
-    count(DISTINCT u.id) AS users,
-    count(DISTINCT u.id) FILTER (WHERE {_CLASS_REMINDERS_ON}) AS class_reminders,
+# Each device switch's devices over `ud`. Class reminders, a user's setting
+# read with NOTIFICATION_DOC joined, are counted by each caller.
+DEVICE_FEATURE_COUNTS = """
     count(*) FILTER (WHERE ud.bulletin_push_enabled) AS bulletin_push,
     count(*) FILTER (WHERE ud.sync_live_activity) AS live_activity,
     count(*) FILTER (WHERE ud.sync_assignment_reminders) AS assignment_reminders,
     count(*) FILTER (WHERE ud.cloud_sync_enabled) AS cloud_sync,
     count(*) FILTER (WHERE ud.sync_course_names) AS course_name_sync
-FROM user_devices ud
-JOIN users u ON u.id = ud.user_id AND u.deleted_at IS NULL
-{_NOTIFICATION_DOC}
+"""
+
+_FEATURES_SQL = f"""
+SELECT count(DISTINCT u.id) AS users,
+       count(DISTINCT u.id) FILTER (WHERE {CLASS_REMINDERS_ON}) AS class_reminders,
+       {DEVICE_FEATURE_COUNTS}
+{ACCOUNT_DEVICES}
+{NOTIFICATION_DOC}
 WHERE ud.deleted_at IS NULL
 """
 
@@ -276,10 +285,10 @@ async def user_stats(pool=Depends(get_pool)) -> dict:
 
 _USER_SQL = f"""
 SELECT u.id, u.student_id, u.display_name, u.locale, u.created_at,
-       {ACCOUNT_STATE} AS account, {_CLASS_REMINDERS_ON} AS class_reminders
+       {ACCOUNT_STATE} AS account, {CLASS_REMINDERS_ON} AS class_reminders
 FROM users u
 LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso'
-{_NOTIFICATION_DOC}
+{NOTIFICATION_DOC}
 WHERE u.id = $1 AND u.deleted_at IS NULL
 """
 
