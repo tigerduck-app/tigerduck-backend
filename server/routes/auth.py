@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy import exists, select, update
 
 from server.auth.crypto import CredentialCipher, build_credential_aad
-from server.auth.dependencies import CurrentAuthDep
+from server.auth.dependencies import AnyAppVersionDep
 from server.auth.models import (
     CredentialStatus,
     ExternalAccount,
@@ -117,7 +117,7 @@ async def refresh(
 @router.patch("/credentials", response_model=UpdateCredentialsResponse)
 async def update_credentials(
     payload: UpdateCredentialsRequest,
-    auth: CurrentAuthDep,
+    auth: AnyAppVersionDep,
     request: Request,
     session: SessionDep,
 ) -> UpdateCredentialsResponse:
@@ -240,6 +240,6 @@ async def update_credentials(
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def logout(auth: CurrentAuthDep, session: SessionDep) -> None:
+async def logout(auth: AnyAppVersionDep, session: SessionDep) -> None:
     """Revoke the calling session. Idempotent — repeated logouts 204."""
     await service.logout(session, session_id=auth.session_id)
