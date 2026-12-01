@@ -20,6 +20,7 @@ Family = Literal["apple", "android"]
 FAMILIES: tuple[Family, ...] = ("apple", "android")
 DAILY_RANGES = (7, 30, 90)
 
+# As APP_FAMILIES in server/auth/models/enums.py.
 _FAMILY = (
     "CASE WHEN ud.platform IN ('android', 'wearos') THEN 'android'"
     " WHEN ud.platform IN ('ios', 'ipados', 'macos', 'watchos') THEN 'apple' END"
@@ -82,7 +83,8 @@ def version_key(version: str) -> tuple:
     number, a missing or non-numeric part as 0, then by the text, so
     "4.1.0-fdroid" follows "4.1.0"."""
     parts = re.split(r"[.-]", version)
-    return tuple(int(p) if p.isdigit() else 0 for p in parts), version
+    # Only ASCII digits: a stored version is whatever the app sent.
+    return tuple(int(p) if p.isascii() and p.isdigit() else 0 for p in parts), version
 
 
 def minor_of(version: str) -> str:
@@ -164,10 +166,16 @@ async def daily(
     by_day: dict = {}
     for r in rows:
         by_day.setdefault(r["day"], {})[r["minor"]] = r["devices"]
+    # Every day names every minor of the range, as the chart takes its series
+    # from the first day.
+    minors = sorted({r["minor"] for r in rows}, key=version_key, reverse=True)
     return {
         "family": family,
         "since": since or today,
-        "days": [{"day": day, "minors": minors} for day, minors in by_day.items()],
+        "days": [
+            {"day": day, "minors": {m: counts.get(m, 0) for m in minors}}
+            for day, counts in by_day.items()
+        ],
     }
 
 

@@ -49,9 +49,9 @@ async def _devices(db_session, *specs: dict, user: User | None = None) -> list[U
 
 
 async def test_versions_order_numerically_with_fdroid_after_play() -> None:
-    versions = ["4.1.0-fdroid", "4.10.0", "4.1.0", "4.9.2", "4.2"]
+    versions = ["4.1.0-fdroid", "4.10.0", "4.1.0", "4.9.2", "4.2", "beta", "4.\u00b2"]
     assert sorted(versions, key=routes.version_key, reverse=True) == [
-        "4.10.0", "4.9.2", "4.2", "4.1.0-fdroid", "4.1.0",
+        "4.10.0", "4.9.2", "4.2", "4.1.0-fdroid", "4.1.0", "4.\u00b2", "beta",
     ]
     assert [routes.minor_of(v) for v in ("4.1.0-fdroid", "4.10.3", "beta")] == [
         "4.1", "4.10", "beta",
@@ -149,12 +149,14 @@ async def test_daily_active_devices_by_minor_since_the_record_began(pool, db_ses
 
     body = await routes.daily(pool, "apple", 7)
     assert body["since"] == TODAY - timedelta(days=20)
+    # 4.1 first shows today and still has a series from the first day on.
     assert body["days"] == [
-        {"day": TODAY - timedelta(days=1), "minors": {"4.0": 1}},
-        {"day": TODAY, "minors": {"4.0": 1, "4.1": 1}},
+        {"day": TODAY - timedelta(days=1), "minors": {"4.1": 0, "4.0": 1}},
+        {"day": TODAY, "minors": {"4.1": 1, "4.0": 1}},
     ]
+    assert list(body["days"][0]["minors"]) == ["4.1", "4.0"]
     month = await routes.daily(pool, "apple", 30)
-    assert month["days"][0] == {"day": TODAY - timedelta(days=20), "minors": {"4.0": 1}}
+    assert month["days"][0] == {"day": TODAY - timedelta(days=20), "minors": {"4.1": 0, "4.0": 1}}
     android = await routes.daily(pool, "android", 7)
     assert android["days"] == [{"day": TODAY, "minors": {"4.1": 1}}]
 
