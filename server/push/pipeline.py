@@ -1153,6 +1153,15 @@ async def _activity_already_registered(
     )
 
 
+def _attempt_code(provider: str, result: SendResult) -> str:
+    """APNs' reason, such as `Unregistered`, over its HTTP status; FCM's
+    status is its code already and its description free text."""
+    reason = result.description
+    if provider == "apns" and str(result.status).isdigit() and reason and reason.isalnum():
+        return reason[:64]
+    return str(result.status)[:64]
+
+
 async def _registered(
     session: AsyncSession,
     *,
@@ -1480,7 +1489,7 @@ async def _send_one(
             provider=delivery.provider,
             attempt=delivery.attempts,
             result="accepted" if result.success else "rejected",
-            code=None if result.success else str(result.status)[:64],
+            code=None if result.success else _attempt_code(delivery.provider, result),
             at=datetime.now(UTC),
         )
     )
