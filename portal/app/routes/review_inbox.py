@@ -20,10 +20,9 @@ from .course_announcements import (
     LOCK_ITEMS,
     WAITS_ON_CHOICE_SQL,
     approve_one,
-    choice_of,
     reject_one,
 )
-from .course_changes import _bad, is_id, lock_courses, pending_item
+from .course_changes import _bad, choice_of, is_id, lock_courses, pending_item
 
 router = APIRouter(prefix="/api/course-announcements")
 

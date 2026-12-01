@@ -99,7 +99,7 @@ _VIOLATIONS = (
 # no later extraction of the announcement has finished.
 _ITEM = """
 SELECT i.id, i.course_no, i.action, i.payload, i.course_change_id, i.state,
-       a.id AS announcement_id, a.term_code,
+       i.reextracted_payload, i.deleted_change_id, a.id AS announcement_id, a.term_code,
        e.version = a.modified_at AND NOT EXISTS (
            SELECT 1 FROM course_announcement_extractions AS later
            WHERE later.announcement_id = a.id AND later.status = 'done' AND later.id > e.id
@@ -398,6 +398,17 @@ async def pending_item(conn, item_id) -> asyncpg.Record | JSONResponse:
     return item
 
 
+def choice_of(item) -> str | None:
+    """The choice an item waits on (`resolve`): `edited` for a re-extraction
+    over a change an operator edited, `deleted` for one bringing back a
+    change they deleted. Once set it never clears."""
+    if item["reextracted_payload"] is not None:
+        return "edited"
+    if item["action"] == "add" and item["deleted_change_id"] is not None:
+        return "deleted"
+    return None
+
+
 async def _lock_items(conn, change_id: int) -> None:
     """Locks the review items that wrote, replace or remove the change, before
     the change itself: deleting it updates them, and approving one locks them
@@ -524,11 +535,13 @@ async def replace_change(
     item_id=None,
     keep_note_en=False,
     decision: str = "approved",
+    choosing=False,
 ) -> dict | JSONResponse:
     """Replaces change `change_id` with the one `body` describes, approving
     the replace item `item_id` when it comes from one. With `keep_note_en`,
     `body` is the item's own change, which keeps the change's English note as
-    `kept_note_en` does. Returns its term, course and columns."""
+    `kept_note_en` does. `choosing`: the item's choice was made, so it may go.
+    Returns its term, course and columns."""
     await _lock_items(conn, change_id)
     # NO KEY UPDATE, since the id stays: a term delete's foreign key check
     # then still reads this row, and cannot deadlock with the term lock below.
@@ -548,6 +561,8 @@ async def replace_change(
             return item
         if item["action"] != "replace" or item["course_change_id"] != change_id:
             return _bad("the item does not replace this change", 409)
+        if not choosing and choice_of(item):
+            return _bad("the item waits on a choice", 409)
     if "course_no" in body and _text(body["course_no"]) != current["course_no"]:
         return _bad(
             f"the change belongs to {current['course_no']}; add one to the other course"
@@ -695,6 +710,8 @@ async def create_change(
                 return item
             if (item["action"], item["term_code"], item["course_no"]) != ("add", term, course_no):
                 return _bad("the item does not add a change to this course", 409)
+            if choice_of(item):
+                return _bad("the item waits on a choice", 409)
         elif body.get("announcement_id") is not None:
             announcement_id = await _announcement_of(conn, term, course_no, body["announcement_id"])
             if isinstance(announcement_id, JSONResponse):

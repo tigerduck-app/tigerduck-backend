@@ -20,7 +20,11 @@ from portal.app.routes.course_announcements import (  # noqa: E402
     get_announcement,
     reject_item,
 )
-from portal.app.routes.course_changes import delete_change, update_change  # noqa: E402
+from portal.app.routes.course_changes import (  # noqa: E402
+    create_change,
+    delete_change,
+    update_change,
+)
 from portal.app.routes.review_inbox import (  # noqa: E402
     approve_announcement,
     inbox,
@@ -309,6 +313,38 @@ async def test_an_item_that_waits_on_a_choice_is_not_approved_alone(term, pool, 
     await db_session.commit()
 
     response = await approve_item(item.id, _request(), pool=pool)
+
+    assert (response.status_code, _body(response)["detail"]) == (409, "the item waits on a choice")
+    assert await pool.fetchval("SELECT count(*) FROM course_changes") == 0
+
+
+async def test_saving_a_replace_that_waits_on_a_choice_from_its_form_is_refused(
+    term, pool, db_session,
+):
+    _, change_id, _, replace_id = await _edited_by_hand(pool, db_session)
+
+    response = await update_change(
+        change_id, _request(), pool=pool,
+        body={"kind": "room", "mode": "day", "day": TUE, "room": "IB-303", "item_id": replace_id},
+    )
+
+    assert (response.status_code, _body(response)["detail"]) == (409, "the item waits on a choice")
+    assert await pool.fetchval("SELECT room FROM course_changes WHERE id = $1", change_id) == (
+        "IB-305"
+    )
+    assert (await _item_row(pool, replace_id))["state"] == "pending"
+
+
+async def test_saving_an_add_that_waits_on_a_choice_from_its_form_is_refused(
+    term, pool, db_session,
+):
+    _, _, add_id = await _deleted_by_hand(pool, db_session)
+
+    response = await create_change(
+        "1151", _request(), pool=pool,
+        body={"course_no": COURSE, "kind": "cancelled", "mode": "day", "day": TUE,
+              "item_id": add_id},
+    )
 
     assert (response.status_code, _body(response)["detail"]) == (409, "the item waits on a choice")
     assert await pool.fetchval("SELECT count(*) FROM course_changes") == 0

@@ -25,6 +25,7 @@ from .course_changes import (
     _bad,
     _change_to_dict,
     add_change,
+    choice_of,
     is_id,
     item_body,
     item_payload,
@@ -158,17 +159,6 @@ def _approvable(checks: dict | None) -> bool:
 
 def hard_ok(checks: dict | None) -> bool:
     return all((checks or {}).get(code, {}).get("ok") is not False for code in HARD_CHECKS)
-
-
-def choice_of(item) -> str | None:
-    """The choice an item waits on (`resolve`): `edited` for a re-extraction
-    over a change an operator edited, `deleted` for one bringing back a
-    change they deleted. Once set it never clears."""
-    if item["reextracted_payload"] is not None:
-        return "edited"
-    if item["action"] == "add" and item["deleted_change_id"] is not None:
-        return "deleted"
-    return None
 
 
 # choice_of as SQL over items `i`.
@@ -472,7 +462,8 @@ async def approve_one(
         action = "course_change.create"
     elif item["action"] == "replace" and change_id is not None:
         written = await replace_change(
-            conn, actor, change_id, item_body(item), item_id, keep_note_en=True, decision=decision
+            conn, actor, change_id, item_body(item), item_id,
+            keep_note_en=True, decision=decision, choosing=choosing,
         )
         action = "course_change.update"
     elif item["action"] == "remove" and change_id is not None:
