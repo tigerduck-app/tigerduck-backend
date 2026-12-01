@@ -176,6 +176,32 @@ async def test_signed_out_devices_share_a_daily_cap(client, monkeypatch):
     assert [r.client_device_id for r in await _stored(client)] == ["ipad-0001"]
 
 
+async def test_overlapping_signed_out_uploads_share_the_daily_cap(client, monkeypatch):
+    monkeypatch.setattr(crashes, "ANONYMOUS_DAILY_MAX", 1)
+    devices = ("ipad-0001", "ipad-0002")
+    for device in devices:
+        await _register(client, device)
+    engine = client.app.state.engine
+
+    async def upload(device: str):
+        return await client.post("/v4/crashes/anonymous", json={
+            "device_id": device, "device_secret": SECRET, "reports": [_report()],
+        })
+
+    async with engine.connect() as holder:
+        await holder.execute(
+            text("SELECT pg_advisory_xact_lock(:ns, :key)"),
+            {"ns": crashes._UPLOAD_LOCK, "key": crashes._SIGNED_OUT_KEY},
+        )
+        sends = [asyncio.create_task(upload(d)) for d in devices]
+        await _until_queries_wait_for_a_lock(engine, count=2)
+        await holder.commit()
+    replies = sorted(r.status_code for r in [await send for send in sends])
+
+    assert replies == [204, 429]
+    assert len(await _stored(client)) == 1
+
+
 async def test_a_retried_report_takes_no_room(client, monkeypatch):
     login = await do_login(client)
     monkeypatch.setattr(crashes, "DEVICE_DAILY_MAX", 2)
