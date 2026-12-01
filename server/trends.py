@@ -68,7 +68,8 @@ def school_hooks(target: SchoolTarget, hooks: Mapping[str, list] | None = None) 
     school server: sent, then answered unless 429 or 5xx, since a refusal of
     one account or item is the server answering. One never answered failed.
     Last among the request hooks, so a request an earlier one stops was
-    never sent."""
+    never sent. httpx runs response hooks before the body is read, so the
+    answered hook reads it: a body that times out is not answered."""
 
     async def sent(request: httpx.Request) -> None:
         bucket = _bucket(datetime.now(timezone.utc))
@@ -78,6 +79,7 @@ def school_hooks(target: SchoolTarget, hooks: Mapping[str, list] | None = None) 
     async def answered(response: httpx.Response) -> None:
         bucket = response.request.extensions.get("school_bucket")
         if bucket is not None and response.status_code != 429 and response.status_code < 500:
+            await response.aread()
             _school[(bucket, target, "answered")] += 1
 
     hooks = hooks or {}

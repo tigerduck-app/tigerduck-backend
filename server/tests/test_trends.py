@@ -114,9 +114,16 @@ async def test_a_school_request_is_counted_by_its_client(db_session, prepared_en
     trends._school.clear()
     answers = iter([httpx.Response(503), httpx.Response(200, json={"ok": 1}), httpx.Response(404)])
 
+    class Stalls(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            raise httpx.ReadTimeout("body")
+            yield b""
+
     def answer(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/down"):
             raise httpx.ConnectError("down", request=request)
+        if request.url.path.endswith("/stalls"):
+            return httpx.Response(200, stream=Stalls())
         return next(answers)
 
     async def stop(request: httpx.Request) -> None:
@@ -134,6 +141,9 @@ async def test_a_school_request_is_counted_by_its_client(db_session, prepared_en
         assert (await client.get("https://school.test/missing")).status_code == 404
         with pytest.raises(httpx.ConnectError):
             await client.get("https://school.test/down")
+        # Headers, then a body that times out.
+        with pytest.raises(httpx.ReadTimeout):
+            await client.get("https://school.test/stalls")
         with pytest.raises(RuntimeError):
             await client.get("https://school.test/stopped")
     finally:
@@ -142,7 +152,7 @@ async def test_a_school_request_is_counted_by_its_client(db_session, prepared_en
 
     factory = build_session_factory(prepared_engine)
     await trends.flush_school_counts(factory, test_settings)
-    assert await _school_counts(prepared_engine) == {"courses": (2, 2)}
+    assert await _school_counts(prepared_engine) == {"courses": (2, 3)}
 
     # A request flushed as sent and answered after evens out in its bucket.
     bucket = trends._bucket(DEC_2)
