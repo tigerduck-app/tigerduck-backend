@@ -18,6 +18,7 @@ from portal.app.routes import device_page as routes  # noqa: E402
 from server.auth.models import PushDelivery, PushJob  # noqa: E402
 from server.bulletins.models import Bulletin, BulletinDispatch  # noqa: E402
 from server.models import DeviceRegistration  # noqa: E402
+from server.sync.models import UserBulletinSubscription  # noqa: E402
 from server.tests.test_portal_app_versions import pool  # noqa: E402, F401
 from server.tests.test_portal_course_announcements import _request  # noqa: E402
 from server.tests.test_portal_student import _student  # noqa: E402
@@ -29,8 +30,8 @@ NOW = datetime.now(UTC)
 
 def _registration(device_id: str, **fields) -> DeviceRegistration:
     return DeviceRegistration(
-        device_id=device_id, user_id=f"anon-{device_id}", platform="ios", pts_token_hex="",
-        bundle_id="", attrs_type="", apns_env="production", **fields,
+        device_id=device_id, user_id=f"anon-{device_id}", platform="apple",
+        bundle_id="", attrs_type="", apns_env="production", **{"pts_token_hex": "", **fields},
     )
 
 
@@ -84,6 +85,7 @@ async def test_an_app_that_never_signed_in_shows_its_bulletin_pushes(pool, db_se
     pushes = await routes.device_timeline("anon-1", _request(), pool=pool)
 
     assert (shown["user_id"], shown["device"]["push_token"]["provider"]) == (None, "apns")
+    assert shown["device"]["platform"] == "ios"
     assert (shown["bulletin"]["last_push_at"], shown["bulletin"]["subscriptions"]) == (NOW, 0)
     assert [(e["title"], e["status"]) for e in pushes["entries"]] == [("Library closed", "Accepted")]
     assert await _actions(pool) == ["device.view", "device.view"]
@@ -94,3 +96,37 @@ async def test_an_unknown_device_is_not_found(pool, db_session):
         with pytest.raises(HTTPException) as raised:
             await read("nobody", _request(), pool=pool)
         assert raised.value.status_code == 404
+
+
+async def test_a_signed_in_devices_bulletins_are_its_own(pool, db_session):
+    user, phone = await _student(db_session)
+    # The registration it had before signing in, with its old subscription.
+    db_session.add(_registration("C-1", device_token_hex="ab", linked_user_id=user.id))
+    db_session.add(UserBulletinSubscription(user_id=user.id, device_id=phone.id, name="Library"))
+    job = PushJob(
+        user_id=user.id, dedupe_key="bulletin:1:1", channel="bulletin", scenario="bulletin",
+        fire_at=NOW, available_at=NOW, payload={"title": "Library closed"}, status="sent",
+    )
+    db_session.add(job)
+    await db_session.flush()
+    token = await pool.fetchval("SELECT id FROM device_push_tokens")
+    db_session.add(PushDelivery(
+        push_job_id=job.id, user_id=user.id, device_id=phone.id, push_token_id=token,
+        provider="apns", token_kind="standard", token_hash="h1", status="sent", sent_at=NOW,
+    ))
+    await db_session.commit()
+
+    shown = await routes.device_detail(str(phone.id), _request(), pool=pool)
+
+    assert shown["bulletin"]["subscriptions"] == 1
+    assert shown["bulletin"]["last_push_at"] == NOW
+
+
+async def test_an_ipad_without_its_delivery_token_shows_none(pool, db_session):
+    # A deregistered iPad keeps its push-to-start token, which takes no bulletin.
+    db_session.add(_registration("ipad-1", device_class="ipad", pts_token_hex="cd"))
+    await db_session.commit()
+
+    shown = await routes.device_detail("ipad-1", _request(), pool=pool)
+
+    assert (shown["device"]["platform"], shown["device"]["push_token"]) == ("ipados", None)

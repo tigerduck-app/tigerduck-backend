@@ -25,7 +25,10 @@ from server.auth.models import (
 )
 from server.auth.switch_overrides import release_reported
 from server.push.custom_push_targeting import TargetFilter, resolve_signed_in_targets
+from server.routes import student_interventions
+from server.sync.changelog import lock_sync_state
 from server.sync.models import UserChangeLog, UserCourse, UserCourseOverride
+from server.sync.shared_data import count_shared_data
 from server.syncjobs.devices import has_syncing_device
 from server.syncjobs.models import SyncJob
 from server.tests.test_user_devices_v3 import bearer, do_login
@@ -216,6 +219,28 @@ async def test_a_push_is_resent_and_a_test_push_goes_to_one_device(admin_client)
     )
 
 
+async def test_a_resent_popup_shows_again(admin_client):
+    user_id, phone = await _student(admin_client)
+    shown_once = "a" * 32
+    async with admin_client.app.state.session_factory() as s:
+        sent = PushJob(
+            user_id=user_id, device_id=phone, dedupe_key=f"custom:{shown_once}:{phone}",
+            channel="custom", scenario="custom", fire_at=NOW, available_at=NOW,
+            payload={"kind": "custom_push_popup", "notification_id": shown_once}, status="sent",
+        )
+        s.add(sent)
+        await s.commit()
+        sent_id = sent.id
+
+    _, ran = await _run(admin_client, user_id, {"action": "resend_push", "push_job_id": sent_id})
+
+    assert ran.status_code == 200, ran.text
+    [again] = await _one(admin_client, select(PushJob).where(PushJob.status == "pending"))
+    resend = again.payload["notification_id"]
+    assert resend != shown_once and len(resend) == 32
+    assert again.dedupe_key == f"custom:{shown_once}:{phone}:resend:{resend}"
+
+
 async def test_ending_a_session_ends_its_live_rival_too(admin_client):
     user_id, phone = await _student(admin_client)
     async with admin_client.app.state.session_factory() as s:
@@ -296,6 +321,26 @@ async def test_shared_sync_data_is_counted_then_deleted(admin_client):
     assert await _one(admin_client, select(func.count()).select_from(UserCourse)) == [0]
     logged = await _one(admin_client, select(UserChangeLog.operation))
     assert logged == ["delete"]
+
+
+async def test_shared_sync_data_is_counted_under_the_sync_lock(admin_client, monkeypatch):
+    user_id, _ = await _student(admin_client)
+    calls: list[str] = []
+
+    async def locked(session, user):
+        calls.append("lock")
+        return await lock_sync_state(session, user)
+
+    async def counted(session, user):
+        calls.append("count")
+        return await count_shared_data(session, user)
+
+    monkeypatch.setattr(student_interventions, "lock_sync_state", locked)
+    monkeypatch.setattr(student_interventions, "count_shared_data", counted)
+
+    await _preview(admin_client, user_id, {"action": "delete_sync_data"})
+
+    assert calls == ["lock", "count"]
 
 
 async def test_an_unknown_student_or_another_students_device_is_refused(admin_client):

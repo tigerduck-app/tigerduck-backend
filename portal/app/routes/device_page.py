@@ -13,20 +13,32 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ..audit import audit
 from ..db import get_pool
+from .devices import REGISTRATION_PLATFORM_SQL, REGISTRATION_TOKEN_SQL
 from .student import DEVICE_SELECT, PAGE, device_view, next_cursor, parse_cursor, push_entry
 
 router = APIRouter(prefix="/api/devices")
 
-_SIGNED_IN_SQL = f"{DEVICE_SELECT} WHERE id = $1 AND deleted_at IS NULL"
+_SIGNED_IN_SQL = f"""{DEVICE_SELECT}
+WHERE id = $1 AND deleted_at IS NULL
+  AND user_id IN (SELECT id FROM users WHERE deleted_at IS NULL)"""
 
-_REGISTRATION_SQL = """
-SELECT device_id, platform, apns_env, server_push_enabled, linked_user_id,
-       pts_token_hex <> '' OR device_token_hex IS NOT NULL AS has_token,
-       created_at, updated_at
-FROM device_registrations
-WHERE device_id = $1
+_REGISTRATION_SQL = f"""
+SELECT r.device_id, {REGISTRATION_PLATFORM_SQL} AS platform, r.platform = 'android' AS android,
+       r.apns_env, r.server_push_enabled, r.linked_user_id,
+       {REGISTRATION_TOKEN_SQL} IS NOT NULL AS has_token, r.created_at, r.updated_at
+FROM device_registrations r
+WHERE r.device_id = $1
 """
 
+# A signed-in device's bulletin rules and pushes: its own subscriptions and
+# the deliveries of the bulletin channel.
+_SIGNED_IN_BULLETIN_SQL = """
+SELECT (SELECT count(*) FROM user_bulletin_subscriptions WHERE device_id = $1 AND enabled) AS subscriptions,
+       (SELECT max(pd.sent_at) FROM push_deliveries pd JOIN push_jobs pj ON pj.id = pd.push_job_id
+        WHERE pd.device_id = $1 AND pj.channel = 'bulletin' AND pd.status = 'sent') AS last_push_at
+"""
+
+# An anonymous registration's, keyed by its id.
 _BULLETIN_SQL = """
 SELECT (SELECT count(*) FROM bulletin_subscriptions WHERE device_id = $1 AND enabled) AS subscriptions,
        (SELECT max(sent_at) FROM bulletin_dispatches WHERE device_id = $1 AND status = 'sent')
@@ -80,7 +92,7 @@ def _registration_view(row) -> dict:
         "app_build": None,
         "os_version": None,
         "push_token": (
-            {"provider": "fcm" if row["platform"] == "android" else "apns", "environment": row["apns_env"]}
+            {"provider": "fcm" if row["android"] else "apns", "environment": row["apns_env"]}
             if row["has_token"]
             else None
         ),
@@ -101,7 +113,8 @@ async def device_detail(
         if signed_in is not None:
             await audit(conn, request, "student.view", user_id=signed_in["user_id"])
             view = device_view(signed_in)
-            bulletin_key, user_id = signed_in["client_device_id"], signed_in["user_id"]
+            bulletin = await conn.fetchrow(_SIGNED_IN_BULLETIN_SQL, signed_in["id"])
+            user_id = signed_in["user_id"]
             enabled = view["switches"]["bulletin_push"]
         else:
             registration = await conn.fetchrow(_REGISTRATION_SQL, device_id)
@@ -109,9 +122,9 @@ async def device_detail(
                 raise HTTPException(404, "device not found")
             await audit(conn, request, "device.view", registration_id=device_id)
             view = _registration_view(registration)
-            bulletin_key, user_id = device_id, registration["linked_user_id"]
+            bulletin = await conn.fetchrow(_BULLETIN_SQL, device_id)
+            user_id = registration["linked_user_id"]
             enabled = registration["server_push_enabled"]
-        bulletin = await conn.fetchrow(_BULLETIN_SQL, bulletin_key)
     return {
         "device": view,
         "user_id": str(user_id) if user_id else None,
