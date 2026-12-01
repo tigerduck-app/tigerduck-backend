@@ -113,11 +113,16 @@ async def test_push_counts_what_the_push_page_counts(pool, db_session) -> None:
     for status in ("pending", "skipped"):
         await _deliveries(pool, job, status, 5, now - timedelta(minutes=5))
     await _deliveries(pool, job, "failed", 5, now - timedelta(hours=25))
-    # A job that found no device fails without a delivery.
-    db_session.add(PushJob(user_id=job.user_id, dedupe_key="none", channel="system",
-                           scenario="s", fire_at=now, payload={}, status="failed",
-                           updated_at=now - timedelta(minutes=5)))
+    # A job that found no device fails without a delivery; one whose
+    # deliveries were all skipped fails having offered nothing.
+    no_device, all_skipped = (
+        PushJob(user_id=job.user_id, dedupe_key=key, channel="system", scenario="s",
+                fire_at=now, payload={}, status="failed", updated_at=now - timedelta(minutes=5))
+        for key in ("no device", "all skipped")
+    )
+    db_session.add_all([no_device, all_skipped])
     await db_session.commit()
+    await _deliveries(pool, all_skipped, "skipped", 2, now - timedelta(minutes=5))
     light = await _light(pool, routes._push, now)
     assert light["detail"] == "3 of 4 accepted"
     history = light["history"]

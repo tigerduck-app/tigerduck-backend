@@ -150,7 +150,8 @@ GROUP BY 1
 # Push jobs and their deliveries are kept a year (server/push/retention.py), so
 # each part reads only the last 8 days by the time its index holds; a delivery
 # is updated when it is sent. A job that found no device fails without a
-# delivery; anonymous devices take bulletins without a job.
+# delivery, and one whose deliveries were all skipped offered nothing
+# (server/push/pipeline.py); anonymous devices take bulletins without a job.
 PUSH_OUTCOMES = """
 WITH outcomes AS (
     SELECT j.channel, pd.status, COALESCE(pd.sent_at, pd.updated_at) AS at
@@ -160,8 +161,7 @@ WITH outcomes AS (
     SELECT j.channel, j.status, j.updated_at
     FROM push_jobs j
     WHERE j.status = 'failed' AND j.updated_at > now() - interval '8 days' AND NOT EXISTS (
-        SELECT 1 FROM push_deliveries pd
-        WHERE pd.push_job_id = j.id AND pd.status IN ('sent', 'failed')
+        SELECT 1 FROM push_deliveries pd WHERE pd.push_job_id = j.id
     )
     UNION ALL
     SELECT 'bulletin', status, COALESCE(sent_at, updated_at)
