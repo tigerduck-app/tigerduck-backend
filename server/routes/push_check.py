@@ -16,9 +16,9 @@ from sqlalchemy import func, or_, select
 
 from server.admin_audit import AdminAuditLog
 from server.auth.models import DevicePushToken, PushJob, PushJobStatus, User, UserDevice
-from server.auth.service import user_is_active
 from server.bulletins.user_dispatch import CHANNEL as BULLETIN_CHANNEL
 from server.db import SessionDep
+from server.sync.models import UserBulletinSubscription
 from server.push.client_versions import schedules_reminders_locally
 from server.push.course_reminders import CHANNEL as COURSE_CHANNEL
 from server.push.dedupe import SCHEDULE_CHANNEL
@@ -58,17 +58,28 @@ def _check(id_: str, label: str, ok: bool, detail: str) -> dict:
     return {"id": id_, "label": label, "ok": ok, "detail": detail}
 
 
-async def _next_job(session, user_id: uuid.UUID, device_id: uuid.UUID, kind: str, now: datetime):
+async def _next_job(session, user_id: uuid.UUID, device_id: uuid.UUID, kind: str):
+    """The earliest pending job of `kind` this device would get; one already
+    due waits for the next round."""
     channel, scenario = _JOBS[kind]
     query = select(func.min(PushJob.fire_at)).where(
         PushJob.user_id == user_id,
         PushJob.channel == channel,
         PushJob.status == PushJobStatus.pending.value,
-        PushJob.fire_at >= now,
         or_(PushJob.device_id.is_(None), PushJob.device_id == device_id),
     )
     if scenario is not None:
         query = query.where(PushJob.scenario == scenario)
+    if kind == "live_activity":
+        # A start, which goes to this device's push-to-start token; the
+        # pipeline cancels a schedule job without a device.
+        query = query.where(
+            PushJob.device_id == device_id,
+            PushJob.payload["kind"].astext.is_distinct_from("live_activity_end"),
+        )
+    if kind == "sync_wake":
+        # The device whose change filed the wake is not woken.
+        query = query.where(PushJob.payload["source_device_id"].astext.is_distinct_from(str(device_id)))
     return await session.scalar(query)
 
 
@@ -87,8 +98,7 @@ async def push_check(
     now = datetime.now(UTC)
     channel, scenario = _JOBS[body.kind]
     token_kind = token_kind_for(channel, None)
-    active = await user_is_active(session, user_id)
-    checks = [_check("account", "Account active", active, "Active" if active else "Not active")]
+    checks = []
     for rule in recipient_rules(channel, scenario, token_kind, now):
         met = await session.scalar(
             select(
@@ -122,9 +132,16 @@ async def push_check(
         )
     next_at = None
     if body.kind == "bulletin":
-        checks.append(_check("due", "Something to send", True, "When a bulletin matches the device"))
+        # A bulletin is filed for a device whose subscription matches it.
+        subscribed = await session.scalar(
+            select(func.count()).where(
+                UserBulletinSubscription.device_id == device.id,
+                UserBulletinSubscription.enabled.is_(True),
+            )
+        )
+        checks.append(_check("due", "Bulletin subscriptions", bool(subscribed), str(subscribed)))
     else:
-        next_at = await _next_job(session, user_id, device.id, body.kind, now)
+        next_at = await _next_job(session, user_id, device.id, body.kind)
         checks.append(
             _check(
                 "due",
