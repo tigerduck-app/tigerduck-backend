@@ -150,7 +150,7 @@ export function AnnouncementDetail({
             <button
               type="button"
               onClick={() => reextract.mutate()}
-              disabled={reextract.isPending || extracting(d) || d.route === "unclassified"}
+              disabled={reextract.isPending || extracting(d) || blocked || d.route === "unclassified"}
               className="inline-flex items-center gap-1 text-link hover:underline disabled:text-muted-foreground disabled:no-underline"
             >
               <RefreshCw aria-hidden="true" className={cn("size-3.5", (reextract.isPending || extracting(d)) && "motion-safe:animate-spin")} />
@@ -186,7 +186,13 @@ export function AnnouncementDetail({
 
       <AnnouncementText detail={d} />
 
-      <section aria-labelledby={`${id}-changes`} className="flex flex-col gap-3">
+      {/* Its items give way to the extraction's when it ends, so none opens a form meanwhile. */}
+      <section
+        aria-labelledby={`${id}-changes`}
+        aria-busy={extracting(d)}
+        inert={extracting(d)}
+        className={cn("flex flex-col gap-3", extracting(d) && "opacity-60")}
+      >
         <h3 id={`${id}-changes`} className="text-sm font-semibold">
           Changes{" "}
           {pendingCount > 0 && (
