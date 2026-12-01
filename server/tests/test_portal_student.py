@@ -198,6 +198,8 @@ async def test_a_missing_student_or_a_foreign_cursor_is_refused(pool, db_session
         routes.student(uuid.uuid4(), _request(), pool=pool),
         routes.timetable(uuid.uuid4(), _request(), pool=pool),
         routes.timeline(user.id, _request(), pool=pool, before="yesterday"),
+        routes.timeline(user.id, _request(), pool=pool, before=NOW.isoformat()),
+        routes.timeline(user.id, _request(), pool=pool, before=f"{NOW.isoformat()}~x1"),
     ):
         with pytest.raises(HTTPException) as refused:
             await read

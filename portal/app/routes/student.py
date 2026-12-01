@@ -10,6 +10,7 @@ failures (R1), applies (R3), notification permission (R18), send attempts
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
@@ -345,17 +346,19 @@ async def timeline(
 
 # The page's cursor is the last entry's time and id, since entries can share a time.
 _CURSOR = "~"
+# The ids _TIMELINE_SQL gives its entries.
+_ENTRY_ID = re.compile(r"a|[rcse][0-9]+|p[0-9]+-[0-9]+")
 
 
 def _cursor(before: str | None) -> tuple[datetime, str]:
     if not before:
         return datetime.max.replace(tzinfo=UTC), ""
-    at, _, last = before.partition(_CURSOR)
+    at, sep, last = before.partition(_CURSOR)
     try:
         when = datetime.fromisoformat(at)
     except ValueError:
         when = None
-    if when is None or when.tzinfo is None:
+    if when is None or when.tzinfo is None or not sep or not _ENTRY_ID.fullmatch(last):
         raise HTTPException(422, "before must be a cursor this endpoint returned")
     return when, last
 
