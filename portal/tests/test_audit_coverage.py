@@ -58,6 +58,8 @@ PERSONAL_READS = {
     ("devices.py", "list_devices"),
     ("device_page.py", "device_detail"),
     ("device_page.py", "device_timeline"),
+    ("crashes.py", "crashes"),
+    ("crashes.py", "crash"),
     ("moodle/inspection.py", "list_moodle_students"),
     ("moodle/inspection.py", "search_students"),
     ("moodle/inspection.py", "student_timetable"),
@@ -72,6 +74,7 @@ PERSONAL_READS = {
 # GETs that return neither.
 OTHER_READS = {
     ("academic_calendar.py", "get_calendar"),
+    ("crashes.py", "summary"),
     ("announcement.py", "get_bulletin"),
     ("announcement.py", "list_bulletins"),
     ("announcement.py", "taxonomy"),

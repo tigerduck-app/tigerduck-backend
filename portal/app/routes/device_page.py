@@ -12,8 +12,17 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ..audit import audit
-from ..db import get_pool
-from .student import DEVICE_SELECT, PAGE, device_view, next_cursor, parse_cursor, push_entry
+from ..db import get_pool, jsonb
+from .student import (
+    CRASH_DETAIL,
+    DEVICE_SELECT,
+    PAGE,
+    crash_entry,
+    device_view,
+    next_cursor,
+    parse_cursor,
+    push_entry,
+)
 
 router = APIRouter(prefix="/api/devices")
 
@@ -42,6 +51,17 @@ FROM push_deliveries pd
 JOIN push_jobs pj ON pj.id = pd.push_job_id
 WHERE pd.device_id = $1 AND pd.status IN ('sent', 'failed')
   AND (COALESCE(pd.sent_at, pd.updated_at), 'd' || pd.id) < ($2, $3)
+ORDER BY 2 DESC, 1 DESC
+LIMIT $4
+"""
+
+# The device's crash reports: a signed-in device's by its row, an app that
+# never signed in by its own id ($1 or $5). $2, $3 the cursor, $4 a page and one.
+_CRASHES_SQL = f"""
+SELECT 'k' || k.id AS id, k.occurred_at AS at, {CRASH_DETAIL} AS d
+FROM crash_reports k
+WHERE (k.device_id = $1 OR (k.device_id IS NULL AND k.client_device_id = $5))
+  AND (k.occurred_at, 'k' || k.id) < ($2, $3)
 ORDER BY 2 DESC, 1 DESC
 LIMIT $4
 """
@@ -149,28 +169,34 @@ async def device_timeline(
     kinds: Annotated[str, Query(max_length=200)] = "",
 ) -> dict:
     at, last = parse_cursor(before)
-    # Crash reports come with migration 7; pushes are all this page has yet.
-    pushes = not kinds or "push" in kinds.split(",")
+    asked = kinds.split(",") if kinds else ("push", "crash")
     async with pool.acquire() as conn:
         signed_in = await _signed_in(conn, device_id)
         if signed_in is not None:
             await audit(conn, request, "student.view", user_id=signed_in["user_id"])
-            rows = await conn.fetch(_SIGNED_IN_PUSHES_SQL, signed_in["id"], at, last, PAGE + 1) if pushes else []
-            shown = _push
+            pushes = _SIGNED_IN_PUSHES_SQL, signed_in["id"], _push
+            crashed_on = signed_in["id"], None
         else:
             if not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM device_registrations WHERE device_id = $1)", device_id):
                 raise HTTPException(404, "device not found")
             await audit(conn, request, "device.view", registration_id=device_id)
-            rows = await conn.fetch(_DISPATCHES_SQL, device_id, at, last, PAGE + 1) if pushes else []
-            shown = _dispatch
-    entries = [
-        {
-            "id": r["id"],
-            "at": r["at"],
-            "kind": "push",
-            "device_id": None,
-            **shown(r),
-        }
-        for r in rows[:PAGE]
-    ]
-    return {"entries": entries, "next_before": next_cursor(entries) if len(rows) > PAGE else None}
+            pushes = _DISPATCHES_SQL, device_id, _dispatch
+            crashed_on = None, device_id
+        entries = []
+        if "push" in asked:
+            sql, key, shown = pushes
+            entries += [
+                {"id": r["id"], "at": r["at"], "kind": "push", "device_id": None, **shown(r)}
+                for r in await conn.fetch(sql, key, at, last, PAGE + 1)
+            ]
+        if "crash" in asked:
+            entries += [
+                {"id": r["id"], "at": r["at"], "kind": "crash", "device_id": None, **crash_entry(jsonb(r["d"]))}
+                for r in await conn.fetch(_CRASHES_SQL, crashed_on[0], at, last, PAGE + 1, crashed_on[1])
+            ]
+    # Each source's newest after the cursor, merged.
+    entries.sort(key=lambda e: (e["at"], e["id"]), reverse=True)
+    shown_entries = entries[:PAGE]
+    more = len(entries) > PAGE
+    return {"entries": shown_entries, "next_before": next_cursor(shown_entries) if more else None}
+

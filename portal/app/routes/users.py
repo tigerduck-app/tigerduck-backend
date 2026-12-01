@@ -13,7 +13,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..audit import audit
-from ..db import get_pool
+from ..db import get_pool, json_list
 from ..switches import acting
 from .moodle._push_queue import payload_of, summary
 
@@ -450,8 +450,3 @@ async def get_user(request: Request, user_id: uuid.UUID, pool=Depends(get_pool))
         "last_upload": dict(last_upload) if last_upload else None,
     }
 
-
-def json_list(raw) -> list:
-    """asyncpg hands JSONB back as text; a malformed upload or entry shows as no meeting."""
-    value = json.loads(raw) if isinstance(raw, str) else raw
-    return [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []

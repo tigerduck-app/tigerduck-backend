@@ -33,6 +33,12 @@ class ListQuery(BaseModel):
     q: Text = ""
 
 
+def version_order(column: str) -> str:
+    """`column`'s app version as numbers, so 4.10.0 sorts after 4.9.0; a stored
+    version is whatever the app sent."""
+    return f"string_to_array(substring({column} FROM '^[0-9]+(?:\\.[0-9]+)*'), '.')::numeric[]"
+
+
 @dataclass(frozen=True)
 class ListSpec:
     # Each row's columns, among them every filter's and sort's.

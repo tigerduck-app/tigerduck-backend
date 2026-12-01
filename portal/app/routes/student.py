@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from ..audit import audit
-from ..db import get_pool
+from ..db import get_pool, json_list, jsonb
 from ..operator_text import Reason
 from ..switches import OVERRIDABLE, acting
 from .moodle._push_queue import payload_of, queued, summary
@@ -34,14 +34,13 @@ from .users import (
     PUSH_OUTCOME_ROWS,
     TERM_SQL,
     WEEK_SQL,
-    json_list,
 )
 
 router = APIRouter(prefix="/api/students/{user_id}")
 
 VIEW = "student.view"
 PAGE = 40
-KINDS = ("sign_in", "sync", "push", "course_change", "switch", "session", "intervention")
+KINDS = ("sign_in", "sync", "push", "course_change", "switch", "session", "crash", "intervention")
 SWITCHES = {
     **OVERRIDABLE,
     "sync_courses": "sync_courses",
@@ -98,6 +97,9 @@ ORDER BY last_seen_at DESC NULLS LAST, created_at
 # Each source newest first and cut to a page, then merged. ($2, $5) is the
 # cursor, the last entry shown's time and id, $3 the kinds, $4 a page and one.
 # "a" sorts the account's creation below a sign-in of the same instant.
+# A crash entry's detail, from `crash_reports k`.
+CRASH_DETAIL = "jsonb_build_object('id', k.id, 'exception', k.exception_type, 'top_frame', k.top_frame)"
+
 _TIMELINE_SQL = f"""
 (SELECT 'sign_in' AS kind, 'a' AS id, created_at AS at, NULL AS device_id,
         '{{"created": true}}'::jsonb AS d
@@ -176,6 +178,11 @@ UNION ALL
         jsonb_build_object('apply', y.result, 'code', y.code)
  FROM device_sync_applies y
  WHERE y.user_id = $1 AND (y.at, 'y' || y.id) < ($2, $5) AND 'sync' = ANY($3)
+ ORDER BY 3 DESC, 2 DESC LIMIT $4)
+UNION ALL
+(SELECT 'crash', 'k' || k.id, k.occurred_at, k.device_id::text, {CRASH_DETAIL}
+ FROM crash_reports k
+ WHERE k.user_id = $1 AND (k.occurred_at, 'k' || k.id) < ($2, $5) AND 'crash' = ANY($3)
  ORDER BY 3 DESC, 2 DESC LIMIT $4)
 ORDER BY at DESC, id DESC
 LIMIT $4
@@ -311,7 +318,7 @@ async def student(
             receipt = await conn.fetchrow(_RECEIPT_SQL, user_id)
             if receipt is None:
                 raise HTTPException(404, "student not found")
-            detail = json.loads(receipt["detail"]) if isinstance(receipt["detail"], str) else receipt["detail"]
+            detail = jsonb(receipt["detail"])
             await audit(conn, request, VIEW, user_id=user_id)
             return {
                 "id": str(user_id),
@@ -395,6 +402,16 @@ def _intervention_entry(d: dict) -> tuple[str, str | None, str, str, dict]:
     return before.get("title", d["action"]), before.get("target"), "ok", status, shown
 
 
+def crash_entry(d: dict) -> dict:
+    return {
+        "title": d["exception"],
+        "detail": d["top_frame"],
+        "tone": "bad",
+        "status": "Crashed",
+        "link": {"label": "Crash", "to": f"/crashes?crash={d['id']}"},
+    }
+
+
 def _sync_entry(d: dict) -> tuple[str, str | None, str, str]:
     title = f"Moodle sync: {d['job_type']}"
     if d["status"] == "succeeded":
@@ -407,7 +424,7 @@ def _sync_entry(d: dict) -> tuple[str, str | None, str, str]:
 
 
 def _entry(row) -> dict:
-    d = json.loads(row["d"]) if isinstance(row["d"], str) else row["d"]
+    d = jsonb(row["d"])
     kind = row["kind"]
     extra: dict[str, Any] = {}
     if kind == "sync" and "apply" in d:
@@ -435,6 +452,8 @@ def _entry(row) -> dict:
         detail = None
     elif kind == "intervention":
         title, detail, tone, status, extra["intervention"] = _intervention_entry(d)
+    elif kind == "crash":
+        return {"id": row["id"], "at": row["at"], "kind": kind, "device_id": row["device_id"], **crash_entry(d)}
     elif d.get("created"):
         title, detail, tone, status = "Account created", None, "ok", "Created"
     elif "refused" in d:
@@ -481,7 +500,7 @@ async def timeline(
 # The page's cursor is the last entry's time and id, since entries can share a time.
 _CURSOR = "~"
 # The ids the Student and Device timelines give their entries.
-_ENTRY_ID = re.compile(r"a|[rcseibdfwy][0-9]+|p[0-9]+-[0-9]+")
+_ENTRY_ID = re.compile(r"a|[rcseibdfwyk][0-9]+|p[0-9]+-[0-9]+")
 
 
 def next_cursor(entries: list[dict]) -> str:
