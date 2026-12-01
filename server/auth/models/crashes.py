@@ -43,6 +43,7 @@ class CrashReport(Base):
         Index("idx_crash_reports_user", "user_id", text("occurred_at DESC")),
         Index("idx_crash_reports_signature", "signature", "occurred_at"),
         foreign_key_index("crash_reports", "device_id"),
+        Index("idx_crash_reports_unnamed", "received_at", postgresql_where=text("device_id IS NULL")),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
