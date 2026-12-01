@@ -27,11 +27,12 @@ from typing import Any
 from sqlalchemy import Date, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from server.academic_calendar.models import CourseChange
+from server.academic_calendar.models import CourseChange, CourseChangeHistory
 from server.academic_calendar.terms import SCHOOL_TZ, TermDates
 from server.course_announcements.apply import ACTOR, apply_items
 from server.course_announcements.checks import (
     EXAM_NAMES,
+    VALUE_FIELDS,
     Announcement,
     Statement,
     change_payload,
@@ -490,7 +491,8 @@ async def _hand_changes(
 ) -> tuple[dict[int, tuple[str, datetime]], list[tuple[str, dict[str, Any], int]]]:
     """What operators did by hand to the changes the announcement's items
     wrote: who last edited each and when, and each deleted change's course,
-    values and id (portal/app/routes/course_changes.py)."""
+    values and id (portal/app/routes/course_changes.py), once as its item
+    stated it and once as it was when deleted."""
     of_announcement = select(CourseAnnouncementExtraction.id).where(
         CourseAnnouncementExtraction.announcement_id == announcement_id
     )
@@ -504,6 +506,12 @@ async def _hand_changes(
                 CourseAnnouncementItem.deleted_change_id,
                 CourseAnnouncementItem.edited_by,
                 CourseAnnouncementItem.edited_at,
+                CourseChangeHistory.before,
+            )
+            .outerjoin(
+                CourseChangeHistory,
+                (CourseChangeHistory.change_id == CourseAnnouncementItem.deleted_change_id)
+                & (CourseChangeHistory.action == "deleted"),
             )
             .where(
                 CourseAnnouncementItem.extraction_id.in_(of_announcement),
@@ -519,12 +527,21 @@ async def _hand_changes(
         for r in rows
         if r.state == ItemState.edited.value and r.edited_by and r.course_change_id
     }
-    deletions = [
-        (r.course_no, r.payload, r.deleted_change_id)
-        for r in rows
-        if r.state == ItemState.removed.value and r.deleted_change_id is not None
-    ]
+    deletions = []
+    for r in rows:
+        if r.state != ItemState.removed.value or r.deleted_change_id is None:
+            continue
+        deletions.append((r.course_no, r.payload, r.deleted_change_id))
+        if r.before:
+            deletions.append((r.course_no, _kept_payload(r.before), r.deleted_change_id))
     return edits, deletions
+
+
+def _kept_payload(before: Mapping[str, Any]) -> dict[str, Any]:
+    """`stored_payload` of a change's row as `course_change_history` keeps it."""
+    columns = ("kind", "mode", "excluded_weekdays", *VALUE_FIELDS, "note_en")
+    days = {key: date.fromisoformat(before[key]) for key in ("start_date", "end_date")}
+    return stored_payload(CourseChange(**{key: before[key] for key in columns}, **days))
 
 
 async def _earlier_changes(
