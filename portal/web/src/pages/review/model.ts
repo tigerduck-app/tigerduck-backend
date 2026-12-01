@@ -30,11 +30,13 @@ export function rejectionText(r: InboxItem["rejection"]): string {
   return [label, r.handled_manually && "handled on Course changes", r.note].filter(Boolean).join(" · ");
 }
 
-/** The inline form's fields; `periods` empty means the whole day. */
+/** The inline form's fields; `periods` empty means the whole day. A range's `day` is its first day. */
 export type ChangeFields = {
   course_no: string;
   kind: Kind | "";
   day: string;
+  /** A range's last day and the weekdays it leaves out, which the form keeps as they are; null for one day. */
+  range: { to: string; excluded_weekdays: number[] } | null;
   periods: string[];
   room: string;
   start: string;
@@ -51,6 +53,10 @@ export function fieldsOfItem(item: Item): ChangeFields {
     course_no: item.course_no,
     kind: (p.kind as Kind) ?? "",
     day: str(p.start_date),
+    range:
+      p.mode === "range"
+        ? { to: str(p.end_date), excluded_weekdays: Array.isArray(p.excluded_weekdays) ? (p.excluded_weekdays as number[]) : [] }
+        : null,
     periods: Array.isArray(p.periods) ? (p.periods as string[]) : [],
     room: str(p.room),
     start: str(p.start_time),
@@ -65,6 +71,7 @@ export function fieldsOfChange(c: Change): ChangeFields {
     course_no: c.course_no,
     kind: c.kind,
     day: c.day ?? c.from ?? "",
+    range: c.mode === "range" ? { to: c.to ?? "", excluded_weekdays: c.excluded_weekdays } : null,
     periods: c.periods ?? [],
     room: c.room ?? "",
     start: c.start ?? "",
@@ -78,6 +85,7 @@ export const emptyFields = (course_no: string): ChangeFields => ({
   course_no,
   kind: "",
   day: "",
+  range: null,
   periods: [],
   room: "",
   start: "",
@@ -105,8 +113,9 @@ export function bodyOf(f: ChangeFields): ChangeBody {
   return {
     course_no: f.course_no,
     kind: f.kind as Kind,
-    mode: "day",
-    day: f.day,
+    ...(f.range
+      ? { mode: "range" as const, from: f.day, to: f.range.to, excluded_weekdays: f.range.excluded_weekdays }
+      : { mode: "day" as const, day: f.day }),
     ...(f.periods.length ? { periods: f.periods } : {}),
     room: f.kind === "room" ? f.room.trim() : "",
     start: f.kind === "start" ? f.start : "",

@@ -67,12 +67,10 @@ export function UserDetailPage() {
   return (
     <>
       <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-[13px] text-ink-3">
-        <Link to="/" className="inline-flex min-h-8 items-center gap-1 text-link no-underline hover:text-link-hover">
+        <Link to="/students" className="inline-flex min-h-8 items-center gap-1 text-link no-underline hover:text-link-hover">
           <ChevronLeft className="h-3.5 w-3.5" />
-          Status
+          Students
         </Link>
-        <span aria-hidden="true">/</span>
-        <span>Users</span>
       </nav>
       {q.isLoading && <Skeleton className="h-[480px] w-full rounded-[14px]" />}
       {missing && (

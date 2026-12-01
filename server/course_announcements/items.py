@@ -24,7 +24,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import date, datetime, time
 from typing import Any
 
-from sqlalchemy import Date, cast, func, select, update
+from sqlalchemy import Date, cast, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.academic_calendar.models import CourseChange, CourseChangeHistory
@@ -486,13 +486,17 @@ def _agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     )
 
 
+# An item in these states wrote the change it names.
+_WROTE = (ItemState.applied.value, ItemState.approved.value, ItemState.edited.value)
+
+
 async def _hand_changes(
     session: AsyncSession, announcement_id: str
 ) -> tuple[dict[int, tuple[str, datetime]], list[tuple[str, dict[str, Any], int]]]:
     """What operators did by hand to the changes the announcement's items
-    wrote: who last edited each and when, and each deleted change's course,
-    values and id (portal/app/routes/course_changes.py), once as its item
-    stated it and once as it was when deleted."""
+    wrote, or that they added from it: who last edited each and when, and each
+    deleted change's course, values and id (portal/app/routes/course_changes.py),
+    as its item stated it and as it was when deleted."""
     of_announcement = select(CourseAnnouncementExtraction.id).where(
         CourseAnnouncementExtraction.announcement_id == announcement_id
     )
@@ -534,6 +538,33 @@ async def _hand_changes(
         deletions.append((r.course_no, r.payload, r.deleted_change_id))
         if r.before:
             deletions.append((r.course_no, _kept_payload(r.before), r.deleted_change_id))
+    # A change added by hand has no item; its history holds what was done to it.
+    written = exists().where(
+        CourseAnnouncementItem.course_change_id == CourseChangeHistory.change_id,
+        CourseAnnouncementItem.state.in_(_WROTE),
+    )
+    history = await session.execute(
+        select(
+            CourseChangeHistory.change_id,
+            CourseChangeHistory.action,
+            CourseChangeHistory.changed_by,
+            CourseChangeHistory.changed_at,
+            CourseChangeHistory.before,
+        )
+        .where(
+            CourseChangeHistory.before["source_announcement_id"].astext == announcement_id,
+            ~written,
+        )
+        .order_by(CourseChangeHistory.id)
+    )
+    rows = history.all()
+    # A deleted change counts as each of the values it had before each write.
+    deleted = {h.change_id for h in rows if h.action == "deleted"}
+    for h in rows:
+        if h.change_id in deleted:
+            deletions.append((h.before["course_no"], _kept_payload(h.before), h.change_id))
+        else:
+            edits[h.change_id] = (h.changed_by, h.changed_at)
     return edits, deletions
 
 

@@ -4,13 +4,15 @@
 // both versions (Q24) or the earlier deletion (Q64) and takes the choice.
 
 import { useEffect, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Check, Pencil, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
 import { Pill } from "@/components/page";
+import { CALENDAR_KEY, fetchCalendar, holidayNames, todayIso } from "@/lib/academic";
 import { api } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
+import { ChangeDialog, type ChangeBody } from "@/pages/course-changes/ChangeDialog";
 import { DetailCell } from "@/pages/course-changes/tables";
 import { changeError, dateText, KIND, type Change, type Course, type Kind } from "@/pages/course-changes/model";
 import { CheckPills, ChangeDetail, KindPills } from "@/pages/course-announcements/items";
@@ -75,13 +77,18 @@ export function ChangeRow({
   const choosing = pending && item && (item.reextracted !== null || item.deleted_before !== null);
   const held = pending && item && !item.hard_ok;
 
-  const save = (f: ChangeFields) =>
+  const send = (body: ChangeBody) =>
     run.mutate(() => {
-      const body = bodyOf(f);
       if (pending && item.action === "replace") return api(changeUrl(item.existing_change_id!), { method: "PUT", json: { ...body, item_id: item.id } });
       if (pending) return api(`/api/course-changes/terms/${term}/changes`, { method: "POST", json: { ...body, item_id: item.id } });
       return api(changeUrl(target!.id), { method: "PUT", json: body });
     });
+  const save = (f: ChangeFields) => send(bodyOf(f));
+  // A range is edited in the Course changes dialog, which has its last day and the weekdays it leaves out.
+  const calendar = useQuery({ queryKey: CALENDAR_KEY, queryFn: fetchCalendar });
+  const termRow = calendar.data?.terms.find((t) => t.code === term);
+  const editFields = mode === "edit" ? (target ? fieldsOfChange(target) : fieldsOfItem(item as Item)) : null;
+  const replaced = target ?? (item?.existing_change_id ? (changes.get(item.existing_change_id) ?? null) : null);
   const resolve = (choice: ResolveBody["choice"]) =>
     run.mutate(() => api(`/api/course-announcements/items/${item!.id}/resolve`, { method: "POST", json: { choice } }));
 
@@ -189,9 +196,24 @@ export function ChangeRow({
         </div>
       )}
 
-      {mode === "edit" && (
+      {editFields?.range && course && termRow ? (
+        <ChangeDialog
+          course={course}
+          term={termRow}
+          holidays={holidayNames(calendar.data?.holidays ?? [])}
+          today={todayIso()}
+          existing={[...changes.values()].filter((c) => c.course_no === courseNo && c.id !== replaced?.id)}
+          change={replaced}
+          prefill={target ? undefined : asChange(item as Item, term)}
+          initDay={null}
+          pending={run.isPending}
+          error={error}
+          onClose={() => !run.isPending && open("view")}
+          onSave={send}
+        />
+      ) : editFields && (
         <ChangeForm
-          initial={target ? fieldsOfChange(target) : fieldsOfItem(item as Item)}
+          initial={editFields}
           codes={[courseNo ?? ""]}
           courses={courses}
           submitLabel={pending ? "Save and approve" : "Save"}

@@ -4,12 +4,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ArrowRight, CheckCheck, ExternalLink, Plus } from "lucide-react";
+import { ArrowRight, CheckCheck, ExternalLink, Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorAlert } from "@/components/page";
 import { ApiError, api, errorText } from "@/lib/api";
+import { cn } from "@/lib/cn";
 import { monthDayTime } from "@/lib/format";
 import { changeError, type Change, type Course, type Kind } from "@/pages/course-changes/model";
 import { KEY, markRuns } from "@/pages/course-announcements/model";
@@ -97,6 +98,10 @@ export function AnnouncementDetail({
     },
     onError: () => onChanged(),
   });
+  const reextract = useMutation({
+    mutationFn: () => api(`/api/course-announcements/announcements/${encodeURIComponent(id)}/reextract`, { method: "POST" }),
+    onSuccess: () => onChanged(),
+  });
   const failedItem = done.error instanceof ApiError ? ((done.error.body as { item_id?: number } | null)?.item_id ?? null) : null;
 
   const blocked = openForms.size > 0;
@@ -142,6 +147,15 @@ export function AnnouncementDetail({
               Moodle
               <ExternalLink aria-label="opens in a new tab" className="size-3.5" />
             </a>
+            <button
+              type="button"
+              onClick={() => reextract.mutate()}
+              disabled={reextract.isPending || extracting(d) || blocked || d.route === "unclassified"}
+              className="inline-flex items-center gap-1 text-link hover:underline disabled:text-muted-foreground disabled:no-underline"
+            >
+              <RefreshCw aria-hidden="true" className={cn("size-3.5", (reextract.isPending || extracting(d)) && "motion-safe:animate-spin")} />
+              Re-extract
+            </button>
           </p>
         </div>
         <div className="flex flex-col items-end gap-1">
@@ -163,6 +177,7 @@ export function AnnouncementDetail({
           )}
         </div>
       </header>
+      {reextract.isError && <ErrorAlert>{errorText(reextract.error)}</ErrorAlert>}
       {done.isError && (
         <ErrorAlert>
           Nothing was approved. {errorText(done.error)}
@@ -171,7 +186,13 @@ export function AnnouncementDetail({
 
       <AnnouncementText detail={d} />
 
-      <section aria-labelledby={`${id}-changes`} className="flex flex-col gap-3">
+      {/* Its items give way to the extraction's when it ends, so none opens a form meanwhile. */}
+      <section
+        aria-labelledby={`${id}-changes`}
+        aria-busy={extracting(d)}
+        inert={extracting(d)}
+        className={cn("flex flex-col gap-3", extracting(d) && "opacity-60")}
+      >
         <h3 id={`${id}-changes`} className="text-sm font-semibold">
           Changes{" "}
           {pendingCount > 0 && (
