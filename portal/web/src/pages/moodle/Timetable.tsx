@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { CalendarX } from "lucide-react";
 import { api } from "@/lib/api";
+import { todayIso } from "@/lib/academic";
 import { cn } from "@/lib/cn";
 import { monthDay } from "@/lib/format";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -37,7 +38,6 @@ type Block = {
   change: { kind: CourseChange["kind"]; label: string; date: string } | null;
 };
 
-const taipeiToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });
 
 function isoDay(date: string): number {
   return new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
@@ -141,7 +141,7 @@ export function Timetable({ studentId }: { studentId: string }) {
   const terms = useRef<string[]>([]);
   if (q.data) terms.current = q.data.terms;
   const data = q.isPlaceholderData || q.isError ? undefined : q.data;
-  const today = taipeiToday();
+  const today = todayIso();
   const current = !!data && data.term === data.current_term;
   const todayDay = current ? isoDay(today) : -1;
   const blocks = data ? blocksOf(data) : [];

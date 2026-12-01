@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from datetime import date
 
 import asyncpg
@@ -98,7 +99,7 @@ _VIOLATIONS = (
 # no later extraction of the announcement has finished.
 _ITEM = """
 SELECT i.id, i.course_no, i.action, i.payload, i.course_change_id, i.state,
-       a.id AS announcement_id, a.term_code,
+       i.reextracted_payload, i.deleted_change_id, a.id AS announcement_id, a.term_code,
        e.version = a.modified_at AND NOT EXISTS (
            SELECT 1 FROM course_announcement_extractions AS later
            WHERE later.announcement_id = a.id AND later.status = 'done' AND later.id > e.id
@@ -154,6 +155,7 @@ def _change_to_dict(r) -> dict:
         "created_by": r["created_by"],
         "updated_at": r["updated_at"].isoformat(),
         "updated_by": r["updated_by"],
+        "source_announcement_id": r["source_announcement_id"],
     }
 
 
@@ -249,6 +251,17 @@ def _parse(body: dict, term) -> dict | JSONResponse:
     }
 
 
+async def lock_courses(conn, courses: Iterable[tuple[str, str]]) -> None:
+    """Locks each (term, course_no) until the transaction ends, in order, as
+    every writer of `course_changes` does (server/course_announcements/checks.py
+    `lock_courses`), so two writers of several courses never wait on each other."""
+    for term, course_no in sorted(set(courses)):
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"course_changes|{term}|{course_no}",
+        )
+
+
 async def _check(
     conn, term: str, course_no: str, body: dict, change_id: int | None = None
 ) -> dict | JSONResponse:
@@ -258,10 +271,7 @@ async def _check(
     Holds a lock on the course until the transaction ends, so two writes
     cannot both pass the clash check.
     """
-    await conn.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        f"course_changes|{term}|{course_no}",
-    )
+    await lock_courses(conn, [(term, course_no)])
     term_row = await conn.fetchrow(
         # Blocks a term delete until this write commits, so the delete's
         # foreign key check sees the change and answers 409.
@@ -388,6 +398,17 @@ async def pending_item(conn, item_id) -> asyncpg.Record | JSONResponse:
     return item
 
 
+def choice_of(item) -> str | None:
+    """The choice an item waits on (`resolve`): `edited` for a re-extraction
+    over a change an operator edited, `deleted` for one bringing back a
+    change they deleted. Once set it never clears."""
+    if item["reextracted_payload"] is not None:
+        return "edited"
+    if item["action"] == "add" and item["deleted_change_id"] is not None:
+        return "deleted"
+    return None
+
+
 async def _lock_items(conn, change_id: int) -> None:
     """Locks the review items that wrote, replace or remove the change, before
     the change itself: deleting it updates them, and approving one locks them
@@ -399,34 +420,103 @@ async def _lock_items(conn, change_id: int) -> None:
     )
 
 
-async def _approve(conn, item_id: int, change_id: int | None, actor: str) -> None:
+def _written(parsed: dict) -> str:
+    """The values a change was written with, as a decision keeps them."""
+    return json.dumps({f: parsed[f] for f in _FIELDS}, default=str)
+
+
+async def _approve(
+    conn, item_id: int, change_id: int | None, actor: str, decision: str, values: str | None
+) -> None:
+    """Approves review item `item_id` and appends `decision`, with the values
+    written, or the item's own for a removal."""
     await conn.execute(
-        "UPDATE course_announcement_items SET state = 'approved', course_change_id = $2,"
-        " decided_by = $3, decided_at = now(), updated_at = now() WHERE id = $1",
+        "WITH approved AS ("
+        " UPDATE course_announcement_items SET state = 'approved', course_change_id = $2,"
+        " decided_by = $3, decided_at = now(), updated_at = now() WHERE id = $1"
+        " RETURNING id, payload)"
+        " INSERT INTO course_announcement_item_decisions (item_id, decided_by, action, payload)"
+        " SELECT id, $3, $4, COALESCE($5::jsonb, payload) FROM approved",
         item_id,
         change_id,
         actor,
+        decision,
+        values,
     )
 
 
-async def _record_on_items(conn, change_id: int, state: str, actor: str) -> None:
-    """Marks the items that wrote change `change_id` `edited` or `removed`."""
+async def _record_on_items(
+    conn, change_id: int, state: str, actor: str, by_hand: bool, values: str | None = None
+) -> None:
+    """Marks the items that wrote change `change_id` `edited` or `removed`.
+    An operator's own edit or delete is appended to their history, and keeps
+    who edited it, or the deleted change's id, for a re-extraction to offer
+    the choice it then waits on; an approved item's edit is no hand edit.
+    A hand edit also puts the pending replace items of the change to that
+    choice; any edit gives its pending removals the edited values."""
+    if by_hand and state == "edited":
+        await conn.execute(
+            "UPDATE course_announcement_items SET edited_by = $2, edited_at = now(),"
+            " reextracted_payload = payload, updated_at = now()"
+            " WHERE course_change_id = $1 AND state = 'pending' AND action = 'replace'",
+            change_id,
+            actor,
+        )
+    if state == "edited":
+        # A pending removal now removes the edited values, and the version a
+        # reviewer saw no longer approves it.
+        await conn.execute(
+            "UPDATE course_announcement_items SET payload = $2::jsonb, updated_at = now()"
+            " WHERE course_change_id = $1 AND state = 'pending' AND action = 'remove'",
+            change_id,
+            values,
+        )
     await conn.execute(
-        "UPDATE course_announcement_items SET state = $2, decided_by = $3,"
-        " decided_at = now(), updated_at = now()"
-        " WHERE course_change_id = $1 AND state IN ('applied', 'approved', 'edited')",
+        "WITH marked AS ("
+        " UPDATE course_announcement_items SET state = $2::text, decided_by = $3,"
+        " decided_at = now(), updated_at = now(),"
+        " edited_by = CASE WHEN $2::text = 'edited' THEN CASE WHEN $4 THEN $3 END"
+        " ELSE edited_by END,"
+        " edited_at = CASE WHEN $2::text = 'edited' THEN CASE WHEN $4 THEN now() END"
+        " ELSE edited_at END,"
+        " deleted_change_id = CASE WHEN $4 AND $2::text = 'removed' THEN $1 ELSE deleted_change_id END"
+        " WHERE course_change_id = $1 AND state IN ('applied', 'approved', 'edited')"
+        " RETURNING id)"
+        " INSERT INTO course_announcement_item_decisions (item_id, decided_by, action, payload)"
+        " SELECT id, $3, CASE WHEN $2::text = 'edited' THEN 'edited' ELSE 'deleted' END, $5::jsonb"
+        " FROM marked WHERE $4",
         change_id,
         state,
         actor,
+        by_hand,
+        values,
+    )
+
+
+async def _keep_history(conn, change_id: int, action: str, actor: str) -> None:
+    """Appends change `change_id`'s values before an edit or delete."""
+    await conn.execute(
+        "INSERT INTO course_change_history (change_id, term_code, changed_by, action, before)"
+        " SELECT c.id, c.term_code, $2, $3, to_jsonb(c) FROM course_changes AS c WHERE c.id = $1",
+        change_id,
+        actor,
+        action,
     )
 
 
 async def add_change(
-    conn, actor: str, term: str, course_no: str, body: dict, item=None
+    conn,
+    actor: str,
+    term: str,
+    course_no: str,
+    body: dict,
+    item=None,
+    announcement_id=None,
+    decision: str = "approved",
 ) -> dict | JSONResponse:
     """Checks and inserts the change `body` describes, approving the add item
-    `item`, locked, when it comes from one. Returns its id, term, course and
-    columns."""
+    `item`, locked, when it comes from one, or linking `announcement_id`
+    otherwise. Returns its id, term, course and columns."""
     parsed = await _check(conn, term, course_no, body)
     if isinstance(parsed, JSONResponse):
         return parsed
@@ -439,20 +529,28 @@ async def add_change(
         course_no,
         *(parsed[f] for f in _FIELDS),
         actor,
-        item and item["announcement_id"],
+        item["announcement_id"] if item else announcement_id,
     )
     if item:
-        await _approve(conn, item["id"], change_id, actor)
+        await _approve(conn, item["id"], change_id, actor, decision, _written(parsed))
     return {**parsed, "id": change_id, "term_code": term, "course_no": course_no}
 
 
 async def replace_change(
-    conn, actor: str, change_id: int, body: dict, item_id=None, keep_note_en=False
+    conn,
+    actor: str,
+    change_id: int,
+    body: dict,
+    item_id=None,
+    keep_note_en=False,
+    decision: str = "approved",
+    choosing=False,
 ) -> dict | JSONResponse:
     """Replaces change `change_id` with the one `body` describes, approving
     the replace item `item_id` when it comes from one. With `keep_note_en`,
     `body` is the item's own change, which keeps the change's English note as
-    `kept_note_en` does. Returns its term, course and columns."""
+    `kept_note_en` does. `choosing`: the item's choice was made, so it may go.
+    Returns its term, course and columns."""
     await _lock_items(conn, change_id)
     # NO KEY UPDATE, since the id stays: a term delete's foreign key check
     # then still reads this row, and cannot deadlock with the term lock below.
@@ -472,6 +570,8 @@ async def replace_change(
             return item
         if item["action"] != "replace" or item["course_change_id"] != change_id:
             return _bad("the item does not replace this change", 409)
+        if not choosing and choice_of(item):
+            return _bad("the item waits on a choice", 409)
     if "course_no" in body and _text(body["course_no"]) != current["course_no"]:
         return _bad(
             f"the change belongs to {current['course_no']}; add one to the other course"
@@ -479,6 +579,7 @@ async def replace_change(
     parsed = await _check(conn, current["term_code"], current["course_no"], body, change_id)
     if isinstance(parsed, JSONResponse):
         return parsed
+    await _keep_history(conn, change_id, "edited", actor)
     await conn.execute(
         "UPDATE course_changes SET "
         + ", ".join(f"{f} = ${i}" for i, f in enumerate(_FIELDS, start=2))
@@ -487,13 +588,16 @@ async def replace_change(
         *(parsed[f] for f in _FIELDS),
         actor,
     )
-    await _record_on_items(conn, change_id, "edited", actor)
+    values = _written(parsed)
+    await _record_on_items(conn, change_id, "edited", actor, by_hand=item is None, values=values)
     if item:
-        await _approve(conn, item["id"], change_id, actor)
+        await _approve(conn, item["id"], change_id, actor, decision, values)
     return {**parsed, "term_code": current["term_code"], "course_no": current["course_no"]}
 
 
-async def remove_change(conn, actor: str, change_id: int, item_id=None):
+async def remove_change(
+    conn, actor: str, change_id: int, item_id=None, decision: str = "approved"
+):
     """Deletes change `change_id`, approving the remove item `item_id` when it
     comes from one and superseding the other pending items that would replace
     or remove it. Returns its term, course and kind."""
@@ -506,7 +610,8 @@ async def remove_change(conn, actor: str, change_id: int, item_id=None):
         if item["action"] != "remove" or item["course_change_id"] != change_id:
             return _bad("the item does not remove this change", 409)
     # Before the delete clears their link to it.
-    await _record_on_items(conn, change_id, "removed", actor)
+    await _record_on_items(conn, change_id, "removed", actor, by_hand=item is None)
+    await _keep_history(conn, change_id, "deleted", actor)
     await conn.execute(
         "UPDATE course_announcement_items SET state = 'superseded', updated_at = now()"
         " WHERE course_change_id = $1 AND state = 'pending' AND id IS DISTINCT FROM $2::bigint",
@@ -520,7 +625,7 @@ async def remove_change(conn, actor: str, change_id: int, item_id=None):
     if row is None:
         return _bad("change not found", 404)
     if item:
-        await _approve(conn, item["id"], None, actor)
+        await _approve(conn, item["id"], None, actor, decision, None)
     return row
 
 
@@ -578,24 +683,51 @@ async def list_changes(
     return JSONResponse(content={"term": term, "changes": [_change_to_dict(r) for r in rows]})
 
 
+async def _announcement_of(
+    conn, term: str, course_no: str, announcement_id
+) -> str | JSONResponse:
+    """`announcement_id` when it names an announcement of `term` and the
+    course, kept until the transaction ends: re-extracting it reads the
+    changes of its own courses taken from it (server/course_announcements/items.py)."""
+    if not isinstance(announcement_id, str) or not 0 < len(announcement_id) <= 64:
+        return _bad("announcement_id must be an announcement's id", 422)
+    found = await conn.fetchval(
+        "SELECT 1 FROM course_announcements"
+        " WHERE id = $1 AND term_code = $2 AND $3 = ANY(course_codes) FOR KEY SHARE",
+        announcement_id, term, course_no,
+    )
+    if not found:
+        return _bad("announcement_id names no announcement of this course and term", 422)
+    return announcement_id
+
+
 @router.post("/terms/{term}/changes")
 async def create_change(
     term: str, request: Request, pool=Depends(get_pool), body: dict = Body(...)
 ) -> JSONResponse:
-    """Adds a change; with `item_id`, the add item it approves."""
+    """Adds a change; with `item_id`, the add item it approves, or else with
+    `announcement_id`, the announcement it was taken from."""
     course_no = _text(body.get("course_no"))
     if course_no is None:
         return _bad("course_no required")
     item_id = body.get("item_id")
     async with pool.acquire() as conn, conn.transaction():
-        item = None
+        item = announcement_id = None
         if item_id is not None:
             item = await pending_item(conn, item_id)
             if isinstance(item, JSONResponse):
                 return item
             if (item["action"], item["term_code"], item["course_no"]) != ("add", term, course_no):
                 return _bad("the item does not add a change to this course", 409)
-        written = await add_change(conn, request.state.actor, term, course_no, body, item)
+            if choice_of(item):
+                return _bad("the item waits on a choice", 409)
+        elif body.get("announcement_id") is not None:
+            announcement_id = await _announcement_of(conn, term, course_no, body["announcement_id"])
+            if isinstance(announcement_id, JSONResponse):
+                return announcement_id
+        written = await add_change(
+            conn, request.state.actor, term, course_no, body, item, announcement_id
+        )
         if isinstance(written, JSONResponse):
             return written
         change = await conn.fetchrow(_CHANGES + " AND c.id = $2", term, written["id"])
@@ -603,6 +735,7 @@ async def create_change(
             conn, request, "course_change.create",
             change_id=written["id"], term=term, course_no=course_no, kind=written["kind"],
             **_item_detail(item_id),
+            **({"announcement_id": announcement_id} if announcement_id else {}),
         )
     return JSONResponse(content=_change_to_dict(change))
 

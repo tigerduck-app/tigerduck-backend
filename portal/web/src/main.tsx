@@ -7,6 +7,20 @@ import { Toaster } from "sonner";
 import { App } from "./App";
 import "./index.css";
 
+// A tab open across a deploy asks for page chunks the deploy removed; a reload
+// loads the new shell. At most once a minute, so a chunk that stays missing
+// reaches the page's error instead of reloading forever.
+window.addEventListener("vite:preloadError", (event) => {
+  try {
+    if (Date.now() - Number(sessionStorage.getItem("chunk-reload") ?? 0) < 60_000) return;
+    sessionStorage.setItem("chunk-reload", String(Date.now()));
+  } catch {
+    return;
+  }
+  event.preventDefault();
+  window.location.reload();
+});
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {

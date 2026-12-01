@@ -21,7 +21,7 @@ router = APIRouter(prefix="/api/users")
 _TODAY = "(now() AT TIME ZONE 'Asia/Taipei')::date"
 
 # For an NTUST account `ea`: signed out, a sync job that gave up, or fine.
-_ACCOUNT_STATE = """
+ACCOUNT_STATE = """
 CASE
     WHEN ea.id IS NULL THEN NULL
     WHEN ea.credential_status <> 'active' THEN 'needs_sign_in'
@@ -35,15 +35,59 @@ CASE
 END
 """
 
+# The apps' platforms by family; a watch counts with its phone's.
+ANDROID_PLATFORMS = "('android', 'wearos')"
+APPLE_PLATFORMS = "('ios', 'ipados', 'macos', 'watchos')"
+
+# One row per account: its devices' platforms and newest activity, and the
+# value of each filter of the Students list (docs/portal/MOCK-SPEC.md 2.4).
+# `account` is null for an account with no device; `account_state` is its
+# school account's state either way.
+STUDENT_ROWS_SQL = f"""
+SELECT u.id::text AS id, u.student_id, u.display_name, u.created_at,
+       COALESCE(d.platforms, '{{}}') AS platforms, d.last_active_at, d.cloud_sync,
+       COALESCE(d.devices, 0) AS devices, COALESCE(d.device_ids, '{{}}') AS device_ids,
+       {ACCOUNT_STATE} AS account_state,
+       CASE WHEN d.devices IS NULL THEN NULL
+            ELSE COALESCE({ACCOUNT_STATE}, 'needs_sign_in') END AS account,
+       CASE WHEN d.devices IS NULL THEN 'no_device'
+            ELSE COALESCE({ACCOUNT_STATE}, 'needs_sign_in') END AS account_filter,
+       CASE WHEN d.last_active_at IS NULL THEN 'never'
+            WHEN d.last_active_at >= (now() AT TIME ZONE 'Asia/Taipei')::date::timestamp
+                                     AT TIME ZONE 'Asia/Taipei' THEN 'today'
+            WHEN d.last_active_at >= now() - interval '7 days' THEN 'week'
+            ELSE 'older' END AS active_filter,
+       CASE WHEN d.android AND d.apple THEN 'both'
+            WHEN d.android THEN 'android'
+            WHEN d.apple THEN 'apple'
+            ELSE 'none' END AS family_filter,
+       CASE WHEN d.devices IS NULL THEN 'none'
+            WHEN d.cloud_sync THEN 'on' ELSE 'off' END AS cloud_sync_filter
+FROM users u
+LEFT JOIN LATERAL (
+    SELECT array_agg(platform ORDER BY created_at, id) AS platforms,
+           max(last_seen_at) AS last_active_at,
+           bool_or(cloud_sync_enabled) AS cloud_sync,
+           count(*) AS devices,
+           array_agg(id::text) || array_agg(lower(client_device_id)) AS device_ids,
+           bool_or(platform IN {ANDROID_PLATFORMS}) AS android,
+           bool_or(platform IN {APPLE_PLATFORMS}) AS apple
+    FROM user_devices WHERE user_id = u.id AND deleted_at IS NULL
+    HAVING count(*) > 0
+) d ON true
+LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso'
+WHERE u.deleted_at IS NULL
+"""
+
 # server/push/course_reminders.py `_course_prefs`: on unless the user's
 # notification document turns `courses.enabled` falsy.
-_CLASS_REMINDERS_ON = """
+CLASS_REMINDERS_ON = """
 COALESCE(
     n.document #> '{courses,enabled}' NOT IN ('false', 'null', '0', '""'), true
 )
 """
 
-_NOTIFICATION_DOC = """
+NOTIFICATION_DOC = """
 LEFT JOIN user_settings_documents n
     ON n.user_id = u.id AND n.namespace = 'notification' AND n.deleted_at IS NULL
 """
@@ -95,9 +139,15 @@ SELECT count(DISTINCT s.user_id) {_RENEWALS}
 WHERE s.issued_at > now() - interval '7 days'
 """
 
-_LIVE_DEVICES = """
+# The devices of accounts not deleted, as `ud` and `u`; a reader adds its
+# joins, then `ud.deleted_at IS NULL`.
+ACCOUNT_DEVICES = """
 FROM user_devices ud
 JOIN users u ON u.id = ud.user_id AND u.deleted_at IS NULL
+"""
+
+_LIVE_DEVICES = f"""
+{ACCOUNT_DEVICES}
 WHERE ud.deleted_at IS NULL
 """
 
@@ -108,19 +158,22 @@ GROUP BY 1, 2
 ORDER BY 1, 2
 """
 
-# Class reminders are a user's setting, so they count users with a device.
-_FEATURES_SQL = f"""
-SELECT
-    count(DISTINCT u.id) AS users,
-    count(DISTINCT u.id) FILTER (WHERE {_CLASS_REMINDERS_ON}) AS class_reminders,
+# Each device switch's devices over `ud`. Class reminders, a user's setting
+# read with NOTIFICATION_DOC joined, are counted by each caller.
+DEVICE_FEATURE_COUNTS = """
     count(*) FILTER (WHERE ud.bulletin_push_enabled) AS bulletin_push,
     count(*) FILTER (WHERE ud.sync_live_activity) AS live_activity,
     count(*) FILTER (WHERE ud.sync_assignment_reminders) AS assignment_reminders,
     count(*) FILTER (WHERE ud.cloud_sync_enabled) AS cloud_sync,
     count(*) FILTER (WHERE ud.sync_course_names) AS course_name_sync
-FROM user_devices ud
-JOIN users u ON u.id = ud.user_id AND u.deleted_at IS NULL
-{_NOTIFICATION_DOC}
+"""
+
+_FEATURES_SQL = f"""
+SELECT count(DISTINCT u.id) AS users,
+       count(DISTINCT u.id) FILTER (WHERE {CLASS_REMINDERS_ON}) AS class_reminders,
+       {DEVICE_FEATURE_COUNTS}
+{ACCOUNT_DEVICES}
+{NOTIFICATION_DOC}
 WHERE ud.deleted_at IS NULL
 """
 
@@ -140,7 +193,7 @@ ORDER BY d
 _ANONYMOUS_SQL = "SELECT count(*) FROM device_registrations WHERE linked_user_id IS NULL"
 
 _ACCOUNTS_SQL = f"""
-SELECT {_ACCOUNT_STATE} AS state, count(*) AS users
+SELECT {ACCOUNT_STATE} AS state, count(*) AS users
 FROM external_accounts ea
 JOIN users u ON u.id = ea.user_id AND u.deleted_at IS NULL
 WHERE ea.provider = 'ntust_sso'
@@ -149,9 +202,12 @@ GROUP BY 1
 
 # Push jobs and their deliveries are kept a year (server/push/retention.py), so
 # each part reads only the last 8 days by the time its index holds; a delivery
-# is updated when it is sent. A job that found no device fails without a
-# delivery; anonymous devices take bulletins without a job.
-_OUTCOMES = """
+# is updated when it is sent. A job that found no device, or ran out of
+# attempts with a delivery still pending, fails with no sent or failed
+# delivery; one whose deliveries were all skipped offered nothing
+# (`all_tokens_skipped`, server/push/pipeline.py). Anonymous devices take
+# bulletins without a job.
+PUSH_OUTCOMES = """
 WITH outcomes AS (
     SELECT j.channel, pd.status, COALESCE(pd.sent_at, pd.updated_at) AS at
     FROM push_deliveries pd JOIN push_jobs j ON j.id = pd.push_job_id
@@ -159,7 +215,8 @@ WITH outcomes AS (
     UNION ALL
     SELECT j.channel, j.status, j.updated_at
     FROM push_jobs j
-    WHERE j.status = 'failed' AND j.updated_at > now() - interval '8 days' AND NOT EXISTS (
+    WHERE j.status = 'failed' AND j.updated_at > now() - interval '8 days'
+      AND j.last_error IS DISTINCT FROM 'all_tokens_skipped' AND NOT EXISTS (
         SELECT 1 FROM push_deliveries pd
         WHERE pd.push_job_id = j.id AND pd.status IN ('sent', 'failed')
     )
@@ -171,7 +228,7 @@ WITH outcomes AS (
 """
 
 _CHANNELS_SQL = f"""
-{_OUTCOMES}
+{PUSH_OUTCOMES}
 SELECT channel,
        count(*) FILTER (WHERE status = 'sent') AS sent,
        count(*) FILTER (WHERE status = 'failed') AS failed
@@ -182,7 +239,7 @@ ORDER BY sent DESC, channel
 """
 
 _DAILY_PUSHES_SQL = f"""
-{_OUTCOMES}
+{PUSH_OUTCOMES}
 SELECT d::date AS day,
        count(o.status) FILTER (WHERE o.status = 'sent') AS sent,
        count(o.status) FILTER (WHERE o.status = 'failed') AS failed
@@ -226,42 +283,12 @@ async def user_stats(pool=Depends(get_pool)) -> dict:
     }
 
 
-# shortcut: the Status table filters in the browser, so the list is capped;
-# page it on the server once users outgrow this.
-_LIST_LIMIT = 5000
-
-_LIST_SQL = f"""
-SELECT u.id, u.student_id, u.display_name, u.created_at,
-       COALESCE(d.platforms, '{{}}') AS platforms, d.last_active_at, d.cloud_sync,
-       {_ACCOUNT_STATE} AS account
-FROM users u
-LEFT JOIN LATERAL (
-    SELECT array_agg(platform ORDER BY created_at, id) AS platforms,
-           max(last_seen_at) AS last_active_at,
-           bool_or(cloud_sync_enabled) AS cloud_sync
-    FROM user_devices WHERE user_id = u.id AND deleted_at IS NULL
-) d ON true
-LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso'
-WHERE u.deleted_at IS NULL
-ORDER BY d.last_active_at DESC NULLS LAST, u.created_at DESC
-LIMIT $1
-"""
-
-
-@router.get("")
-async def list_users(request: Request, pool=Depends(get_pool)) -> dict:
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(_LIST_SQL, _LIST_LIMIT)
-        await audit(conn, request, "user.list", count=len(rows))
-    return {"items": [dict(r) for r in rows], "limit": _LIST_LIMIT}
-
-
 _USER_SQL = f"""
 SELECT u.id, u.student_id, u.display_name, u.locale, u.created_at,
-       {_ACCOUNT_STATE} AS account, {_CLASS_REMINDERS_ON} AS class_reminders
+       {ACCOUNT_STATE} AS account, {CLASS_REMINDERS_ON} AS class_reminders
 FROM users u
 LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso'
-{_NOTIFICATION_DOC}
+{NOTIFICATION_DOC}
 WHERE u.id = $1 AND u.deleted_at IS NULL
 """
 

@@ -32,6 +32,59 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.9.0
+
+- **Not during a backup snapshot.** A running `pg_dump` holds every table,
+  so the migrations wait out their 10-second lock timeout and the backend
+  restarts until the dump ends; check that no `tigerduck-backup.sh` or
+  `pg_dump` runs first.
+- **The portal's phase 1** (`docs/portal/MOCK-SPEC.md`): the new shell with
+  the Overview, Students, Devices, App versions, the course announcement
+  review inbox and the moved pages replaces the old pages; nothing to set
+  up. The sidebar's Grafana link reads `TIGERDUCK_GRAFANA_ROOT_URL`, the
+  variable Grafana's root URL already uses, and defaults to
+  `https://portal.tigerduck.app/grafana/` in production.
+- **Three migrations run on start:**
+  - `066db7bbd120`: `user_activity_5m`, one row per account, app family and
+    5-minute bucket with a signed-in request, kept 365 days
+    (`TIGERDUCK_USER_ACTIVITY_RETENTION_DAYS`). A signed-in request writes
+    its row after the response, once per account, device and bucket in each
+    worker. The nightly device history job writes each Taipei day's distinct
+    accounts to `active_users_daily`, kept for good, before it deletes the
+    expired buckets.
+  - `b41d7e2c9a53`: `idx_push_jobs_custom_request`, built `CONCURRENTLY`
+    outside a transaction, so push writes go on during the build; a build
+    that failed leaves an invalid index, which the next start drops and
+    builds again.
+  - `c7e5a1f3d9b2`: the review inbox. Review items gain a version raised by
+    a trigger, a reason code, note and hand handling, and the edit and
+    choice columns; `course_announcement_item_decisions` starts with one row
+    for each item already approved or rejected, so the Overview's 30-day
+    counts keep them; `course_change_history` starts empty. An old
+    rejection's `reason` becomes reason code `other` with the text as its
+    note; the `reason` column stays until a later revision.
+- Rollback keeps the schema, so nothing recorded since is lost and the next
+  upgrade runs the migrations again over it:
+  1. Stop the backend, so no extraction stores a new choice, and decide in
+     the portal every review item still waiting on one: 4.8.1 shows them as
+     plain pending items, and approving one writes over the hand edit.
+  2. Stop the portal and run
+     `docker compose run --rm --no-deps backend alembic stamp 985325bf4826`
+     on 4.9.0.
+  3. Give each later rejection the text 4.8.1 reads:
+     `UPDATE course_announcement_items SET reason = COALESCE(note, reason_code)
+     WHERE state = 'rejected' AND reason IS NULL`.
+  4. Check out 4.8.1 (446158d) and run `./start.sh`.
+
+  4.8.1's retention clears only `reason`: roll forward again, or downgrade,
+  before a term's announcements pass their year, or that term's notes,
+  decisions and change history outlive it. 4.8.1 also records no deleted
+  change, so after rolling forward a re-extraction stating a change deleted
+  on 4.8.1 is a plain add, as one stating a change deleted before 4.9.0 is.
+
+  `alembic downgrade 985325bf4826` instead drops the activity, decision and
+  history tables and the new item columns for good.
+
 ## Upgrading to 4.8.1
 
 - **No migration; only the host's backup script changes.** The restic

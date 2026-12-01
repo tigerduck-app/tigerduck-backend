@@ -24,10 +24,10 @@ from portal.app.routes.course_announcements import (  # noqa: E402
     approve_item,
     get_announcement,
     list_announcements,
-    list_reviews,
     pending_count,
     reject_item,
 )
+from portal.app.routes.review_inbox import inbox  # noqa: E402
 from portal.app.routes.course_changes import (  # noqa: E402
     create_change,
     delete_change,
@@ -215,7 +215,7 @@ def _body(response) -> dict:
 
 async def _item_row(pool, item_id: int):
     return await pool.fetchrow(
-        "SELECT state, course_change_id, decided_by, reason FROM course_announcement_items"
+        "SELECT state, course_change_id, decided_by, note FROM course_announcement_items"
         " WHERE id = $1",
         item_id,
     )
@@ -311,7 +311,9 @@ async def test_a_rejected_item_keeps_its_reason_and_cannot_be_approved(term, poo
     await db_session.commit()
 
     rejected = await reject_item(
-        item.id, _request(), pool=pool, body={"reason": "  The date is a typo.  "}
+        item.id, _request(), pool=pool,
+        body={"reason_code": "wrong_date", "note": "  The date is a typo.  ",
+              "handled_manually": True},
     )
     approved = await approve_item(item.id, _request(), pool=pool)
 
@@ -320,9 +322,17 @@ async def test_a_rejected_item_keeps_its_reason_and_cannot_be_approved(term, poo
     assert tuple(await _item_row(pool, item.id)) == (
         "rejected", None, "ops@example.com", "The date is a typo.",
     )
+    row = await pool.fetchrow(
+        "SELECT reason_code, handled_manually, version FROM course_announcement_items"
+        " WHERE id = $1",
+        item.id,
+    )
+    assert tuple(row) == ("wrong_date", True, 2)
     assert await pool.fetchval("SELECT count(*) FROM course_changes") == 0
-    # The reason is typed text, so the audit row leaves it out.
-    assert await _audit(pool) == [("course_announcement.reject", {"item_id": item.id})]
+    # The note is typed text, so the audit row leaves it out.
+    assert await _audit(pool) == [
+        ("course_announcement.reject", {"item_id": item.id, "reason_code": "wrong_date"})
+    ]
 
 
 async def test_reject_refuses_a_reason_postgres_cannot_hold(term, pool, db_session):
@@ -330,9 +340,14 @@ async def test_reject_refuses_a_reason_postgres_cannot_hold(term, pool, db_sessi
     item = await _item(db_session, await _extraction(db_session, announcement))
     await db_session.commit()
 
-    for reason in ("a\x00b", "x" * 501, 5):
-        response = await reject_item(item.id, _request(), pool=pool, body={"reason": reason})
-        assert response.status_code == 400
+    bodies = [
+        *({"reason_code": "other", "note": note} for note in ("a\x00b", "x" * 501, 5)),
+        {"reason_code": "typo"}, {"reason_code": ["other"]}, {"reason": "The date is a typo."},
+        {"reason_code": "unclear", "handled_manually": "yes"},
+    ]
+    for body in bodies:
+        response = await reject_item(item.id, _request(), pool=pool, body=body)
+        assert response.status_code == 422, body
     assert (await _item_row(pool, item.id))["state"] == "pending"
 
 
@@ -344,26 +359,30 @@ async def test_reject_refuses_a_reason_that_reads_backwards(term, pool, db_sessi
     await db_session.commit()
 
     response = await reject_item(
-        item.id, _request(), pool=pool, body={"reason": "typo\u202edate"}
+        item.id, _request(), pool=pool, body={"reason_code": "other", "note": "typo\u202edate"}
     )
 
-    assert response.status_code == 400
-    assert json.loads(response.body)["detail"] == "reason must be plain text"
+    assert response.status_code == 422
+    assert json.loads(response.body)["detail"] == "note must be plain text"
     assert (await _item_row(pool, item.id))["state"] == "pending"
 
 
-async def test_reject_keeps_no_reason_for_one_that_shows_nothing(term, pool, db_session):
+async def test_reject_keeps_no_note_for_one_that_shows_nothing(term, pool, db_session):
     announcement = await _announcement(db_session)
     item = await _item(db_session, await _extraction(db_session, announcement))
     await db_session.commit()
 
+    other = await reject_item(
+        item.id, _request(), pool=pool, body={"reason_code": "other", "note": "\u200b\u2800"}
+    )
     response = await reject_item(
-        item.id, _request(), pool=pool, body={"reason": "\u200b\u2800"}
+        item.id, _request(), pool=pool, body={"reason_code": "unclear", "note": "\u200b\u2800"}
     )
 
+    assert (other.status_code, _body(other)["detail"]) == (422, "A note is required for Other.")
     assert response.status_code == 200
     row = await _item_row(pool, item.id)
-    assert (row["state"], row["reason"]) == ("rejected", None)
+    assert (row["state"], row["note"]) == ("rejected", None)
 
 
 async def test_an_add_that_clashes_is_refused_and_stays_pending(term, pool, db_session):
@@ -420,7 +439,7 @@ async def test_a_replace_keeps_the_english_note_while_the_chinese_one_stays(
     )
     await db_session.commit()
 
-    listed = _body(await list_reviews("1151", _request(), pool=pool))["items"]
+    listed = _body(await get_announcement(announcement.id, _request(), pool=pool))["items"]
     response = await approve_item(item.id, _request(), pool=pool)
 
     assert listed[0]["payload"]["note_en"] == note_en
@@ -569,6 +588,21 @@ async def test_saving_a_change_with_its_add_item_approves_it(term, pool, db_sess
     assert (await _audit(pool))[0][1]["item_id"] == item.id
 
 
+async def test_saving_with_an_item_takes_its_announcement_over_one_named(term, pool, db_session):
+    announcement = await _announcement(db_session)
+    item = await _item(db_session, await _extraction(db_session, announcement))
+    await db_session.commit()
+
+    response = await create_change(
+        "1151", _request(), pool=pool,
+        body={"course_no": COURSE, "kind": "cancelled", "mode": "day", "day": THU,
+              "item_id": item.id, "announcement_id": "missing"},
+    )
+
+    assert response.status_code == 200, _body(response)
+    assert _body(response)["source_announcement_id"] == announcement.id
+
+
 async def test_saving_with_an_item_of_another_course_writes_nothing(term, pool, db_session):
     announcement = await _announcement(db_session)
     item = await _item(
@@ -662,14 +696,14 @@ async def test_deleting_a_sourced_change_marks_its_item_and_supersedes_pending_o
     assert tuple(await _item_row(pool, applied.id)) == ("removed", None, "ops@example.com", None)
     for item in (replace, remove):
         assert tuple(await _item_row(pool, item.id)) == ("superseded", None, None, None)
-    assert _body(await list_reviews("1151", _request(), pool=pool))["items"] == []
+    assert _body(await inbox("1151", _request(), pool=pool))["announcements"] == []
     assert _body(await pending_count(pool=pool)) == {"pending": 0}
 
 
 # --- Reads -------------------------------------------------------------------
 
 
-async def test_the_review_list_shows_pending_items_with_the_change_each_meets(
+async def test_the_detail_shows_pending_items_with_the_change_each_meets(
     term, pool, db_session
 ):
     room = await _applied_change(db_session, "room", room="IB-201")
@@ -685,15 +719,14 @@ async def test_the_review_list_shows_pending_items_with_the_change_each_meets(
     await _item(db_session, extraction, state="rejected")
     await db_session.commit()
 
-    response = await list_reviews("1151", _request(path="/api/r"), pool=pool)
+    response = await get_announcement(announcement.id, _request(path="/api/r"), pool=pool)
 
     body = _body(response)
-    assert body["auto_apply"] is False
-    existing = {i["id"]: i["existing_change_id"] for i in body["items"]}
+    existing = {
+        i["id"]: i["existing_change_id"] for i in body["items"] if i["state"] == "pending"
+    }
     assert existing == {clashing.id: room, replacing.id: room, unchecked.id: None}
-    assert body["items"][0]["subject"] == "11/17 停課"
-    assert (await list_reviews("1150", _request(), pool=pool)).status_code == 404
-    assert await _audit(pool) == [("user.list", {"route": "/api/r", "count": 3})]
+    assert await _audit(pool) == [("user.list", {"route": "/api/r", "count": 1})]
 
 
 async def test_an_item_whose_approval_would_be_refused_is_not_approvable(term, pool, db_session):
@@ -721,7 +754,7 @@ async def test_an_item_whose_approval_would_be_refused_is_not_approvable(term, p
     }
     await db_session.commit()
 
-    body = _body(await list_reviews("1151", _request(), pool=pool))
+    body = _body(await get_announcement(announcement.id, _request(), pool=pool))
 
     approvable = {i["id"]: i["approvable"] for i in body["items"]}
     assert approvable == {

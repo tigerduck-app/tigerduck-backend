@@ -16,11 +16,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import BackgroundTasks, Depends, Header, HTTPException, Request, status
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from server.auth.activity import note_signed_in_request
 from server.auth.models import AuthSession, UserDevice
 from server.auth.service import (
     lock_accounts,
@@ -42,6 +43,7 @@ class CurrentAuth:
 async def require_user(
     request: Request,
     session: SessionDep,
+    background_tasks: BackgroundTasks,
     authorization: str | None = Header(default=None),
 ) -> CurrentAuth:
     secret: str = request.app.state.settings.auth_jwt_secret
@@ -86,6 +88,9 @@ async def require_user(
         await _record_first_use(session, auth_session)
     if device_id:
         await _bring_back(session, user_id, device_id)
+    note_signed_in_request(
+        background_tasks, request.app.state, user_id, device_id, datetime.now(UTC)
+    )
     return CurrentAuth(
         user_id=user_id, session_id=claims.session_id, device_id=device_id
     )

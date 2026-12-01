@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     # kept, by their day.
     device_active_day_retention_days: int = 365
     version_report_retention_days: int = 365
+    # Days a user_activity_5m row is kept, by the Taipei day of its bucket;
+    # the day's count stays in active_users_daily.
+    user_activity_retention_days: int = 365
     # Days a soft-deleted user_devices row is kept past its deleted_at, and a
     # push token that is no longer active past its last update.
     retired_device_retention_days: int = 365

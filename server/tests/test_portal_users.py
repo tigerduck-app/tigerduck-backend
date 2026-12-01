@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from portal.app.db import _asyncpg_dsn  # noqa: E402
 from portal.app.routes import users as users_route  # noqa: E402
-from portal.app.routes.users import get_user, list_users, user_stats  # noqa: E402
+from portal.app.routes.users import get_user, user_stats  # noqa: E402
 from server.academic_calendar.models import CourseChange, SemesterTerm  # noqa: E402
 from server.auth.models import (  # noqa: E402
     AuthSession,
@@ -293,54 +293,6 @@ async def test_pushes_count_sent_and_failed_by_channel(db_session, portal_pool):
     assert len(daily) == 7
     assert daily[-1] == {"day": _today(), "sent": 3, "failed": 1}
     assert sum(d["sent"] for d in daily) == 4
-
-
-async def test_user_list_has_devices_activity_sync_and_account(db_session, portal_pool):
-    now = datetime.now(UTC)
-    user = await _user(db_session, "l1", display_name="測試")
-    await _user(db_session, "l2", account="invalid")
-    await _user(db_session, "l3", deleted_at=now)
-    db_session.add_all(
-        [
-            UserDevice(
-                user_id=user.id,
-                client_device_id="a",
-                platform="ios",
-                last_seen_at=now - timedelta(hours=1),
-                cloud_sync_enabled=False,
-            ),
-            UserDevice(
-                user_id=user.id,
-                client_device_id="b",
-                platform="android",
-                last_seen_at=now - timedelta(minutes=5),
-            ),
-            UserDevice(
-                user_id=user.id,
-                client_device_id="c",
-                platform="macos",
-                last_seen_at=now,
-                deleted_at=now,
-            ),
-        ]
-    )
-    await db_session.commit()
-
-    result = await list_users(_REQUEST, pool=portal_pool)
-
-    rows = {r["student_id"]: r for r in result["items"]}
-    assert set(rows) == {"l1", "l2"}
-    first = rows["l1"]
-    assert first["display_name"] == "測試"
-    assert sorted(first["platforms"]) == ["android", "ios"]
-    assert abs((first["last_active_at"] - (now - timedelta(minutes=5))).total_seconds()) < 1
-    assert first["cloud_sync"] is True
-    assert first["account"] == "signed_in"
-    assert rows["l2"] == {**rows["l2"], "platforms": [], "last_active_at": None, "cloud_sync": None}
-    assert rows["l2"]["account"] == "needs_sign_in"
-    assert result["items"][0]["student_id"] == "l1"
-    audits = await portal_pool.fetch("SELECT action, detail FROM admin_audit_log")
-    assert [a["action"] for a in audits] == ["user.list"]
 
 
 async def test_user_page_shows_devices_week_pushes_and_last_upload(db_session, portal_pool):

@@ -27,6 +27,7 @@ from datetime import date, datetime
 
 from sqlalchemy import (
     DDL,
+    BigInteger,
     Boolean,
     CheckConstraint,
     Date,
@@ -41,7 +42,7 @@ from sqlalchemy import (
     event,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from server.db import Base
@@ -454,3 +455,29 @@ event.listen(Base.metadata, "after_create", DDL(TERM_COURSES_SQL))
 event.listen(Base.metadata, "after_create", DDL(COURSE_CHANGE_VIOLATIONS_SQL))
 # Postgres drops no table a view reads; `drop_all` drops tables only.
 event.listen(Base.metadata, "before_drop", DDL("DROP VIEW IF EXISTS term_courses"))
+
+
+class CourseChangeHistory(Base):
+    """A course change's values before an operator edited or deleted it,
+    appended and never changed. `change_id` outlives the change it names.
+    Keep in step with `c7e5a1f3d9b2_review_inbox.py`."""
+
+    __tablename__ = "course_change_history"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    change_id: Mapped[int] = mapped_column(Integer)
+    term_code: Mapped[str] = mapped_column(String(8))
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    changed_by: Mapped[str] = mapped_column(Text)
+    action: Mapped[str] = mapped_column(String(8))
+    before: Mapped[dict] = mapped_column(JSONB)
+
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('edited', 'deleted')", name="chk_course_change_history_action"
+        ),
+        Index("ix_course_change_history_change", "change_id", "id"),
+        Index("ix_course_change_history_term", "term_code"),
+    )

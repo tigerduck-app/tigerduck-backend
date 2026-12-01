@@ -6,8 +6,6 @@ import * as React from "react";
 import {
   ArrowDown,
   ArrowUp,
-  ChevronLeft,
-  ChevronRight,
   ChevronsUpDown,
   Eye,
   EyeOff,
@@ -24,6 +22,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/cn";
+import { REVEAL_IDLE_MS, toggleReveal, useRevealDeadline } from "@/lib/reveal";
+import { Pager } from "./list-table";
 
 export type Column<R> = {
   key: string;
@@ -68,6 +68,7 @@ export type TableModel<R> = {
   setFilter: (key: string, values: readonly string[]) => void;
   clearFilters: () => void;
   setPage: (page: number) => void;
+  setPerPage: (perPage: number) => void;
   options: (column: Column<R>) => FilterOption[];
 };
 
@@ -84,7 +85,7 @@ function compare(a: string | number, b: string | number): number {
 export function useTable<R>({
   rows,
   columns,
-  perPage = 10,
+  perPage: initialPerPage = 10,
   initialSort = null,
   search = "",
   match,
@@ -99,6 +100,7 @@ export function useTable<R>({
   const [sort, setSort] = React.useState<SortState | null>(initialSort);
   const [filters, setFilters] = React.useState<Filters>({});
   const [page, setPage] = React.useState(1);
+  const [perPage, setPerPage] = React.useState(initialPerPage);
   const [searched, setSearched] = React.useState(search);
   if (searched !== search) {
     setSearched(search);
@@ -151,6 +153,10 @@ export function useTable<R>({
       setPage(1);
     },
     setPage,
+    setPerPage: (n) => {
+      setPerPage(n);
+      setPage(1);
+    },
     options: (column) => {
       const value = column.filterValue;
       if (!value) return [];
@@ -289,7 +295,11 @@ export function DataTable<R>({
         ) : (
           empty
         ))}
-      {Number.isFinite(table.perPage) && <Pager table={table} />}
+      {Number.isFinite(table.perPage) && (
+        <div className="border-t border-line px-6 py-2.5 phone:px-4">
+          <Pager page={table.page} perPage={table.perPage} total={table.total} onPage={table.setPage} onPerPage={table.setPerPage} />
+        </div>
+      )}
     </>
   );
 }
@@ -317,7 +327,7 @@ function HeaderCell<R>({
           <SortIcon className={cn("h-[13px] w-[13px]", sorted ? "text-ink" : "text-side-muted")} />
         </button>
       ) : (
-        <span>{c.label}</span>
+        <span>{c.label || <span className="sr-only">Actions</span>}</span>
       ))}
       {c.filterValue && <FilterMenu table={table} column={c} />}
     </div>
@@ -336,9 +346,12 @@ function HeaderCell<R>({
       )}
     >
       {c.pii ? (
-        <Reveal shown={showPii} width={c.pii}>
-          {content}
-        </Reveal>
+        <>
+          {!showPii && <span className="sr-only">{c.label}</span>}
+          <Reveal shown={showPii} width={c.pii}>
+            {content}
+          </Reveal>
+        </>
       ) : (
         content
       )}
@@ -404,76 +417,6 @@ function FilterMenu<R>({ table, column }: { table: TableModel<R>; column: Column
   );
 }
 
-function pageNumbers(page: number, pages: number): (number | "gap")[] {
-  const out: (number | "gap")[] = [];
-  for (let p = 1; p <= pages; p++) {
-    if (p === 1 || p === pages || Math.abs(p - page) <= 1) out.push(p);
-    else if (out[out.length - 1] !== "gap") out.push("gap");
-  }
-  return out;
-}
-
-/** The page buttons under a table; a server-paged list passes its own page state. */
-export function Pager({
-  table,
-}: {
-  table: Pick<TableModel<unknown>, "page" | "pages" | "perPage" | "total" | "setPage"> & {
-    rows: readonly unknown[];
-  };
-}) {
-  const start = (table.page - 1) * table.perPage;
-  const nav = "flex size-8 items-center justify-center rounded-lg text-ink-2 hover:bg-soft disabled:opacity-40 disabled:hover:bg-transparent";
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-6 py-2.5 text-[13px] text-ink-3 phone:px-4">
-      <span className="tabular-nums">
-        {table.total
-          ? `${start + 1}–${start + table.rows.length} of ${table.total}`
-          : "No results"}
-      </span>
-      <div className="flex items-center gap-0.5">
-        <button
-          type="button"
-          aria-label="Previous page"
-          disabled={table.page <= 1}
-          onClick={() => table.setPage(table.page - 1)}
-          className={nav}
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
-        {pageNumbers(table.page, table.pages).map((n, i) =>
-          n === "gap" ? (
-            <span key={`gap-${i}`} aria-hidden="true" className="min-w-8 text-center">
-              …
-            </span>
-          ) : (
-            <button
-              key={n}
-              type="button"
-              aria-current={n === table.page ? "page" : undefined}
-              onClick={() => table.setPage(n)}
-              className={cn(
-                "h-8 min-w-8 rounded-lg px-1.5 text-[13px] tabular-nums",
-                n === table.page ? "bg-ink font-medium text-on-ink" : "text-ink-2 hover:bg-soft",
-              )}
-            >
-              {n}
-            </button>
-          ),
-        )}
-        <button
-          type="button"
-          aria-label="Next page"
-          disabled={table.page >= table.pages}
-          onClick={() => table.setPage(table.page + 1)}
-          className={nav}
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
-      </div>
-    </div>
-  );
-}
-
 /** Collapses its content to zero width while hidden; instant under reduced motion. */
 export function Reveal({
   shown,
@@ -495,17 +438,12 @@ export function Reveal({
   );
 }
 
-/** The eye button for `showPii`; the state is the page's, hidden on every load. */
-export function PiiToggle({
-  shown,
-  onToggle,
-  what = "student IDs and names",
-}: {
-  shown: boolean;
-  onToggle: () => void;
-  what?: string;
-}) {
-  const label = `${shown ? "Hide" : "Show"} ${what}`;
+/** The eye: reveals student ids and names for the tab; its ring drains over the time left. */
+export function PiiToggle() {
+  const deadline = useRevealDeadline();
+  const shown = deadline !== 0;
+  const left = useTimeLeft(deadline);
+  const label = shown ? "Hide student ids" : "Show student ids";
   const Icon = shown ? Eye : EyeOff;
   return (
     <button
@@ -513,13 +451,39 @@ export function PiiToggle({
       aria-label={label}
       title={label}
       aria-pressed={shown}
-      onClick={onToggle}
+      onClick={toggleReveal}
       className={cn(
-        "flex size-9 shrink-0 items-center justify-center rounded-[9px] border transition-colors motion-reduce:transition-none",
+        "relative flex size-9 shrink-0 items-center justify-center rounded-[9px] border transition-colors motion-reduce:transition-none",
         shown ? "border-link/40 bg-badge-info text-link" : "border-field bg-surface text-ink-3",
       )}
     >
       <Icon className="h-[17px] w-[17px]" />
+      {shown && (
+        <svg aria-hidden="true" width="44" height="44" className="pointer-events-none absolute -inset-[5px]">
+          {/* The button's outline 4 px out, starting at 12 o'clock so it drains like a clock face. */}
+          <path
+            d="M22 1.5H30A12.5 12.5 0 0 1 42.5 14V30A12.5 12.5 0 0 1 30 42.5H14A12.5 12.5 0 0 1 1.5 30V14A12.5 12.5 0 0 1 14 1.5Z"
+            pathLength={100}
+            fill="none"
+            strokeWidth={2}
+            strokeDasharray={100}
+            strokeDashoffset={100 * (1 - left)}
+            className="stroke-link transition-[stroke-dashoffset] duration-300 ease-linear motion-reduce:transition-none"
+          />
+        </svg>
+      )}
     </button>
   );
+}
+
+/** The share of the reveal time left, ticking smoothly, or every 5 s under reduced motion. */
+function useTimeLeft(deadline: number): number {
+  const [now, setNow] = React.useState(Date.now);
+  React.useEffect(() => {
+    if (!deadline) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const id = setInterval(() => setNow(Date.now()), reduced ? 5000 : 250);
+    return () => clearInterval(id);
+  }, [deadline]);
+  return deadline ? Math.min(1, Math.max(0, (deadline - now) / REVEAL_IDLE_MS)) : 0;
 }

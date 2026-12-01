@@ -1,5 +1,5 @@
 // Stack: the containers, database, LLM, secrets and endpoints behind the
-// backend, from the same /api/status payload the Status page reads.
+// backend, from /api/status.
 
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -57,13 +57,12 @@ export function StackPage() {
   return (
     <>
       <PageHeading
-        group="System"
         title="Stack"
         actions={
           <>
             {q.dataUpdatedAt > 0 && (
               <span className="text-[13px] tabular-nums text-ink-3">
-                Updated {new Date(q.dataUpdatedAt).toLocaleTimeString("en-GB")} · every 15 s
+                Updated {new Date(q.dataUpdatedAt).toLocaleTimeString("en-GB")}
               </span>
             )}
             <Button variant="line" size="bar" disabled={q.isFetching} onClick={refresh}>

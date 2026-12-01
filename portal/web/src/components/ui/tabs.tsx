@@ -1,5 +1,5 @@
 import * as React from "react";
-import * as TabsPrimitive from "@radix-ui/react-tabs";
+import { Tabs as TabsPrimitive } from "radix-ui";
 import { cn } from "@/lib/cn";
 
 export const Tabs = TabsPrimitive.Root;
@@ -16,7 +16,7 @@ export const TabsList = React.forwardRef<
       // which is already wider than a phone. `min-h-9` rather than `h-9`
       // so a second row has somewhere to go, and the vertical gap only
       // shows up once there is one.
-      "inline-flex min-h-9 max-w-full flex-wrap items-center justify-center gap-y-1 rounded-lg bg-muted p-1 text-muted-foreground",
+      "inline-flex min-h-9 max-w-full flex-wrap items-center justify-center gap-y-1 rounded-lg bg-muted p-1 text-ink-3",
       className,
     )}
     {...props}

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Search, SearchX } from "lucide-react";
 import { DataTable, PiiToggle, useTable, type Column } from "@/components/data-table";
+import { useReveal } from "@/lib/reveal";
 import { TabBar } from "./controls";
 import {
   DurationBar,
@@ -158,7 +159,7 @@ const matchStudent = (r: { student_id: string }, q: string) => r.student_id.toUp
 export function SyncLists({ jobs, runs }: { jobs: GlobalSyncJob[]; runs: SyncRunRow[] }) {
   const [tab, setTab] = useState<"jobs" | "runs">("jobs");
   const [query, setQuery] = useState("");
-  const [showPii, setShowPii] = useState(false);
+  const showPii = useReveal();
   const search = query.trim().toUpperCase();
   const jobTable = useTable({
     rows: jobs,
@@ -218,7 +219,7 @@ export function SyncLists({ jobs, runs }: { jobs: GlobalSyncJob[]; runs: SyncRun
               className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-ink outline-none placeholder:font-sans placeholder:text-ink-3"
             />
           </label>
-          <PiiToggle shown={showPii} onToggle={() => setShowPii((s) => !s)} />
+          <PiiToggle />
         </div>
       </div>
       {tab === "jobs" ? (

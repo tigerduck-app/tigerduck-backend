@@ -515,9 +515,6 @@ export function CustomPushDialog({
                   <Legend />
                 </div>
                 <Bars rows={rows} />
-                {kind === "popup" && (
-                  <span className="text-xs text-ink-3">Popup reaches signed-in devices only.</span>
-                )}
               </div>
             )}
             {hold.isError && <ErrorAlert>{errorText(hold.error)}</ErrorAlert>}

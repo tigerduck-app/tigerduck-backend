@@ -213,6 +213,7 @@ async def test_a_day_change_is_recorded_with_who_made_it(term, pool) -> None:
         "note_en": None,
         "created_by": "ops@example.com",
         "updated_by": "ops@example.com",
+        "source_announcement_id": None,
     }
     assert _body(await list_changes("1151", pool=pool))["changes"] == [change]
     assert await _audit(pool) == [
@@ -340,6 +341,38 @@ async def test_an_assessment_takes_both_names_and_an_online_class_any_descriptio
     ]
     assert [online[k] for k in ("kind", "note_zh", "note_en")] == ["online", None, None]
     assert (described["note_zh"], described["note_en"]) == ("同步視訊", None)
+
+
+async def _announcement(pool, announcement_id: str, term_code: str, *codes: str) -> None:
+    await pool.execute(
+        "INSERT INTO course_announcements (id, term_code, moodle_course_id, course_codes,"
+        " raw_subject, raw_message, subject, posted_at, modified_at, group_id, has_attachment)"
+        " VALUES ($1, $2, 1, $3, 's', 'm', 's', now(), now(), 0, false)",
+        announcement_id, term_code, list(codes or ("CS2001301",)),
+    )
+
+
+async def test_a_change_added_from_an_announcement_links_it(term, pool) -> None:
+    await _announcement(pool, "a-1151", "1151")
+
+    status, change = await _create(pool, day="2026-11-05", announcement_id="a-1151")
+
+    assert (status, change["source_announcement_id"]) == (200, "a-1151")
+    assert _body(await list_changes("1151", pool=pool))["changes"] == [change]
+    assert (await _audit(pool))[-1][2]["announcement_id"] == "a-1151"
+
+
+@pytest.mark.parametrize("announcement_id", ["a-1152", "a-ee", "missing", 7, "", "a" * 65])
+async def test_an_announcement_of_another_term_or_course_or_none_is_refused(
+    term, pool, announcement_id
+) -> None:
+    await _announcement(pool, "a-1152", "1152")
+    await _announcement(pool, "a-ee", "1151", "EE2005701")
+
+    status, _ = await _create(pool, day="2026-11-05", announcement_id=announcement_id)
+
+    assert status == 422
+    assert await pool.fetchval("SELECT count(*) FROM course_changes") == 0
 
 
 async def test_a_cancelled_class_takes_any_description(term, pool) -> None:

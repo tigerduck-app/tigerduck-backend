@@ -4,7 +4,7 @@ course's news forum, as the backend stores, classifies and extracts them
 operator approves or rejects.
 
 Announcement text may name students, so every read is audited as a list of
-students and the page keeps the text hidden until the operator shows it.
+students.
 Approving an item writes through the course-changes write path
 (course_changes.py), which checks it as an operator's own change.
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import JSONResponse
@@ -20,9 +21,12 @@ from ..audit import audit
 from ..db import get_pool
 from ..operator_text import UNHELD, operator_text
 from .course_changes import (
+    _CHANGES,
     BIGINT_MAX,
     _bad,
+    _change_to_dict,
     add_change,
+    choice_of,
     is_id,
     item_body,
     item_payload,
@@ -37,6 +41,15 @@ router = APIRouter(prefix="/api/course-announcements")
 PER_PAGE = 10
 EXTRACTION_FILTERS = ("all", "extracted", "failed", "differs")
 _REASON_MAX = 500
+# The reasons a rejection takes (_handoff/copy-review/portal-reject-reasons.md);
+# `other` needs a note.
+REJECT_REASONS = frozenset({
+    "partial", "duplicate", "no_change", "wrong_kind", "not_class_day", "wrong_date",
+    "superseded", "unclear", "other",
+})
+# The checks an approval with the announcement requires; an item failing one
+# is approved on its own.
+HARD_CHECKS = ("term", "class_day", "rules", "contradiction")
 # strpos runs over every listed row, so a search stays short.
 _SEARCH_MAX = 200
 _ITEM_COUNTS = ("pending", "applied", "rejected", "removed", "past", "exams")
@@ -47,29 +60,6 @@ _ANNOUNCEMENT_ID = re.compile(r"[0-9]{1,20}-[0-9]{1,20}")
 # it stands. A clash can be removed first; an item that breaks the format was
 # checked with every period, so its other rules may not hold.
 _REFUSED_RULES = frozenset({"missing_periods", "several_meetings", "not_one_meeting"})
-
-_REVIEW = """
-SELECT i.id, i.course_no, i.kind, i.action, i.payload, i.evidence, i.checks,
-       i.passes_checks, i.course_change_id, i.state,
-       c.note_zh AS replaced_note_zh, c.note_en AS replaced_note_en,
-       a.id AS announcement_id, a.subject, a.posted_at
-FROM course_announcement_items AS i
-JOIN course_announcement_extractions AS e ON e.id = i.extraction_id
-JOIN course_announcements AS a ON a.id = e.announcement_id
-LEFT JOIN course_changes AS c ON c.id = i.course_change_id
-WHERE a.term_code = $1 AND i.state = 'pending'
-ORDER BY a.posted_at DESC, i.id
-"""
-
-_REVIEW_COUNTS = """
-SELECT count(*) FILTER (WHERE i.state IN ('approved', 'rejected')) AS decided,
-       (SELECT max(updated_at) FROM course_announcement_courses WHERE term_code = $1)
-           AS polled_at
-FROM course_announcement_items AS i
-JOIN course_announcement_extractions AS e ON e.id = i.extraction_id
-JOIN course_announcements AS a ON a.id = e.announcement_id
-WHERE a.term_code = $1
-"""
 
 # Each announcement of the term with its newest extraction, its newest
 # finished one and what became of that one's items. `differs`: that finished
@@ -168,6 +158,16 @@ def _approvable(checks: dict | None) -> bool:
     return "format" in codes or not codes & _REFUSED_RULES
 
 
+def hard_ok(checks: dict | None) -> bool:
+    return all((checks or {}).get(code, {}).get("ok") is not False for code in HARD_CHECKS)
+
+
+# choice_of as SQL over items `i`.
+WAITS_ON_CHOICE_SQL = (
+    "(i.reextracted_payload IS NOT NULL OR (i.action = 'add' AND i.deleted_change_id IS NOT NULL))"
+)
+
+
 def _item_to_dict(row) -> dict:
     checks = json.loads(row["checks"]) if row["checks"] else None
     return {
@@ -198,35 +198,6 @@ async def pending_count(pool=Depends(get_pool)) -> JSONResponse:
             "SELECT count(*) FROM course_announcement_items WHERE state = 'pending'"
         )
     return JSONResponse(content={"pending": count})
-
-
-@router.get("/terms/{term}/review")
-async def list_reviews(term: str, request: Request, pool=Depends(get_pool)) -> JSONResponse:
-    """The term's pending items, newest announcement first."""
-    async with pool.acquire() as conn:
-        if not await conn.fetchval(_TERM, term):
-            return _bad("term not found", 404)
-        rows = await conn.fetch(_REVIEW, term)
-        counts = await conn.fetchrow(_REVIEW_COUNTS, term)
-        items = [
-            {
-                **_item_to_dict(r),
-                "announcement_id": r["announcement_id"],
-                "subject": r["subject"],
-                "posted_at": r["posted_at"].isoformat(),
-            }
-            for r in rows
-        ]
-        await audit(conn, request, "user.list", count=len(rows))
-    return JSONResponse(
-        content={
-            "term": term,
-            "auto_apply": request.app.state.settings.course_announcements_auto_apply,
-            "polled_at": _iso(counts["polled_at"]),
-            "decided": counts["decided"],
-            "items": items,
-        }
-    )
 
 
 @router.get("/terms/{term}/announcements")
@@ -283,6 +254,79 @@ async def list_announcements(
     )
 
 
+# The decisions on an item and on the other items of its announcement that
+# wrote, or wrote and lost, the same change, oldest first.
+_HISTORY = """
+SELECT own.id AS item_id, d.decided_at, d.decided_by, d.action, d.payload,
+       d.reason_code, d.note, d.handled_manually
+FROM course_announcement_items AS own
+JOIN course_announcement_items AS related
+  ON related.id = own.id
+  OR ARRAY[related.course_change_id, related.deleted_change_id]
+     && ARRAY[own.course_change_id, own.deleted_change_id]
+JOIN course_announcement_item_decisions AS d ON d.item_id = related.id
+WHERE own.id = ANY($2::bigint[])
+  AND related.extraction_id IN (
+      SELECT id FROM course_announcement_extractions WHERE announcement_id = $1)
+ORDER BY own.id, d.decided_at, d.id
+"""
+
+
+async def _history(conn, announcement_id: str, item_ids: list[int]) -> dict[int, list[dict]]:
+    by_item: dict[int, list[dict]] = {}
+    for r in await conn.fetch(_HISTORY, announcement_id, item_ids):
+        by_item.setdefault(r["item_id"], []).append(
+            {
+                "at": r["decided_at"].isoformat(),
+                "by": r["decided_by"],
+                "action": r["action"],
+                "values": json.loads(r["payload"]) if r["payload"] else None,
+                "reason_code": r["reason_code"],
+                "note": r["note"],
+                "handled_manually": r["handled_manually"],
+            }
+        )
+    return by_item
+
+
+async def _deleted_by(conn, change_ids: list) -> dict[int, dict]:
+    """Who deleted each of `change_ids` and when."""
+    rows = await conn.fetch(
+        "SELECT DISTINCT ON (change_id) change_id, changed_by, changed_at"
+        " FROM course_change_history WHERE change_id = ANY($1::int[]) AND action = 'deleted'"
+        " ORDER BY change_id, id DESC",
+        [c for c in change_ids if c is not None],
+    )
+    return {r["change_id"]: {"by": r["changed_by"], "at": r["changed_at"].isoformat()} for r in rows}
+
+
+def _review_item(row, history: list[dict], deleted: dict[int, dict]) -> dict:
+    checks = json.loads(row["checks"]) if row["checks"] else None
+    brought_back = row["state"] == "pending" and row["action"] == "add"
+    return {
+        **_item_to_dict(row),
+        "state": row["state"],
+        "decided_by": row["decided_by"],
+        "decided_at": _iso(row["decided_at"]),
+        "version": row["version"],
+        "hard_ok": hard_ok(checks),
+        "edited_by": row["edited_by"],
+        "edited_at": _iso(row["edited_at"]),
+        "reextracted": (
+            json.loads(row["reextracted_payload"]) if row["reextracted_payload"] else None
+        ),
+        "deleted_before": (
+            deleted.get(row["deleted_change_id"]) if brought_back else None
+        ),
+        "rejection": row["reason_code"] and {
+            "reason_code": row["reason_code"],
+            "note": row["note"],
+            "handled_manually": bool(row["handled_manually"]),
+        },
+        "history": history,
+    }
+
+
 @router.get("/announcements/{announcement_id}")
 async def get_announcement(
     announcement_id: str, request: Request, pool=Depends(get_pool)
@@ -311,17 +355,22 @@ async def get_announcement(
             " WHERE i.extraction_id = $1 ORDER BY i.id",
             done["id"],
         )
-        items = [
-            {
-                **_item_to_dict(r),
-                "state": r["state"],
-                "decided_by": r["decided_by"],
-                "decided_at": _iso(r["decided_at"]),
-                "reason": r["reason"],
-            }
-            for r in rows or ()
-            if r["state"] != "skipped"
-        ]
+        shown = [r for r in rows or () if r["state"] != "skipped"]
+        history = await _history(conn, announcement_id, [r["id"] for r in shown])
+        deleted = await _deleted_by(conn, [r["deleted_change_id"] for r in shown])
+        items = [_review_item(r, history.get(r["id"], []), deleted) for r in shown]
+        # A change shown with a pending item of this announcement takes its
+        # controls there; another announcement's pending item shows elsewhere,
+        # and a rejected or superseded one shows no controls for it.
+        listed = {r["course_change_id"] for r in shown if r["state"] == "pending"}
+        added = [c for c in await conn.fetch(
+            _CHANGES + " AND c.source_announcement_id = $2 AND NOT EXISTS ("
+            " SELECT 1 FROM course_announcement_items AS i WHERE i.course_change_id = c.id"
+            " AND i.state IN ('applied', 'approved', 'edited'))"
+            " ORDER BY c.start_date, c.id",
+            a["term_code"],
+            announcement_id,
+        ) if c["id"] not in listed]
         await audit(conn, request, "user.list", count=1)
     discussion = announcement_id.partition("-")[0]
     return JSONResponse(
@@ -350,6 +399,7 @@ async def get_announcement(
             "model": done and done["model"],
             "certain": done and done["certain"],
             "items": items,
+            "added": [_change_to_dict(r) for r in added],
             # The codes no student had a schedule for, so no item was made.
             "skipped_codes": [r["course_no"] for r in rows or () if r["state"] == "skipped"],
             "moodle_url": (
@@ -359,79 +409,168 @@ async def get_announcement(
     )
 
 
-@router.post("/items/{item_id}/approve")
-async def approve_item(item_id: int, request: Request, pool=Depends(get_pool)) -> JSONResponse:
+# The items an approval locks before any change or course lock, in id order:
+# its items and every item of the changes they name, as _lock_items in
+# course_changes.py locks those. What it reads of them after is current.
+LOCK_ITEMS = """
+SELECT 1 FROM course_announcement_items
+WHERE id = ANY($1::bigint[])
+   OR course_change_id IN (
+       SELECT course_change_id FROM course_announcement_items WHERE id = ANY($1::bigint[]))
+ORDER BY id
+FOR UPDATE
+"""
+
+APPROVING = """
+SELECT i.id, i.course_no, i.kind, i.action, i.payload, i.course_change_id, i.version,
+       i.checks, i.reextracted_payload, i.deleted_change_id, i.edited_by, e.announcement_id
+FROM course_announcement_items AS i
+JOIN course_announcement_extractions AS e ON e.id = i.extraction_id
+WHERE i.id = $1
+"""
+
+
+async def approve_one(
+    conn,
+    request: Request,
+    item_id: int,
+    decision: str = "approved",
+    *,
+    shown: tuple[str, int] | None = None,
+    version: int | None = None,
+    choosing: bool = False,
+) -> JSONResponse | None:
     """Adds, replaces or removes the item's change as the Course changes page
-    would, with its announcement as the source."""
+    would, with its announcement as the source, and appends `decision`.
+    `shown`, for an approval with the announcement: its id and the item's
+    version the page showed; the item must also pass every hard check.
+    `version`, for an approval on its own: the version the page showed.
+    `choosing`: the item's choice was made, so it may go. Returns the refusal,
+    if any."""
     actor = request.state.actor
+    await conn.execute(LOCK_ITEMS, [item_id])
+    item = await conn.fetchrow(APPROVING, item_id)
+    if item is None or (shown and item["announcement_id"] != shown[0]):
+        return _bad("item not found", 404)
+    expected = shown[1] if shown else version
+    if expected is not None and item["version"] != expected:
+        return _bad("the item changed since it was shown", 409)
+    if shown and not hard_ok(json.loads(item["checks"]) if item["checks"] else None):
+        return _bad("the item fails a hard check", 409)
+    if not choosing and choice_of(item):
+        return _bad("the item waits on a choice", 409)
+    change_id = item["course_change_id"]
+    if item["action"] == "add":
+        locked = await pending_item(conn, item_id)
+        if isinstance(locked, JSONResponse):
+            return locked
+        written = await add_change(
+            conn, actor, locked["term_code"], item["course_no"], item_body(item), locked,
+            decision=decision,
+        )
+        action = "course_change.create"
+    elif item["action"] == "replace" and change_id is not None:
+        written = await replace_change(
+            conn, actor, change_id, item_body(item), item_id,
+            keep_note_en=True, decision=decision, choosing=choosing,
+        )
+        action = "course_change.update"
+    elif item["action"] == "remove" and change_id is not None:
+        written = await remove_change(conn, actor, change_id, item_id, decision=decision)
+        action = "course_change.delete"
+    else:
+        return _bad("the item has no change to approve", 409)
+    if isinstance(written, JSONResponse):
+        return written
+    await audit(
+        conn, request, action,
+        change_id=change_id or written["id"], term=written["term_code"],
+        course_no=item["course_no"], kind=written["kind"], item_id=item_id,
+    )
+    return None
+
+
+@router.post("/items/{item_id}/approve")
+async def approve_item(
+    item_id: int,
+    request: Request,
+    pool=Depends(get_pool),
+    body: Annotated[dict | None, Body()] = None,
+) -> JSONResponse:
     if not is_id(item_id):
         return _bad("item not found", 404)
+    version = (body or {}).get("version")
+    if version is not None and (type(version) is not int or version < 1):
+        return _bad("version must be the version shown", 422)
     async with pool.acquire() as conn, conn.transaction():
-        # Payload and links never change once an item is stored; the locks
-        # come inside the write, items before the change they name.
-        item = await conn.fetchrow(
-            "SELECT i.id, i.course_no, i.kind, i.action, i.payload, i.course_change_id"
-            " FROM course_announcement_items AS i WHERE i.id = $1",
-            item_id,
-        )
-        if item is None:
-            return _bad("item not found", 404)
-        change_id = item["course_change_id"]
-        if item["action"] == "add":
-            locked = await pending_item(conn, item_id)
-            if isinstance(locked, JSONResponse):
-                return locked
-            written = await add_change(
-                conn, actor, locked["term_code"], item["course_no"], item_body(item), locked
-            )
-            action = "course_change.create"
-        elif item["action"] == "replace" and change_id is not None:
-            written = await replace_change(
-                conn, actor, change_id, item_body(item), item_id, keep_note_en=True
-            )
-            action = "course_change.update"
-        elif item["action"] == "remove" and change_id is not None:
-            written = await remove_change(conn, actor, change_id, item_id)
-            action = "course_change.delete"
-        else:
-            return _bad("the item has no change to approve", 409)
-        if isinstance(written, JSONResponse):
-            return written
-        change_id = change_id or written["id"]
-        await audit(
-            conn, request, action,
-            change_id=change_id, term=written["term_code"], course_no=item["course_no"],
-            kind=written["kind"], item_id=item_id,
+        refused = await approve_one(conn, request, item_id, version=version)
+        if refused:
+            return refused
+        change_id = await conn.fetchval(
+            "SELECT course_change_id FROM course_announcement_items WHERE id = $1", item_id
         )
     return JSONResponse(content={"id": item_id, "state": "approved", "change_id": change_id})
+
+
+def rejection(body: dict) -> dict | JSONResponse:
+    """The reason code, note and hand handling a rejection keeps."""
+    code = body.get("reason_code")
+    if not isinstance(code, str) or code not in REJECT_REASONS:
+        return _bad("reason_code must be one of " + ", ".join(sorted(REJECT_REASONS)), 422)
+    note = body.get("note")
+    if note is not None and not isinstance(note, str):
+        return _bad("note must be text", 422)
+    try:
+        note = operator_text(note or "", name="note", max_len=_REASON_MAX) or None
+    except ValueError as exc:
+        return _bad(str(exc), 422)
+    if code == "other" and note is None:
+        return _bad("A note is required for Other.", 422)
+    handled = body.get("handled_manually", False)
+    if not isinstance(handled, bool):
+        return _bad("handled_manually must be true or false", 422)
+    return {"reason_code": code, "note": note, "handled_manually": handled}
+
+
+async def reject_one(conn, request: Request, item_id: int, reason: dict, decision: str) -> None:
+    """Rejects locked pending item `item_id` with `reason`, appending `decision`."""
+    await conn.execute(
+        "WITH rejected AS ("
+        " UPDATE course_announcement_items SET state = 'rejected', reason_code = $2, note = $3,"
+        " handled_manually = $4, decided_by = $5, decided_at = now(), updated_at = now()"
+        " WHERE id = $1 RETURNING id)"
+        " INSERT INTO course_announcement_item_decisions"
+        " (item_id, decided_by, action, reason_code, note, handled_manually)"
+        " SELECT id, $5, $6, $2, $3, $4 FROM rejected",
+        item_id,
+        reason["reason_code"],
+        reason["note"],
+        reason["handled_manually"],
+        request.state.actor,
+        decision,
+    )
+    await audit(
+        conn, request, "course_announcement.reject",
+        item_id=item_id, reason_code=reason["reason_code"],
+    )
 
 
 @router.post("/items/{item_id}/reject")
 async def reject_item(
     item_id: int, request: Request, pool=Depends(get_pool), body: dict = Body(...)
 ) -> JSONResponse:
-    """Rejects a pending item, keeping the operator's reason with it."""
+    """Rejects a pending item with a reason code, the operator's note, and
+    whether they handled the announcement by hand."""
     if not is_id(item_id):
         return _bad("item not found", 404)
-    reason = body.get("reason")
-    if reason is not None and not isinstance(reason, str):
-        return _bad("reason must be text")
-    try:
-        reason = operator_text(reason or "", name="reason", max_len=_REASON_MAX) or None
-    except ValueError as exc:
-        return _bad(str(exc))
+    reason = rejection(body)
+    if isinstance(reason, JSONResponse):
+        return reason
     async with pool.acquire() as conn, conn.transaction():
         item = await pending_item(conn, item_id)
         if isinstance(item, JSONResponse):
             return item
-        await conn.execute(
-            "UPDATE course_announcement_items SET state = 'rejected', reason = $2,"
-            " decided_by = $3, decided_at = now(), updated_at = now() WHERE id = $1",
-            item_id,
-            reason,
-            request.state.actor,
-        )
-        await audit(conn, request, "course_announcement.reject", item_id=item_id)
+        await reject_one(conn, request, item_id, reason, "rejected")
     return JSONResponse(content={"id": item_id, "state": "rejected"})
 
 

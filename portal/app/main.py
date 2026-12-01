@@ -33,6 +33,7 @@ from .restore import journal_deletions
 from .routes import (
     academic_calendar,
     announcement,
+    app_versions,
     audit,
     backup,
     course_announcements,
@@ -44,7 +45,10 @@ from .routes import (
     links,
     logs,
     moodle,
+    overview,
+    review_inbox,
     status,
+    students,
     tls_pins,
     users,
 )
@@ -100,6 +104,7 @@ if (_WEB_DIST / "assets").exists():
 app.include_router(academic_calendar.router)
 app.include_router(course_changes.router)
 app.include_router(course_announcements.router)
+app.include_router(review_inbox.router)
 app.include_router(status.router)
 app.include_router(status.liveness_router)
 app.include_router(logs.router)
@@ -114,6 +119,9 @@ app.include_router(moodle.router)
 app.include_router(audit.router)
 app.include_router(tls_pins.router)
 app.include_router(users.router)
+app.include_router(app_versions.router)
+app.include_router(overview.router)
+app.include_router(students.router)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)
@@ -145,4 +153,6 @@ async def spa(full_path: str, request: Request):
             },
             status_code=503,
         )
-    return FileResponse(index, media_type="text/html")
+    # Each build renames the page chunks the shell loads, so a cached shell
+    # would ask for files a deploy removed.
+    return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})

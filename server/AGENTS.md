@@ -48,10 +48,11 @@ server/
 ├── metrics.py                 # Prometheus metrics, served on their own :9000 (not :40000)
 ├── auth/                      # v3 identity: models, JWT, Moodle creds, cipher;
 │                              #   retirement.py deregisters gone devices daily;
-│                              #   activity.py keeps the days a device is seen and
-│                              #   how often the apps send their version;
-│                              #   retention.py prunes expired sessions and the
-│                              #   device history
+│                              #   activity.py keeps the days a device is seen,
+│                              #   how often the apps send their version and the
+│                              #   accounts active per 5 minutes; retention.py
+│                              #   prunes expired sessions and the device history
+│                              #   and keeps each day's active account count
 ├── sync/                      # v3 sync models + changelog retention
 ├── syncjobs/                  # server-side academic sync executor; retention.py
 │                              #   prunes the sync log and finished runs
@@ -160,7 +161,7 @@ curl -sS http://localhost:40000/health   # backend
 curl -sS http://localhost:40010/health   # portal
 ```
 
-The portal status page at `http://localhost:40010/` is the
+The portal's Stack page at `http://localhost:40010/stack` is the
 canonical place to see "is everything actually up?" — it queries the
 docker engine over the mounted UDS for each container's state, plus
 postgres ping, LLM ping, and APNs/FCM secret presence in one render.
@@ -699,6 +700,11 @@ into the backend container via `docker-compose.yml`.
   `server/migrations/versions/` without reviewing first (migrations are
   fine to commit; the warning is to avoid accidentally committing test
   SQL dumps).
+- Do not write a migration statement that fails when it runs again: a
+  rollback keeps the schema, and the next deploy upgrades over it. Use
+  `IF NOT EXISTS` and `IF EXISTS`, `CREATE OR REPLACE`, and backfills that
+  skip the rows they already did; the `test_migration_*` tests stamp the
+  revision back and upgrade again.
 - Do not alter or drop a `user_courses` column the `term_courses` view reads
   without dropping the view first and creating it again in the same
   migration: Postgres refuses the change while the view depends on it, and

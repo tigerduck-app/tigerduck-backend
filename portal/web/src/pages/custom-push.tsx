@@ -59,6 +59,8 @@ function KindPill({ kind }: { kind: CustomPushRecentItem["kind"] }) {
   );
 }
 
+const count = (n: number | null | undefined) => (n == null ? "—" : n.toLocaleString("en-US"));
+
 const columns: Column<CustomPushRecentItem>[] = [
   {
     key: "request",
@@ -116,6 +118,31 @@ const columns: Column<CustomPushRecentItem>[] = [
     align: "right",
     className: "tabular-nums",
     cell: (r) => (r.is_queueing ? <Pill tone="warning">Queueing</Pill> : r.total.toLocaleString("en-US")),
+  },
+  {
+    key: "accepted",
+    label: "Accepted",
+    header: (
+      <span className="inline-flex items-center gap-1.5" title="Accepted by Apple or Google">
+        Accepted
+      </span>
+    ),
+    align: "right",
+    hide: "phone",
+    className: "tabular-nums",
+    cell: (r) => count(r.accepted),
+  },
+  {
+    key: "failed",
+    label: "Failed",
+    header: (
+      <span className="inline-flex items-center gap-1.5">
+        Failed
+      </span>
+    ),
+    align: "right",
+    className: "tabular-nums",
+    cell: (r) => <span className={r.failed ? "text-badge-danger-fg" : "text-ink-3"}>{count(r.failed)}</span>,
   },
   {
     key: "sent",
@@ -210,7 +237,7 @@ export function CustomPushPage() {
 
   return (
     <>
-      <PageHeading group="Push" title="Custom push" actions={newButton} />
+      <PageHeading title="Custom push" actions={newButton} />
 
       {going.length > 0 && (
         <Panel
@@ -263,7 +290,7 @@ export function CustomPushPage() {
         )}
         {sends && sends.length === 0 && <EmptyState icon={Send} title="No sends yet" action={newButton} />}
         {sends && sends.length > 0 && (
-          <DataTable table={table} rowKey={(r) => r.id} minWidth={860} empty="No sends match" />
+          <DataTable table={table} rowKey={(r) => r.id} minWidth={1000} empty="No sends match" />
         )}
       </Panel>
 
