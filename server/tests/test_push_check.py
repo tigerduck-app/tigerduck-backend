@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from server.admin_audit import AdminAuditLog
 from server.auth.models import AdminSyncOverride, DevicePushToken, PushJob, User, UserDevice
+from server.push import pipeline
 from server.push.dedupe import activity_end_key
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -49,7 +50,17 @@ async def _check(admin_client, user_id, device_id, kind):
     return resp.json()
 
 
-async def test_a_class_reminder_that_is_due_would_go_out(admin_client):
+@pytest.fixture
+def class_meets(monkeypatch):
+    """The reminder's class still meets, as the school's course changes say."""
+
+    async def unchanged(session, job, **_):
+        return job.payload, timedelta(0)
+
+    monkeypatch.setattr(pipeline, "_rechecked", unchanged)
+
+
+async def test_a_class_reminder_that_is_due_would_go_out(admin_client, class_meets):
     user_id, device_id = await _device(admin_client)
     async with admin_client.app.state.session_factory() as s:
         s.add(PushJob(
@@ -105,7 +116,7 @@ async def test_another_students_device_is_refused(admin_client):
     assert resp.status_code == 422
 
 
-async def test_a_due_job_waiting_for_its_round_counts(admin_client):
+async def test_a_due_job_waiting_for_its_round_counts(admin_client, class_meets):
     user_id, device_id = await _device(admin_client)
     async with admin_client.app.state.session_factory() as s:
         s.add(PushJob(

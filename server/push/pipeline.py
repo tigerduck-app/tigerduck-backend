@@ -928,19 +928,10 @@ async def _held_by_course_changes(
     (`class_changed`). A start whose class begins later waits as long.
     """
     now = datetime.now(UTC)
-    delay = timedelta(0)
     try:
-        # A savepoint, so a failed query leaves the job's transaction usable.
-        async with session.begin_nested():
-            tz = ZoneInfo(school_tz)
-            if job.channel == COURSE_CHANNEL:
-                payload = await recheck_class_reminder(
-                    session, job.payload or {}, tz=tz, period_times=period_times
-                )
-            else:
-                payload, delay = await recheck_class_start(
-                    session, job.payload or {}, tz=tz
-                )
+        payload, delay = await _rechecked(
+            session, job, school_tz=school_tz, period_times=period_times
+        )
     except Exception:
         logger.exception("push.course_changes_check_failed", job_id=job.id)
         _settle(
@@ -964,6 +955,23 @@ async def _held_by_course_changes(
         return True
     job.payload = payload
     return False
+
+
+async def _rechecked(
+    session: AsyncSession, job: PushJob, *, school_tz: str, period_times: dict[str, str]
+) -> tuple[dict | None, timedelta]:
+    """A class reminder's or class start's payload with the school's course
+    changes applied, None when its class no longer meets, and how long a
+    start's class moved later."""
+    # A savepoint, so a failed query leaves the job's transaction usable.
+    async with session.begin_nested():
+        tz = ZoneInfo(school_tz)
+        if job.channel == COURSE_CHANNEL:
+            payload = await recheck_class_reminder(
+                session, job.payload or {}, tz=tz, period_times=period_times
+            )
+            return payload, timedelta(0)
+        return await recheck_class_start(session, job.payload or {}, tz=tz)
 
 
 def _settle(job: PushJob, *, status: PushJobStatus, error: str, now: datetime) -> None:
@@ -1152,24 +1160,52 @@ async def _activity_already_registered(
     )
 
 
-async def start_cancel_reason(
-    session: AsyncSession, job: PushJob, *, school_tz: str, now: datetime
+async def send_cancel_reason(
+    session: AsyncSession,
+    job: PushJob,
+    *,
+    device_id: uuid.UUID,
+    settings: Settings,
+    now: datetime,
 ) -> str | None:
-    """Why the pipeline would cancel this Live Activity start before its first
-    delivery, by its read-only checks, for the portal's push check."""
-    activity_id = (job.payload or {}).get("activity_id")
-    if not activity_id:
-        return "missing_activity_id"
-    if job.scenario in _CLASS_SCENARIOS and (
-        quiet := await _classes_quiet(
-            session, user_id=job.user_id, day=_class_day(job, school_tz)
-        )
-    ):
-        return quiet
-    if await _activity_already_registered(
-        session, job=job, activity_id=activity_id, now=now
+    """Why the pipeline would cancel this job, or leave `device_id` out of
+    it, before its first delivery, by its read-only checks in its order, for
+    the portal's push check."""
+    school_tz = settings.course_reminder_timezone
+    class_job = job.channel == COURSE_CHANNEL
+    if job.channel == SCHEDULE_CHANNEL:
+        activity_id = (job.payload or {}).get("activity_id")
+        if not activity_id:
+            return "missing_activity_id"
+        if job.scenario in _CLASS_SCENARIOS:
+            if quiet := await _classes_quiet(
+                session, user_id=job.user_id, day=_class_day(job, school_tz)
+            ):
+                return quiet
+            class_job = True
+    if class_job:
+        try:
+            payload, _ = await _rechecked(
+                session, job, school_tz=school_tz, period_times=settings.course_period_start_times
+            )
+        except Exception:
+            return "unverified_before_send"
+        if payload is None:
+            return "class_changed"
+    if job.channel == SCHEDULE_CHANNEL and await _activity_already_registered(
+        session, job=job, activity_id=job.payload["activity_id"], now=now
     ):
         return "activity_already_running"
+    if job.channel == REMINDER_CHANNEL:
+        covered, _ = await _countdown_starts(
+            session,
+            job,
+            {device_id},
+            window=timedelta(seconds=settings.push_countdown_dedupe_window_seconds),
+            now=now,
+        )
+        if device_id in covered:
+            return "countdown_already_rang"
     return None
 
 
