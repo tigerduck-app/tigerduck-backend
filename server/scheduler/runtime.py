@@ -109,7 +109,8 @@ def build_scheduler(
       app version reports, retired devices and push tokens no longer active,
       `announcement_text_retention` clears the text of course
       announcements of terms long over, and `timeline_record_retention`
-      the Student page's records (`RECORD_RETENTION_DAYS`); each after its
+      the Student page's records (`RECORD_RETENTION_DAYS`), and
+      `crash_report_retention` crash reports past a year; each after its
       window in server/config.py or there.
     * `device_retirement` — deregister the devices that are gone, daily at
       04:00 Taipei.

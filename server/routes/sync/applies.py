@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.auth.dependencies import CurrentAuthDep
-from server.auth.models import DeviceSyncApply
+from server.auth.models import DeviceSyncApply, UserDevice
 from server.db import SessionDep
 
 router = APIRouter(prefix="/sync", tags=["sync"])
@@ -39,6 +39,11 @@ async def report_sync_apply(
     if not limiter.allow(key):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too_many_sync_reports")
     limiter.record(key)
+    # A phone signed into another account since loses its old device row, and
+    # an access token issued before still carries it.
+    device = await session.get(UserDevice, auth.device_id)
+    if device is None or device.user_id != auth.user_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "device_not_found")
     session.add(
         DeviceSyncApply(
             user_id=auth.user_id,

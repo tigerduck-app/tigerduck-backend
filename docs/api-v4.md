@@ -92,12 +92,13 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 **`POST /crashes`** with a session, and **`POST /crashes/anonymous`** with `{device_id, device_secret}` from a signed-out device whose anonymous registration bound that secret (403 `device_secret_invalid` otherwise, a registration with no secret included). Body `{reports: [...]}`, 1 to 20 reports, each `{client_report_id, user_id?, source, platform, app_version, app_build?, os_version, model, exception_type, occurred_at, frames}`:
 
 - `client_report_id`: 8 to 64 of `A-Z a-z 0-9 _ -`; a device's report is stored once, so resending one is safe.
+- `app_version`: up to 32 of `A-Z a-z 0-9 . + _ -`. `exception_type`: up to 96 characters without a colon, a type and never a message.
 - `user_id`: the internal user id the app stored at the launch that crashed, or null. The server keeps it only when this device signed into that account.
 - `source`: `metrickit`, `exit_info` or `uncaught_handler`. `platform`: `ios`, `ipados`, `macos` or `android`.
 - `frames`: 1 to 64 of `{image, symbol?, offset?, build_id?, location?, in_app?}`, top first. Apple sends `offset` (into the image's text segment) and `build_id` (the image's UUID); a frame of the app's own code sets `in_app`.
 - Never the exception's message or the termination reason: a field not listed here is 422.
 
-204, also for reports older than a year, which are dropped. 400 `device_id_required` for a session without a device; 429 `too_many_crash_reports` past 10 calls a device in an hour, or 300 an address for signed-out ones. Not on `/v3`.
+204, also for reports older than a year, which are dropped. A device stores up to 50 reports a day: the rest of a body past that is dropped, and once none fit the answer is 429 `too_many_crash_reports`, as past 10 calls a device in an hour, or 300 an address for signed-out ones. 400 `device_id_required` for a session without a device; 404 `device_not_found` when the session's device row is gone (the phone signed into another account). A retired app version can still upload, since its crashes are why it was retired. Not on `/v3`.
 
 **`GET /app-home?platform=&app_version=`**, without a sign-in, since a signed-out device greets too. `platform` is `ios`, `ipados`, `macos` or `android`; `app_version` the app's version. Answers `{greetings: [{id, start, end, weekdays, date_from, date_to, weight, text_zh, text_en}], icon_order, fetched_at}`: the enabled greeting rules for the caller's app and version, and the default icon order, first choice first. `start` and `end` are Taipei `HH:MM` (an end before the start runs past midnight, equal is all day), `weekdays` ISO 1 to 7 (empty for every day), dates inclusive Taipei days or null. With an `ETag`; `If-None-Match` answers 304. Not on `/v3`. The app's matching and draw are `docs/portal/MOCK-SPEC.md` 3.4.
 
