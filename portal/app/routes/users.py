@@ -364,14 +364,16 @@ ORDER BY ch.start_date, ch.id
 """
 
 PUSH_AT = "COALESCE(pd.sent_at, pd.updated_at, j.cancelled_at, j.updated_at)"
-# One row per delivery that settled, or per job that ended without one. Reminders
-# are filed ahead of time, so the window follows when a push went out.
-_PUSH_OUTCOMES = f"""
+SETTLED_DELIVERIES = "('sent', 'failed')"
+# One row per delivery that settled, or per job that ended without one, of account $1.
+PUSH_OUTCOME_ROWS = f"""
 FROM push_jobs j
-LEFT JOIN push_deliveries pd ON pd.push_job_id = j.id AND pd.status IN ('sent', 'failed')
+LEFT JOIN push_deliveries pd ON pd.push_job_id = j.id AND pd.status IN {SETTLED_DELIVERIES}
 WHERE j.user_id = $1
-  AND {PUSH_AT} > now() - interval '7 days'
   AND (pd.id IS NOT NULL OR j.status IN ('failed', 'cancelled'))
+"""
+# Reminders are filed ahead of time, so the window follows when a push went out.
+_PUSH_OUTCOMES = f"""{PUSH_OUTCOME_ROWS}  AND {PUSH_AT} > now() - interval '7 days'
 """
 
 _PUSHES_SQL = f"""

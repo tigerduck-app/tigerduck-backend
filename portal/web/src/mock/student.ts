@@ -394,7 +394,7 @@ function preview(studentId: string, b: InterventionBody): InterventionPreview {
       return { title: "Send a test push", target: deviceLabel(d), rows: [{ label: "Test push", before: "—", after: "Sent now" }], removes: null, notifies: true };
     case "end_session": {
       const ses = sessionsOf(studentId).find((x) => x.id === b.session_id) ?? fail(422, "session_id is not this student's session");
-      const dev = deviceById(ses.device_id);
+      const dev = ses.device_id ? deviceById(ses.device_id) : undefined;
       return { title: "End session", target: dev ? deviceLabel(dev) : ses.id, rows: [{ label: "Session", before: `Active, expires ${ses.expires_at.slice(0, 10)}`, after: "Ended; the app signs in again" }], removes: null, notifies: false };
     }
     case "deregister_device":

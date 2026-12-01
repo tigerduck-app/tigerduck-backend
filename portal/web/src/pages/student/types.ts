@@ -124,7 +124,7 @@ export type InterventionPreview = {
 
 export type Session = {
   id: string;
-  device_id: string;
+  device_id: string | null;
   created_at: string;
   refreshed_at: string;
   expires_at: string;
@@ -143,7 +143,7 @@ export type SyncTab = {
     error_code: string | null;
     run_after: string | null;
   }[];
-  runs: { id: number; job_type: string; started_at: string; seconds: number | null; status: "ok" | "partial" | "failed" | "running"; fetched: number; changed: number; error_code: string | null }[];
+  runs: { id: number; job_type: string; started_at: string; seconds: number | null; status: "ok" | "partial" | "failed" | "running"; fetched: number | null; changed: number | null; error_code: string | null }[];
   /** R3: each device's last apply of synced data. */
   applies: { device_id: string; at: string; result: "applied" | "failed"; error_code: string | null }[];
   shared: { courses: number; assignments: number; colors: number; names: number; tombstones: number };
@@ -152,7 +152,7 @@ export type SyncTab = {
 export type PushQueueTab = {
   queued: { id: number; kind: string; title: string; fire_at: string; recipients: { device_id: string; token_ready: boolean }[] }[];
   /** R20: each send attempt. */
-  attempts: { id: number; at: string; kind: string; device_id: string; provider: string; result: "accepted" | "rejected" | "error"; code: string | null }[];
+  attempts: { id: number; at: string; kind: string; device_id: string | null; provider: string; result: "accepted" | "rejected" | "error"; code: string | null }[];
 };
 
 export const SWITCH_LABEL: Record<SwitchKey, string> = {

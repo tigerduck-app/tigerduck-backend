@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sys
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -49,7 +50,7 @@ async def _student(db_session) -> tuple[User, UserDevice]:
     await db_session.flush()
     db_session.add(DevicePushToken(
         device_id=phone.id, provider="apns", token_kind="standard", environment="production",
-        token_hash="h1", token_ciphertext="c", status="active",
+        token_hash="h1", token_value="t", status="active",
     ))
     await db_session.commit()
     return user, phone
@@ -84,8 +85,10 @@ async def test_a_deleted_student_answers_the_receipt_only(pool, db_session):
         "INSERT INTO admin_audit_log (actor, action, target_user_id, detail)"
         " VALUES ('ops', 'user.deregister', $1, $2::jsonb)",
         user.id,
-        json.dumps({"receipt": "r-1", "devices": [{"id": "a"}, {"id": "b"}],
-                    "deleted_counts": {"users": 1, "user_devices": 2}}),
+        # As deregister_student writes it (portal/app/routes/deregister.py).
+        json.dumps({"devices": 2, "reference": "hmac", "receipt": "r-1",
+                    "deleted_counts": {"users": 1, "user_devices": 2}, "detached_counts": {},
+                    "reason": "Asked to"}),
     )
 
     shown = await routes.student(user.id, _request(), pool=pool)
@@ -95,7 +98,7 @@ async def test_a_deleted_student_answers_the_receipt_only(pool, db_session):
         "deleted": {"at": shown["deleted"]["at"], "by": "admin", "receipt": "r-1",
                     "devices": 2, "rows": 3},
     }
-    assert "student_id" not in json.dumps(shown, default=str)
+    assert await _views(pool) == ["user.deregister", "student.view"]
     with pytest.raises(HTTPException) as missing:
         await routes.timeline(user.id, _request(), pool=pool)
     assert missing.value.status_code == 404
@@ -165,6 +168,45 @@ async def test_the_timeline_merges_its_sources_newest_first_by_pages(
     assert [e["kind"] for e in synced["entries"]] == ["sync", "sync"]
 
 
+async def test_entries_of_one_instant_are_split_across_pages_without_loss(
+    pool, db_session, monkeypatch
+):
+    user, phone = await _student(db_session)
+    db_session.add_all(
+        AuthSession(
+            user_id=user.id, device_id=phone.id, refresh_token_hash=f"t{i}",
+            issued_at=NOW - timedelta(hours=1), expires_at=NOW + timedelta(days=30),
+        )
+        for i in range(3)
+    )
+    await db_session.commit()
+    monkeypatch.setattr(routes, "PAGE", 2)
+
+    pages, before = [], None
+    while True:
+        page = await routes.timeline(user.id, _request(), pool=pool, before=before)
+        pages.append([e["title"] for e in page["entries"]])
+        if not (before := page["next_before"]):
+            break
+
+    assert pages == [["Signed in", "Signed in"], ["Signed in", "Account created"]]
+
+
+async def test_a_missing_student_or_a_foreign_cursor_is_refused(pool, db_session):
+    user, _ = await _student(db_session)
+    for read in (
+        routes.student(uuid.uuid4(), _request(), pool=pool),
+        routes.timetable(uuid.uuid4(), _request(), pool=pool),
+        routes.timeline(user.id, _request(), pool=pool, before="yesterday"),
+    ):
+        with pytest.raises(HTTPException) as refused:
+            await read
+        assert refused.value.status_code in (404, 422)
+
+    empty = await routes.timetable(user.id, _request(), pool=pool)
+    assert (empty["courses"], empty["changes"]) == ([], [])
+
+
 async def test_the_sync_tab_names_each_job_state(pool, db_session):
     user, phone = await _student(db_session)
     await _history(db_session, user, phone)
@@ -194,6 +236,29 @@ async def test_sessions_list_the_live_ones_from_their_first_sign_in(pool, db_ses
     assert (live["device_id"], live["reuse_detected"]) == (str(phone.id), False)
     assert abs(live["created_at"] - (NOW - timedelta(days=3))) < timedelta(seconds=1)
 
+    # Auth marks a reuse on the rotated token presented again, not the live one.
+    await pool.execute("UPDATE auth_sessions SET reuse_detected_at = now() WHERE refresh_token_hash = 'a'")
+    await pool.execute("DELETE FROM user_devices WHERE id = $1", phone.id)
+    again = (await routes.sessions(user.id, _request(), pool=pool))["sessions"]
+    assert [(s["device_id"], s["reuse_detected"]) for s in again] == [(None, True)]
+
+
+async def test_sessions_linked_both_ways_by_a_retried_refresh_still_list(pool, db_session):
+    user, phone = await _student(db_session)
+    a, b = (
+        AuthSession(user_id=user.id, device_id=phone.id, refresh_token_hash=h,
+                    issued_at=NOW - timedelta(minutes=5), expires_at=NOW + timedelta(days=30))
+        for h in ("ra", "rb")
+    )
+    db_session.add_all([a, b])
+    await db_session.flush()
+    a.replaced_by_session_id, b.replaced_by_session_id = b.id, a.id
+    await db_session.commit()
+
+    tab = await routes.sessions(user.id, _request(), pool=pool)
+
+    assert len(tab["sessions"]) == 2
+
 
 async def test_the_push_queue_lists_queued_pushes_and_sent_ones(pool, db_session):
     user, phone = await _student(db_session)
@@ -207,14 +272,26 @@ async def test_the_push_queue_lists_queued_pushes_and_sent_ones(pool, db_session
         fire_at=NOW - timedelta(hours=1), available_at=NOW - timedelta(hours=1),
         payload={"title": "t", "body": "b"}, status="sent",
     )
-    db_session.add_all([job, sent])
+    went = PushJob(
+        user_id=user.id, dedupe_key="system:test:c", channel="system", scenario="reauth_required",
+        fire_at=NOW - timedelta(hours=2), available_at=NOW - timedelta(hours=2),
+        payload={"title": "t", "body": "b"}, status="sent",
+    )
+    db_session.add_all([job, sent, went])
     await db_session.flush()
     token = (await pool.fetchval("SELECT id FROM device_push_tokens"))
-    db_session.add(PushDelivery(
-        push_job_id=sent.id, user_id=user.id, device_id=phone.id, push_token_id=token,
-        provider="apns", token_kind="standard", token_hash="h1", status="failed",
-        failure_code="BadDeviceToken",
-    ))
+    db_session.add_all([
+        PushDelivery(
+            push_job_id=sent.id, user_id=user.id, device_id=phone.id, push_token_id=token,
+            provider="apns", token_kind="standard", token_hash="h1", status="failed",
+            failure_code="BadDeviceToken", sent_at=NOW - timedelta(hours=1),
+        ),
+        PushDelivery(
+            push_job_id=went.id, user_id=user.id, device_id=phone.id, push_token_id=token,
+            provider="apns", token_kind="standard", token_hash="h1", status="sent",
+            sent_at=NOW - timedelta(hours=2),
+        ),
+    ])
     await db_session.commit()
 
     tab = await routes.push_queue(user.id, _request(), pool=pool)
@@ -222,5 +299,10 @@ async def test_the_push_queue_lists_queued_pushes_and_sent_ones(pool, db_session
     assert [(q["title"], q["kind"]) for q in tab["queued"]] == [("Sign in again", "reauth")]
     assert tab["queued"][0]["recipients"] == [{"device_id": str(phone.id), "token_ready": True}]
     assert [(a["result"], a["code"], a["device_id"]) for a in tab["attempts"]] == [
-        ("rejected", "BadDeviceToken", str(phone.id)),
+        ("rejected", "BadDeviceToken", str(phone.id)), ("accepted", None, str(phone.id)),
     ]
+
+    # Signing the device in as another student removes it from this account.
+    await pool.execute("DELETE FROM user_devices WHERE id = $1", phone.id)
+    after = await routes.push_queue(user.id, _request(), pool=pool)
+    assert [a["device_id"] for a in after["attempts"]] == [None, None]

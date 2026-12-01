@@ -15,7 +15,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import AwareDatetime
 
 from ..audit import audit
 from ..db import get_pool
@@ -27,6 +26,8 @@ from .users import (
     COURSES_SQL,
     NOTIFICATION_DOC,
     PUSH_AT,
+    PUSH_OUTCOME_ROWS,
+    SETTLED_DELIVERIES,
     TERM_SQL,
     WEEK_SQL,
     json_list,
@@ -55,7 +56,7 @@ SELECT u.id::text, u.student_id, u.display_name, u.locale, u.created_at,
 FROM users u
 LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso'
 {NOTIFICATION_DOC}
-WHERE u.id = $1
+WHERE u.id = $1 AND u.deleted_at IS NULL
 """
 
 _RECEIPT_SQL = """
@@ -81,31 +82,30 @@ WHERE user_id = $1 AND deleted_at IS NULL
 ORDER BY last_seen_at DESC NULLS LAST, created_at
 """
 
-# Each source newest first and cut to a page, then merged. $2 is the cursor,
-# $3 the kinds, $4 a page and one.
+# Each source newest first and cut to a page, then merged. ($2, $5) is the
+# cursor, the last entry shown's time and id, $3 the kinds, $4 a page and one.
+# "a" sorts the account's creation below a sign-in of the same instant.
 _TIMELINE_SQL = f"""
-(SELECT 'sign_in' AS kind, 'u' AS id, created_at AS at, NULL AS device_id,
+(SELECT 'sign_in' AS kind, 'a' AS id, created_at AS at, NULL AS device_id,
         '{{"created": true}}'::jsonb AS d
- FROM users WHERE id = $1 AND created_at < $2 AND 'sign_in' = ANY($3))
+ FROM users WHERE id = $1 AND (created_at, 'a') < ($2, $5) AND 'sign_in' = ANY($3))
 UNION ALL
 (SELECT 'sync', 'r' || r.id, r.started_at, NULL,
         jsonb_build_object('job_type', j.job_type, 'status', r.status,
                            'fetched', r.fetched_count, 'changed', r.changed_count,
                            'error', left(r.error, 200))
  FROM sync_runs r JOIN sync_jobs j ON j.id = r.sync_job_id
- WHERE r.user_id = $1 AND r.started_at < $2 AND 'sync' = ANY($3)
- ORDER BY 3 DESC LIMIT $4)
+ WHERE r.user_id = $1 AND (r.started_at, 'r' || r.id) < ($2, $5) AND 'sync' = ANY($3)
+ ORDER BY 3 DESC, 2 DESC LIMIT $4)
 UNION ALL
 (SELECT 'push', 'p' || j.id || '-' || COALESCE(pd.id, 0), {PUSH_AT},
         COALESCE(pd.device_id, j.device_id)::text,
         jsonb_build_object('job_id', j.id, 'channel', j.channel, 'payload', j.payload,
                            'status', COALESCE(pd.status, j.status),
                            'code', COALESCE(pd.failure_code, left(j.last_error, 80)))
- FROM push_jobs j
- LEFT JOIN push_deliveries pd ON pd.push_job_id = j.id AND pd.status IN ('sent', 'failed')
- WHERE j.user_id = $1 AND (pd.id IS NOT NULL OR j.status IN ('failed', 'cancelled'))
-   AND {PUSH_AT} < $2 AND 'push' = ANY($3)
- ORDER BY 3 DESC LIMIT $4)
+ {PUSH_OUTCOME_ROWS}
+   AND ({PUSH_AT}, 'p' || j.id || '-' || COALESCE(pd.id, 0)) < ($2, $5) AND 'push' = ANY($3)
+ ORDER BY 3 DESC, 2 DESC LIMIT $4)
 UNION ALL
 (SELECT 'course_change', 'c' || ch.id, ch.created_at, NULL,
         jsonb_build_object('kind', ch.kind, 'course_no', ch.course_no, 'name', uc.course_name)
@@ -116,24 +116,24 @@ UNION ALL
        AND enrollment_status = 'enrolled'
      ORDER BY id LIMIT 1
  ) AS uc
- WHERE ch.created_at < $2 AND 'course_change' = ANY($3)
- ORDER BY 3 DESC LIMIT $4)
+ WHERE (ch.created_at, 'c' || ch.id) < ($2, $5) AND 'course_change' = ANY($3)
+ ORDER BY 3 DESC, 2 DESC LIMIT $4)
 UNION ALL
 -- A session no other replaced began with a sign-in; a rotation is routine.
 (SELECT 'sign_in', 's' || s.id, s.issued_at, s.device_id::text, '{{}}'::jsonb
  FROM auth_sessions s
- WHERE s.user_id = $1 AND s.issued_at < $2 AND 'sign_in' = ANY($3)
+ WHERE s.user_id = $1 AND (s.issued_at, 's' || s.id) < ($2, $5) AND 'sign_in' = ANY($3)
    AND NOT EXISTS (
        SELECT 1 FROM auth_sessions p WHERE p.user_id = $1 AND p.replaced_by_session_id = s.id
    )
- ORDER BY 3 DESC LIMIT $4)
+ ORDER BY 3 DESC, 2 DESC LIMIT $4)
 UNION ALL
 (SELECT 'session', 'e' || s.id, s.revoked_at, s.device_id::text,
         jsonb_build_object('reason', s.revoked_reason)
  FROM auth_sessions s
- WHERE s.user_id = $1 AND s.revoked_at < $2 AND 'session' = ANY($3)
+ WHERE s.user_id = $1 AND (s.revoked_at, 'e' || s.id) < ($2, $5) AND 'session' = ANY($3)
    AND s.revoked_reason NOT IN ('rotated', 'superseded')
- ORDER BY 3 DESC LIMIT $4)
+ ORDER BY 3 DESC, 2 DESC LIMIT $4)
 ORDER BY at DESC, id DESC
 LIMIT $4
 """
@@ -158,31 +158,37 @@ SELECT (SELECT count(*) FROM user_courses WHERE user_id = $1) AS courses,
        (SELECT count(*) FROM user_course_tombstones WHERE user_id = $1) AS tombstones
 """
 
-_ATTEMPTS_SQL = """
+_ATTEMPTS_SQL = f"""
 SELECT pd.id, COALESCE(pd.sent_at, pd.updated_at) AS at, pj.channel, pj.payload,
        pd.device_id::text, pd.provider, pd.status, pd.failure_code
 FROM push_deliveries pd
 JOIN push_jobs pj ON pj.id = pd.push_job_id
-WHERE pd.user_id = $1 AND pd.status IN ('sent', 'failed')
+WHERE pd.user_id = $1 AND pd.status IN {SETTLED_DELIVERIES}
 ORDER BY at DESC, pd.id DESC
 LIMIT 50
 """
 
-# A live session, with when the chain of rotations it ends began.
+# A live session, with when the chain of rotations it ends began and whether
+# any token in it was presented again (auth marks the reused, revoked one,
+# server/auth/service.py). UNION, not
+# UNION ALL: a refresh retried within its grace links two sessions both ways
+# (_rotate_again in server/auth/service.py).
 _SESSIONS_SQL = """
 WITH RECURSIVE live AS (
     SELECT id FROM auth_sessions
     WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
 ), chain AS (
     SELECT id AS live, id, issued_at FROM auth_sessions WHERE id IN (SELECT id FROM live)
-    UNION ALL
+    UNION
     SELECT c.live, p.id, p.issued_at
     FROM chain c JOIN auth_sessions p ON p.user_id = $1 AND p.replaced_by_session_id = c.id
 )
 SELECT s.id::text, s.device_id::text, min(c.issued_at) AS created_at,
        COALESCE(s.last_used_at, s.issued_at) AS refreshed_at, s.expires_at,
-       s.reuse_detected_at IS NOT NULL AS reuse_detected
-FROM auth_sessions s JOIN chain c ON c.live = s.id
+       bool_or(m.reuse_detected_at IS NOT NULL) AS reuse_detected
+FROM auth_sessions s
+JOIN chain c ON c.live = s.id
+JOIN auth_sessions m ON m.id = c.id
 GROUP BY s.id
 ORDER BY refreshed_at DESC
 """
@@ -190,7 +196,8 @@ ORDER BY refreshed_at DESC
 
 async def _account(conn, request: Request, user_id: uuid.UUID) -> None:
     """404 for an account that is not there; audits the read of one that is."""
-    if not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)", user_id):
+    exists = "SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL)"
+    if not await conn.fetchval(exists, user_id):
         raise HTTPException(404, "student not found")
     await audit(conn, request, VIEW, user_id=user_id)
 
@@ -224,6 +231,7 @@ async def student(
             if receipt is None:
                 raise HTTPException(404, "student not found")
             detail = json.loads(receipt["detail"]) if isinstance(receipt["detail"], str) else receipt["detail"]
+            await audit(conn, request, VIEW, user_id=user_id)
             return {
                 "id": str(user_id),
                 "deleted": {
@@ -231,7 +239,8 @@ async def student(
                     # Only the portal deletes an account today.
                     "by": "admin",
                     "receipt": detail.get("receipt"),
-                    "devices": len(detail.get("devices") or []),
+                    # A count (portal/app/routes/deregister.py).
+                    "devices": int(detail.get("devices") or 0),
                     "rows": sum((detail.get("deleted_counts") or {}).values()),
                 },
             }
@@ -261,7 +270,7 @@ def _push_entry(d: dict) -> tuple[str, str | None, str, str]:
     if status == "sent":
         return title, None, "ok", "Accepted"
     if status == "cancelled":
-        return title, None, "off", "Cancelled"
+        return title, d["code"], "off", "Cancelled"
     return title, None, "bad", d["code"] or "Failed"
 
 
@@ -315,24 +324,40 @@ async def timeline(
     user_id: uuid.UUID,
     request: Request,
     pool: Annotated[Any, Depends(get_pool)],
-    before: AwareDatetime | None = None,
+    before: Annotated[str | None, Query(max_length=100)] = None,
     kinds: Annotated[str, Query(max_length=200)] = "",
 ) -> dict:
-    asked = [k for k in kinds.split(",") if k] or list(KINDS)
-    if any(k not in KINDS for k in asked):
-        # Kinds this backend has no source for yet show nothing.
-        asked = [k for k in asked if k in KINDS]
-        if not asked:
-            return {"entries": [], "next_before": None}
-    cursor = before or datetime.max.replace(tzinfo=UTC)
+    at, last = _cursor(before)
+    # Kinds this backend has no source for yet show nothing.
+    asked = [k for k in (kinds.split(",") if kinds else KINDS) if k in KINDS]
     async with pool.acquire() as conn:
         await _account(conn, request, user_id)
-        rows = await conn.fetch(_TIMELINE_SQL, user_id, cursor, asked, PAGE + 1)
+        rows = (
+            await conn.fetch(_TIMELINE_SQL, user_id, at, asked, PAGE + 1, last) if asked else []
+        )
     entries = [_entry(r) for r in rows[:PAGE]]
+    more = len(rows) > PAGE
     return {
         "entries": entries,
-        "next_before": entries[-1]["at"] if len(rows) > PAGE else None,
+        "next_before": f"{entries[-1]['at'].isoformat()}{_CURSOR}{entries[-1]['id']}" if more else None,
     }
+
+
+# The page's cursor is the last entry's time and id, since entries can share a time.
+_CURSOR = "~"
+
+
+def _cursor(before: str | None) -> tuple[datetime, str]:
+    if not before:
+        return datetime.max.replace(tzinfo=UTC), ""
+    at, _, last = before.partition(_CURSOR)
+    try:
+        when = datetime.fromisoformat(at)
+    except ValueError:
+        when = None
+    if when is None or when.tzinfo is None:
+        raise HTTPException(422, "before must be a cursor this endpoint returned")
+    return when, last
 
 
 @router.get("/timetable")
