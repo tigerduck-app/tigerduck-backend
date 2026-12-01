@@ -32,6 +32,39 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.9.0
+
+- **The portal's phase 1** (`docs/portal/MOCK-SPEC.md`): the new shell with
+  the Overview, Students, Devices, App versions, the course announcement
+  review inbox and the moved pages replaces the old pages; nothing to set
+  up. The sidebar's Grafana link reads `TIGERDUCK_GRAFANA_ROOT_URL`, the
+  variable Grafana's root URL already uses, and defaults to
+  `https://portal.tigerduck.app/grafana/` in production.
+- **Three migrations run on start:**
+  - `066db7bbd120`: `user_activity_5m`, one row per account, app family and
+    5-minute bucket with a signed-in request, kept 365 days
+    (`TIGERDUCK_USER_ACTIVITY_RETENTION_DAYS`). A signed-in request writes
+    its row after the response, once per account, device and bucket in each
+    worker. The nightly device history job writes each Taipei day's distinct
+    accounts to `active_users_daily`, kept for good, before it deletes the
+    expired buckets.
+  - `b41d7e2c9a53`: `idx_push_jobs_custom_request`, built `CONCURRENTLY`
+    outside a transaction, so push writes go on during the build; a build
+    that failed leaves an invalid index, which the next start drops and
+    builds again.
+  - `c7e5a1f3d9b2`: the review inbox. Review items gain a version raised by
+    a trigger, a reason code, note and hand handling, and the edit and
+    choice columns; `course_announcement_item_decisions` starts with one row
+    for each item already approved or rejected, so the Overview's 30-day
+    counts keep them; `course_change_history` starts empty. An old
+    rejection's `reason` becomes reason code `other` with the text as its
+    note; the `reason` column stays until a later revision.
+- Rollback: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic downgrade 985325bf4826`
+  on 4.9.0, check out 4.8.1 (446158d) and run `./start.sh`. The downgrade
+  drops the activity, decision and history tables and the new item columns,
+  and puts a later rejection's note, or its code, back in `reason`.
+
 ## Upgrading to 4.8.1
 
 - **No migration; only the host's backup script changes.** The restic
