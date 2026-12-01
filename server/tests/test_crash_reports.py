@@ -4,12 +4,13 @@ only when the device signed into it, and kept a year."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import get_args
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from server.auth.models import CRASH_PLATFORMS, CRASH_SOURCES, CrashReport, UserDevice
 from server.auth.rate_limit import SlidingWindowLimiter
@@ -17,6 +18,7 @@ from server.auth.retention import prune_crash_reports
 from server.db import build_session_factory
 from server.routes import crashes
 from server.routes.crashes import CrashReportIn
+from server.tests.test_auth_refresh import _until_queries_wait_for_a_lock
 from server.tests.test_user_devices_v3 import bearer, do_login
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -93,14 +95,18 @@ async def test_a_message_or_reason_is_refused(client):
     assert await _stored(client) == []
 
 
-async def test_a_signed_out_device_uploads_with_its_secret(client):
-    await do_login(client)
-    phone = await _phone(client)
+async def _register(client) -> None:
     registered = await client.post(
         "/v4/devices/anonymous",
         json={"device_id": "iphone-abc", "platform": "apple", "device_secret": SECRET},
     )
     assert registered.status_code == 200
+
+
+async def test_a_signed_out_device_uploads_with_its_secret(client):
+    await _register(client)
+    await do_login(client)
+    phone = await _phone(client)
     body = {"device_id": "iphone-abc", "reports": [_report(user_id=str(phone.user_id))]}
 
     wrong = await client.post("/v4/crashes/anonymous", json={**body, "device_secret": "t" * 43})
@@ -113,6 +119,20 @@ async def test_a_signed_out_device_uploads_with_its_secret(client):
     assert wrong.json()["error"] == "device_secret_invalid"
     [row] = await _stored(client)
     assert (row.user_id, row.device_id) == (phone.user_id, phone.id)
+
+
+async def test_a_registration_made_after_the_sign_in_names_no_account(client):
+    await do_login(client)
+    phone = await _phone(client)
+    await _register(client)
+
+    sent = await client.post("/v4/crashes/anonymous", json={
+        "device_id": "iphone-abc", "device_secret": SECRET, "reports": [_report(user_id=str(phone.user_id))],
+    })
+
+    assert sent.status_code == 204
+    [row] = await _stored(client)
+    assert (row.user_id, row.device_id) == (None, None)
 
 
 async def test_uploads_past_the_limit_are_refused(client):
@@ -138,6 +158,41 @@ async def test_a_device_stores_up_to_its_daily_cap(client, monkeypatch):
 
     assert (first.status_code, full.status_code) == (204, 429)
     assert [r.client_report_id for r in await _stored(client)] == ["report-0001", "report-0002"]
+
+
+async def test_a_retried_report_takes_no_room(client, monkeypatch):
+    login = await do_login(client)
+    monkeypatch.setattr(crashes, "DEVICE_DAILY_MAX", 2)
+
+    first = await client.post("/v4/crashes", headers=bearer(login), json={"reports": [_report("report-0001")]})
+    retried = await client.post(
+        "/v4/crashes", headers=bearer(login), json={"reports": [_report("report-0001"), _report("report-0002")]}
+    )
+
+    assert (first.status_code, retried.status_code) == (204, 204)
+    assert [r.client_report_id for r in await _stored(client)] == ["report-0001", "report-0002"]
+
+
+async def test_overlapping_uploads_of_one_device_share_its_cap(client, monkeypatch):
+    login = await do_login(client)
+    monkeypatch.setattr(crashes, "DEVICE_DAILY_MAX", 3)
+    engine = client.app.state.engine
+
+    async def upload(first: int):
+        reports = [_report(f"report-{n:04d}") for n in (first, first + 1)]
+        return await client.post("/v4/crashes", headers=bearer(login), json={"reports": reports})
+
+    async with engine.connect() as holder:
+        await holder.execute(
+            text("SELECT pg_advisory_xact_lock(:ns, hashtext('iphone-abc'))"), {"ns": crashes._UPLOAD_LOCK}
+        )
+        sends = [asyncio.create_task(upload(n)) for n in (1, 3)]
+        await _until_queries_wait_for_a_lock(engine, count=2)
+        await holder.commit()
+    replies = [await send for send in sends]
+
+    assert [r.status_code for r in replies] == [204, 204]
+    assert len(await _stored(client)) == 3
 
 
 async def test_a_wrong_secret_spends_no_upload_and_a_gone_device_is_404(client):

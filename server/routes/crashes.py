@@ -39,6 +39,9 @@ UPLOAD_WINDOW_SECONDS = 3600
 # Reports a device stores in a day; past it the rest are refused, so a looping
 # app cannot fill the table.
 DEVICE_DAILY_MAX = 50
+# Namespace ("TDCR") of the per-device upload lock, in the two-int4 key form of
+# the sign-in lock in server/auth/service.py.
+_UPLOAD_LOCK = 0x54444352
 
 # One line of text: Postgres text cannot hold a NUL.
 Line = Annotated[str, StringConstraints(pattern=r"^[^\x00-\x1f\x7f]*$")]
@@ -111,18 +114,24 @@ def _limit(limiter: SlidingWindowLimiter, key: str) -> None:
 
 
 async def _accounts(
-    session: AsyncSession, client_device_id: str, claimed: set[uuid.UUID]
+    session: AsyncSession,
+    client_device_id: str,
+    claimed: set[uuid.UUID],
+    registered_at: datetime | None,
 ) -> dict[uuid.UUID, uuid.UUID]:
     """Each claimed account this device signed into, with that device row.
-    An account it never signed into is not the device's to name."""
+    An account it never signed into is not the device's to name. A signed-out
+    upload names one only if its registration is older than that device row:
+    the id is random per install, so a registration made later for it is not
+    the app's own."""
     if not claimed:
         return {}
-    rows = await session.execute(
-        select(UserDevice.user_id, UserDevice.id).where(
-            UserDevice.client_device_id == client_device_id, in_array(UserDevice.user_id, claimed)
-        )
+    query = select(UserDevice.user_id, UserDevice.id).where(
+        UserDevice.client_device_id == client_device_id, in_array(UserDevice.user_id, claimed)
     )
-    return {user_id: device_id for user_id, device_id in rows.all()}
+    if registered_at is not None:
+        query = query.where(UserDevice.created_at >= registered_at)
+    return {user_id: device_id for user_id, device_id in (await session.execute(query)).all()}
 
 
 async def _store(
@@ -131,11 +140,31 @@ async def _store(
     reports: list[CrashReportIn],
     *,
     device_id: uuid.UUID | None = None,
+    registered_at: datetime | None = None,
 ) -> None:
-    """Stores the reports up to the device's daily cap; `device_id` is the
-    signed-in device row, kept for a report that names no account of it."""
+    """Stores the new reports up to the device's daily cap; `device_id` is
+    the signed-in device row, kept for a report that names no account of it,
+    and `registered_at` a signed-out device's registration time."""
     now = datetime.now(UTC)
     kept_from = now - timedelta(days=CRASH_RETENTION_DAYS)
+    await session.execute(
+        select(func.pg_advisory_xact_lock(_UPLOAD_LOCK, func.hashtext(client_device_id)))
+    )
+    seen = set(
+        await session.scalars(
+            select(CrashReport.client_report_id).where(
+                CrashReport.client_device_id == client_device_id,
+                in_array(CrashReport.client_report_id, {r.client_report_id for r in reports}),
+            )
+        )
+    )
+    fresh = []
+    for report in reports:
+        if report.occurred_at >= kept_from and report.client_report_id not in seen:
+            seen.add(report.client_report_id)
+            fresh.append(report)
+    if not fresh:
+        return
     stored_today = await session.scalar(
         select(func.count()).where(
             CrashReport.client_device_id == client_device_id,
@@ -145,11 +174,11 @@ async def _store(
     room = DEVICE_DAILY_MAX - stored_today
     if room <= 0:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too_many_crash_reports")
-    accounts = await _accounts(session, client_device_id, {r.user_id for r in reports if r.user_id})
+    accounts = await _accounts(
+        session, client_device_id, {r.user_id for r in fresh if r.user_id}, registered_at
+    )
     rows = []
-    for report in reports:
-        if report.occurred_at < kept_from:
-            continue
+    for report in fresh[:room]:
         frames = [f.model_dump(exclude_none=True) for f in report.frames]
         top = top_frame(frames)
         claimed = accounts.get(report.user_id) if report.user_id else None
@@ -171,13 +200,9 @@ async def _store(
             # A clock ahead of the server's would sort a crash into the future.
             "occurred_at": min(report.occurred_at, now),
         })
-    rows = rows[:room]
-    if rows:
-        await session.execute(
-            pg_insert(CrashReport).values(rows).on_conflict_do_nothing(
-                constraint="uq_crash_reports_report"
-            )
-        )
+    await session.execute(
+        pg_insert(CrashReport).values(rows).on_conflict_do_nothing(constraint="uq_crash_reports_report")
+    )
 
 
 @router.post("", status_code=status.HTTP_204_NO_CONTENT)
@@ -208,4 +233,4 @@ async def upload_anonymous_crashes(
         refuse_secret(upload.device_id, "crash_upload")
     # After the secret, so a wrong one cannot spend this device's uploads.
     _limit(request.app.state.crash_upload_limiter, upload.device_id)
-    await _store(session, upload.device_id, upload.reports)
+    await _store(session, upload.device_id, upload.reports, registered_at=row.created_at)
