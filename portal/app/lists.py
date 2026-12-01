@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 DEFAULT_PER_PAGE = 50
 MAX_PER_PAGE = 200
+# Values a facet lists, most rows first; a list fed free text could hold thousands.
+FACET_MAX = 100
 
 # A search, or one value of a filter. Postgres text cannot hold a NUL.
 Text = Annotated[str, Field(max_length=128, pattern=r"^[^\x00]*$")]
@@ -122,7 +124,7 @@ async def _read_page(conn, spec: ListSpec, query: ListQuery, sort: str) -> dict:
         others, other_args = _where(spec, query, skip=key)
         counted = await conn.fetch(
             f"SELECT {column} AS value, count(*) AS count FROM ({spec.base_sql}) r"
-            f" WHERE {others} GROUP BY 1 ORDER BY 2 DESC, 1",
+            f" WHERE {others} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT {FACET_MAX}",
             q, *other_args,
         )
         facets[key] = [{"value": r["value"], "count": r["count"]} for r in counted]

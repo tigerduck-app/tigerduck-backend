@@ -57,6 +57,11 @@ async def apply_app_switches(
     """Stores each switch the app sent, by its `user_devices` column; records
     each that changed (`device_switch_changes`), except on a device this
     request adds; and releases the overrides of the switches it reported."""
+    sent = [column for column, value in reported.items() if value is not None]
+    if not is_new and sent:
+        # Read again under the row's lock, so overlapping requests that report
+        # one change record it once.
+        await session.refresh(device, attribute_names=sent, with_for_update=True)
     for column, value in reported.items():
         if value is None:
             continue

@@ -10,19 +10,19 @@ import uuid
 from datetime import UTC, datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, or_, select
 
 from server.admin_audit import AdminAuditLog
-from server.auth.models import DevicePushToken, PushJob, PushJobStatus, User, UserDevice
+from server.auth.models import PUSH_JOB_PENDING_WHERE, DevicePushToken, PushJob, User, UserDevice
 from server.bulletins.user_dispatch import CHANNEL as BULLETIN_CHANNEL
 from server.db import SessionDep
 from server.sync.models import UserBulletinSubscription
 from server.push.client_versions import schedules_reminders_locally
 from server.push.course_reminders import CHANNEL as COURSE_CHANNEL
 from server.push.dedupe import SCHEDULE_CHANNEL
-from server.push.pipeline import recipient_rules, token_kind_for
+from server.push.pipeline import recipient_rules, start_cancel_reason, token_kind_for
 from server.push.reminders import CHANNEL as REMINDER_CHANNEL
 from server.security import AdminActor, require_shared_secret
 
@@ -45,6 +45,8 @@ assert set(_JOBS) == set(Kind.__args__)
 # The kinds that show a notification, which the system's permission can block;
 # a Live Activity and a sync wake show none.
 _SHOWN = {"class_reminder", "assignment_reminder", "bulletin"}
+# Pending starts a device holds, a day of classes at most.
+_STARTS_LOOKED_AT = 50
 
 
 class CheckBody(BaseModel):
@@ -58,15 +60,25 @@ def _check(id_: str, label: str, ok: bool, detail: str) -> dict:
     return {"id": id_, "label": label, "ok": ok, "detail": detail}
 
 
-async def _next_job(session, user_id: uuid.UUID, device_id: uuid.UUID, kind: str):
-    """The earliest pending job of `kind` this device would get; one already
-    due waits for the next round."""
+async def _next_job(
+    session, user_id: uuid.UUID, device_id: uuid.UUID, kind: str, *, school_tz: str, now: datetime
+) -> tuple[datetime | None, str | None]:
+    """When the earliest pending job of `kind` this device would get goes out,
+    the later of its fire time and the time the pipeline put it off to; one
+    already due waits for the next round. For a Live Activity, the reason the
+    pipeline would cancel the earliest start when no start would go out."""
     channel, scenario = _JOBS[kind]
-    query = select(func.min(PushJob.fire_at)).where(
-        PushJob.user_id == user_id,
-        PushJob.channel == channel,
-        PushJob.status == PushJobStatus.pending.value,
-        or_(PushJob.device_id.is_(None), PushJob.device_id == device_id),
+    send_at = func.greatest(PushJob.fire_at, PushJob.available_at)
+    query = (
+        select(PushJob, send_at)
+        .where(
+            # SQL text, so a generic plan still reads idx_push_jobs_user_pending.
+            PUSH_JOB_PENDING_WHERE,
+            PushJob.user_id == user_id,
+            PushJob.channel == channel,
+            or_(PushJob.device_id.is_(None), PushJob.device_id == device_id),
+        )
+        .order_by(send_at, PushJob.id)
     )
     if scenario is not None:
         query = query.where(PushJob.scenario == scenario)
@@ -80,12 +92,21 @@ async def _next_job(session, user_id: uuid.UUID, device_id: uuid.UUID, kind: str
     if kind == "sync_wake":
         # The device whose change filed the wake is not woken.
         query = query.where(PushJob.payload["source_device_id"].astext.is_distinct_from(str(device_id)))
-    return await session.scalar(query)
+    if kind != "live_activity":
+        row = (await session.execute(query.limit(1))).first()
+        return (row[1] if row else None), None
+    skipped = None
+    for job, at in (await session.execute(query.limit(_STARTS_LOOKED_AT))).all():
+        reason = await start_cancel_reason(session, job, school_tz=school_tz, now=now)
+        if reason is None:
+            return at, None
+        skipped = skipped or reason
+    return None, skipped
 
 
 @admin_router.post("/push-check")
 async def push_check(
-    user_id: uuid.UUID, body: CheckBody, actor: AdminActor, session: SessionDep
+    user_id: uuid.UUID, body: CheckBody, actor: AdminActor, session: SessionDep, request: Request
 ) -> dict:
     user = await session.get(User, user_id)
     if user is None or user.deleted_at is not None:
@@ -141,13 +162,16 @@ async def push_check(
         )
         checks.append(_check("due", "Bulletin subscriptions", bool(subscribed), str(subscribed)))
     else:
-        next_at = await _next_job(session, user_id, device.id, body.kind)
+        next_at, skipped = await _next_job(
+            session, user_id, device.id, body.kind,
+            school_tz=request.app.state.settings.course_reminder_timezone, now=now,
+        )
         checks.append(
             _check(
                 "due",
                 "Something to send",
                 next_at is not None,
-                next_at.isoformat() if next_at else "Nothing scheduled",
+                next_at.isoformat() if next_at else skipped or "Nothing scheduled",
             )
         )
     blocked = next((c for c in checks if not c["ok"]), None)

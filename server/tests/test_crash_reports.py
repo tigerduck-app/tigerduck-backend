@@ -9,12 +9,13 @@ from datetime import UTC, datetime, timedelta
 from typing import get_args
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from server.auth.models import CRASH_PLATFORMS, CRASH_SOURCES, CrashReport, UserDevice
 from server.auth.rate_limit import SlidingWindowLimiter
 from server.auth.retention import prune_crash_reports
 from server.db import build_session_factory
+from server.routes import crashes
 from server.routes.crashes import CrashReportIn
 from server.tests.test_user_devices_v3 import bearer, do_login
 
@@ -65,7 +66,7 @@ async def test_a_report_is_stored_once_with_an_account_its_device_signed_into(cl
     rows = await _stored(client)
     assert [(r.client_report_id, r.user_id, r.device_id) for r in rows] == [
         ("report-0001", phone.user_id, phone.id),
-        ("report-0002", None, None),
+        ("report-0002", None, phone.id),
     ]
     assert (rows[0].top_frame, rows[0].app_build, rows[0].symbolicated) == ("TigerDuck + 0x1a2b", "140", False)
     assert rows[0].signature == rows[1].signature and len(rows[0].signature) == 64
@@ -83,7 +84,12 @@ async def test_a_message_or_reason_is_refused(client):
         json={"reports": [_report(frames=[{"image": "TigerDuck", "reason": "x"}])]},
     )
 
-    assert (message.status_code, reason.status_code) == (422, 422)
+    typed = await client.post(
+        "/v4/crashes", headers=bearer(login),
+        json={"reports": [_report(exception_type="java.lang.IllegalStateException: token abc")]},
+    )
+
+    assert (message.status_code, reason.status_code, typed.status_code) == (422, 422, 422)
     assert await _stored(client) == []
 
 
@@ -118,6 +124,40 @@ async def test_uploads_past_the_limit_are_refused(client):
 
     assert (allowed.status_code, limited.status_code) == (204, 429)
     assert limited.json()["error"] == "too_many_crash_reports"
+
+
+async def test_a_device_stores_up_to_its_daily_cap(client, monkeypatch):
+    login = await do_login(client)
+    monkeypatch.setattr(crashes, "DEVICE_DAILY_MAX", 2)
+
+    first = await client.post(
+        "/v4/crashes", headers=bearer(login),
+        json={"reports": [_report("report-0001"), _report("report-0002"), _report("report-0003")]},
+    )
+    full = await client.post("/v4/crashes", headers=bearer(login), json={"reports": [_report("report-0004")]})
+
+    assert (first.status_code, full.status_code) == (204, 429)
+    assert [r.client_report_id for r in await _stored(client)] == ["report-0001", "report-0002"]
+
+
+async def test_a_wrong_secret_spends_no_upload_and_a_gone_device_is_404(client):
+    login = await do_login(client)
+    await client.post(
+        "/v4/devices/anonymous",
+        json={"device_id": "iphone-abc", "platform": "apple", "device_secret": SECRET},
+    )
+    client.app.state.crash_upload_limiter = SlidingWindowLimiter(max_attempts=1, window_seconds=3600)
+    body = {"device_id": "iphone-abc", "reports": [_report()]}
+
+    wrong = [await client.post("/v4/crashes/anonymous", json={**body, "device_secret": "t" * 43}) for _ in range(2)]
+    right = await client.post("/v4/crashes/anonymous", json={**body, "device_secret": SECRET})
+    async with build_session_factory(client.app.state.engine)() as s:
+        await s.execute(delete(UserDevice))
+        await s.commit()
+    gone = await client.post("/v4/crashes", headers=bearer(login), json={"reports": [_report("report-0002")]})
+
+    assert [r.status_code for r in (*wrong, right, gone)] == [403, 403, 204, 404]
+    assert gone.json()["error"] == "device_not_found"
 
 
 async def test_a_report_older_than_a_year_is_dropped_and_purged(client, test_settings):

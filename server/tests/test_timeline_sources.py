@@ -5,10 +5,11 @@ the sync results it reports, and their purge."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select, text
 
 from server.auth.models import (
     NOTIFICATION_PERMISSIONS,
@@ -26,6 +27,7 @@ from server.auth.retention import prune_timeline_records
 from server.auth.schemas import DevicePreferencesV3Request, NotificationPermission
 from server.auth.switch_overrides import APP_SWITCH_COLUMNS
 from server.db import build_session_factory
+from server.tests.test_auth_refresh import _until_queries_wait_for_a_lock
 from server.tests.test_user_devices_v3 import bearer, do_login, login_body
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -139,6 +141,39 @@ async def test_the_switches_an_app_changes_and_its_permission_are_kept(client):
     assert phone.notification_permission == "allowed"
     assert phone.notification_permission_at is not None
     assert set(NotificationPermission.__args__) == set(NOTIFICATION_PERMISSIONS)
+
+
+async def test_overlapping_reports_of_one_change_record_it_once(client):
+    login = await do_login(client)
+    phone = await _phone(client)
+    engine = client.app.state.engine
+
+    async def report():
+        return await client.patch(
+            "/v3/devices/iphone-abc/preferences", headers=bearer(login), json={"sync_courses": False}
+        )
+
+    async with engine.connect() as holder:
+        await holder.execute(text("SELECT 1 FROM user_devices WHERE id = :id FOR UPDATE"), {"id": phone.id})
+        sends = [asyncio.create_task(report()) for _ in range(2)]
+        await _until_queries_wait_for_a_lock(engine, count=2)
+        await holder.commit()
+    replies = [await send for send in sends]
+
+    assert [r.status_code for r in replies] == [200, 200]
+    assert len(await _rows(client, select(DeviceSwitchChange.id))) == 1
+
+
+async def test_a_report_from_a_device_no_longer_the_callers_is_refused(client):
+    login = await do_login(client)
+    async with build_session_factory(client.app.state.engine)() as s:
+        await s.execute(delete(UserDevice))
+        await s.commit()
+
+    gone = await client.post("/v4/sync/applied", headers=bearer(login), json={"result": "applied"})
+
+    assert (gone.status_code, gone.json()["error"]) == (404, "device_not_found")
+    assert await _rows(client, select(DeviceSyncApply.id)) == []
 
 
 async def _phone_by(client, client_device_id: str) -> UserDevice:

@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from portal.app.routes import crashes as routes  # noqa: E402
 from portal.app.routes import device_page, student  # noqa: E402
 from server.auth.models import CrashReport  # noqa: E402
+from portal.app import lists  # noqa: E402
 from server.models import DeviceRegistration  # noqa: E402
 from server.routes.crashes import signature  # noqa: E402
 from server.tests.test_portal_app_versions import pool  # noqa: E402, F401
@@ -113,3 +114,20 @@ async def test_a_crash_shows_on_its_students_and_its_devices_timeline(pool, db_s
     assert [e["status"] for e in signed_out] == ["Crashed"]
     page = await student.timeline(user.id, _request(), pool=pool, kinds="crash", before=student.next_cursor(entries))
     assert page["entries"] == []
+
+
+async def test_a_named_crash_is_a_student_view_and_a_facet_is_capped(pool, db_session, monkeypatch):
+    user, phone = await _student(db_session)
+    db_session.add_all([
+        _crash("r-1", 1, user_id=user.id, device_id=phone.id), _crash("r-2", 1, app_version="4.10.0"),
+    ])
+    await db_session.commit()
+    named = await pool.fetchval("SELECT id FROM crash_reports WHERE client_report_id = 'r-1'")
+    monkeypatch.setattr(lists, "FACET_MAX", 1)
+
+    await routes.crash(named, _request(), pool=pool)
+    page = await routes.crashes(_request(), pool=pool)
+
+    viewed = await pool.fetch("SELECT action FROM admin_audit_log WHERE target_user_id = $1", user.id)
+    assert [r["action"] for r in viewed] == ["student.view"]
+    assert len(page["facets"]["app_version"]) == 1
