@@ -81,4 +81,9 @@ export type MinimumChannel = {
    * release that registers again after an update.
    */
   refresh: { active_7d: number; refreshed_7d: number; threshold: number; safe_from: string | null };
+  /**
+   * Whether the app takes a 410 as final only for a request sent after its own version registered;
+   * until it does, no minimum is allowed, since one would hold an updated app on the update screen.
+   */
+  takes_minimum: boolean;
 };

@@ -877,8 +877,7 @@ async def _upsert_device(
         session.add(device)
     device.platform = info.platform
     if info.app_version is not None:
-        device.app_version = info.app_version
-        device.app_build = info.app_build or None
+        device.report_version(info.app_version, info.app_build, now)
     if info.os_version is not None:
         device.os_version = info.os_version
     if info.device_model is not None:

@@ -14,7 +14,7 @@ from sqlalchemy import func, select, text, update
 
 from server.auth import service
 from server.auth.crypto import CredentialCipher
-from server.auth.dependencies import CurrentAuth, require_user
+from server.auth.dependencies import CurrentAuth, require_any_app_version
 from server.auth.models import (
     ExternalAccount,
     ExternalAccountCredential,
@@ -281,7 +281,7 @@ async def test_a_sign_out_from_a_deregistered_device_and_a_sign_in_do_not_deadlo
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=test_settings)))
 
     async def sign_out(session) -> None:
-        auth = await require_user(
+        auth = await require_any_app_version(
             request, session, BackgroundTasks(), f"Bearer {signed_in.access_token}"
         )
         await delete_device("iphone-1", auth, session)

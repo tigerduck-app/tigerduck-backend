@@ -21,7 +21,8 @@ from fastapi import BackgroundTasks, Depends, Header, HTTPException, Request, st
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.auth.activity import note_signed_in_request
+from server.auth.activity import APP_VERSION, app_channel, note_signed_in_request
+from server.auth.app_minimums import refuse_retired
 from server.auth.models import AuthSession, UserDevice
 from server.auth.service import (
     lock_accounts,
@@ -38,9 +39,13 @@ class CurrentAuth:
     user_id: uuid.UUID
     session_id: int
     device_id: uuid.UUID | None
+    # The calling device's `app_channel()` and app version, as stored when
+    # the request arrived.
+    channel: str | None = None
+    app_version: str | None = None
 
 
-async def require_user(
+async def require_any_app_version(
     request: Request,
     session: SessionDep,
     background_tasks: BackgroundTasks,
@@ -86,35 +91,60 @@ async def require_user(
         raise _session_revoked()
     if auth_session.first_used_at is None:
         await _record_first_use(session, auth_session)
+    channel = app_version = None
     if device_id:
-        await _bring_back(session, user_id, device_id)
+        channel, app_version = await _bring_back(session, user_id, device_id)
     note_signed_in_request(
         background_tasks, request.app.state, user_id, device_id, datetime.now(UTC)
     )
     return CurrentAuth(
-        user_id=user_id, session_id=claims.session_id, device_id=device_id
+        user_id=user_id,
+        session_id=claims.session_id,
+        device_id=device_id,
+        channel=channel,
+        app_version=app_version,
     )
+
+
+async def require_user(
+    request: Request,
+    session: SessionDep,
+    auth: Annotated[CurrentAuth, Depends(require_any_app_version)],
+) -> CurrentAuth:
+    """`require_any_app_version`, refusing an app older than its channel's
+    minimum (server/auth/app_minimums.py)."""
+    await refuse_retired(session, request.app.state, auth.channel, auth.app_version)
+    return auth
 
 
 async def _bring_back(
     session: AsyncSession, user_id: uuid.UUID, device_id: uuid.UUID
-) -> None:
+) -> tuple[str | None, str | None]:
     """Undelete the calling device: one the portal deregistered before
     tigerduck-backend#96 kept its sessions live. Under the account lock,
     taken before the device row as on every sign-in and sign-out
     (`lock_accounts`); the update reads the row again, since a sign-in may
-    have brought it back meanwhile."""
-    deleted_at = await session.scalar(
-        select(UserDevice.deleted_at).where(UserDevice.id == device_id)
-    )
-    if deleted_at is None:
-        return
-    await lock_accounts(session, user_id)
-    await session.execute(
-        update(UserDevice)
-        .where(UserDevice.id == device_id, UserDevice.deleted_at.isnot(None))
-        .values(deleted_at=None)
-    )
+    have brought it back meanwhile. Returns the device's `app_channel()` and
+    stored app version."""
+    row = (
+        await session.execute(
+            select(
+                UserDevice.deleted_at,
+                app_channel().label("channel"),
+                APP_VERSION.label("app_version"),
+            ).where(UserDevice.id == device_id)
+        )
+    ).one_or_none()
+    if row is None:
+        return None, None
+    if row.deleted_at is not None:
+        await lock_accounts(session, user_id)
+        await session.execute(
+            update(UserDevice)
+            .where(UserDevice.id == device_id, UserDevice.deleted_at.isnot(None))
+            .values(deleted_at=None)
+        )
+    return row.channel, row.app_version
 
 
 async def _record_first_use(session: AsyncSession, auth_session: AuthSession) -> None:
@@ -174,3 +204,5 @@ def _session_revoked() -> HTTPException:
 
 
 CurrentAuthDep = Annotated[CurrentAuth, Depends(require_user)]
+# For the routes an app recovers through: register, credentials, sign-out.
+AnyAppVersionDep = Annotated[CurrentAuth, Depends(require_any_app_version)]

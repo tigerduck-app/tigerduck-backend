@@ -21,7 +21,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from server.models import DevicePlatform, DeviceRegistration
 
 from server.auth.activity import count_version_report, device_seen
-from server.auth.dependencies import CurrentAuthDep
+from server.auth.dependencies import AnyAppVersionDep, CurrentAuthDep
 from server.auth.service import forget_credentials_once_signed_out, lock_accounts
 from server.auth.models import (
     AuthSession,
@@ -310,7 +310,7 @@ def _refuse_secret(device_id: str, reason: str) -> NoReturn:
 
 @router.post("/register", response_model=DeviceRegisterV3Response)
 async def register_device(
-    payload: DeviceRegisterV3Request, auth: CurrentAuthDep, session: SessionDep
+    payload: DeviceRegisterV3Request, auth: AnyAppVersionDep, session: SessionDep
 ) -> DeviceRegisterV3Response:
     """Upsert the calling user's device (and optionally one push token).
     Idempotent — called on every app launch."""
@@ -341,8 +341,7 @@ async def register_device(
     if payload.device_class is not None:
         device.device_class = payload.device_class
     if payload.app_version is not None:
-        device.app_version = payload.app_version
-        device.app_build = payload.app_build or None
+        device.report_version(payload.app_version, payload.app_build, now)
     if payload.os_version is not None:
         device.os_version = payload.os_version
     if payload.device_model is not None:
@@ -520,7 +519,7 @@ async def list_devices(
 
 @router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_device(
-    device_id: str, auth: CurrentAuthDep, session: SessionDep
+    device_id: str, auth: AnyAppVersionDep, session: SessionDep
 ) -> None:
     """Soft-delete a device and cut its access: revoke its auth sessions
     and invalidate its push tokens — a removed device must not keep

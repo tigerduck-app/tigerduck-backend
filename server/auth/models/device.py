@@ -72,6 +72,10 @@ class UserDevice(Base):
     # Written with each app_version, so a version reported without a build
     # leaves it unknown rather than another version's.
     app_build: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # When a sign-in or register last wrote app_version (`report_version`).
+    version_registered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     os_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # BCP-47 tag reported by the device at registration. Nullable: rows
     # predating this column, and clients that have not shipped the field
@@ -151,6 +155,12 @@ class UserDevice(Base):
             name="chk_device_platform",
         ),
     )
+
+    def report_version(self, version: str, build: str | None, at: datetime) -> None:
+        """Store the app version and build a sign-in or register sent."""
+        self.app_version = version
+        self.app_build = build or None
+        self.version_registered_at = at
 class AuthSession(Base):
     """One refresh-token lineage entry. Access tokens are stateless JWTs;
     refresh tokens are stored only as HMAC-SHA-256 hashes."""
@@ -253,6 +263,39 @@ class DeviceActiveDay(Base):
     # Where the app came from (`app_channel`, server/auth/activity.py); None
     # for a day before channels were kept.
     channel: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+class AppMinVersion(Base):
+    """The oldest app version a channel still serves, as the portal sets it
+    (docs/portal/MOCK-SPEC.md 2.2); server/auth/app_minimums.py gates
+    signed-in requests on it."""
+
+    __tablename__ = "app_min_versions"
+    __table_args__ = (
+        CheckConstraint(
+            "channel IN ('apple', 'play', 'fdroid')", name="chk_app_min_versions_channel"
+        ),
+    )
+
+    channel: Mapped[str] = mapped_column(String(16), primary_key=True)
+    min_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_by: Mapped[str] = mapped_column(Text)
+
+
+class MinVersionHistory(Base):
+    """Every minimum set or cleared, with the operator's reason."""
+
+    __tablename__ = "min_version_history"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    channel: Mapped[str] = mapped_column(String(16))
+    min_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reason: Mapped[str] = mapped_column(Text)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    by: Mapped[str] = mapped_column(Text)
 
 
 class VersionReportingDay(Base):
