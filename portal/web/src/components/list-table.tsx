@@ -177,7 +177,7 @@ export function ListTable<R extends RowData>({
   table: ListTableModel<R>;
   label: string;
   loading: boolean;
-  rowHref?: (row: R) => string;
+  rowHref?: (row: R) => string | undefined;
   /** The column whose cell carries the row's link. */
   linkColumn?: string;
   /** The link's name, when the cell's text does not say where it goes. */

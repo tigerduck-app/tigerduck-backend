@@ -18,19 +18,19 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from portal.app.db import _asyncpg_dsn  # noqa: E402
-from portal.app.lists import ListQuery  # noqa: E402
-from portal.app.routes.devices import deregister_devices, query_devices  # noqa: E402
-from portal.app.routes.students import query_students  # noqa: E402
-from server.auth.models import (  # noqa: E402
+from portal.app.db import _asyncpg_dsn
+from portal.app.lists import ListQuery
+from portal.app.routes.devices import deregister_devices, query_devices
+from portal.app.routes.students import query_students
+from server.auth.models import (
     DevicePushToken,
     ExternalAccount,
     ExternalAccountCredential,
     User,
     UserDevice,
 )
-from server.models import DeviceRegistration  # noqa: E402
-from server.syncjobs.models import SyncJob  # noqa: E402
+from server.models import DeviceRegistration
+from server.syncjobs.models import SyncJob
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -303,7 +303,9 @@ async def test_deregister_by_filter_takes_every_matching_device(db_session, port
     assert result.body == b'{"deleted":3}'
     left = await portal_pool.fetch("SELECT client_device_id FROM user_devices WHERE deleted_at IS NULL")
     assert {r["client_device_id"] for r in left} == {"android-a", "android-d"}
-    assert await portal_pool.fetchval("SELECT count(*) FROM device_registrations WHERE device_id = 'anon-1'") == 0
+    assert await portal_pool.fetchval(
+        "SELECT device_token_hex FROM device_registrations WHERE device_id = 'anon-1'"
+    ) is None
     tokens = await portal_pool.fetch(
         "SELECT status FROM device_push_tokens WHERE device_id = ANY($1::uuid[])",
         [p["a_phone"].id, p["b_phone"].id],
@@ -342,16 +344,79 @@ async def test_deregister_picked_ids_takes_only_those(db_session, portal_pool):
     p = await _people(db_session)
 
     result = await deregister_devices(
-        DEREGISTER, pool=portal_pool, body={"device_ids": [str(p["b_phone"].id), "anon-1"]}
+        DEREGISTER, pool=portal_pool,
+        body={"device_ids": [str(p["b_phone"].id)], "registration_ids": ["anon-1"]},
     )
 
     assert result.body == b'{"deleted":2}'
     left = await portal_pool.fetch("SELECT client_device_id FROM user_devices WHERE deleted_at IS NULL")
     assert {r["client_device_id"] for r in left} == {"IPHONE-A", "android-a", "android-d"}
-    assert await portal_pool.fetchval("SELECT count(*) FROM device_registrations") == 0
+    assert await portal_pool.fetchval("SELECT device_token_hex FROM device_registrations") is None
 
 
-@pytest.mark.parametrize("body", [{"match": {"sort": 3}, "expect": 1}, {"match": {}, "expect": "1"}])
+async def test_an_id_picks_only_its_own_table(db_session, portal_pool):
+    p = await _people(db_session)
+    # An app's id is whatever it registered with, so it can be a device's uuid.
+    db_session.add(_registration(str(p["b_phone"].id), "apple", apns="cd" * 32))
+    await db_session.commit()
+
+    result = await deregister_devices(
+        DEREGISTER, pool=portal_pool, body={"registration_ids": [str(p["b_phone"].id)]}
+    )
+
+    assert result.body == b'{"deleted":1}'
+    assert await portal_pool.fetchval(
+        "SELECT deleted_at FROM user_devices WHERE id = $1", p["b_phone"].id
+    ) is None
+
+
+async def test_deregistering_an_app_with_no_account_keeps_its_registration(db_session, portal_pool):
+    await _people(db_session)
+    db_session.add(_registration("anon-android", "android", fcm="f" * 40, secret_hash="s" * 64))
+    await db_session.commit()
+
+    await deregister_devices(DEREGISTER, pool=portal_pool, body={"registration_ids": ["anon-android"]})
+
+    row = await portal_pool.fetchrow(
+        "SELECT pts_token_hex, secret_hash FROM device_registrations WHERE device_id = 'anon-android'"
+    )
+    assert (row["pts_token_hex"], row["secret_hash"]) == ("", "s" * 64)
+    page = await _devices(portal_pool, filters={"account": ["none"]}, q="anon-android")
+    assert [r["push"] for r in page["items"]] == ["no_token"]
+
+
+async def test_a_row_that_changes_after_the_count_rolls_everything_back(
+    db_session, portal_pool, monkeypatch
+):
+    await _people(db_session)
+    from portal.app.routes import devices as routes
+
+    counted = routes.matching_rows
+
+    async def with_one_signed_in_since(*args):
+        # An app that signed in between the count and the write.
+        return [*await counted(*args), {"device_id": "anon-signed-in", "user_id": None}]
+
+    monkeypatch.setattr(routes, "matching_rows", with_one_signed_in_since)
+    match = {"filters": {"platform": ["android"]}, "q": ""}
+
+    with pytest.raises(HTTPException) as refused:
+        await deregister_devices(DEREGISTER, pool=portal_pool, body={"match": match, "expect": 3})
+
+    assert refused.value.detail == "The filters now match 2 devices, not 3. Nothing was deregistered."
+    assert await portal_pool.fetchval("SELECT count(*) FROM user_devices WHERE deleted_at IS NOT NULL") == 0
+    assert await portal_pool.fetchval("SELECT count(*) FROM admin_audit_log") == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"match": {"sort": 3}, "expect": 1},
+        {"match": {}, "expect": "1"},
+        {"device_ids": "anon-1"},
+        {"registration_ids": [1]},
+    ],
+)
 async def test_deregister_by_filter_refuses_a_malformed_body(db_session, portal_pool, body):
     await _people(db_session)
 
@@ -428,9 +493,16 @@ async def test_deregister_by_filter_leaves_other_and_linked_registrations(db_ses
 
     await deregister_devices(DEREGISTER, pool=portal_pool, body={"match": match, "expect": 3})
 
-    left = await portal_pool.fetch("SELECT device_id, linked_user_id FROM device_registrations ORDER BY 1")
-    # The signed-in iPhone's own registration is unlinked by its sign-out, never deleted.
-    assert [(r["device_id"], r["linked_user_id"]) for r in left] == [("IPHONE-A", None), ("anon-android", None)]
+    left = await portal_pool.fetch(
+        "SELECT device_id, linked_user_id, pts_token_hex, device_token_hex FROM device_registrations ORDER BY 1"
+    )
+    # The signed-in iPhone's own registration is unlinked by its sign-out, never deleted; the
+    # matched iPad app loses its token, and the Android app the filter leaves keeps its own.
+    assert [tuple(r) for r in left] == [
+        ("IPHONE-A", None, "", "cd" * 32),
+        ("anon-1", None, "", None),
+        ("anon-android", None, "f" * 40, None),
+    ]
 
 
 async def test_a_picked_id_never_deletes_a_linked_registration(db_session, portal_pool):
@@ -438,7 +510,7 @@ async def test_a_picked_id_never_deletes_a_linked_registration(db_session, porta
     db_session.add(_registration("IPHONE-A", "apple", apns="cd" * 32, linked_user_id=p["a"].id))
     await db_session.commit()
 
-    result = await deregister_devices(DEREGISTER, pool=portal_pool, body={"device_ids": ["IPHONE-A"]})
+    result = await deregister_devices(DEREGISTER, pool=portal_pool, body={"registration_ids": ["IPHONE-A"]})
 
     assert result.body == b'{"deleted":0}'
     assert await portal_pool.fetchval("SELECT linked_user_id FROM device_registrations WHERE device_id = 'IPHONE-A'") == p["a"].id
@@ -458,3 +530,22 @@ async def test_a_device_never_seen_shows_when_it_registered(db_session, portal_p
 def test_a_search_with_a_nul_character_is_refused():
     with pytest.raises(ValidationError):
         ListQuery(q="B1100\x000001")
+
+
+async def test_devices_sort_app_versions_by_number(db_session, portal_pool):
+    p = await _people(db_session)
+    for device, version in (("a_phone", "4.9.0"), ("b_phone", "4.10.0"), ("a_android", "4.9.0-fdroid")):
+        await portal_pool.execute("UPDATE user_devices SET app_version = $2 WHERE id = $1", p[device].id, version)
+
+    page = await _devices(portal_pool, sort="app_version", filters={"account": ["signed_in"]})
+
+    versions = [r["app_version"] for r in page["items"] if r["app_version"]]
+    assert versions.index("4.9.0") < versions.index("4.10.0")
+    assert versions.index("4.9.0-fdroid") < versions.index("4.10.0")
+
+
+async def test_a_filter_takes_a_bounded_list_of_values():
+    with pytest.raises(ValidationError):
+        ListQuery(filters={"platform": ["ios"] * 101})
+    with pytest.raises(ValidationError):
+        ListQuery(filters={"platform": ["x" * 129]})

@@ -202,6 +202,9 @@ WHERE r.linked_user_id IS NULL
 DEVICES = ListSpec(
     base_sql=f"""
 SELECT *, COALESCE(app_version, 'none') AS app_version_filter,
+       -- 4.10.0 after 4.9.0; numeric, since a stored version is whatever the app sent.
+       string_to_array(substring(app_version FROM '^[0-9]+(?:\\.[0-9]+)*'), '.')::numeric[]
+           AS app_version_order,
        CASE WHEN cloud_sync IS NULL THEN 'none' WHEN cloud_sync THEN 'on' ELSE 'off' END
            AS cloud_sync_filter
 FROM ({_QUERY_SQL}) d
@@ -223,7 +226,7 @@ FROM ({_QUERY_SQL}) d
         "last_seen_at": "last_seen_at",
         "created_at": "created_at",
         "platform": "platform",
-        "app_version": "app_version",
+        "app_version": "app_version_order",
         "os_version": "os_version",
         "model": "model",
     },
@@ -246,15 +249,29 @@ async def query_devices(request: Request, query: ListQuery, pool=Depends(get_poo
     return page
 
 
+def _picked(body: dict, key: str) -> list[str]:
+    ids = body.get(key, [])
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise HTTPException(422, f"{key} must be a list of ids")
+    return ids
+
+
+def _changed(now: int, expect: int) -> HTTPException:
+    return HTTPException(
+        409, f"The filters now match {now} devices, not {expect}. Nothing was deregistered."
+    )
+
+
 @router.post("/deregister")
 async def deregister_devices(
     request: Request,
     pool=Depends(get_pool),
     body: dict = Body(default={}),
 ) -> JSONResponse:
-    """Deregisters the picked `device_ids`, or with `match` and `expect` every
-    device the list's search and filters keep, refused when they no longer
-    match `expect` devices (Q68)."""
+    """Deregisters the picked signed-in `device_ids` and `registration_ids`
+    of apps that never signed in, or with `match` and `expect` every row the
+    list's search and filters keep, refused when they no longer match
+    `expect` rows (Q68)."""
     match = None
     if "match" in body:
         try:
@@ -264,29 +281,27 @@ async def deregister_devices(
         expect = body.get("expect")
         if not isinstance(expect, int) or isinstance(expect, bool):
             raise HTTPException(422, "expect must be the count the operator confirmed")
-    device_ids = body.get("device_ids", [])
-    if match is None and (not device_ids or not isinstance(device_ids, list)):
+    device_ids = _picked(body, "device_ids")
+    registration_ids = _picked(body, "registration_ids")
+    if match is None and not device_ids and not registration_ids:
         return JSONResponse(content={"deleted": 0})
     async with pool.acquire() as conn:
         # Atomic: without the explicit transaction each statement
         # autocommits, and a crash between them would leave a soft-deleted
-        # device with still-active push tokens.
+        # device with still-active push tokens. A 409 rolls back the rest.
         async with conn.transaction():
-            if match is None:
-                signed_in = anonymous = [str(i) for i in device_ids]
-            else:
+            if match is not None:
                 rows = await matching_rows(conn, DEVICES, match, "device_id, user_id")
                 if len(rows) != expect:
-                    raise HTTPException(
-                        409,
-                        f"The filters now match {len(rows)} devices, not {expect}."
-                        " Nothing was deregistered.",
-                    )
-                signed_in = [r["device_id"] for r in rows if r["user_id"]]
-                anonymous = [r["device_id"] for r in rows if not r["user_id"]]
-            count = await _deregister_signed_in(conn, request, signed_in)
-            count += await _forget_anonymous(conn, request, anonymous)
+                    raise _changed(len(rows), expect)
+                device_ids = [r["device_id"] for r in rows if r["user_id"]]
+                registration_ids = [r["device_id"] for r in rows if not r["user_id"]]
+            count = await _deregister_signed_in(conn, request, device_ids)
+            count += await _silence_anonymous(conn, request, registration_ids)
             if match is not None:
+                # A row deregistered, signed in or signed out since the count.
+                if count != expect:
+                    raise _changed(count, expect)
                 await audit(conn, request, "device.deregister_matching", count=count, filters=match.filters)
     return JSONResponse(content={"deleted": count})
 
@@ -327,22 +342,26 @@ async def _deregister_signed_in(conn, request: Request, device_ids: list[str]) -
     return len(deleted)
 
 
-async def _forget_anonymous(conn, request: Request, device_ids: list[str]) -> int:
-    """Deletes the registrations of apps that never signed in, which stops
-    their bulletin pushes until the app registers again."""
+async def _silence_anonymous(conn, request: Request, device_ids: list[str]) -> int:
+    """Clears the push token of apps that never signed in, as a token the
+    provider refused is cleared (`_forget_dead_token` in
+    server/bulletins/dispatcher.py), so pushes stop until the app registers
+    again. The registration keeps its secret and subscriptions."""
     if not device_ids:
         return 0
-    forgotten = await conn.fetchval("""
-        WITH gone AS (
-            DELETE FROM device_registrations
-            WHERE device_id = ANY($1::text[]) AND linked_user_id IS NULL
-            RETURNING 1
-        )
-        SELECT count(*) FROM gone
+    silenced = await conn.fetch("""
+        UPDATE device_registrations
+        SET pts_token_hex = CASE WHEN platform = 'android' THEN '' ELSE pts_token_hex END,
+            device_token_hex = CASE WHEN platform = 'android' THEN device_token_hex END
+        WHERE device_id = ANY($1::text[]) AND linked_user_id IS NULL
+        RETURNING device_id
     """, device_ids)
-    if forgotten:
-        await audit(conn, request, "device.deregister_anonymous", count=forgotten)
-    return forgotten
+    if silenced:
+        await audit(
+            conn, request, "device.deregister_anonymous",
+            count=len(silenced), device_ids=[r["device_id"] for r in silenced],
+        )
+    return len(silenced)
 
 
 async def _sign_out(conn, deleted) -> None:

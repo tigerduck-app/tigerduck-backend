@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Annotated
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DEFAULT_PER_PAGE = 50
 MAX_PER_PAGE = 200
+
+# A filter's values, each as long as a search: the pages offer a facet's values
+# to pick from, so more is never a person's choice.
+FilterValues = Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=100)]
 
 
 class ListQuery(BaseModel):
@@ -23,7 +28,7 @@ class ListQuery(BaseModel):
     page: int = 1
     per_page: int = DEFAULT_PER_PAGE
     sort: str = ""
-    filters: dict[str, list[str]] = Field(default_factory=dict)
+    filters: dict[str, FilterValues] = Field(default_factory=dict, max_length=20)
     q: str = Field(default="", max_length=128)
 
     @field_validator("q")
@@ -83,6 +88,12 @@ async def matching_rows(conn, spec: ListSpec, query: ListQuery, columns: str) ->
 
 async def list_page(conn, spec: ListSpec, query: ListQuery) -> dict:
     sort = _check(spec, query)
+    # One snapshot, so the total, the page and the facets agree.
+    async with conn.transaction(isolation="repeatable_read", readonly=True):
+        return await _read_page(conn, spec, query, sort)
+
+
+async def _read_page(conn, spec: ListSpec, query: ListQuery, sort: str) -> dict:
     q = query.q.strip()
     per_page = min(MAX_PER_PAGE, max(1, query.per_page))
     where, args = _where(spec, query)

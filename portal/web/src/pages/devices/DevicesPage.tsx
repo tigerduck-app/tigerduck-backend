@@ -41,6 +41,7 @@ import { api, errorText } from "@/lib/api";
 import { ago, monthDayTime } from "@/lib/format";
 import { platformLabel } from "@/lib/platform";
 import { PageFrame } from "@/shell/Page";
+import { live } from "@/shell/live";
 import type { DeregisterBody, DeviceListRow, DeviceQuery } from "./types";
 
 const FILTERS = ["account", "platform", "app_version", "push", "cloud_sync"] as const;
@@ -102,8 +103,13 @@ export function DevicesPage() {
   const list = useListQuery(FILTERS, DEFAULT_SORT);
   const [q, setQ] = useState("");
   const shown = useReveal();
-  const [selection, setSelection] = useState<Selection>(NO_SELECTION);
   const body: DeviceQuery = { ...list.query, q };
+  // A selection belongs to the search, filters and sort it was made under, whatever changes them
+  // (Back included); paging keeps it.
+  const selectionKey = JSON.stringify({ ...body, page: 1, per_page: 0 });
+  const [picked, setPicked] = useState<{ key: string; selection: Selection }>({ key: selectionKey, selection: NO_SELECTION });
+  const selection = picked.key === selectionKey ? picked.selection : NO_SELECTION;
+  const setSelection = (s: Selection) => setPicked({ key: selectionKey, selection: s });
   const devices = useQuery({
     queryKey: [...DEVICES_KEY, body],
     queryFn: () => api<ListPage<DeviceListRow>>("/api/devices/query", { method: "POST", json: body }),
@@ -114,11 +120,8 @@ export function DevicesPage() {
     columns: columns(shown),
     data: devices.data?.items ?? [],
     sort: list.query.sort,
-    onSort: (s) => {
-      clear();
-      list.setSort(s);
-    },
-    getRowId: (d) => d.device_id,
+    onSort: list.setSort,
+    getRowId: rowId,
     selection: selection.kind === "ids" ? selection.ids : Object.fromEntries((devices.data?.items ?? []).map((d) => [d.device_id, true])),
     // Rows kept from the previous query while the next loads are not what a bulk action would reach.
     onSelectionChange: devices.isPlaceholderData ? undefined : (ids) => setSelection({ kind: "ids", ids }),
@@ -136,7 +139,6 @@ export function DevicesPage() {
             label="Search devices"
             placeholder="Device ID, student ID or name"
             onSearch={(text) => {
-              clear();
               setQ(text);
               list.setPage(1);
             }}
@@ -152,20 +154,14 @@ export function DevicesPage() {
               values={facets[key] ?? []}
               selected={list.query.filters[key] ?? []}
               format={label(key)}
-              onChange={(v) => {
-                clear();
-                list.setFilter(key, v);
-              }}
+              onChange={(v) => list.setFilter(key, v)}
             />
           ))}
           {Object.keys(list.query.filters).length > 0 && (
             <Button
               variant="quiet"
               size="sm"
-              onClick={() => {
-                clear();
-                list.clearFilters();
-              }}
+              onClick={list.clearFilters}
             >
               Clear filters
             </Button>
@@ -183,13 +179,21 @@ export function DevicesPage() {
           label="Devices"
           loading={devices.isFetching}
           linkColumn="client_device_id"
-          rowHref={(d) => (d.user_id ? `/students/${d.user_id}` : `/devices/${d.device_id}`)}
+          rowHref={(d) => (d.user_id ? `/students/${d.user_id}` : live("phase2") ? `/devices/${d.device_id}` : undefined)}
           empty="No device matches."
         />
         <Pager page={devices.data?.page ?? list.query.page} perPage={list.query.per_page} total={total} onPage={list.setPage} onPerPage={list.setPerPage} />
       </div>
     </PageFrame>
   );
+}
+
+// Signed-in devices and apps with no account are separate tables whose ids can coincide.
+const rowId = (d: DeviceListRow) => `${d.user_id ? "device" : "registration"}:${d.device_id}`;
+
+function pickedIds(rowIds: string[]): DeregisterBody {
+  const of = (kind: string) => rowIds.filter((id) => id.startsWith(`${kind}:`)).map((id) => id.slice(kind.length + 1));
+  return { device_ids: of("device"), registration_ids: of("registration") };
 }
 
 function DeregisterButton({ selection, body, onDone }: { selection: Selection; body: DeviceQuery; onDone: () => void }) {
@@ -199,7 +203,7 @@ function DeregisterButton({ selection, body, onDone }: { selection: Selection; b
   const mutation = useMutation({
     mutationFn: () => {
       const json: DeregisterBody =
-        selection.kind === "matching" ? { match: { ...body, page: 1 }, expect: selection.total } : { device_ids: Object.keys(selection.ids) };
+        selection.kind === "matching" ? { match: { ...body, page: 1 }, expect: selection.total } : pickedIds(Object.keys(selection.ids));
       return api<{ deleted: number }>("/api/devices/deregister", { method: "POST", json });
     },
     onSuccess: async (r) => {
@@ -226,7 +230,7 @@ function DeregisterButton({ selection, body, onDone }: { selection: Selection; b
         <AlertDialogHeader>
           <AlertDialogTitle>Deregister {plural(n)}?</AlertDialogTitle>
           <AlertDialogDescription>
-            Devices are signed out and their push tokens invalidated; apps with no account lose their registration.
+            Devices are signed out and their push tokens invalidated.
           </AlertDialogDescription>
         </AlertDialogHeader>
         {mutation.isError && <ErrorAlert>{errorText(mutation.error)}</ErrorAlert>}
