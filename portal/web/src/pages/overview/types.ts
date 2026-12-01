@@ -34,7 +34,8 @@ export type ReviewStats = {
   rejected_30d: number;
 };
 
-export type Overview = { generated_at: string; lights: Light[]; reviews: ReviewStats };
+/** `reviews` is null when its query failed; the reviews light is `unknown` then. */
+export type Overview = { generated_at: string; lights: Light[]; reviews: ReviewStats | null };
 
 export const INTERVALS = [10, 15, 30, 60] as const;
 export type Interval = (typeof INTERVALS)[number];

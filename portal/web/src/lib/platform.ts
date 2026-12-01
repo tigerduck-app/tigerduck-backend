@@ -17,7 +17,7 @@ export const PLATFORM_LABELS: Record<string, string> = {
 };
 
 export function platformLabel(p: string) {
-  return PLATFORM_LABELS[p] ?? p;
+  return Object.hasOwn(PLATFORM_LABELS, p) ? PLATFORM_LABELS[p] : p;
 }
 
 /** Platforms that ship from the Apple build. */

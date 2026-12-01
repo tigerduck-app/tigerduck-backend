@@ -48,7 +48,8 @@ export function OverviewPage() {
   const pending = usePendingCount();
   const live = pending !== undefined && variant === "today";
   const lights = overview.data?.lights.map((l) => (l.key === "reviews" && live ? { ...l, value: String(pending) } : l));
-  const reviews = overview.data && (live ? { ...overview.data.reviews, pending } : overview.data.reviews);
+  const stats = overview.data?.reviews;
+  const reviews = stats && (live ? { ...stats, pending } : stats);
   const attention = lights?.filter(isAlert).length ?? 0;
   const missing = lights?.filter((l) => l.state === "no_data" || l.state === "stale" || l.state === "unknown").length ?? 0;
 
@@ -87,9 +88,9 @@ export function OverviewPage() {
           const l = lights?.find((x) => x.key === key);
           return (
             <li key={key} className={cn("flex min-w-0", span)}>
-              {!l || !reviews ? (
+              {!l ? (
                 <Skeleton className="h-[148px] flex-1 rounded-[14px]" />
-              ) : key === "reviews" ? (
+              ) : key === "reviews" && reviews ? (
                 <ReviewTile light={l} stats={reviews} />
               ) : (
                 <LightTile light={l} wide={key === "push"} />
