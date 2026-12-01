@@ -33,7 +33,9 @@ after each R2 snapshot. Each part of a run (the kinds above that a
 `part` runs: `disk`, `snapshot_*`, `deletions_*`, `full`, `drill_*`,
 `check_*`, `offsite_prune`) is also logged in `ops.backup_parts`, with its
 start, exit status and numbers (the full file's bytes, the free space the
-disk check found), kept 3 years; the portal's Backup page reads it.
+disk check found), kept 3 years; the portal's Backup page reads it. A
+snapshot run as a whole, one that could not start included, is logged there
+too as `run_snapshot`.
 
 Each restic run takes two snapshots per repository: the dump (tag
 `database`, `/tigerduck.sql`), then `deletions.jsonl` from the

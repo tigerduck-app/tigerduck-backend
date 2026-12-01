@@ -68,6 +68,8 @@ MIN_FREE_KB=20971520
 WORK=""
 DRILL_CONTAINER=""
 RUNNING=""
+# When a snapshot run started, for its whole-run row in ops.backup_parts.
+SNAPSHOT_STARTED=""
 FAILED=""
 MORNING=""
 
@@ -94,6 +96,11 @@ drop_drill() {
 cleanup() {
     local status=$?
     drop_drill
+    # The whole run, a run that could not start included, so the portal
+    # sees two failed runs in a row as failed.
+    if [ -n "${SNAPSHOT_STARTED}" ]; then
+        record_part run_snapshot "${SNAPSHOT_STARTED}" "${status}" >/dev/null 2>&1 || true
+    fi
     if [ -n "${WORK}" ]; then
         rm -rf "${WORK}"
     fi
@@ -849,6 +856,9 @@ main() {
         drill) RUNNING=drill ;;
         snapshot | full | drill-restic | check) RUNNING="${command}" ;;
     esac
+    if [ "${command}" = snapshot ]; then
+        SNAPSHOT_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    fi
     trap cleanup EXIT
     trap 'exit 130' INT TERM HUP
 
