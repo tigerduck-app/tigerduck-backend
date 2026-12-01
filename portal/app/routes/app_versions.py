@@ -28,18 +28,18 @@ FAMILIES: tuple[Family, ...] = ("apple", "android")
 DAILY_RANGES = (7, 30, 90)
 
 # As APP_FAMILIES in server/auth/models/enums.py.
-_FAMILY = (
+FAMILY_SQL = (
     f"CASE WHEN ud.platform IN {ANDROID_PLATFORMS} THEN 'android'"
     f" WHEN ud.platform IN {APPLE_PLATFORMS} THEN 'apple' END"
 )
-_VERSION = "NULLIF(btrim(ud.app_version), '')"
+VERSION_SQL = "NULLIF(btrim(ud.app_version), '')"
 _BUILD = "NULLIF(btrim(ud.app_build), '')"
 
 _VERSIONS_SQL = f"""
-SELECT {_FAMILY} AS family, {_VERSION} AS version, {_BUILD} AS build, ud.platform,
+SELECT {FAMILY_SQL} AS family, {VERSION_SQL} AS version, {_BUILD} AS build, ud.platform,
        count(*) AS devices
 {ACCOUNT_DEVICES}
-WHERE ud.deleted_at IS NULL AND {_FAMILY} IS NOT NULL
+WHERE ud.deleted_at IS NULL AND {FAMILY_SQL} IS NOT NULL
 GROUP BY 1, 2, 3, 4
 """
 
@@ -48,7 +48,7 @@ SELECT ud.platform, {_BUILD} AS build, NULLIF(btrim(ud.os_version), '') AS os_ve
        NULLIF(btrim(ud.device_model), '') AS model,
        COALESCE(ud.last_seen_at, ud.created_at) AS last_seen_at
 {ACCOUNT_DEVICES}
-WHERE ud.deleted_at IS NULL AND {_FAMILY} = $1 AND {_VERSION} = $2
+WHERE ud.deleted_at IS NULL AND {FAMILY_SQL} = $1 AND {VERSION_SQL} = $2
 """
 
 # The dialog shows every share out of the version's devices, so class
@@ -57,11 +57,11 @@ _DETAIL_FEATURES_SQL = f"""
 SELECT count(*) FILTER (WHERE {CLASS_REMINDERS_ON}) AS class_reminders, {DEVICE_FEATURE_COUNTS}
 {ACCOUNT_DEVICES}
 {NOTIFICATION_DOC}
-WHERE ud.deleted_at IS NULL AND {_FAMILY} = $1 AND {_VERSION} = $2
+WHERE ud.deleted_at IS NULL AND {FAMILY_SQL} = $1 AND {VERSION_SQL} = $2
 """
 
 _FAMILY_DEVICES_SQL = f"""
-SELECT count(*) {ACCOUNT_DEVICES} WHERE ud.deleted_at IS NULL AND {_FAMILY} = $1
+SELECT count(*) {ACCOUNT_DEVICES} WHERE ud.deleted_at IS NULL AND {FAMILY_SQL} = $1
 """
 
 # device_active_days keeps each device's day with the version and channel it

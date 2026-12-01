@@ -32,6 +32,7 @@ from .db import close_pool, open_pool
 from .restore import journal_deletions
 from .routes import (
     academic_calendar,
+    app_home,
     announcement,
     app_minimums,
     app_versions,
@@ -130,6 +131,7 @@ app.include_router(students.router)
 app.include_router(student.router)
 app.include_router(device_page.router)
 app.include_router(crashes.router)
+app.include_router(app_home.router)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

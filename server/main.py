@@ -54,6 +54,7 @@ from server.routes import auth as auth_routes
 from server.routes import academic_calendar as academic_calendar_routes
 from server.routes import bulletins_feed as bulletins_feed_routes
 from server.routes import course_catalog as course_catalog_routes
+from server.routes import app_home as app_home_routes
 from server.routes import crashes as crashes_routes
 from server.routes import custom_push as custom_push_routes
 from server.routes import student_interventions as student_interventions_routes
@@ -766,6 +767,7 @@ def _mount_api_v4(app: FastAPI, prefix: str) -> None:
         (_shared(sync_assignments.router), ""),
         (sync_applies.router, ""),
         (crashes_routes.router, ""),
+        (app_home_routes.router, ""),
         (overrides_routes.v4_router, "/sync"),
         (_shared(settings_docs_routes.router), ""),
         (_shared(academic_calendar_routes.router), ""),

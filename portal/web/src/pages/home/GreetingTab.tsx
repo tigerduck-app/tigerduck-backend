@@ -9,9 +9,8 @@ import { cn } from "@/lib/cn";
 import { appText, datesText, daysText, HOME_KEY, timeText } from "./format";
 import { Preview } from "./Preview";
 import { RuleDialog } from "./RuleDialog";
-import type { AppHome, Greeting, GreetingBody } from "./types";
+import { bodyOf, type AppHome, type Greeting, type GreetingBody } from "./types";
 
-const bodyOf = ({ id: _id, updated_at: _at, updated_by: _by, ...body }: Greeting): GreetingBody => body;
 
 export function GreetingTab({ home }: { home: AppHome }) {
   const qc = useQueryClient();

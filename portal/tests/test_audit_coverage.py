@@ -75,6 +75,7 @@ PERSONAL_READS = {
 OTHER_READS = {
     ("academic_calendar.py", "get_calendar"),
     ("crashes.py", "summary"),
+    ("app_home.py", "app_home"),
     ("announcement.py", "get_bulletin"),
     ("announcement.py", "list_bulletins"),
     ("announcement.py", "taxonomy"),

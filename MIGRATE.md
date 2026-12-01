@@ -90,6 +90,12 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   filters. A row names its target by kind and internal id and whether it
   still exists, and no longer returns a student id or `detail`. Reading it
   writes `audit.list` rows instead of `user.list`.
+- **Home** (`docs/portal/MOCK-SPEC.md` 2.12): the portal's Home page edits
+  greeting rules and the default icon order, which the new unauthenticated
+  `GET /v4/app-home` serves. Register takes `app_icons`, stored per app
+  version in `app_version_icons`. Neither app reads or sends them yet.
+- **Migration `e4b8c1d6a9f2`** adds `home_greetings`, `home_settings` (one
+  row) and `app_version_icons`.
 - Rollback keeps the schema: stop the backend, run
   `docker compose run --rm --no-deps backend alembic stamp c7e5a1f3d9b2` on
   4.10.0, check out 4.9.1 and run `./start.sh`. 4.9.1's portal leaves
@@ -100,7 +106,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   4.9.1 ignores the overrides, so the app's own switches apply; an override
   still held when 4.10.0 returns applies again until the app reports that
   switch. 4.9.1 writes none of the Student page records or crash reports
-  (its `/v4/crashes` is 404) and does not purge them; 4.10.0's first
+  (its `/v4/crashes` and `/v4/app-home` are 404, and register ignores
+  `app_icons`) and does not purge them; 4.10.0's first
   nightly purge catches up.
 
 ## Upgrading to 4.9.1

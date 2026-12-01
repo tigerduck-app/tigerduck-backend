@@ -689,8 +689,8 @@ Portal API (all new, every write audited):
 - `PUT /api/app-home/icon-order { order, expected_updated_at }` → the whole `AppHome`. 422 for a
   name no reporting version ships or more than 10; 409 when `expected_updated_at` is stale.
 
-App API: `GET /v4/app-home`, no sign-in (anonymous devices show greetings too), with the version
-headers. It drops disabled rules, the other family's and those above the caller's version, and
+App API: `GET /v4/app-home?platform=&app_version=`, no sign-in (anonymous devices show greetings
+too). It drops disabled rules, the other family's and those above the caller's version, and
 answers `{ greetings: [{ id, start, end, weekdays, date_from, date_to, weight, text_zh, text_en }],
 icon_order, fetched_at }` with an `ETag`. Device register gains `app_icons: [String]`.
 

@@ -29,6 +29,8 @@ DeviceClass = Literal["iphone", "ipad", "mac", "android", "android_tablet"]
 # unpadded base64url.
 DeviceSecret = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
 
+IconName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]
+
 # The build number the app reports beside its version: Android's versionCode,
 # Apple's CFBundleVersion. A string or a JSON number, kept as printable ASCII
 # text; blank is the same as absent.
@@ -182,6 +184,8 @@ class DeviceRegisterV3Request(DeviceInfo):
     # max_length mirrors UserDevice.locale's String(35) column.
     locale: str | None = Field(default=None, max_length=35)
     notification_permission: NotificationPermission | None = None
+    # The alternate icons this build ships, by asset or alias name.
+    app_icons: list[IconName] | None = Field(default=None, max_length=32)
 
 
 class DeviceRegisterV3Response(BaseModel):

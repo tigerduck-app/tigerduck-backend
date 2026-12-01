@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.models import DevicePlatform, DeviceRegistration
 
+from server.app_home.icons import report_icons
 from server.auth.activity import count_version_report, device_seen
 from server.auth.dependencies import AnyAppVersionDep, CurrentAuthDep
 from server.auth.service import forget_credentials_once_signed_out, lock_accounts
@@ -354,6 +355,8 @@ async def register_device(
     if payload.locale is not None:
         device.locale = payload.locale
     device.report_notification_permission(payload.notification_permission, now)
+    if payload.app_icons is not None:
+        await report_icons(session, device.platform, device.app_version, payload.app_icons, now)
     device.deleted_at = None
     await session.flush()
     await apply_app_switches(
