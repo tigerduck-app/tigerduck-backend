@@ -507,7 +507,7 @@ async def approve_item(item_id: int, request: Request, pool=Depends(get_pool)) -
 def rejection(body: dict) -> dict | JSONResponse:
     """The reason code, note and hand handling a rejection keeps."""
     code = body.get("reason_code")
-    if code not in REJECT_REASONS:
+    if not isinstance(code, str) or code not in REJECT_REASONS:
         return _bad("reason_code must be one of " + ", ".join(sorted(REJECT_REASONS)), 422)
     note = body.get("note")
     if note is not None and not isinstance(note, str):

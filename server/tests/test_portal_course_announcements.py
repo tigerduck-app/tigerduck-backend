@@ -342,7 +342,7 @@ async def test_reject_refuses_a_reason_postgres_cannot_hold(term, pool, db_sessi
 
     bodies = [
         *({"reason_code": "other", "note": note} for note in ("a\x00b", "x" * 501, 5)),
-        {"reason_code": "typo"}, {"reason": "The date is a typo."},
+        {"reason_code": "typo"}, {"reason_code": ["other"]}, {"reason": "The date is a typo."},
         {"reason_code": "unclear", "handled_manually": "yes"},
     ]
     for body in bodies:

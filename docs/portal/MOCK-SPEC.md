@@ -784,14 +784,15 @@ One Alembic revision each, in this order; each ships with the backend change tha
 3. **Review inbox (phase 1).** On `course_announcement_items`:
    - `version integer not null default 1`, raised by a trigger whenever the item's state,
      payload, checks, change or choice changes, whichever writer changes it;
-   - `reason_code text null`, `note text null`, `handled_manually boolean null`; backfill
+   - `reason_code varchar(16) null`, `note text null`, `handled_manually boolean null`; backfill
      `reason_code = 'other'`, `note = reason` where `reason` is set, then drop `reason` in a later
      revision;
    - `edited_by text null`, `edited_at timestamptz null` (copied from the change's last hand edit);
-   - `reextracted_payload jsonb null`, `deleted_change_id bigint null`.
+   - `reextracted_payload jsonb null`, `deleted_change_id integer null` (as `course_changes.id`).
    New `course_announcement_item_decisions (id bigserial, item_id bigint FK, decided_at,
-   decided_by, action, payload jsonb null, reason_code text null, note text null,
-   handled_manually boolean null)`, append only (Q23, Q64); the API names `decided_at`,
+   decided_by, action, payload jsonb null, reason_code varchar(16) null, note text null,
+   handled_manually boolean null)`, append only (Q23, Q64), with one row backfilled for each item
+   already approved or rejected; the API names `decided_at`,
    `decided_by` and `payload` `at`, `by` and `values`. New `course_change_history (id, change_id,
    term_code, changed_at, changed_by, action, before jsonb)`, a change's values before each edit
    or delete (Q23), with no foreign key so it outlives the delete. Both go with the announcement
