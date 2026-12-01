@@ -200,7 +200,9 @@ Grafana panel.
     `reviewed_30d` counts announcements with a decision in the last 30 days;
     `approved_30d` and `rejected_30d` count the items approved and rejected in those 30 days,
     by `decided_at` until `course_announcement_item_decisions` exists. A `superseded` item was
-    replaced by a newer extraction before anyone decided it, so it counts as neither. The page
+    replaced by a newer extraction before anyone decided it, so it counts as neither. Editing or
+    deleting a change rewrites its items' state and `decided_at` to `edited` or `removed`, so
+    until that table exists such an item leaves the counts; the table keeps each decision. The page
     shows each as a share of their sum. `reviews` is null when its query fails, and the reviews
     light is then `unknown`.
 - `GET /api/overview/activity?interval=10|15|30|60` (new) → `{ interval_min, from, to, points:
