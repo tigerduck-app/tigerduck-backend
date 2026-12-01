@@ -8,11 +8,20 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from server.admin_audit import AdminAuditLog
-from server.auth.models import AdminSyncOverride, DevicePushToken, PushJob, User, UserDevice
+from server.auth.models import (
+    AdminSyncOverride,
+    DevicePushToken,
+    PushJob,
+    User,
+    UserDevice,
+)
+from server.auth.schemas import ScheduleScenario
+from server.push import pipeline
 from server.push.dedupe import activity_end_key
+from server.sync.models import UserBulletinSubscription
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -49,7 +58,17 @@ async def _check(admin_client, user_id, device_id, kind):
     return resp.json()
 
 
-async def test_a_class_reminder_that_is_due_would_go_out(admin_client):
+@pytest.fixture
+def class_meets(monkeypatch):
+    """The reminder's class still meets, as the school's course changes say."""
+
+    async def unchanged(session, job, **_):
+        return job.payload, timedelta(0)
+
+    monkeypatch.setattr(pipeline, "_rechecked", unchanged)
+
+
+async def test_a_class_reminder_that_is_due_would_go_out(admin_client, class_meets):
     user_id, device_id = await _device(admin_client)
     async with admin_client.app.state.session_factory() as s:
         s.add(PushJob(
@@ -118,7 +137,7 @@ async def test_another_students_device_is_refused(admin_client):
     assert resp.status_code == 422
 
 
-async def test_a_due_job_waiting_for_its_round_counts(admin_client):
+async def test_a_due_job_waiting_for_its_round_counts(admin_client, class_meets):
     user_id, device_id = await _device(admin_client)
     async with admin_client.app.state.session_factory() as s:
         s.add(PushJob(
@@ -186,8 +205,86 @@ async def test_a_start_for_a_running_activity_is_named_and_a_delay_moves_the_tim
     assert datetime.fromisoformat(wake["next_at"]) == later
 
 
+async def test_a_moved_class_start_is_due_when_its_class_begins(admin_client, monkeypatch):
+    user_id, device_id = await _device(admin_client)
+    fire_at = NOW - timedelta(minutes=1)
+
+    async def meets(session, **_):
+        return None
+
+    async def moved(session, job, **_):
+        return job.payload, timedelta(minutes=30)
+
+    monkeypatch.setattr(pipeline, "_classes_quiet", meets)
+    monkeypatch.setattr(pipeline, "_rechecked", moved)
+    async with admin_client.app.state.session_factory() as s:
+        s.add(PushJob(
+            user_id=user_id, device_id=device_id, dedupe_key="schedule:start:c1", channel="schedule",
+            scenario=ScheduleScenario.class_preparing.value, fire_at=fire_at, available_at=fire_at,
+            payload={"kind": "live_activity_start", "activity_id": "c1"},
+        ))
+        await s.commit()
+
+    result = await _check(admin_client, user_id, device_id, "live_activity")
+
+    assert datetime.fromisoformat(result["next_at"]) == fire_at + timedelta(minutes=30)
+
+
+async def test_a_start_held_past_a_later_one_is_not_the_next(admin_client, monkeypatch):
+    user_id, device_id = await _device(admin_client)
+    held, later = NOW - timedelta(minutes=1), NOW + timedelta(hours=1)
+
+    async def meets(session, **_):
+        return None
+
+    async def moved(session, job, **_):
+        return job.payload, timedelta(hours=2) if job.fire_at == held else timedelta(0)
+
+    monkeypatch.setattr(pipeline, "_classes_quiet", meets)
+    monkeypatch.setattr(pipeline, "_rechecked", moved)
+    async with admin_client.app.state.session_factory() as s:
+        s.add_all([
+            PushJob(
+                user_id=user_id, device_id=device_id, dedupe_key=f"schedule:start:{name}", channel="schedule",
+                scenario=ScheduleScenario.class_preparing.value, fire_at=at, available_at=at,
+                payload={"kind": "live_activity_start", "activity_id": name},
+            )
+            for name, at in (("c1", held), ("c2", later))
+        ])
+        await s.commit()
+
+    result = await _check(admin_client, user_id, device_id, "live_activity")
+
+    assert datetime.fromisoformat(result["next_at"]) == later
+
+
+async def test_an_assignment_reminder_its_rows_or_its_grace_cancel_is_named(admin_client):
+    user_id, device_id = await _device(admin_client)
+    async with admin_client.app.state.session_factory() as s:
+        job = PushJob(
+            user_id=user_id, dedupe_key="reminder:79:1h", channel="assignment", scenario="reminder_1h",
+            fire_at=NOW + timedelta(hours=1), available_at=NOW + timedelta(hours=1),
+            payload={"moodle_assignment_id": 79},
+        )
+        s.add(job)
+        await s.commit()
+        job_id = job.id
+
+    no_row = await _check(admin_client, user_id, device_id, "assignment_reminder")
+    async with admin_client.app.state.session_factory() as s:
+        late = NOW - timedelta(minutes=11)
+        await s.execute(update(PushJob).where(PushJob.id == job_id).values(fire_at=late, available_at=late))
+        await s.commit()
+    past_grace = await _check(admin_client, user_id, device_id, "assignment_reminder")
+
+    assert [r["checks"][-1]["detail"] for r in (no_row, past_grace)] == ["no_row", "past_grace"]
+
+
 async def test_a_bulletin_needs_a_subscription(admin_client):
     user_id, device_id = await _device(admin_client)
+    async with admin_client.app.state.session_factory() as s:
+        s.add(UserBulletinSubscription(user_id=user_id, device_id=device_id, deleted_at=NOW))
+        await s.commit()
 
     result = await _check(admin_client, user_id, device_id, "bulletin")
 

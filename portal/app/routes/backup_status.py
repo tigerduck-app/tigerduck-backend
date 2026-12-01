@@ -28,7 +28,7 @@ TIMES = (time(6, 30), time(14, 30), time(22, 30))
 SNAPSHOT_STALE, SNAPSHOT_FAILED = timedelta(hours=8, minutes=30), timedelta(hours=16, minutes=30)
 LEGACY_STALE, LEGACY_FAILED = timedelta(hours=26), timedelta(hours=50)
 WEEKLY_STALE = timedelta(days=8)
-CHECK_STALE = timedelta(days=36)
+CHECK_STALE = timedelta(days=35)
 R2_CAP, R2_WARN = 9_000_000_000, 8_000_000_000
 R2_DAYS = 30
 DISK_BUDGET, DISK_RESERVE = 100 * GIB, 20 * GIB
@@ -121,11 +121,24 @@ async def _status_rows(conn) -> dict:
     return {r["kind"]: r for r in rows}
 
 
-async def _parts(conn) -> tuple[dict, list]:
-    """Each kind's two latest parts, and the run list with the snapshot each
-    stored."""
+SNAPSHOT_TARGETS = ("snapshot_r2", "snapshot_offsite")
+
+
+def failed_twice(parts: dict, kind: str) -> bool:
+    latest = parts.get(kind, [])
+    return len(latest) == 2 and all(p["exit_status"] != 0 for p in latest)
+
+
+def run_state(row, parts: dict, now: datetime) -> State:
+    """The snapshot run's, which fails once a repository's last two failed."""
+    two = any(failed_twice(parts, kind) for kind in SNAPSHOT_TARGETS)
+    return backup_state(row, now, SNAPSHOT_STALE, SNAPSHOT_FAILED, two_failed=two)
+
+
+async def latest_parts(conn) -> dict:
+    """Each kind's two latest parts."""
     if not await _table(conn, "ops.backup_parts"):
-        return {}, []
+        return {}
     latest = await conn.fetch(
         """
         SELECT kind, started_at, finished_at, exit_status, detail
@@ -138,6 +151,15 @@ async def _parts(conn) -> tuple[dict, list]:
     by_kind: dict[str, list] = {}
     for r in latest:
         by_kind.setdefault(r["kind"], []).append(r)
+    return by_kind
+
+
+async def _parts(conn) -> tuple[dict, list]:
+    """Each kind's two latest parts, and the run list with the snapshot each
+    stored."""
+    by_kind = await latest_parts(conn)
+    if not by_kind:
+        return {}, []
     runs = await conn.fetch(
         """
         SELECT p.id, p.kind, p.started_at, p.finished_at, p.exit_status, p.detail, s.stored_bytes
@@ -262,12 +284,10 @@ async def status_at(conn, now: datetime) -> dict:
     database_bytes = await conn.fetchval("SELECT pg_database_size(current_database())")
     retention = await _retention(conn)
 
-    def two_failed(kind: str) -> bool:
-        latest = parts.get(kind, [])
-        return len(latest) == 2 and all(p["exit_status"] != 0 for p in latest)
-
     def copy_state(kind: str) -> State:
-        return backup_state(status.get(kind), now, SNAPSHOT_STALE, SNAPSHOT_FAILED, two_failed=two_failed(kind))
+        return backup_state(
+            status.get(kind), now, SNAPSHOT_STALE, SNAPSHOT_FAILED, two_failed=failed_twice(parts, kind)
+        )
 
     r2, offsite = snapshots.get("r2"), snapshots.get("offsite")
     r2_bytes = r2["bucket"] if r2 else None
@@ -319,7 +339,8 @@ async def status_at(conn, now: datetime) -> dict:
         _check("restic_check", [(k, status.get(k)) for k in ("check_r2", "check_offsite")], parts, now, CHECK_STALE, True),
     ]
     deletion_rows = [status.get(k) for k in ("deletions_r2", "deletions_offsite") if status.get(k)]
-    since = full["last_success_at"] if full else None
+    # The full file's database copy is taken as it starts.
+    since = full_part["started_at"] if full_part else full["last_success_at"] if full else None
     entries, newest = logged_since(since)
     disk = next(iter(parts.get("disk", [])), None)
     measured = jsonb(disk["detail"]) or {} if disk else {}
@@ -330,7 +351,7 @@ async def status_at(conn, now: datetime) -> dict:
         "times": [t.strftime("%H:%M") for t in TIMES],
         "next_at": next_run(now),
         "last_success_at": (status.get("snapshot") or {}).get("last_success_at"),
-        "last_state": backup_state(status.get("snapshot"), now, SNAPSHOT_STALE, SNAPSHOT_FAILED),
+        "last_state": run_state(status.get("snapshot"), parts, now),
         "copies": copies,
         "r2_cap_bytes": R2_CAP,
         "r2_warn_bytes": R2_WARN,

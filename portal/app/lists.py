@@ -35,12 +35,16 @@ class ListQuery(BaseModel):
     q: Text = ""
 
 
-def list_query(page: int, per_page: int, sort: str, filters: dict[str, str]) -> ListQuery:
-    """A GET list's query, each filter comma-joined as the page's URL holds it."""
+def list_query(page: int, per_page: int, sort: str, filters: dict[str, str | list[str]]) -> ListQuery:
+    """A GET list's query, each filter's values repeated or comma-joined."""
     try:
         return ListQuery(
             page=page, per_page=per_page, sort=sort,
-            filters={key: value.split(",") for key, value in filters.items() if value},
+            filters={
+                key: value if isinstance(value, list) else value.split(",")
+                for key, value in filters.items()
+                if value
+            },
         )
     except ValidationError as error:
         raise HTTPException(422, "Invalid list query") from error

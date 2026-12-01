@@ -77,6 +77,22 @@ async def test_a_check_fails_on_its_last_run_and_goes_overdue_on_age(success, fa
     assert routes.check_state(row, NOW, routes.WEEKLY_STALE) == state
 
 
+async def test_two_failed_runs_in_a_row_fail_the_last_backup_on_both_pages(pool, db_session, ops):
+    from portal.app.routes import overview
+
+    await pool.execute("INSERT INTO ops.backup_status VALUES ('snapshot', $1, $2)", NOW - 9 * H, NOW - H)
+    for ago in (9 * H, H):
+        await pool.execute(
+            "INSERT INTO ops.backup_parts (kind, started_at, finished_at, exit_status) VALUES ('snapshot_r2', $1, $1, 1)",
+            NOW - ago,
+        )
+    body = await _status(pool)
+    async with pool.acquire() as conn:
+        light = await overview._backup(conn, NOW)
+
+    assert (body["last_state"], light["state"]) == ("failed", "bad")
+
+
 async def test_every_nightly_purge_has_a_row():
     from server.scheduler.runtime import RETENTION_PURGES
 
@@ -111,7 +127,7 @@ async def test_the_runs_copies_and_checks_the_host_recorded(pool, db_session, op
     )
     monkeypatch.setattr(restore, "DELETIONS_LOG", log)
     status = [
-        ("snapshot", 2 * H, None), ("snapshot_r2", 2 * H, None), ("full", 72 * H, None),
+        ("snapshot", 2 * H, None), ("snapshot_r2", 2 * H, None), ("full", 72 * H - timedelta(minutes=3), None),
         ("drill_full", 72 * H, 71 * H), ("drill_snapshot_r2", 72 * H, None),
         ("drill_snapshot_offsite", 80 * H, 72 * H),
         ("check_r2", 37 * 24 * H, None), ("backup", 27 * H, None), ("deletions_r2", 2 * H, H),
