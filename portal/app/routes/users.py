@@ -37,13 +37,13 @@ END
 
 # server/push/course_reminders.py `_course_prefs`: on unless the user's
 # notification document turns `courses.enabled` falsy.
-_CLASS_REMINDERS_ON = """
+CLASS_REMINDERS_ON = """
 COALESCE(
     n.document #> '{courses,enabled}' NOT IN ('false', 'null', '0', '""'), true
 )
 """
 
-_NOTIFICATION_DOC = """
+NOTIFICATION_DOC = """
 LEFT JOIN user_settings_documents n
     ON n.user_id = u.id AND n.namespace = 'notification' AND n.deleted_at IS NULL
 """
@@ -108,19 +108,22 @@ GROUP BY 1, 2
 ORDER BY 1, 2
 """
 
-# Class reminders are a user's setting, so they count users with a device.
-_FEATURES_SQL = f"""
-SELECT
-    count(DISTINCT u.id) AS users,
-    count(DISTINCT u.id) FILTER (WHERE {_CLASS_REMINDERS_ON}) AS class_reminders,
+# Each feature switch's devices over `ud` and `u`, with NOTIFICATION_DOC
+# joined. Class reminders are a user's setting, so they count users.
+FEATURE_COUNTS = f"""
+    count(DISTINCT u.id) FILTER (WHERE {CLASS_REMINDERS_ON}) AS class_reminders,
     count(*) FILTER (WHERE ud.bulletin_push_enabled) AS bulletin_push,
     count(*) FILTER (WHERE ud.sync_live_activity) AS live_activity,
     count(*) FILTER (WHERE ud.sync_assignment_reminders) AS assignment_reminders,
     count(*) FILTER (WHERE ud.cloud_sync_enabled) AS cloud_sync,
     count(*) FILTER (WHERE ud.sync_course_names) AS course_name_sync
+"""
+
+_FEATURES_SQL = f"""
+SELECT count(DISTINCT u.id) AS users, {FEATURE_COUNTS}
 FROM user_devices ud
 JOIN users u ON u.id = ud.user_id AND u.deleted_at IS NULL
-{_NOTIFICATION_DOC}
+{NOTIFICATION_DOC}
 WHERE ud.deleted_at IS NULL
 """
 
@@ -258,10 +261,10 @@ async def list_users(request: Request, pool=Depends(get_pool)) -> dict:
 
 _USER_SQL = f"""
 SELECT u.id, u.student_id, u.display_name, u.locale, u.created_at,
-       {_ACCOUNT_STATE} AS account, {_CLASS_REMINDERS_ON} AS class_reminders
+       {_ACCOUNT_STATE} AS account, {CLASS_REMINDERS_ON} AS class_reminders
 FROM users u
 LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso'
-{_NOTIFICATION_DOC}
+{NOTIFICATION_DOC}
 WHERE u.id = $1 AND u.deleted_at IS NULL
 """
 

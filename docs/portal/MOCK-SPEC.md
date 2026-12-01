@@ -260,9 +260,10 @@ row. Then the adoption chart and, phase 2, the minimum versions.
   → `VersionDetail`.
 - `GET /api/analytics/app-versions/daily?family=&days=7|30|90` (new) → `{ family, since, days: [{
   day,
-  minors: { "4.1": 812, ... } }] }`. "Active" is a signed-in request that Taipei day (Q66), read
-  from the new `device_app_versions_daily` (see 4). `since` is the first recorded day; the chart
-  shows "Since <date>" and draws only the days that exist.
+  minors: { "4.1": 812, ... } }] }`. "Active" is a sign-in, refresh or sync that Taipei day (Q66),
+  read from `device_active_days`, which keeps each device's day with its version and channel
+  (see 4). `since` is the first recorded day with a version; the chart shows "Since <date>" and
+  draws only the days that exist.
 Minimum versions (phase 2) is one table with a row per channel the backend lists: icon, name,
 current minimum (who set it and when on hover), the newest version seen in 14 days, a readiness bar
 and a select with Save. Every option of the select reads "version · blocked · share", for example
@@ -744,13 +745,14 @@ The student page and the push check read it.
 One Alembic revision each, in this order; each ships with the backend change that first writes it.
 
 1. **Versions (phase 1, with R9 and Q14 in the first backend change).**
-   - `user_devices.app_build text null`; `user_devices.version_registered_at timestamptz null`, set
-     whenever a sign-in or register writes `app_version` (the refresh meter of 2.2 reads it).
-   - `device_app_versions_daily (device_id uuid, day date, app_version text, app_build text null,
-     platform text)`, PK (`device_id`, `day`), written beside `device_active_days` on the first
-     signed-in request of the Taipei day. Kept 1 year (Q30). The adoption chart reads it.
-   - R9: `missing_version_daily (day date, route text, count int)`, PK (`day`, `route`), `route`
-     one of `sign_in`, `register`, `other`. Kept forever (a daily aggregate).
+   - `user_devices.app_build text null` (landed in backend 4.8.0);
+     `user_devices.version_registered_at timestamptz null`, set whenever a sign-in or register
+     writes `app_version`, comes with the minimum versions (the refresh meter of 2.2 reads it).
+   - The per-device day with its version: `device_active_days` took `app_version`, `app_build`
+     and `channel` in backend 4.8.0, kept 1 year (Q30); the adoption chart reads it, so no
+     `device_app_versions_daily`.
+   - R9: `version_reporting_days (day, endpoint, family, missing, blank, present)` (backend 4.8.0)
+     counts requests by whether they sent the version, kept 1 year; no `missing_version_daily`.
 2. **Minimum versions (phase 2).** `app_min_versions (channel text PK, min_version text null,
    updated_at, updated_by)` with `channel` in (`apple`, `play`, `fdroid`), and
    `min_version_history (id, channel, min_version, reason, at, by)`. The gate reads the first

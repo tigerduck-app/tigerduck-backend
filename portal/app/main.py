@@ -33,6 +33,7 @@ from .restore import journal_deletions
 from .routes import (
     academic_calendar,
     announcement,
+    app_versions,
     audit,
     backup,
     course_announcements,
@@ -114,6 +115,7 @@ app.include_router(moodle.router)
 app.include_router(audit.router)
 app.include_router(tls_pins.router)
 app.include_router(users.router)
+app.include_router(app_versions.router)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)
