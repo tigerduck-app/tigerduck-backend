@@ -74,6 +74,16 @@ def upgrade() -> None:
         f"UPDATE {_ITEMS} SET edited_by = decided_by, edited_at = decided_at"
         " WHERE state = 'edited' AND decided_by IS NOT NULL AND edited_by IS NULL"
     )
+    # A replacement already waiting over such a change waits on the choice, as
+    # one a re-extraction stores from now on does.
+    op.execute(
+        f"UPDATE {_ITEMS} AS i SET reextracted_payload = i.payload,"
+        " edited_by = e.edited_by, edited_at = e.edited_at"
+        f" FROM {_ITEMS} AS e"
+        " WHERE i.state = 'pending' AND i.action = 'replace' AND i.reextracted_payload IS NULL"
+        " AND e.course_change_id = i.course_change_id AND e.state = 'edited'"
+        " AND e.edited_by IS NOT NULL"
+    )
     op.execute(_VERSION_FUNCTION)
     op.execute(_VERSION_TRIGGER)
     op.execute(

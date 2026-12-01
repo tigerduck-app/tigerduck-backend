@@ -48,6 +48,25 @@ async def _seed(engine: AsyncEngine) -> None:
             await conn.execute(
                 _ITEM, {"id": item_id, "state": state, "by": by, "at": at, "reason": reason}
             )
+        # Item 3 wrote change 7, which an operator then edited; item 6, a later
+        # extraction's replacement of it, waits.
+        await conn.execute(text(
+            "INSERT INTO semester_terms (code, start_date, end_date)"
+            " VALUES ('1151', '2026-09-14', '2027-01-08')"
+        ))
+        await conn.execute(text(
+            "INSERT INTO course_changes (id, term_code, course_no, kind, mode, start_date,"
+            " end_date, created_by, updated_by) VALUES (7, '1151', 'CS2001301', 'cancelled',"
+            " 'day', '2026-11-05', '2026-11-05', 'lead', 'lead')"
+        ))
+        await conn.execute(text(
+            "UPDATE course_announcement_items SET course_change_id = 7 WHERE id = 3"
+        ))
+        await conn.execute(text(
+            "INSERT INTO course_announcement_items (id, extraction_id, course_no, kind, action,"
+            " payload, state, course_change_id, passes_checks) VALUES (6, 1, 'CS2001301',"
+            " 'course_change', 'replace', '{\"kind\": \"cancelled\"}', 'pending', 7, false)"
+        ))
 
 
 async def _tables(engine: AsyncEngine) -> set[str]:
@@ -88,7 +107,12 @@ async def test_the_upgrade_keeps_reasons_and_edits_and_the_downgrade_undoes_it(
                 (3, None, None, "lead", True, 1),
                 (4, None, None, None, False, 1),
                 (5, None, None, None, False, 1),
+                (6, None, None, "lead", True, 1),
             ]
+            waiting = await conn.scalar(text(
+                "SELECT reextracted_payload = payload FROM course_announcement_items WHERE id = 6"
+            ))
+            assert waiting is True
             await conn.execute(text(
                 "UPDATE course_announcement_items SET checks = '{}' WHERE id = 4"
             ))
@@ -123,7 +147,7 @@ async def test_the_upgrade_keeps_reasons_and_edits_and_the_downgrade_undoes_it(
             ))).all()
         assert [tuple(r) for r in again] == [
             (1, "other", None, 1), (2, "duplicate", None, 1), (3, None, "lead", 1),
-            (4, None, None, 2), (5, None, None, 1),
+            (4, None, None, 2), (5, None, None, 1), (6, None, "lead", 1),
         ]
         assert await _decisions(engine) == decisions
 
@@ -138,6 +162,6 @@ async def test_the_upgrade_keeps_reasons_and_edits_and_the_downgrade_undoes_it(
             reasons = (await conn.scalars(text(
                 "SELECT reason FROM course_announcement_items ORDER BY id"
             ))).all()
-            assert reasons == ["The date is a typo.", "duplicate", None, None, None]
+            assert reasons == ["The date is a typo.", "duplicate", None, None, None, None]
     finally:
         await engine.dispose()
