@@ -41,6 +41,7 @@ RULE = {
     {"date_from": "2026-02-30"},
     {"family": "windows"},
     {"min_version": "4.2.0"},
+    {"family": "apple", "min_version": "4." + "1" * 40},
     {"weekdays": [0]},
 ])
 def test_a_bad_rule_is_refused(change):
