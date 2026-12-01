@@ -14,6 +14,7 @@ from enum import StrEnum
 
 import sqlalchemy as sa
 from sqlalchemy import (
+    DDL,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -23,6 +24,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    event,
     func,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
@@ -268,7 +270,25 @@ class CourseAnnouncementItem(Base):
     decided_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Free text from before rejections took a reason code; kept as `note`.
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # A rejection's reason (REJECT_REASONS), the operator's note and whether
+    # they handled the announcement by hand instead.
+    reason_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    handled_manually: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Raised by trigger `trg_course_announcement_item_version` whenever what a
+    # reviewer sees of the item changes, so a batch approval can name the
+    # versions it was shown.
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # A replace item over a change an operator edited by hand: who edited it
+    # and when, and the stated payload waiting on their choice.
+    edited_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reextracted_payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # The change an item wrote and an operator deleted, kept once the delete
+    # clears `course_change_id`; on an add item, the deleted change it states again.
+    deleted_change_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -296,3 +316,63 @@ class CourseAnnouncementItem(Base):
             postgresql_where=sa.text("state = 'pending'"),
         ),
     )
+
+
+class CourseAnnouncementItemDecision(Base):
+    """One thing done to a review item, appended and never changed: an
+    approval alone or with its announcement, a rejection with its reason, a
+    hand edit or delete of the change it wrote, a re-extraction, and the
+    choices an item waits on. Keep in step with `c7e5a1f3d9b2_review_inbox.py`."""
+
+    __tablename__ = "course_announcement_item_decisions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    item_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("course_announcement_items.id", ondelete="CASCADE")
+    )
+    decided_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    decided_by: Mapped[str] = mapped_column(Text)
+    action: Mapped[str] = mapped_column(String(16))
+    # The values submitted: an approved payload, or an edited change's fields.
+    payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    reason_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    handled_manually: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('approved', 'approved_batch', 'rejected', 'edited', 'deleted',"
+            " 'reextracted', 'kept_edited', 'took_reextracted', 'recreated', 'kept_deleted')",
+            name="chk_course_announcement_item_decision_action",
+        ),
+        Index("ix_course_announcement_item_decisions_item", "item_id", "id"),
+    )
+
+
+# Raises an item's version whenever what a reviewer sees of it changes,
+# whichever writer changes it. Keep in step with `c7e5a1f3d9b2_review_inbox.py`.
+ITEM_VERSION_FUNCTION_SQL = """
+CREATE OR REPLACE FUNCTION course_announcement_item_version() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.version := OLD.version + 1;
+    RETURN NEW;
+END
+$$
+"""
+ITEM_VERSION_TRIGGER_SQL = """
+CREATE TRIGGER trg_course_announcement_item_version
+BEFORE UPDATE ON course_announcement_items
+FOR EACH ROW WHEN (
+    (OLD.state, OLD.payload, OLD.checks, OLD.passes_checks, OLD.course_change_id,
+     OLD.reextracted_payload, OLD.deleted_change_id)
+    IS DISTINCT FROM
+    (NEW.state, NEW.payload, NEW.checks, NEW.passes_checks, NEW.course_change_id,
+     NEW.reextracted_payload, NEW.deleted_change_id)
+)
+EXECUTE FUNCTION course_announcement_item_version()
+"""
+event.listen(CourseAnnouncementItem.__table__, "after_create", DDL(ITEM_VERSION_FUNCTION_SQL))
+event.listen(CourseAnnouncementItem.__table__, "after_create", DDL(ITEM_VERSION_TRIGGER_SQL))

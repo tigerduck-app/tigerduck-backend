@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from sqlalchemy import func, select
 
-from server.academic_calendar.models import CourseChange, SemesterTerm
+from server.academic_calendar.models import CourseChange, CourseChangeHistory, SemesterTerm
 from server.academic_calendar.terms import SCHOOL_TZ
 from server.auth.models import PushDelivery, PushJob, User
 from server.bulletins.jobs import retention_job
@@ -21,6 +21,7 @@ from server.course_announcements.models import (
     CourseAnnouncement,
     CourseAnnouncementExtraction,
     CourseAnnouncementItem,
+    CourseAnnouncementItemDecision,
 )
 from server.course_announcements.retention import clear_announcement_text
 from server.db import build_session_factory
@@ -150,12 +151,24 @@ async def test_announcement_text_goes_a_year_after_its_term_ends(
     )
     db_session.add(change)
     await db_session.flush()
-    db_session.add_all(
+    items = [
         CourseAnnouncementItem(extraction_id=e.id, kind="course_change", evidence="Invented",
                                payload={"kind": "room", "room": "TR-313"},
                                checks={"evidence": {"ok": True}}, reason="Invented",
-                               course_change_id=change.id)
+                               note="Invented", course_change_id=change.id)
         for e in extractions
+    ]
+    db_session.add_all(items)
+    await db_session.flush()
+    db_session.add_all(
+        CourseAnnouncementItemDecision(item_id=item.id, decided_by="ops", action="rejected",
+                                       reason_code="other", note="Invented")
+        for item in items
+    )
+    db_session.add_all(
+        CourseChangeHistory(change_id=change.id, term_code=term, changed_by="ops",
+                            action="edited", before={"room": "TR-313"})
+        for term in ("1131", "1132")
     )
     await db_session.commit()
     factory = build_session_factory(prepared_engine)
@@ -183,16 +196,22 @@ async def test_announcement_text_goes_a_year_after_its_term_ends(
     assert routes["not yet converted"] == "cleared"
     assert routes["long over"] == "sent"
     # What quotes the text goes with it: the extraction's output and its
-    # items' evidence and rejection reason.
+    # items' evidence, rejection reason and note, and the decisions on them.
     quotes = dict(
         (await db_session.execute(
             select(CourseAnnouncementExtraction.announcement_id,
                    func.concat_ws("|", CourseAnnouncementExtraction.raw_output.op("->>")("quote"),
-                                  CourseAnnouncementItem.evidence, CourseAnnouncementItem.reason))
+                                  CourseAnnouncementItem.evidence, CourseAnnouncementItem.reason,
+                                  CourseAnnouncementItem.note))
             .join(CourseAnnouncementItem)
         )).all()
     )
-    assert quotes == {"long over": "", "lately over": "Invented|Invented|Invented"}
+    assert quotes == {"long over": "", "lately over": "Invented|Invented|Invented|Invented"}
+    decided = await db_session.scalars(select(CourseAnnouncementItemDecision.item_id))
+    assert list(decided) == [items[1].id]
+    # The course change history of a term goes a year after it ends.
+    kept = await db_session.scalars(select(CourseChangeHistory.term_code))
+    assert list(kept) == ["1132"]
     # Course changes and the items' facts and checks stay.
     assert await db_session.scalar(select(CourseChange.term_code)) == "1131"
     assert (await db_session.execute(

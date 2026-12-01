@@ -1,6 +1,7 @@
 """Clear a course announcement's text `announcement_text_retention_days`
 after its term's last day (semester_terms.end_date), with what quotes it:
-the text can name people. The announcement row, its extractions and their
+the text can name people. The decisions on its items and the term's course
+change history go then too. The announcement row, its extractions and their
 items' facts and checks stay, and so do the course changes taken from them.
 A version never classified is never classified after."""
 
@@ -9,10 +10,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import structlog
-from sqlalchemy import case, or_, select, update
+from sqlalchemy import case, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from server.academic_calendar.models import SemesterTerm
+from server.academic_calendar.models import CourseChangeHistory, SemesterTerm
 from server.academic_calendar.terms import SCHOOL_TZ
 from server.config import Settings
 from server.course_announcements.models import (
@@ -20,6 +21,7 @@ from server.course_announcements.models import (
     CourseAnnouncement,
     CourseAnnouncementExtraction,
     CourseAnnouncementItem,
+    CourseAnnouncementItemDecision,
     ExtractionStatus,
 )
 from server.db import lift_timeouts, session_scope
@@ -94,9 +96,22 @@ async def clear_announcement_text(
                 or_(
                     CourseAnnouncementItem.evidence.is_not(None),
                     CourseAnnouncementItem.reason.is_not(None),
+                    CourseAnnouncementItem.note.is_not(None),
                 ),
             )
-            .values(evidence=None, reason=None)
+            .values(evidence=None, reason=None, note=None)
+        )
+        decisions = await session.execute(
+            delete(CourseAnnouncementItemDecision).where(
+                CourseAnnouncementItemDecision.item_id.in_(
+                    select(CourseAnnouncementItem.id).where(
+                        CourseAnnouncementItem.extraction_id.in_(extractions)
+                    )
+                )
+            )
+        )
+        history = await session.execute(
+            delete(CourseChangeHistory).where(CourseChangeHistory.term_code.in_(ended))
         )
     cleared = result.rowcount or 0
     logger.info(
@@ -105,6 +120,8 @@ async def clear_announcement_text(
         stopped=stopped.rowcount or 0,
         outputs=outputs.rowcount or 0,
         items=items.rowcount or 0,
+        decisions=decisions.rowcount or 0,
+        history=history.rowcount or 0,
         last_day=last_day.isoformat(),
         retention_days=settings.announcement_text_retention_days,
     )
