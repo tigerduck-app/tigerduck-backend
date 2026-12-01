@@ -384,32 +384,60 @@ async def test_activity_counts_distinct_accounts_per_interval(pool, db_session) 
     last = datetime(2026, 12, 1, 8, 45, tzinfo=UTC)
     await _active(db_session, ann, "apple", last, last + timedelta(minutes=5))
     await _active(db_session, ann, "android", last + timedelta(minutes=10))
-    await _active(db_session, ben, "android", last, last - timedelta(minutes=15))
+    await _active(db_session, ben, "android", last, last - timedelta(minutes=30))
     # In the interval still running, so in no point.
     await _active(db_session, ben, "android", last + timedelta(minutes=15))
     await db_session.commit()
 
     async with pool.acquire() as conn:
-        body = await routes.activity_points(conn, NOW, 15)
-        android = await routes.activity_points(conn, NOW, 15, "android")
+        body = await routes.activity_points(conn, NOW, 30)
+        android = await routes.activity_points(conn, NOW, 30, "android")
     points = body["points"]
     assert (body["from"], body["to"], len(points)) == (
-        datetime(2026, 11, 30, 21, tzinfo=UTC), datetime(2026, 12, 1, 9, tzinfo=UTC), 48
+        datetime(2026, 11, 30, 9, tzinfo=UTC), datetime(2026, 12, 1, 9, tzinfo=UTC), 48
     )
     assert [(p["at"], p["active"], p["total"]) for p in points[-3:]] == [
-        (last - timedelta(minutes=30), 0, 4),
-        (last - timedelta(minutes=15), 1, 4),
-        (last, 2, 3),
+        (datetime(2026, 12, 1, 7, 30, tzinfo=UTC), 0, 3),
+        (datetime(2026, 12, 1, 8, tzinfo=UTC), 1, 4),
+        (datetime(2026, 12, 1, 8, 30, tzinfo=UTC), 2, 3),
     ]
     assert [p["active"] for p in android["points"][-2:]] == [1, 2]
 
 
-@pytest.mark.parametrize(("interval", "hours"), [(10, 6), (15, 12), (30, 24), (60, 48)])
+@pytest.mark.parametrize(
+    ("interval", "hours"),
+    [(10, 6), (30, 24), (60, 48), (720, 576), (1440, 1152), (10080, 8064)],
+)
 async def test_each_interval_spans_its_hours(pool, db_session, interval, hours) -> None:
     async with pool.acquire() as conn:
         body = await routes.activity_points(conn, NOW, interval)
     assert body["to"] - body["from"] == timedelta(hours=hours)
     assert len(body["points"]) == hours * 60 // interval
+
+
+@pytest.mark.parametrize(
+    ("interval", "to"),
+    [
+        # NOW is Tuesday 2026-12-01 17:07:30 in Taipei.
+        (10, datetime(2026, 12, 1, 17, tzinfo=routes.TAIPEI)),
+        (30, datetime(2026, 12, 1, 17, tzinfo=routes.TAIPEI)),
+        (60, datetime(2026, 12, 1, 17, tzinfo=routes.TAIPEI)),
+        (720, datetime(2026, 12, 1, 12, tzinfo=routes.TAIPEI)),
+        (1440, datetime(2026, 12, 1, tzinfo=routes.TAIPEI)),
+        (10080, datetime(2026, 11, 30, tzinfo=routes.TAIPEI)),
+    ],
+)
+async def test_points_start_on_taipeis_clock(pool, interval, to) -> None:
+    async with pool.acquire() as conn:
+        body = await routes.activity_points(conn, NOW, interval)
+    assert body["to"] == to
+
+
+async def test_a_week_before_the_first_point_still_starts_on_monday(pool) -> None:
+    sunday = datetime(2026, 11, 1, 10, tzinfo=routes.TAIPEI)
+    async with pool.acquire() as conn:
+        body = await routes.activity_points(conn, sunday, 10080)
+    assert body["to"] == datetime(2026, 10, 26, tzinfo=routes.TAIPEI)
 
 
 async def test_another_interval_is_refused(pool) -> None:

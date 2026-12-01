@@ -23,7 +23,11 @@ logger = logging.getLogger(__name__)
 TAIPEI = ZoneInfo("Asia/Taipei")
 
 # Interval minutes -> the hours of points it spans.
-SPAN_HOURS = {10: 6, 15: 12, 30: 24, 60: 48}
+# Minutes per point, and the hours the chart spans: 48 points, or 36 for 10
+# minutes; 7 days stays inside user_activity_5m's year.
+SPAN_HOURS = {10: 6, 30: 24, 60: 48, 720: 576, 1440: 1152, 10080: 8064}
+# Points start on Taipei's clock: half days at 00:00 and 12:00, weeks on Monday.
+_FIRST_POINT = datetime(2026, 11, 30, tzinfo=TAIPEI)
 
 PUSH_WINDOW = timedelta(hours=24)
 PUSH_OK, PUSH_WARN = 0.99, 0.97
@@ -311,8 +315,7 @@ async def activity_points(
     conn, now: datetime, interval: int, family: str | None = None
 ) -> dict:
     step = timedelta(minutes=interval)
-    seconds = int(step.total_seconds())
-    to = datetime.fromtimestamp(int(now.timestamp()) // seconds * seconds, UTC)
+    to = now - (now - _FIRST_POINT) % step
     start = to - timedelta(hours=SPAN_HOURS[interval])
     rows = await conn.fetch(_ACTIVITY_SQL, start, to, step, family)
     return {
@@ -326,10 +329,10 @@ async def activity_points(
 @router.get("/activity")
 async def activity(
     pool: Annotated[Any, Depends(get_pool)],
-    interval: int = 15,
+    interval: int = 60,
     family: Literal["apple", "android"] | None = None,
 ) -> dict:
     if interval not in SPAN_HOURS:
-        raise HTTPException(422, "interval must be 10, 15, 30 or 60")
+        raise HTTPException(422, "interval must be 10, 30, 60, 720, 1440 or 10080")
     async with pool.acquire() as conn:
         return await activity_points(conn, datetime.now(UTC), interval, family)
