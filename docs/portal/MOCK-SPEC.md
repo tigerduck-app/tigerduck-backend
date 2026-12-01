@@ -584,21 +584,23 @@ dialog hints, captions) are gone, per the owner's review.
 
 A custom push records what became of it (Q21):
 
-- `custom_push_sends` gains `accepted` and `failed` (integer, null). When the last push job of a
-  request (`dedupe_key LIKE 'custom:<request_id>:%'`) leaves `pending`, the worker sets them from
-  its jobs that ended `sent` and `failed`; cancelled counts in neither. One idempotent `UPDATE ...
-  WHERE request_id = $1 AND NOT EXISTS (pending jobs)` after each job of a custom request.
-- `GET /api/custom-push/recent` adds `accepted` and `failed` per item (null while queueing and for
-  older sends). The table shows "Accepted" (tooltip "Accepted by Apple or Google"; Q54 forbids
+- `GET /api/custom-push/recent` adds `accepted` and `failed` per item, counted from the request's
+  push jobs (`custom:<request_id>:<device>`) and, for a record push, its bulletin's dispatches to
+  apps with no account, once none is pending or processing, and null until then or when none is
+  kept: a job that ended `sent` or `partial_failed` is accepted, one that ended `failed` failed
+  unless all its deliveries were skipped, a dispatch `sent` or `failed`; cancelled counts in
+  neither. An index on the request id in the dedupe key of custom jobs
+  (`idx_push_jobs_custom_request`) keeps that cheap. The table shows "Accepted" (tooltip "Accepted by Apple or Google"; Q54 forbids
   "delivered") and "Failed".
 
 A course change links its announcement (Q21):
 
-- `course_changes.source_announcement_id` exists and approval fills it; the course change routes
-  do not return it. Add `source_announcement_id` to every change they return.
+- `course_changes.source_announcement_id` exists and approval fills it; every change the course
+  change routes return carries it.
 - `POST /api/course-changes/terms/{term}/changes` accepts `announcement_id` (checked to exist and
-  be in the same term, 422 otherwise); `item_id`, when given, wins.
-- Both change tables gain a Source column: an icon link "Source announcement" to
+  be of the same term and course, 422 otherwise); `item_id`, when given, wins.
+- Both change tables gain a Source column, shown with the review page (2.6), which opens an
+  announcement by its id: an icon link "Source announcement" to
   `/course-announcements/<id>`, or a dash.
 
 Follow-ups these pages need, not in the mock:
@@ -787,8 +789,8 @@ One Alembic revision each, in this order; each ships with the backend change tha
    append only (Q23, Q64). New `course_change_history (id, change_id bigint, at, by, action,
    before jsonb)`, a change's values before each edit or delete (Q23), deleted 1 year after its
    term ends (Q67), like the decisions.
-4. **Custom push counts (phase 1).** `custom_push_sends.accepted integer null`,
-   `custom_push_sends.failed integer null`.
+4. **Custom push counts (phase 1).** No column: `idx_push_jobs_custom_request` on
+   `split_part(dedupe_key, ':', 2)` where `channel = 'custom'`.
 5. **Interventions (phase 2).**
    - `admin_sync_overrides (id bigserial, user_id uuid, device_id uuid, switch text, value bool,
      app_value_before bool, created_at, created_by, released_at null, released_by null)`, unique
