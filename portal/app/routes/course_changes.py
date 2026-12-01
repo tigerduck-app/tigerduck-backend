@@ -579,16 +579,21 @@ async def list_changes(
     return JSONResponse(content={"term": term, "changes": [_change_to_dict(r) for r in rows]})
 
 
-async def _announcement_of(conn, term: str, announcement_id) -> str | JSONResponse:
-    """`announcement_id` when it names an announcement of `term`, kept until
-    the transaction ends."""
+async def _announcement_of(
+    conn, term: str, course_no: str, announcement_id
+) -> str | JSONResponse:
+    """`announcement_id` when it names an announcement of `term` and the
+    course, kept until the transaction ends: re-extracting it reads the
+    changes of its own courses taken from it (server/course_announcements/items.py)."""
     if not isinstance(announcement_id, str) or not 0 < len(announcement_id) <= 64:
         return _bad("announcement_id must be an announcement's id", 422)
     found = await conn.fetchval(
-        "SELECT term_code FROM course_announcements WHERE id = $1 FOR KEY SHARE", announcement_id
+        "SELECT 1 FROM course_announcements"
+        " WHERE id = $1 AND term_code = $2 AND $3 = ANY(course_codes) FOR KEY SHARE",
+        announcement_id, term, course_no,
     )
-    if found != term:
-        return _bad("announcement_id names no announcement of this term", 422)
+    if not found:
+        return _bad("announcement_id names no announcement of this course and term", 422)
     return announcement_id
 
 
@@ -611,7 +616,7 @@ async def create_change(
             if (item["action"], item["term_code"], item["course_no"]) != ("add", term, course_no):
                 return _bad("the item does not add a change to this course", 409)
         elif body.get("announcement_id") is not None:
-            announcement_id = await _announcement_of(conn, term, body["announcement_id"])
+            announcement_id = await _announcement_of(conn, term, course_no, body["announcement_id"])
             if isinstance(announcement_id, JSONResponse):
                 return announcement_id
         written = await add_change(
