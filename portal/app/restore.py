@@ -188,47 +188,76 @@ def require_deletion_log() -> None:
         raise HTTPException(503, "The account deletion log is not writable")
 
 
-def _logged() -> tuple[set[str], datetime | None]:
-    """The ids the log names, and its newest time."""
-    ids: set[str] = set()
-    newest = None
+def _entries() -> list[tuple[str, datetime | None]]:
+    """Each entry's account id and its time, when the time has a zone."""
     try:
         lines = DELETIONS_LOG.read_text().splitlines()
     except FileNotFoundError:
-        return ids, newest
+        return []
+    entries = []
     for line in lines:
         try:
             entry = json.loads(line)
-            ids.add(str(uuid.UUID(entry["user_id"])))
-            at = datetime.fromisoformat(entry["at"])
-            if at.tzinfo is not None:
-                newest = at if newest is None else max(newest, at)
+            user_id = str(uuid.UUID(entry["user_id"]))
         except (ValueError, TypeError, KeyError):
             # Blank, cut off or edited by hand: a cut-off one is written again.
             continue
-    return ids, newest
+        try:
+            at = datetime.fromisoformat(entry["at"])
+        except (ValueError, TypeError, KeyError):
+            at = None
+        entries.append((user_id, at if at is not None and at.tzinfo is not None else None))
+    return entries
+
+
+def _logged() -> tuple[set[str], datetime | None]:
+    """The ids the log names, and its newest time."""
+    entries = _entries()
+    times = [at for _, at in entries if at is not None]
+    return {user_id for user_id, _ in entries}, max(times, default=None)
+
+
+def logged_since(since: datetime | None) -> tuple[int, datetime | None]:
+    """How many entries with a time the log gained after `since` (all of
+    them without one), and its newest time."""
+    times = [at for _, at in _entries() if at is not None]
+    return sum(since is None or at > since for at in times), max(times, default=None)
+
+
+async def _unlogged(conn, before: datetime | None = None) -> dict[str, str]:
+    """Each account a `user.deregister` audit row (before `before`) names and
+    the log lacks, with the row's time."""
+    ids, newest = _logged()
+    try:
+        rows = await conn.fetch(
+            "SELECT target_user_id, ts FROM admin_audit_log"
+            " WHERE action = 'user.deregister' AND target_user_id IS NOT NULL"
+            " AND ($1::timestamptz IS NULL OR ts > $1)"
+            " AND ($2::timestamptz IS NULL OR ts < $2) ORDER BY ts",
+            newest and newest - _COMMIT_MARGIN,
+            before,
+        )
+    except asyncpg.UndefinedTableError:
+        # A new install the backend has not migrated yet has deleted no one.
+        return {}
+    return {
+        str(r["target_user_id"]): r["ts"].isoformat()
+        for r in rows
+        if str(r["target_user_id"]) not in ids
+    }
+
+
+async def unlogged_deletions(conn, before: datetime) -> int:
+    """How many deletions committed before `before` the log lacks: an append
+    that failed, which a restore would undo."""
+    return len(await _unlogged(conn, before))
 
 
 async def reconcile_deletions(conn) -> int:
     """Appends each account a `user.deregister` audit row names and the log
     lacks, so the log holds every committed deletion; returns how many. Lines
     are 644: the backend runs as another user."""
-    ids, newest = _logged()
-    try:
-        rows = await conn.fetch(
-            "SELECT target_user_id, ts FROM admin_audit_log"
-            " WHERE action = 'user.deregister' AND target_user_id IS NOT NULL"
-            " AND ($1::timestamptz IS NULL OR ts > $1) ORDER BY ts",
-            newest and newest - _COMMIT_MARGIN,
-        )
-    except asyncpg.UndefinedTableError:
-        # A new install the backend has not migrated yet has deleted no one.
-        return 0
-    missing = {
-        str(r["target_user_id"]): r["ts"].isoformat()
-        for r in rows
-        if str(r["target_user_id"]) not in ids
-    }
+    missing = await _unlogged(conn)
     if missing:
         append_lines(
             DELETIONS_LOG, [{"user_id": u, "at": at} for u, at in missing.items()], 0o644

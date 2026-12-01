@@ -59,6 +59,25 @@ def _outcomes(log: Path) -> dict[str, str]:
     return dict(m.groups() for line in lines if (m := re.search(pattern, line)))
 
 
+def _parts(log: Path) -> dict[str, tuple[int, str]]:
+    """Each part's last ops.backup_parts row: its exit status and numbers."""
+    pattern = r"kind=(\S+) -v started=\S+ -v status=(\d+) -v detail=(.*?) :: INSERT INTO ops.backup_parts"
+    found = re.findall(pattern, Path(f"{log}.sql").read_text())
+    return {kind: (int(status), detail) for kind, status, detail in found}
+
+
+def test_each_part_is_logged_with_its_exit_status_and_numbers(tmp_path):
+    result, _, log = _snapshot(tmp_path, STUB_FAIL="offsite-down", **SUNDAY_MORNING)
+
+    assert result.returncode != 0
+    parts = _parts(log)
+    assert parts["disk"] == (0, '{"host_free_kb": 104857600, "db_free_kb": 104857600}')
+    assert parts["snapshot_r2"] == (0, "")
+    assert parts["snapshot_offsite"][0] != 0
+    assert parts["full"][0] == 0 and parts["full"][1].startswith('{"bytes": ')
+    assert "DELETE FROM ops.backup_parts WHERE started_at < now() - interval '3 years'" in Path(f"{log}.sql").read_text()
+
+
 def test_each_repository_takes_a_plain_dump_with_its_secrets_off_argv(tmp_path):
     result, calls, log = _snapshot(tmp_path)
 

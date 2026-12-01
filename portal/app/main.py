@@ -38,6 +38,7 @@ from .routes import (
     app_versions,
     audit,
     backup,
+    backup_status,
     course_announcements,
     course_changes,
     crashes,
@@ -114,6 +115,7 @@ app.include_router(status.router)
 app.include_router(status.liveness_router)
 app.include_router(logs.router)
 app.include_router(backup.router)
+app.include_router(backup_status.router)
 app.include_router(announcement.router)
 app.include_router(custom_push.router)
 app.include_router(deregister.router)

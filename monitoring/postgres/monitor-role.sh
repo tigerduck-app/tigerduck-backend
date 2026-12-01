@@ -24,7 +24,8 @@
 #
 # Also creates ops.backup_status, where deploy/backup/tigerduck-backup.sh
 # records its last success and failure for sql-exporter, and
-# ops.backup_snapshots, where it records what each restic snapshot added.
+# ops.backup_snapshots, where it records what each restic snapshot added, and
+# ops.backup_parts, where it logs each part of a run for the portal.
 # They live outside Alembic's schema, so autogenerate never proposes dropping
 # them.
 set -eu
@@ -62,6 +63,17 @@ CREATE TABLE IF NOT EXISTS ops.backup_snapshots (
     bucket_bytes bigint,
     PRIMARY KEY (target, snapshot_id)
 );
+-- kind is the script's part (snapshot_r2, full, drill_full, check_offsite,
+-- disk, ...); detail its numbers, such as the full file's bytes.
+CREATE TABLE IF NOT EXISTS ops.backup_parts (
+    id bigserial PRIMARY KEY,
+    kind text NOT NULL,
+    started_at timestamptz NOT NULL,
+    finished_at timestamptz NOT NULL DEFAULT now(),
+    exit_status integer NOT NULL,
+    detail jsonb
+);
+CREATE INDEX IF NOT EXISTS backup_parts_kind_started ON ops.backup_parts (kind, started_at DESC);
 SQL
 
 echo "[monitor-role] tigerduck_monitor is ready"

@@ -719,13 +719,21 @@ Status (phase 2, marked) above today's Export and Restore cards, which move unch
 
 `GET /api/backup/status` (new, read only) → `{ checked_at, times, next_at, last_success_at,
 copies: [{ id, state, last_at, bytes, items }], r2_cap_bytes, checks: [{ id, state, last_at,
-due_at, duration_s, error }], runs: [{ id, kind, started_at, duration_s, state, failed_stage,
-error, dump_bytes, added_bytes }], deletion_log: { state, entries, since, last_at }, disk: {
-budget_bytes, reserve_bytes, parts }, retention: { last_run_at, rules: [{ key, label, keep_days,
-counted_from, deleted_last_run }] } }`. States: `ok | stale | failed | not_configured`.
+due_at, duration_s, error }], runs: [{ id, kind, target, started_at, duration_s, state,
+failed_stage, error, dump_bytes, added_bytes }], deletion_log: { state, entries, since, last_at },
+disk: { budget_bytes, reserve_bytes, free_bytes, state, parts }, retention: { last_run_at, rules:
+[{ key, label, keep_days, counted_from, deleted_last_run }] } }`. States: `ok | stale | failed |
+not_configured`.
 
-The host's backup scripts write the rows (they already hold the database connection; restic and
-GPG secrets stay on the host, Q52). The backend only reads. Thresholds, shared with the Overview:
+The host's backup script writes the rows (it already holds the database connection; restic and
+GPG secrets stay on the host, Q52): each kind's last success and failure in `ops.backup_status`,
+each restic snapshot's size in `ops.backup_snapshots`, and each part of a run (start, exit status,
+numbers such as the full file's size or the host's free space) in `ops.backup_parts`, which
+monitor-role creates beside the other two. A failed run's `error` is its exit status
+(`exit_1`), and `failed_stage` names the restic repository of an incremental run; the script
+does not tell a full file's stages apart, nor record dump sizes, so `dump_bytes` is null and the
+disk lists only Postgres. Each nightly purge records what it deleted in `retention_runs`; the
+rules are the backend's purges. The backend only reads. Thresholds, shared with the Overview:
 
 | Item | OK | Overdue | Failed |
 | --- | --- | --- | --- |
@@ -872,10 +880,10 @@ One Alembic revision each, in this order; each ships with the backend change tha
    `text_zh` varchar(24), `text_en` varchar(48)); `home_settings` (one row: `icon_order text[]` of
    at most 10, `updated_at`, `updated_by`); `app_version_icons ((family, app_version) PK, icons
    text[], first_seen_at, last_seen_at)`, upserted at register.
-9. **Backup status (phase 2, with Q42's backup change).** `backup_runs (id, kind, target,
-   started_at, finished_at, state, failed_stage, error_code, dump_bytes, added_bytes, snapshot_id)`
-   and `backup_checks (id, kind, started_at, finished_at, state, error_code, detail jsonb)`, kept 3
-   years; `retention_runs (rule_key, ran_at, deleted)`, kept 1 year. The retention rules stay
+9. **Backup status (phase 2, with Q42's backup change).** `ops.backup_parts (id, kind,
+   started_at, finished_at, exit_status, detail jsonb)`, one row per part of a run (runs and
+   checks alike), kept 3 years by the script, outside Alembic like `ops.backup_status`;
+   `retention_runs (rule_key, ran_at, deleted, keep_days)`, kept 1 year. The retention rules stay
    constants in the cleanup job.
 
 10. **Students activity (phase 1, with the Overview).** `user_activity_5m (bucket timestamptz,

@@ -41,6 +41,7 @@ function status(): BackupStatus {
     return {
       id: 4800 - i,
       kind: "incremental",
+      target: "r2",
       started_at: s.iso,
       duration_s: failed ? 412 : 150 + Math.round(rand() * 70),
       state: failed ? "failed" : "ok",
@@ -53,6 +54,7 @@ function status(): BackupStatus {
   const full: BackupRun = {
     id: 4790,
     kind: "full",
+    target: null,
     started_at: at(sunday, "06:30", 190),
     duration_s: 244,
     state: "ok",
@@ -64,6 +66,7 @@ function status(): BackupStatus {
   const legacy: BackupRun[] = [0, 1].map((back) => ({
     id: 4700 - back,
     kind: "legacy",
+    target: null,
     started_at: at(addDays(todayIso(), -back), "03:00"),
     duration_s: 96 + back * 7,
     state: "ok",
@@ -80,6 +83,7 @@ function status(): BackupStatus {
     times: TIMES,
     next_at: next,
     last_success_at: new Date(Date.parse(lastOk.started_at) + lastOk.duration_s * 1000).toISOString(),
+    last_state: "ok",
     copies: [
       { id: "offsite", state: "not_configured", last_at: null, bytes: null, items: null },
       { id: "r2", state: "ok", last_at: lastOk.started_at, bytes: Math.round(3.46 * GB), items: 89 },
@@ -87,6 +91,7 @@ function status(): BackupStatus {
       { id: "legacy_r2", state: "ok", last_at: legacy[0].started_at, bytes: Math.round(3.87 * GB), items: 30 },
     ],
     r2_cap_bytes: 9 * GB,
+    r2_warn_bytes: 8 * GB,
     checks: [
       { id: "restore_full", state: "ok", last_at: at(sunday, "07:05"), due_at: at(addDays(sunday, 7), "07:00"), duration_s: 252, error: null },
       { id: "restore_snapshot", state: "ok", last_at: at(sunday, "07:11"), due_at: at(addDays(sunday, 7), "07:00"), duration_s: 228, error: null },
@@ -97,6 +102,8 @@ function status(): BackupStatus {
     disk: {
       budget_bytes: 100 * GB,
       reserve_bytes: 20 * GB,
+      free_bytes: Math.round(64.3 * GB),
+      state: "ok",
       parts: [
         { name: "Postgres", bytes: Math.round(0.71 * GB) },
         { name: "Prometheus", bytes: Math.round(2.1 * GB) },

@@ -96,6 +96,13 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   version in `app_version_icons`. Neither app reads or sends them yet.
 - **Migration `e4b8c1d6a9f2`** adds `home_greetings`, `home_settings` (one
   row) and `app_version_icons`.
+- **Backup status** (`docs/portal/MOCK-SPEC.md` 2.13): the Backup page reads
+  `GET /api/backup/status`. `deploy/backup/tigerduck-backup.sh` now logs each
+  part of a run (its start, exit status and numbers such as the full file's
+  size) in `ops.backup_parts`, which `./start.sh`'s monitor-role creates; a
+  run before that logs an error and goes on. Each nightly purge records what
+  it deleted in `retention_runs`, kept a year.
+- **Migration `f1a6c3e8b2d4`** adds `retention_runs`.
 - Rollback keeps the schema: stop the backend, run
   `docker compose run --rm --no-deps backend alembic stamp c7e5a1f3d9b2` on
   4.10.0, check out 4.9.1 and run `./start.sh`. 4.9.1's portal leaves
@@ -108,7 +115,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   switch. 4.9.1 writes none of the Student page records or crash reports
   (its `/v4/crashes` and `/v4/app-home` are 404, and register ignores
   `app_icons`) and does not purge them; 4.10.0's first
-  nightly purge catches up.
+  nightly purge catches up. 4.9.1's backup script logs no parts and its
+  purges record nothing, so after rolling forward the Backup page shows the
+  runs and purges from before the rollback until 4.10.0 runs again.
 
 ## Upgrading to 4.9.1
 
