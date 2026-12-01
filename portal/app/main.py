@@ -49,6 +49,7 @@ from .routes import (
     overview,
     review_inbox,
     status,
+    student,
     students,
     tls_pins,
     users,
@@ -124,6 +125,7 @@ app.include_router(app_versions.router)
 app.include_router(app_minimums.router)
 app.include_router(overview.router)
 app.include_router(students.router)
+app.include_router(student.router)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

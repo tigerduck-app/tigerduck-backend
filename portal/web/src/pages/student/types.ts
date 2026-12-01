@@ -143,7 +143,7 @@ export type SyncTab = {
     error_code: string | null;
     run_after: string | null;
   }[];
-  runs: { id: number; job_type: string; started_at: string; seconds: number | null; status: "ok" | "partial" | "failed"; fetched: number; changed: number; error_code: string | null }[];
+  runs: { id: number; job_type: string; started_at: string; seconds: number | null; status: "ok" | "partial" | "failed" | "running"; fetched: number; changed: number; error_code: string | null }[];
   /** R3: each device's last apply of synced data. */
   applies: { device_id: string; at: string; result: "applied" | "failed"; error_code: string | null }[];
   shared: { courses: number; assignments: number; colors: number; names: number; tombstones: number };

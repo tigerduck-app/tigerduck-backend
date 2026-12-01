@@ -22,9 +22,9 @@ INSERT INTO admin_audit_log (actor, action, target_user_id, target_device_id, de
 VALUES ($1, $2, $3::uuid, $4::uuid, $5::jsonb)
 """
 
-# Data Inspection and the Logs page's live mode poll every few seconds; one
-# row per action, actor and account per 10 min.
-PER_ACCOUNT_ONCE = {"user.view", "logs.search_by_student"}
+# Data Inspection, the Student page's tabs and the Logs page's live mode read
+# again every few seconds; one row per action, actor and account per 10 min.
+PER_ACCOUNT_ONCE = {"user.view", "student.view", "logs.search_by_student"}
 _INSERT_PER_ACCOUNT = """
 INSERT INTO admin_audit_log (actor, action, target_user_id)
 SELECT $1::text, $3::text, $2::uuid
