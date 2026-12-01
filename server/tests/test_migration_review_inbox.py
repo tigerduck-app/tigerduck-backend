@@ -27,6 +27,7 @@ _ITEMS = [
     (2, "rejected", "ops", None),
     (3, "edited", "lead", None),
     (4, "pending", None, None),
+    (5, "approved", "ops", None),
 ]
 
 
@@ -57,6 +58,15 @@ async def _tables(engine: AsyncEngine) -> set[str]:
         ))).all())
 
 
+async def _decisions(engine: AsyncEngine) -> list[tuple]:
+    async with engine.connect() as conn:
+        rows = (await conn.execute(text(
+            "SELECT item_id, decided_by, action, reason_code, note, payload IS NOT NULL"
+            " FROM course_announcement_item_decisions ORDER BY item_id"
+        ))).all()
+    return [tuple(r) for r in rows]
+
+
 async def test_the_upgrade_keeps_reasons_and_edits_and_the_downgrade_undoes_it(
     migration_db_url: str,
 ) -> None:
@@ -77,12 +87,17 @@ async def test_the_upgrade_keeps_reasons_and_edits_and_the_downgrade_undoes_it(
                 (2, None, None, None, False, 1),
                 (3, None, None, "lead", True, 1),
                 (4, None, None, None, False, 1),
+                (5, None, None, None, False, 1),
             ]
             await conn.execute(text(
                 "UPDATE course_announcement_items SET checks = '{}' WHERE id = 4"
             ))
             await conn.execute(text(
                 "UPDATE course_announcement_items SET updated_at = now() WHERE id = 3"
+            ))
+            # A rejection made after the upgrade keeps no reason.
+            await conn.execute(text(
+                "UPDATE course_announcement_items SET reason_code = 'duplicate' WHERE id = 2"
             ))
             versions = (await conn.scalars(text(
                 "SELECT version FROM course_announcement_items WHERE id IN (3, 4) ORDER BY id"
@@ -91,6 +106,12 @@ async def test_the_upgrade_keeps_reasons_and_edits_and_the_downgrade_undoes_it(
         assert await _tables(engine) == {
             "course_announcement_item_decisions", "course_change_history",
         }
+        decisions = [
+            (1, "ops", "rejected", "other", "The date is a typo.", False),
+            (2, "ops", "rejected", None, None, False),
+            (5, "ops", "approved", None, None, True),
+        ]
+        assert await _decisions(engine) == decisions
 
         # A second run, after a rollback that kept the schema, changes nothing.
         _alembic(migration_db_url, "stamp", BEFORE)
@@ -101,8 +122,10 @@ async def test_the_upgrade_keeps_reasons_and_edits_and_the_downgrade_undoes_it(
                 " ORDER BY id"
             ))).all()
         assert [tuple(r) for r in again] == [
-            (1, "other", None, 1), (2, None, None, 1), (3, None, "lead", 1), (4, None, None, 2),
+            (1, "other", None, 1), (2, "duplicate", None, 1), (3, None, "lead", 1),
+            (4, None, None, 2), (5, None, None, 1),
         ]
+        assert await _decisions(engine) == decisions
 
         _alembic(migration_db_url, "downgrade", BEFORE)
 
@@ -115,6 +138,6 @@ async def test_the_upgrade_keeps_reasons_and_edits_and_the_downgrade_undoes_it(
             reasons = (await conn.scalars(text(
                 "SELECT reason FROM course_announcement_items ORDER BY id"
             ))).all()
-            assert reasons == ["The date is a typo.", None, None, None]
+            assert reasons == ["The date is a typo.", "duplicate", None, None, None]
     finally:
         await engine.dispose()

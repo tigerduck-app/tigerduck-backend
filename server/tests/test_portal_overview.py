@@ -181,6 +181,10 @@ async def test_review_stats_count_the_inbox_and_the_last_30_days(
         5: ("rejected", [("kept_edited", 1)]),
         # Approved, then its change edited by hand: still an approval.
         6: ("edited", [("approved", 3), ("edited", 2)]),
+        # Each choice counts as the approval or the rejection it is.
+        7: ("approved", [("reextracted", 5), ("took_reextracted", 4)]),
+        8: ("approved", [("recreated", 2)]),
+        9: ("rejected", [("kept_deleted", 2)]),
     }
     # The pending announcement holds two items, and the inbox counts both.
     second = extracted_change(start_date="2026-11-26", end_date="2026-11-26")
@@ -215,9 +219,9 @@ async def test_review_stats_count_the_inbox_and_the_last_30_days(
     assert stats == {
         "pending": 2,
         "oldest_pending_at": NOW - timedelta(days=1),
-        "reviewed_30d": 3,
-        "approved_30d": 2,
-        "rejected_30d": 1,
+        "reviewed_30d": 6,
+        "approved_30d": 4,
+        "rejected_30d": 2,
     }
 
 

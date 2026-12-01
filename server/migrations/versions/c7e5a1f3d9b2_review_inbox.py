@@ -100,6 +100,19 @@ def upgrade() -> None:
         "CREATE INDEX IF NOT EXISTS ix_course_announcement_item_decisions_item"
         " ON course_announcement_item_decisions (item_id, id)"
     )
+    # The approvals and rejections made before, which the Overview counts.
+    op.execute(
+        "INSERT INTO course_announcement_item_decisions"
+        " (item_id, decided_at, decided_by, action, payload, reason_code, note, handled_manually)"
+        " SELECT i.id, i.decided_at, i.decided_by, i.state,"
+        " CASE WHEN i.state = 'approved' THEN i.payload END,"
+        " i.reason_code, i.note, i.handled_manually"
+        f" FROM {_ITEMS} AS i"
+        " WHERE i.state IN ('approved', 'rejected')"
+        " AND i.decided_by IS NOT NULL AND i.decided_at IS NOT NULL"
+        " AND NOT EXISTS (SELECT 1 FROM course_announcement_item_decisions AS d"
+        " WHERE d.item_id = i.id)"
+    )
     op.execute(
         """
         CREATE TABLE IF NOT EXISTS course_change_history (
@@ -125,6 +138,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # A rejection made since keeps its note, or its code, where the old pages read it.
+    op.execute(
+        f"UPDATE {_ITEMS} SET reason = COALESCE(note, reason_code)"
+        " WHERE state = 'rejected' AND reason IS NULL"
+    )
     op.execute("DROP TABLE IF EXISTS course_change_history")
     op.execute("DROP TABLE IF EXISTS course_announcement_item_decisions")
     op.execute(f"DROP TRIGGER IF EXISTS trg_course_announcement_item_version ON {_ITEMS}")
