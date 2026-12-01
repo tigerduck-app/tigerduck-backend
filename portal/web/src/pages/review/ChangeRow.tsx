@@ -141,7 +141,7 @@ export function ChangeRow({
                 size="sm"
                 variant={held ? "outline" : "default"}
                 disabled={run.isPending}
-                onClick={() => run.mutate(() => api(`/api/course-announcements/items/${item.id}/approve`, { method: "POST" }))}
+                onClick={() => run.mutate(() => api(`/api/course-announcements/items/${item.id}/approve`, { method: "POST", json: { version: item.version } }))}
               >
                 <Check />
                 Approve

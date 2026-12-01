@@ -287,6 +287,97 @@ async def test_a_batch_locks_its_courses_in_order_before_the_first_write(
     assert took_earlier is False
 
 
+async def test_a_batch_refuses_a_removal_whose_change_was_edited_since_shown(
+    term, pool, db_session,
+):
+    gone = await _applied_change(db_session, "room", day=THU, room="IB-201")
+    announcement = await _announcement(db_session)
+    remove = await _item(
+        db_session, await _extraction(db_session, announcement), action="remove", change_id=gone
+    )
+    await db_session.commit()
+    versions = await _versions(pool, remove.id)
+    edited = await update_change(
+        gone, _request(LEAD), pool=pool,
+        body={"kind": "room", "mode": "day", "day": TUE, "room": "IB-202"},
+    )
+    assert edited.status_code == 200, _body(edited)
+
+    response = await approve_announcement(
+        announcement.id, _request(), pool=pool,
+        body={"item_ids": [remove.id], "versions": versions},
+    )
+
+    assert (response.status_code, _body(response)["detail"]) == (
+        409, "the item changed since it was shown",
+    )
+    assert await pool.fetchval("SELECT room FROM course_changes WHERE id = $1", gone) == "IB-202"
+    payload = await pool.fetchval(
+        "SELECT payload FROM course_announcement_items WHERE id = $1", remove.id
+    )
+    assert json.loads(payload)["room"] == "IB-202"
+
+
+async def test_a_batch_refuses_a_removal_whose_change_an_approval_rewrote_since_shown(
+    term, pool, db_session,
+):
+    gone = await _applied_change(db_session, "room", day=THU, room="IB-201")
+    removing = await _announcement(db_session)
+    remove = await _item(
+        db_session, await _extraction(db_session, removing), action="remove", change_id=gone
+    )
+    replacing = await _announcement(db_session, "101-902")
+    replace = await _item(
+        db_session, await _extraction(db_session, replacing),
+        _change("room", day=THU, room="IB-202"), action="replace", change_id=gone,
+    )
+    await db_session.commit()
+    versions = await _versions(pool, remove.id)
+    approved = await approve_item(replace.id, _request(LEAD), pool=pool)
+    assert approved.status_code == 200, _body(approved)
+
+    response = await approve_announcement(
+        removing.id, _request(), pool=pool,
+        body={"item_ids": [remove.id], "versions": versions},
+    )
+
+    assert (response.status_code, _body(response)["detail"]) == (
+        409, "the item changed since it was shown",
+    )
+    assert await pool.fetchval("SELECT room FROM course_changes WHERE id = $1", gone) == "IB-202"
+
+
+async def test_an_approval_on_its_own_refuses_a_version_no_longer_shown(
+    term, pool, db_session,
+):
+    gone = await _applied_change(db_session, "room", day=THU, room="IB-201")
+    announcement = await _announcement(db_session)
+    remove = await _item(
+        db_session, await _extraction(db_session, announcement), action="remove", change_id=gone
+    )
+    await db_session.commit()
+    shown = await _version(pool, remove.id) or 1
+    edited = await update_change(
+        gone, _request(LEAD), pool=pool,
+        body={"kind": "room", "mode": "day", "day": TUE, "room": "IB-202"},
+    )
+    assert edited.status_code == 200, _body(edited)
+
+    stale = await approve_item(remove.id, _request(), pool=pool, body={"version": shown})
+    malformed = await approve_item(remove.id, _request(), pool=pool, body={"version": "1"})
+
+    assert (stale.status_code, _body(stale)["detail"]) == (
+        409, "the item changed since it was shown",
+    )
+    assert malformed.status_code == 422
+    assert await pool.fetchval("SELECT room FROM course_changes WHERE id = $1", gone) == "IB-202"
+    current = await approve_item(
+        remove.id, _request(), pool=pool, body={"version": await _version(pool, remove.id)},
+    )
+    assert current.status_code == 200, _body(current)
+    assert await pool.fetchval("SELECT count(*) FROM course_changes WHERE id = $1", gone) == 0
+
+
 async def test_a_batch_names_each_item_once_with_its_version(term, pool, db_session):
     announcement = await _announcement(db_session)
     item = await _item(db_session, await _extraction(db_session, announcement))
@@ -569,6 +660,48 @@ async def test_the_detail_lists_changes_added_by_hand_from_the_announcement(
     )
     await db_session.commit()
 
+    detail = _body(await get_announcement(announcement.id, _request(), pool=pool))
+
+    assert [c["id"] for c in detail["added"]] == [by_hand]
+
+
+async def test_another_announcements_removal_leaves_a_change_added_by_hand_listed(
+    term, pool, db_session
+):
+    announcement = await _announcement(db_session)
+    await _extraction(db_session, announcement)
+    by_hand = await _applied_change(
+        db_session, "room", day=THU, room="IB-401", source_announcement_id=announcement.id
+    )
+    other = await _announcement(db_session, "101-902")
+    await _item(
+        db_session, await _extraction(db_session, other), action="remove", change_id=by_hand
+    )
+    await db_session.commit()
+
+    detail = _body(await get_announcement(announcement.id, _request(), pool=pool))
+
+    assert [c["id"] for c in detail["added"]] == [by_hand]
+
+
+async def test_a_change_added_by_hand_stays_listed_after_its_edit_is_kept(
+    term, pool, db_session
+):
+    """Keep edit rejects the re-extraction's replace item, which still names
+    the change and has no controls; the change stays under the added ones."""
+    announcement = await _announcement(db_session)
+    extraction = await _extraction(db_session, announcement)
+    by_hand = await _applied_change(
+        db_session, "room", day=THU, room="IB-401", source_announcement_id=announcement.id
+    )
+    stated = _change("room", day=THU, room="IB-402")
+    replace = await _item(db_session, extraction, stated, action="replace", change_id=by_hand)
+    replace.reextracted_payload = stated
+    replace.edited_by = LEAD
+    await db_session.commit()
+
+    response = await resolve(replace.id, _request(LEAD), pool=pool, body={"choice": "keep_edited"})
+    assert response.status_code == 200, _body(response)
     detail = _body(await get_announcement(announcement.id, _request(), pool=pool))
 
     assert [c["id"] for c in detail["added"]] == [by_hand]

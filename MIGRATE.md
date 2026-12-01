@@ -63,13 +63,25 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
     counts keep them; `course_change_history` starts empty. An old
     rejection's `reason` becomes reason code `other` with the text as its
     note; the `reason` column stays until a later revision.
-- Rollback: first decide the review items waiting on a choice, since 4.8.1
-  shows them as plain pending items and approving one writes over the hand
-  edit. Then stop the backend, run
-  `docker compose run --rm --no-deps backend alembic downgrade 985325bf4826`
-  on 4.9.0, check out 4.8.1 (446158d) and run `./start.sh`. The downgrade
-  drops the activity, decision and history tables and the new item columns,
-  and puts a later rejection's note, or its code, back in `reason`.
+- Rollback keeps the schema, so nothing recorded since is lost and the next
+  upgrade runs the migrations again over it:
+  1. Stop the backend, so no extraction stores a new choice, and decide in
+     the portal every review item still waiting on one: 4.8.1 shows them as
+     plain pending items, and approving one writes over the hand edit.
+  2. Stop the portal and run
+     `docker compose run --rm --no-deps backend alembic stamp 985325bf4826`
+     on 4.9.0.
+  3. Give each later rejection the text 4.8.1 reads:
+     `UPDATE course_announcement_items SET reason = COALESCE(note, reason_code)
+     WHERE state = 'rejected' AND reason IS NULL`.
+  4. Check out 4.8.1 (446158d) and run `./start.sh`.
+
+  4.8.1's retention clears only `reason`: roll forward again, or downgrade,
+  before a term's announcements pass their year, or that term's notes,
+  decisions and change history outlive it.
+
+  `alembic downgrade 985325bf4826` instead drops the activity, decision and
+  history tables and the new item columns for good.
 
 ## Upgrading to 4.8.1
 
