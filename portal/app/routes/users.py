@@ -161,11 +161,11 @@ ORDER BY 1, 2
 
 # Each device switch's devices over `ud`. Class reminders, a user's setting
 # read with NOTIFICATION_DOC joined, are counted by each caller.
-DEVICE_FEATURE_COUNTS = """
-    count(*) FILTER (WHERE ud.bulletin_push_enabled) AS bulletin_push,
+DEVICE_FEATURE_COUNTS = f"""
+    count(*) FILTER (WHERE {acting('bulletin_push', 'ud')}) AS bulletin_push,
     count(*) FILTER (WHERE ud.sync_live_activity) AS live_activity,
     count(*) FILTER (WHERE ud.sync_assignment_reminders) AS assignment_reminders,
-    count(*) FILTER (WHERE ud.cloud_sync_enabled) AS cloud_sync,
+    count(*) FILTER (WHERE {acting('cloud_sync', 'ud')}) AS cloud_sync,
     count(*) FILTER (WHERE ud.sync_course_names) AS course_name_sync
 """
 

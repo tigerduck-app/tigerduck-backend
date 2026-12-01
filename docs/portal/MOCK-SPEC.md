@@ -470,8 +470,8 @@ Sessions.
 | `GET /students/{id}` | | `StudentDetail`; `DeletedStudent` for a deleted account; 404 for none |
 | `GET /students/{id}/timeline?before=&kinds=` | `before` ISO cursor, `kinds` comma list | `{ entries: TimelineEntry[], next_before }`, 40 a page, newest first |
 | `POST /students/{id}/push-check` | `{ device_id, kind }` | `{ verdict: "would_send" \| "blocked", blocked_by, checks: [{ id, label, ok, detail }], next_at }` |
-| `POST /students/{id}/interventions/preview` | `InterventionBody` without the reason | `{ title, target, rows: [{ label, before, after }], removes: [{ label, count }] \| null, notifies }` |
-| `POST /students/{id}/interventions` | `InterventionBody` | `{ entry: TimelineEntry }`; 422 without `reason_code` or `reason` |
+| `POST /students/{id}/interventions/preview` | `InterventionBody` | `{ title, target, rows: [{ label, before, after }], removes: [{ label, count }] \| null, notifies, request_id, expires_at }` |
+| `POST /students/{id}/interventions` | `{ request_id, reason_code, reason }` | `{ entry: TimelineEntry }`; 422 without `reason_code` or `reason`, 410 once the preview expired |
 | `POST /students/{id}/interventions/{intervention_id}/undo` | `{ reason_code, reason }` | `{ entry }`; 409 unless a sync override that still holds |
 | `GET /students/{id}/timetable` | | `{ term, week_start, courses, changes }` (today's `UserDetail` shape) |
 | `GET /students/{id}/sync` | | `{ jobs, runs, applies, shared }` |
@@ -486,10 +486,10 @@ Sessions.
   push_job_id?, link? }`, `kind` one of `sign_in, sync, push, course_change, switch, session, crash,
   intervention`. `intervention` is `{ id, action, actor, reason_code, reason, before, after, undo,
   switch }`, `undo` one of `available | released | undone | null`.
-- `InterventionBody`: `{ request_id, action, device_id?, session_id?, push_job_id?, switch?,
-  value?, reason_code, reason, expect }`; undo takes `{ request_id, reason_code, reason }`. A
-  dialog makes one `request_id`, so a repeated submit answers with the first result. `switch`:
-  `cloud_sync, server_push, bulletin_push`. `action`: `sync_switch, rerun_sync, clear_stuck_jobs, resend_push,
+- `InterventionBody`: `{ action, device_id?, session_id?, push_job_id?, switch?, value? }`; undo
+  takes `{ reason_code, reason }`. The preview is held as an `admin_previews` row for 15 minutes,
+  and the run takes it once: a repeat answers with the first result, or 409 with another reason.
+  `switch`: `cloud_sync, server_push, bulletin_push`. `action`: `sync_switch, rerun_sync, clear_stuck_jobs, resend_push,
   test_push, end_session, deregister_device, reset_moodle_sign_in, delete_sync_data`. Reason codes:
   `student_request, support_case, bug_investigation, data_repair, test`. `reason` is one line, at
   most 200 characters.
@@ -506,12 +506,13 @@ Behaviour the backend must keep:
 
 - `switches` are what the server acts on: an override's value while it holds, else the app's;
   `overrides` marks the held ones. An override replaced by a later one is released as `replaced`.
-- A run sends the preview it showed back as `expect`. `resend_push` refuses Live Activity updates
+- `test_push` goes to a device only as a custom push to it would (`resolve_signed_in_targets`):
+  with a push token and server push on. `resend_push` refuses Live Activity updates
   and sync triggers. `reset_moodle_sign_in` refuses (409) when no Moodle token is stored, since
   the next sync would fail at once; the student signs in again in the app instead.
 - Each intervention runs in one transaction that also writes the audit row and the
-  `student_interventions` row. Preview and run compute before and after the same way; the run
-  sends the preview's before values back and is refused (409) when they changed.
+  `student_interventions` row. Preview and run compute before and after the same way; the run is
+  refused (409) when the before values the held preview showed changed.
 - No intervention sends its own notice (Q9, Q56). `resend_push` and `test_push` do reach the
   student, and the preview says so (`notifies: true`).
 - `sync_switch` writes an admin override, never the device's column: it holds until the student
