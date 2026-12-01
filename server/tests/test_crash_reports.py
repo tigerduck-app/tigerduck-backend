@@ -95,10 +95,10 @@ async def test_a_message_or_reason_is_refused(client):
     assert await _stored(client) == []
 
 
-async def _register(client) -> None:
+async def _register(client, device_id: str = "iphone-abc") -> None:
     registered = await client.post(
         "/v4/devices/anonymous",
-        json={"device_id": "iphone-abc", "platform": "apple", "device_secret": SECRET},
+        json={"device_id": device_id, "platform": "apple", "device_secret": SECRET},
     )
     assert registered.status_code == 200
 
@@ -158,6 +158,22 @@ async def test_a_device_stores_up_to_its_daily_cap(client, monkeypatch):
 
     assert (first.status_code, full.status_code) == (204, 429)
     assert [r.client_report_id for r in await _stored(client)] == ["report-0001", "report-0002"]
+
+
+async def test_signed_out_devices_share_a_daily_cap(client, monkeypatch):
+    monkeypatch.setattr(crashes, "ANONYMOUS_DAILY_MAX", 1)
+    for device in ("ipad-0001", "ipad-0002"):
+        await _register(client, device)
+
+    first, second = [
+        await client.post("/v4/crashes/anonymous", json={
+            "device_id": device, "device_secret": SECRET, "reports": [_report()],
+        })
+        for device in ("ipad-0001", "ipad-0002")
+    ]
+
+    assert (first.status_code, second.status_code) == (204, 429)
+    assert [r.client_device_id for r in await _stored(client)] == ["ipad-0001"]
 
 
 async def test_a_retried_report_takes_no_room(client, monkeypatch):

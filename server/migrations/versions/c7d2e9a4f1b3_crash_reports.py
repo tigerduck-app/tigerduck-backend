@@ -52,8 +52,8 @@ def upgrade() -> None:
         )
         """
     )
-    # The list and the purge, a student's reports, one cause's count, and the
-    # rows a deleted device's foreign key finds.
+    # The list and the purge, a student's reports, one cause's count, the
+    # rows a deleted device's foreign key finds, and the signed-out daily cap.
     op.execute(
         "CREATE INDEX IF NOT EXISTS idx_crash_reports_occurred ON crash_reports (occurred_at DESC)"
     )
@@ -68,6 +68,10 @@ def upgrade() -> None:
     op.execute(
         "CREATE INDEX IF NOT EXISTS idx_crash_reports_device_id ON crash_reports (device_id)"
         " WHERE device_id IS NOT NULL"
+    )
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS idx_crash_reports_unnamed ON crash_reports (received_at)"
+        " WHERE device_id IS NULL"
     )
 
 
