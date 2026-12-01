@@ -32,6 +32,13 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.9.1
+
+- **No migration.** The portal's Overview Students card offers 10m, 30m,
+  1h, 12h, 1d and 7d intervals, aligned to Taipei time, in place of 10m,
+  15m, 30m and 1h; narrow cards hide 7d, 12h and 30m in that order.
+- Rollback: check out 4.9.0 and run `./start.sh`.
+
 ## Upgrading to 4.9.0
 
 - **Not during a backup snapshot.** A running `pg_dump` holds every table,
