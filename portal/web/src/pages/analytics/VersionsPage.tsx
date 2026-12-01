@@ -55,7 +55,7 @@ export function VersionsPage() {
           : [0, 1].map((i) => <Skeleton key={i} className="h-[420px] rounded-[14px]" />)}
       </div>
       <Adoption />
-      {live("phase2") && <MinimumVersions />}
+      {live("minimums") && <MinimumVersions />}
     </PageFrame>
   );
 }

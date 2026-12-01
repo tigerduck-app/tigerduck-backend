@@ -65,6 +65,7 @@ OTHER_READS = {
     ("announcement.py", "get_bulletin"),
     ("announcement.py", "list_bulletins"),
     ("announcement.py", "taxonomy"),
+    ("app_minimums.py", "minimums"),
     ("app_versions.py", "app_versions"),
     ("app_versions.py", "daily"),
     ("app_versions.py", "version_detail"),

@@ -32,6 +32,28 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.10.0
+
+- **Minimum app versions** (`docs/portal/MOCK-SPEC.md` 2.2): App versions
+  gains Minimum versions, where an operator sets the oldest version Apple,
+  Play and F-Droid still serve, with a reason. A signed-in request from a
+  device whose stored version is older answers 410 `app_version_retired`;
+  sign-in, register, credentials, sign-out and device delete never do. No
+  channel has a minimum until one is set. Apple's is refused until the iOS
+  app takes a 410 as final only for a request sent after its own version
+  registered (`takes_minimum` in `portal/app/routes/app_minimums.py`), since
+  today's latches on the first one.
+- **Migration `2c1b9aad09e0`** adds `app_min_versions`, `min_version_history`
+  and `user_devices.version_registered_at`, which every sign-in and register
+  that sends a version now stamps; the readiness meter counts it against the
+  devices active in 7 days (`device_active_days`), so it starts low and fills
+  over the first 7 days.
+- Rollback keeps the schema: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic stamp c7e5a1f3d9b2` on
+  4.10.0, check out 4.9.0 and run `./start.sh`. 4.9.0 ignores the minimums
+  and stamps no version, so after rolling forward again the meter reads low
+  until devices register again.
+
 ## Upgrading to 4.9.0
 
 - **Not during a backup snapshot.** A running `pg_dump` holds every table,

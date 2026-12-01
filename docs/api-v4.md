@@ -120,6 +120,9 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 - Fields may be added within `/v4`, and clients ignore unknown ones. A removal or rename needs `/v5`.
 - A retired API gives 410 `{"error":"api_retired","message":…,"current_api":…}` on every path.
 - A device below the minimum supported app version gets 410 `{"error":"app_version_retired","message":…}`.
+  The gate reads the version the device's last sign-in or register stored, on every Bearer route
+  but register, credentials and sign-out, and each channel (Apple, Play, F-Droid) has its own
+  minimum, which the portal sets.
 - The v4 client latches the update screen only on those two codes.
 - When `/v3` retires, its 410 keeps today's `detail` and `current_api` and adds `"error":"api_retired"`.
 
