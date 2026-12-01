@@ -21,6 +21,7 @@ from portal.app.routes import app_versions as routes
 from server.academic_calendar.terms import SCHOOL_TZ
 from server.auth.models import DeviceActiveDay, User, UserDevice
 from server.auth.models.enums import APP_FAMILIES, UserDevicePlatform
+from server.sync.models import UserSettingsDocument
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -139,6 +140,26 @@ async def test_one_version_split(pool, db_session) -> None:
     # Out of the version's devices, as every other share of the dialog.
     assert body["features"]["class_reminders"] == 3
     assert body["last_seen"] == {"day": 1, "week": 1, "month": 0, "older": 1}
+
+
+async def test_class_reminders_count_the_devices_of_users_who_keep_them_on(
+    pool, db_session
+) -> None:
+    await _devices(
+        db_session, {"platform": "ios", "app_version": "4.1.0"},
+        {"platform": "macos", "app_version": "4.1.0"},
+    )
+    off = User(student_id="off")
+    db_session.add(off)
+    await db_session.flush()
+    db_session.add(UserSettingsDocument(
+        user_id=off.id, namespace="notification", document={"courses": {"enabled": False}}
+    ))
+    await _devices(db_session, {"platform": "ios", "app_version": "4.1.0"}, user=off)
+
+    body = await routes.version_detail(pool, "apple", "4.1.0")
+
+    assert (body["devices"], body["features"]["class_reminders"]) == (3, 2)
 
 
 async def test_a_version_no_device_has_is_not_found(pool, db_session) -> None:
