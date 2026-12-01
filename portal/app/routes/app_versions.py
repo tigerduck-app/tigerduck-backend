@@ -9,10 +9,10 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path
 
 from ..db import get_pool
-from .users import FEATURE_COUNTS, NOTIFICATION_DOC
+from .users import ACCOUNT_DEVICES, FEATURE_COUNTS, NOTIFICATION_DOC
 
 router = APIRouter(prefix="/api/analytics/app-versions")
 
@@ -27,15 +27,11 @@ _FAMILY = (
 )
 _VERSION = "NULLIF(btrim(ud.app_version), '')"
 _BUILD = "NULLIF(btrim(ud.app_build), '')"
-_SIGNED_IN = """
-FROM user_devices ud
-JOIN users u ON u.id = ud.user_id AND u.deleted_at IS NULL
-"""
 
 _VERSIONS_SQL = f"""
 SELECT {_FAMILY} AS family, {_VERSION} AS version, {_BUILD} AS build, ud.platform,
        count(*) AS devices
-{_SIGNED_IN}
+{ACCOUNT_DEVICES}
 WHERE ud.deleted_at IS NULL AND {_FAMILY} IS NOT NULL
 GROUP BY 1, 2, 3, 4
 """
@@ -44,19 +40,19 @@ _DETAIL_ROWS_SQL = f"""
 SELECT ud.platform, {_BUILD} AS build, NULLIF(btrim(ud.os_version), '') AS os_version,
        NULLIF(btrim(ud.device_model), '') AS model,
        COALESCE(ud.last_seen_at, ud.created_at) AS last_seen_at
-{_SIGNED_IN}
+{ACCOUNT_DEVICES}
 WHERE ud.deleted_at IS NULL AND {_FAMILY} = $1 AND {_VERSION} = $2
 """
 
 _DETAIL_FEATURES_SQL = f"""
 SELECT {FEATURE_COUNTS}
-{_SIGNED_IN}
+{ACCOUNT_DEVICES}
 {NOTIFICATION_DOC}
 WHERE ud.deleted_at IS NULL AND {_FAMILY} = $1 AND {_VERSION} = $2
 """
 
 _FAMILY_DEVICES_SQL = f"""
-SELECT count(*) {_SIGNED_IN} WHERE ud.deleted_at IS NULL AND {_FAMILY} = $1
+SELECT count(*) {ACCOUNT_DEVICES} WHERE ud.deleted_at IS NULL AND {_FAMILY} = $1
 """
 
 # device_active_days keeps each device's day with the version and channel it
@@ -89,7 +85,7 @@ def version_key(version: str) -> tuple:
 
 def minor_of(version: str) -> str:
     """ "4.1.0-fdroid" -> "4.1", as `minorOf` in portal/web/src/lib/version.ts."""
-    match = re.match(r"\d+(\.\d+)?", version)
+    match = re.match(r"\d+(\.\d+)?", version, re.ASCII)
     return match.group(0) if match else version
 
 
@@ -166,22 +162,28 @@ async def daily(
     by_day: dict = {}
     for r in rows:
         by_day.setdefault(r["day"], {})[r["minor"]] = r["devices"]
-    # Every day names every minor of the range, as the chart takes its series
-    # from the first day.
+    # Every day of the range since the record began names every minor of the
+    # range, as the chart takes its series from the first day and draws each
+    # day it is given.
     minors = sorted({r["minor"] for r in rows}, key=version_key, reverse=True)
+    first = max(today - timedelta(days=days - 1), since or today)
     return {
         "family": family,
         "since": since or today,
         "days": [
-            {"day": day, "minors": {m: counts.get(m, 0) for m in minors}}
-            for day, counts in by_day.items()
-        ],
+            {"day": day, "minors": {m: by_day.get(day, {}).get(m, 0) for m in minors}}
+            for day in (first + timedelta(days=n) for n in range((today - first).days + 1))
+        ]
+        if rows
+        else [],
     }
 
 
 @router.get("/{family}/{version}")
 async def version_detail(
-    pool: Annotated[Any, Depends(get_pool)], family: Family, version: str
+    pool: Annotated[Any, Depends(get_pool)],
+    family: Family,
+    version: Annotated[str, Path(max_length=32)],
 ) -> dict:
     async with pool.acquire() as conn:
         rows = await conn.fetch(_DETAIL_ROWS_SQL, family, version)

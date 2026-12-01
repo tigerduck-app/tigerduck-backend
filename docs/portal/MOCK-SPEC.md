@@ -263,7 +263,8 @@ row. Then the adoption chart and, phase 2, the minimum versions.
   minors: { "4.1": 812, ... } }] }`. "Active" is a sign-in, refresh or sync that Taipei day (Q66),
   read from `device_active_days`, which keeps each device's day with its version and channel
   (see 4). `since` is the first recorded day with a version; the chart shows "Since <date>" and
-  draws only the days that exist.
+  draws only the days from then on: every day of the range, one with no active device at 0, and
+  every minor of the range on each day.
 Minimum versions (phase 2) is one table with a row per channel the backend lists: icon, name,
 current minimum (who set it and when on hover), the newest version seen in 14 days, a readiness bar
 and a select with Save. Every option of the select reads "version · blocked · share", for example

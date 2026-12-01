@@ -95,9 +95,15 @@ SELECT count(DISTINCT s.user_id) {_RENEWALS}
 WHERE s.issued_at > now() - interval '7 days'
 """
 
-_LIVE_DEVICES = """
+# The devices of accounts not deleted, as `ud` and `u`; a reader adds its
+# joins, then `ud.deleted_at IS NULL`.
+ACCOUNT_DEVICES = """
 FROM user_devices ud
 JOIN users u ON u.id = ud.user_id AND u.deleted_at IS NULL
+"""
+
+_LIVE_DEVICES = f"""
+{ACCOUNT_DEVICES}
 WHERE ud.deleted_at IS NULL
 """
 
@@ -121,8 +127,7 @@ FEATURE_COUNTS = f"""
 
 _FEATURES_SQL = f"""
 SELECT count(DISTINCT u.id) AS users, {FEATURE_COUNTS}
-FROM user_devices ud
-JOIN users u ON u.id = ud.user_id AND u.deleted_at IS NULL
+{ACCOUNT_DEVICES}
 {NOTIFICATION_DOC}
 WHERE ud.deleted_at IS NULL
 """

@@ -20,6 +20,7 @@ from portal.app.db import _asyncpg_dsn
 from portal.app.routes import app_versions as routes
 from server.academic_calendar.terms import SCHOOL_TZ
 from server.auth.models import DeviceActiveDay, User, UserDevice
+from server.auth.models.enums import APP_FAMILIES, UserDevicePlatform
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -53,9 +54,27 @@ async def test_versions_order_numerically_with_fdroid_after_play() -> None:
     assert sorted(versions, key=routes.version_key, reverse=True) == [
         "4.10.0", "4.9.2", "4.2", "4.1.0-fdroid", "4.1.0", "4.\u00b2", "beta",
     ]
-    assert [routes.minor_of(v) for v in ("4.1.0-fdroid", "4.10.3", "beta")] == [
-        "4.1", "4.10", "beta",
+    assert [routes.minor_of(v) for v in ("4.1.0-fdroid", "4.10.3", "beta", "\u0664.\u0661")] == [
+        "4.1", "4.10", "beta", "\u0664.\u0661",
     ]
+
+
+async def test_families_are_the_servers(pool) -> None:
+    platforms = [p.value for p in UserDevicePlatform]
+    rows = await pool.fetch(
+        f"SELECT ud.platform, {routes._FAMILY} AS family FROM unnest($1::text[]) AS ud(platform)",
+        platforms,
+    )
+    assert {r["platform"]: r["family"] for r in rows} == {p: APP_FAMILIES.get(p) for p in platforms}
+    # Each channel the activity record writes (server/auth/activity.py).
+    channels = {f: f for f in set(APP_FAMILIES.values())} | {
+        "android_play": "android", "android_fdroid": "android", "other": None,
+    }
+    rows = await pool.fetch(
+        f"SELECT d.channel, {routes._DAILY_FAMILY} AS family FROM unnest($1::text[]) AS d(channel)",
+        list(channels),
+    )
+    assert {r["channel"]: r["family"] for r in rows} == channels
 
 
 async def test_signed_in_devices_by_family_minor_version_and_build(pool, db_session) -> None:
@@ -149,13 +168,17 @@ async def test_daily_active_devices_by_minor_since_the_record_began(pool, db_ses
 
     body = await routes.daily(pool, "apple", 7)
     assert body["since"] == TODAY - timedelta(days=20)
-    # 4.1 first shows today and still has a series from the first day on.
-    assert body["days"] == [
+    # Every day of the week, and 4.1, first seen today, has a series from the first day on.
+    assert [d["day"] for d in body["days"]] == [TODAY - timedelta(days=n) for n in range(6, -1, -1)]
+    assert body["days"][0] == {"day": TODAY - timedelta(days=6), "minors": {"4.1": 0, "4.0": 0}}
+    assert body["days"][-2:] == [
         {"day": TODAY - timedelta(days=1), "minors": {"4.1": 0, "4.0": 1}},
         {"day": TODAY, "minors": {"4.1": 1, "4.0": 1}},
     ]
     assert list(body["days"][0]["minors"]) == ["4.1", "4.0"]
     month = await routes.daily(pool, "apple", 30)
+    # From the day the record began, not 30 days back.
+    assert len(month["days"]) == 21
     assert month["days"][0] == {"day": TODAY - timedelta(days=20), "minors": {"4.1": 0, "4.0": 1}}
     android = await routes.daily(pool, "android", 7)
     assert android["days"] == [{"day": TODAY, "minors": {"4.1": 1}}]
