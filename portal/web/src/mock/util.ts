@@ -51,7 +51,7 @@ export function listBodyOf(url: URL, facetKeys: readonly string[]): ListBody {
     page: Number(p.get("page")) || 1,
     per_page: Number(p.get("per_page")) || 50,
     sort: p.get("sort") ?? undefined,
-    filters: Object.fromEntries(facetKeys.map((k) => [k, (p.get(k) ?? "").split(",").filter(Boolean)])),
+    filters: Object.fromEntries(facetKeys.map((k) => [k, p.getAll(k).flatMap((v) => v.split(",")).filter(Boolean)])),
     q: p.get("q") ?? undefined,
   };
 }

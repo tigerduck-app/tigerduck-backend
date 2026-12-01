@@ -545,6 +545,33 @@ async def test_of_two_started_iphones_only_the_registered_one_is_left_out(
     assert [r.device_token for r in apple.requests] == ["standard-b"]
 
 
+async def test_the_push_check_names_a_reminder_whose_countdown_already_rang(
+    db_session, test_settings, make_assignment, store_moodle_token
+):
+    from server.push.pipeline import send_cancel_reason
+
+    user = await _user(db_session, store_moodle_token)
+    registered = await _iphone(db_session, user, "a")
+    unregistered = await _iphone(db_session, user, "b")
+    fire_at = datetime.now(UTC) - timedelta(seconds=5)
+    due_at = fire_at + timedelta(hours=8)
+    await make_assignment(user_id=user.id, moodle_assignment_id=79, due_at=due_at)
+    for device in (registered, unregistered):
+        await _handled_start(db_session, user, device, 79, due_at, at=fire_at)
+    await _register(db_session, user, registered, 79, due_at)
+    reminder = _reminder(user, 79, due_at, fire_at=fire_at)
+    db_session.add(reminder)
+    await db_session.commit()
+    settings = test_settings.model_copy(update={"push_countdown_dedupe_window_seconds": 300})
+
+    reasons = [
+        (await send_cancel_reason(db_session, reminder, device_id=d.id, settings=settings, now=datetime.now(UTC)))[0]
+        for d in (registered, unregistered)
+    ]
+
+    assert reasons == ["countdown_already_rang", None]
+
+
 async def test_a_start_that_lands_during_the_wait_does_not_hold_it_again(
     db_session, prepared_engine, test_settings, make_assignment, store_moodle_token
 ):

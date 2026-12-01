@@ -9,11 +9,13 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from portal.app.db import get_pool  # noqa: E402
 from portal.app.routes import crashes as routes  # noqa: E402
 from portal.app.routes import device_page, student  # noqa: E402
 from server.auth.models import CrashReport  # noqa: E402
@@ -52,7 +54,7 @@ async def test_the_list_pages_filters_and_names_only_an_attributed_student(pool,
     await db_session.commit()
 
     page = await routes.crashes(_request(), pool=pool, per_page=2)
-    ios = await routes.crashes(_request(), pool=pool, platform="ios", sort="-app_version")
+    ios = await routes.crashes(_request(), pool=pool, platform=["ios"], sort="-app_version")
 
     assert [(c["at"].date(), c["student_id"]) for c in page["items"]] == [
         ((NOW - timedelta(days=1)).date(), "B11000001"),
@@ -65,6 +67,27 @@ async def test_the_list_pages_filters_and_names_only_an_attributed_student(pool,
     with pytest.raises(HTTPException) as unknown:
         await routes.crashes(_request(), pool=pool, sort="model")
     assert unknown.value.status_code == 422
+
+
+async def test_an_exception_type_with_a_comma_filters_as_one_value(pool, db_session, monkeypatch):
+    db_session.add_all([
+        _crash("r-1", 1, exception_type="Box<A, B>"),
+        _crash("r-2", 1, exception_type="Box<A"),
+    ])
+    await db_session.commit()
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[get_pool] = lambda: pool
+
+    async def no_audit(*_, **__):
+        return None
+
+    monkeypatch.setattr(routes, "audit", no_audit)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://portal") as client:
+        page = await client.get("/api/crashes", params={"exception_type": "Box<A, B>"})
+
+    assert [c["exception_type"] for c in page.json()["items"]] == ["Box<A, B>"]
 
 
 async def test_the_tiles_count_two_weeks_and_a_report_shows_its_frames(pool, db_session):

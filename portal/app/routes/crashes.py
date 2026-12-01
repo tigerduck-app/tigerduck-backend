@@ -79,14 +79,15 @@ async def crashes(
     page: int = 1,
     per_page: int = DEFAULT_PER_PAGE,
     sort: Annotated[str, Query(max_length=32)] = "",
-    platform: Annotated[str, Query(max_length=2000)] = "",
-    app_version: Annotated[str, Query(max_length=2000)] = "",
-    exception_type: Annotated[str, Query(max_length=2000)] = "",
-    source: Annotated[str, Query(max_length=2000)] = "",
+    # Repeated, since an exception type can hold a comma.
+    platform: Annotated[list[str] | None, Query()] = None,
+    app_version: Annotated[list[str] | None, Query()] = None,
+    exception_type: Annotated[list[str] | None, Query()] = None,
+    source: Annotated[list[str] | None, Query()] = None,
 ) -> dict:
     query = list_query(page, per_page, sort, {
-        "platform": platform, "app_version": app_version,
-        "exception_type": exception_type, "source": source,
+        "platform": platform or [], "app_version": app_version or [],
+        "exception_type": exception_type or [], "source": source or [],
     })
     async with pool.acquire() as conn:
         listed = await list_page(conn, CRASHES, query)
