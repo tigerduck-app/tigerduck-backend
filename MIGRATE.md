@@ -78,7 +78,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
   4.8.1's retention clears only `reason`: roll forward again, or downgrade,
   before a term's announcements pass their year, or that term's notes,
-  decisions and change history outlive it.
+  decisions and change history outlive it. 4.8.1 also records no deleted
+  change, so after rolling forward a re-extraction stating a change deleted
+  on 4.8.1 is a plain add, as one stating a change deleted before 4.9.0 is.
 
   `alembic downgrade 985325bf4826` instead drops the activity, decision and
   history tables and the new item columns for good.
