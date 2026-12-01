@@ -15,6 +15,8 @@ export type BackupCopy = {
 export type BackupRun = {
   id: number;
   kind: "incremental" | "full" | "legacy";
+  /** The restic repository of an incremental run. */
+  target: "r2" | "offsite" | null;
   started_at: string;
   duration_s: number;
   state: "ok" | "failed";
@@ -41,7 +43,8 @@ export type RetentionRule = {
   /** Null keeps rows forever. */
   keep_days: number | null;
   counted_from: "created" | "term_end" | "expiry" | null;
-  deleted_last_run: number;
+  /** Null until the cleanup has run. */
+  deleted_last_run: number | null;
 };
 
 export type BackupStatus = {
@@ -49,14 +52,15 @@ export type BackupStatus = {
   /** Taipei "HH:MM" of each daily run (Q69). */
   times: string[];
   next_at: string;
-  last_success_at: string;
+  last_success_at: string | null;
   copies: BackupCopy[];
   /** R2's free tier is 10 GB; both repositories there stay under this cap. */
   r2_cap_bytes: number;
   checks: BackupCheck[];
   runs: BackupRun[];
   /** Account deletions appended outside the database since the last full file, replayed after a restore (Q53). */
-  deletion_log: { state: BackupState; entries: number; since: string; last_at: string | null };
-  disk: { budget_bytes: number; reserve_bytes: number; parts: { name: string; bytes: number }[] };
-  retention: { last_run_at: string; rules: RetentionRule[] };
+  deletion_log: { state: BackupState; entries: number; since: string | null; last_at: string | null };
+  /** `free_bytes` is the host's free space at the last disk check. */
+  disk: { budget_bytes: number; reserve_bytes: number; free_bytes: number | null; state: BackupState; parts: { name: string; bytes: number }[] };
+  retention: { last_run_at: string | null; rules: RetentionRule[] };
 };

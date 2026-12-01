@@ -33,6 +33,7 @@ from server import admin_audit as _admin_audit_models  # noqa: F401
 from server.tls_pins import models as _tls_pin_models  # noqa: F401
 from server.course_announcements import models as _course_announcement_models  # noqa: F401
 from server.app_home import models as _app_home_models  # noqa: F401
+from server import retention_runs as _retention_run_models  # noqa: F401
 
 config = context.config
 

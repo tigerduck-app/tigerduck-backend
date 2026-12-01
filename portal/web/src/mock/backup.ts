@@ -41,6 +41,7 @@ function status(): BackupStatus {
     return {
       id: 4800 - i,
       kind: "incremental",
+      target: "r2",
       started_at: s.iso,
       duration_s: failed ? 412 : 150 + Math.round(rand() * 70),
       state: failed ? "failed" : "ok",
@@ -53,6 +54,7 @@ function status(): BackupStatus {
   const full: BackupRun = {
     id: 4790,
     kind: "full",
+    target: null,
     started_at: at(sunday, "06:30", 190),
     duration_s: 244,
     state: "ok",
@@ -64,6 +66,7 @@ function status(): BackupStatus {
   const legacy: BackupRun[] = [0, 1].map((back) => ({
     id: 4700 - back,
     kind: "legacy",
+    target: null,
     started_at: at(addDays(todayIso(), -back), "03:00"),
     duration_s: 96 + back * 7,
     state: "ok",
@@ -97,6 +100,8 @@ function status(): BackupStatus {
     disk: {
       budget_bytes: 100 * GB,
       reserve_bytes: 20 * GB,
+      free_bytes: Math.round(64.3 * GB),
+      state: "ok",
       parts: [
         { name: "Postgres", bytes: Math.round(0.71 * GB) },
         { name: "Prometheus", bytes: Math.round(2.1 * GB) },

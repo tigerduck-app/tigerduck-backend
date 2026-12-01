@@ -81,32 +81,37 @@ function Body({ s }: { s: Status }) {
   const r2Used = (copy("r2").bytes ?? 0) + (copy("legacy_r2").bytes ?? 0);
   const check = (id: BackupCheck["id"]) => s.checks.find((c) => c.id === id)!;
   const restores = [check("restore_full"), check("restore_snapshot")];
-  const restoreState: BackupState = restores.some((c) => c.state === "failed") ? "failed" : restores.some((c) => c.state === "stale") ? "stale" : "ok";
-  const used = s.disk.parts.reduce((t, p) => t + p.bytes, 0);
-  const lastRun = s.runs.find((r) => r.kind === "incremental")!;
+  const restoreState: BackupState = restores.some((c) => c.state === "failed")
+    ? "failed"
+    : restores.some((c) => c.state === "stale")
+      ? "stale"
+      : restores.every((c) => c.state === "not_configured")
+        ? "not_configured"
+        : "ok";
+  const lastRun = s.runs.find((r) => r.kind === "incremental");
+  const day = (iso: string | null) => (iso ? dayDate(dayOf(iso)) : undefined);
   const tiles: { label: string; state: BackupState; value: string; note?: string; bar?: [number, number] }[] = [
     {
       label: "Last backup",
-      state: lastRun.state === "failed" ? "failed" : "ok",
-      value: when(s.last_success_at),
+      state: !s.last_success_at ? "not_configured" : lastRun?.state === "failed" ? "failed" : "ok",
+      value: s.last_success_at ? when(s.last_success_at) : "—",
       note: `Next ${hhmm(s.next_at)}`,
     },
     { label: "Off-site", state: copy("offsite").state, value: STATE[copy("offsite").state][0] },
     { label: "R2", state: r2Used > s.r2_cap_bytes ? "failed" : "ok", value: fileSize(r2Used), note: `of ${fileSize(s.r2_cap_bytes)}`, bar: [r2Used, s.r2_cap_bytes] },
-    { label: "Restore test", state: restoreState, value: restoreState === "ok" ? "Passed" : STATE[restoreState][0], note: dayDate(dayOf(restores[0].last_at!)) },
+    { label: "Restore test", state: restoreState, value: restoreState === "ok" ? "Passed" : STATE[restoreState][0], note: day(restores[0].last_at) },
     {
       label: "restic check",
       state: check("restic_check").state,
       value: STATE[check("restic_check").state][0],
-      note: dayDate(dayOf(check("restic_check").last_at!)),
+      note: day(check("restic_check").last_at),
     },
     { label: "Deletion log", state: s.deletion_log.state, value: `${s.deletion_log.entries} entries` },
     {
       label: "Server disk",
-      state: s.disk.budget_bytes - used < s.disk.reserve_bytes ? "failed" : "ok",
-      value: fileSize(used),
-      note: `of ${fileSize(s.disk.budget_bytes)}`,
-      bar: [used, s.disk.budget_bytes - s.disk.reserve_bytes],
+      state: s.disk.state,
+      value: s.disk.free_bytes === null ? "—" : fileSize(s.disk.free_bytes),
+      note: "free",
     },
   ];
 
@@ -195,13 +200,16 @@ function Body({ s }: { s: Status }) {
                   <th scope="row" className="py-2.5 pr-3 pl-6 text-left font-normal whitespace-nowrap tabular-nums phone:pl-4">
                     {when(r.started_at)}
                   </th>
-                  <td className="py-2.5 pr-3">{KIND[r.kind]}</td>
+                  <td className="py-2.5 pr-3">
+                    {KIND[r.kind]}
+                    {r.target && <span className="block text-xs text-ink-3">{r.target === "r2" ? "R2" : "Off-site"}</span>}
+                  </td>
                   <td className="py-2.5 pr-3">
                     {r.state === "ok" ? (
                       <Pill tone="success">OK</Pill>
                     ) : (
                       <span className="flex flex-col items-start gap-0.5">
-                        <Pill tone="danger">Failed at {STAGE[r.failed_stage!]}</Pill>
+                        <Pill tone="danger">{r.failed_stage ? `Failed at ${STAGE[r.failed_stage]}` : "Failed"}</Pill>
                         <span className="text-xs text-ink-3">{ERROR[r.error!] ?? r.error}</span>
                       </span>
                     )}
@@ -220,7 +228,7 @@ function Body({ s }: { s: Status }) {
         <Panel title="Disk" className="flex-[2_1_340px]">
           <Disk disk={s.disk} />
         </Panel>
-        <Panel title="Retention" aside={<span className="text-[13px] text-ink-3">Cleanup {when(s.retention.last_run_at)}</span>} className="flex-[3_1_560px]">
+        <Panel title="Retention" aside={s.retention.last_run_at && <span className="text-[13px] text-ink-3">Cleanup {when(s.retention.last_run_at)}</span>} className="flex-[3_1_560px]">
           <Scroll label="Retention table">
             <table className="w-full min-w-[520px] text-[13px]">
               <thead>
@@ -234,7 +242,7 @@ function Body({ s }: { s: Status }) {
                     </th>
                     <td className="py-2 pr-3 whitespace-nowrap tabular-nums">{kept(r.keep_days)}</td>
                     <td className="py-2 pr-3 text-ink-2">{r.counted_from ? FROM[r.counted_from] : "—"}</td>
-                    <td className="py-2 pr-6 text-right tabular-nums phone:pr-4">{r.deleted_last_run.toLocaleString("en-US")}</td>
+                    <td className="py-2 pr-6 text-right tabular-nums phone:pr-4">{r.deleted_last_run === null ? "—" : r.deleted_last_run.toLocaleString("en-US")}</td>
                   </tr>
                 ))}
               </tbody>

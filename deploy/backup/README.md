@@ -29,7 +29,11 @@ cannot start or any part fails; the scheduled run records `drill-restic` and
 `check` for its Sunday parts too. Each snapshot's
 added size (restic's "Added to the repository", before and after
 compression) is in `ops.backup_snapshots`, with R2's object count and bytes
-after each R2 snapshot.
+after each R2 snapshot. Each part of a run (the kinds above that a
+`part` runs: `disk`, `snapshot_*`, `deletions_*`, `full`, `drill_*`,
+`check_*`, `offsite_prune`) is also logged in `ops.backup_parts`, with its
+start, exit status and numbers (the full file's bytes, the free space the
+disk check found), kept 3 years; the portal's Backup page reads it.
 
 Each restic run takes two snapshots per repository: the dump (tag
 `database`, `/tigerduck.sql`), then `deletions.jsonl` from the
@@ -119,7 +123,7 @@ need: never on the off-site machine, and no unattended job prunes with it.
    off-site rest-server runs (below), `deploy/backup/tigerduck-backup.sh
    restic offsite init`. Leave `TIGERDUCK_BACKUP_RESTIC_OFFSITE_REPOSITORY`
    unset until then.
-4. `./start.sh` creates `ops.backup_snapshots` (the `monitor-role` service);
+4. `./start.sh` creates `ops.backup_snapshots` and `ops.backup_parts` (the `monitor-role` service);
    then `docker compose restart sql-exporter`, which reads its collectors only
    at start.
 5. Run each part once by hand, then install the job:

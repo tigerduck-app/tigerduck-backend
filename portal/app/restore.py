@@ -188,25 +188,40 @@ def require_deletion_log() -> None:
         raise HTTPException(503, "The account deletion log is not writable")
 
 
-def _logged() -> tuple[set[str], datetime | None]:
-    """The ids the log names, and its newest time."""
-    ids: set[str] = set()
-    newest = None
+def _entries() -> list[tuple[str, datetime | None]]:
+    """Each entry's account id and its time, when the time has a zone."""
     try:
         lines = DELETIONS_LOG.read_text().splitlines()
     except FileNotFoundError:
-        return ids, newest
+        return []
+    entries = []
     for line in lines:
         try:
             entry = json.loads(line)
-            ids.add(str(uuid.UUID(entry["user_id"])))
-            at = datetime.fromisoformat(entry["at"])
-            if at.tzinfo is not None:
-                newest = at if newest is None else max(newest, at)
+            user_id = str(uuid.UUID(entry["user_id"]))
         except (ValueError, TypeError, KeyError):
             # Blank, cut off or edited by hand: a cut-off one is written again.
             continue
-    return ids, newest
+        try:
+            at = datetime.fromisoformat(entry["at"])
+        except (ValueError, TypeError, KeyError):
+            at = None
+        entries.append((user_id, at if at is not None and at.tzinfo is not None else None))
+    return entries
+
+
+def _logged() -> tuple[set[str], datetime | None]:
+    """The ids the log names, and its newest time."""
+    entries = _entries()
+    times = [at for _, at in entries if at is not None]
+    return {user_id for user_id, _ in entries}, max(times, default=None)
+
+
+def logged_since(since: datetime | None) -> tuple[int, datetime | None]:
+    """How many entries the log gained after `since` (all without one), and
+    its newest time."""
+    times = [at for _, at in _entries() if at is not None]
+    return sum(since is None or at > since for at in times), max(times, default=None)
 
 
 async def reconcile_deletions(conn) -> int:

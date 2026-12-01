@@ -22,7 +22,9 @@
 # since the containers read .env. Each outcome is recorded in
 # ops.backup_status, which sql-exporter turns into
 # tigerduck_backup_last_{success,failure}_timestamp_seconds for the alerts, and
-# each snapshot's size in ops.backup_snapshots.
+# each snapshot's size in ops.backup_snapshots. Each part of a run is also
+# logged, with its start, exit status and numbers, in ops.backup_parts, which
+# the portal's Backup page reads.
 set -euo pipefail
 umask 077
 
@@ -223,6 +225,21 @@ record() {
         -v ON_ERROR_STOP=1 -v kind="$2" >/dev/null <<SQL
 INSERT INTO ops.backup_status (kind, $1) VALUES (:'kind', now())
 ON CONFLICT (kind) DO UPDATE SET $1 = EXCLUDED.$1;
+SQL
+}
+
+# record_part KIND STARTED STATUS: one part's run, with the numbers it left in
+# ${WORK}/detail-KIND; rows past 3 years go.
+record_part() {
+    local detail=""
+    if [ -e "${WORK}/detail-$1" ]; then
+        detail="$(cat "${WORK}/detail-$1")"
+    fi
+    docker exec -i "${DB_CONTAINER}" psql -U tigerduck -d tigerduck -q -v ON_ERROR_STOP=1 \
+        -v kind="$1" -v started="$2" -v status="$3" -v detail="${detail}" >/dev/null <<'SQL'
+INSERT INTO ops.backup_parts (kind, started_at, exit_status, detail)
+VALUES (:'kind', :'started'::timestamptz, :'status'::int, NULLIF(:'detail', '')::jsonb);
+DELETE FROM ops.backup_parts WHERE started_at < now() - interval '3 years';
 SQL
 }
 
@@ -621,6 +638,7 @@ cmd_full() {
             --output "${WORK}/${name}" ||
         die "pg_dump in ${DB_CONTAINER} or its encryption failed"
     size="$(wc -c <"${WORK}/${name}" | tr -d ' ')"
+    printf '{"bytes": %s}' "${size}" >"${WORK}/detail-full"
     if [ -n "${TIGERDUCK_BACKUP_FULL_OFFSITE_REMOTE}" ]; then
         rclone --config /dev/null --quiet copyto "${WORK}/${name}" \
             "${TIGERDUCK_BACKUP_FULL_OFFSITE_REMOTE%/}/${name}" ||
@@ -711,6 +729,7 @@ check_disk() {
     db="$(docker exec "${DB_CONTAINER}" df -Pk /var/lib/postgresql/data | awk 'NR == 2 { print $4 }')"
     case "${host}" in '' | *[!0-9]*) die "could not read the host's free space" ;; esac
     case "${db}" in '' | *[!0-9]*) die "could not read the database volume's free space" ;; esac
+    printf '{"host_free_kb": %s, "db_free_kb": %s}' "${host}" "${db}" >"${WORK}/detail-disk"
     log "free for a restore: host $((host / 1048576)) GiB, database volume $((db / 1048576)) GiB"
     [ "${host}" -ge "${MIN_FREE_KB}" ] && [ "${db}" -ge "${MIN_FREE_KB}" ] ||
         die "under $((MIN_FREE_KB / 1048576)) GiB free for a restore"
@@ -720,8 +739,9 @@ check_disk() {
 # that fails leaves the others running. Its outcome goes to
 # ops.backup_status under KIND.
 part() {
-    local kind="$1" status
+    local kind="$1" status started
     shift
+    started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     set +e
     (
         trap drop_drill EXIT
@@ -730,6 +750,8 @@ part() {
     )
     status=$?
     set -e
+    record_part "${kind}" "${started}" "${status}" ||
+        echo "tigerduck-backup: error: could not log the ${kind} in ops.backup_parts" >&2
     if [ "${status}" -eq 0 ]; then
         # Not a die: the parts after this one, a deletion log among them, still run.
         record last_success_at "${kind}" || {
