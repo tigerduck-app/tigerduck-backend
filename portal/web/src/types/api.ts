@@ -373,6 +373,9 @@ export type CustomPushRecentItem = {
   total: number;
   sent_at: string | null;
   is_queueing: boolean;
+  /** Devices whose push Apple or Google accepted, and those that failed; null until no job is left to run. */
+  accepted: number | null;
+  failed: number | null;
 };
 
 export type LinkRow = {
