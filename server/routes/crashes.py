@@ -118,30 +118,19 @@ def _limit(limiter: SlidingWindowLimiter, key: str) -> None:
     limiter.record(key)
 
 
-async def _accounts(
-    session: AsyncSession, client_device_id: str, claimed: set[uuid.UUID]
-) -> dict[uuid.UUID, uuid.UUID]:
-    """Each claimed account this device signed into, with that device row.
-    An account it never signed into is not the device's to name."""
-    if not claimed:
-        return {}
-    query = select(UserDevice.user_id, UserDevice.id).where(
-        UserDevice.client_device_id == client_device_id, in_array(UserDevice.user_id, claimed)
-    )
-    return {user_id: device_id for user_id, device_id in (await session.execute(query)).all()}
-
-
 async def _store(
     session: AsyncSession,
     client_device_id: str,
     reports: list[CrashReportIn],
     *,
     device_id: uuid.UUID | None = None,
+    user_id: uuid.UUID | None = None,
 ) -> None:
-    """Stores the new reports up to the device's daily cap; `device_id` is
-    the signed-in device row, kept for a report that names no account of it.
-    Without one, a signed-out upload: anyone holding a registration's secret
-    could name any account, so its reports name none, and signed-out devices
+    """Stores the new reports up to the device's daily cap. A signed-in
+    upload's reports keep its session's device, and the account they claim
+    only when it is the session's: another account's row can share the
+    device string. A signed-out upload names no account, since anyone
+    holding a registration's secret could claim one, and signed-out devices
     share a daily cap."""
     now = datetime.now(UTC)
     kept_from = now - timedelta(days=CRASH_RETENTION_DAYS)
@@ -182,19 +171,16 @@ async def _store(
         room = min(room, ANONYMOUS_DAILY_MAX - unnamed_today)
     if room <= 0:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too_many_crash_reports")
-    accounts = (
-        {} if signed_out else await _accounts(session, client_device_id, {r.user_id for r in fresh if r.user_id})
-    )
     rows = []
     for report in fresh[:room]:
         frames = [f.model_dump(exclude_none=True) for f in report.frames]
         top = top_frame(frames)
-        claimed = accounts.get(report.user_id) if report.user_id else None
+        named = user_id is not None and report.user_id == user_id
         rows.append({
             "client_device_id": client_device_id,
             "client_report_id": report.client_report_id,
-            "user_id": report.user_id if claimed else None,
-            "device_id": claimed or device_id,
+            "user_id": user_id if named else None,
+            "device_id": device_id,
             "platform": report.platform,
             "app_version": report.app_version,
             "app_build": report.app_build or None,
@@ -226,7 +212,7 @@ async def upload_crashes(
         # A phone signed into another account since loses this row.
         raise HTTPException(status.HTTP_404_NOT_FOUND, "device_not_found")
     _limit(request.app.state.crash_upload_limiter, client_device_id)
-    await _store(session, client_device_id, upload.reports, device_id=auth.device_id)
+    await _store(session, client_device_id, upload.reports, device_id=auth.device_id, user_id=auth.user_id)
 
 
 @router.post("/anonymous", status_code=status.HTTP_204_NO_CONTENT)

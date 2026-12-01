@@ -93,7 +93,7 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 
 - `client_report_id`: 8 to 64 of `A-Z a-z 0-9 _ -`; a device's report is stored once, so resending one is safe.
 - `app_version`: up to 32 of `A-Z a-z 0-9 . + _ -`. `exception_type`: up to 96 characters without a colon, a type and never a message.
-- `user_id`: the internal user id the app stored at the launch that crashed, or null. The server keeps it only while this device's row for that account exists: a sign-out keeps it, signing into another account removes it. An anonymous upload names no account, since anyone holding a registration's secret could claim one.
+- `user_id`: the internal user id the app stored at the launch that crashed, or null. The server keeps it only when it is the uploading session's account, since another account's device row can share the device id. An anonymous upload names no account, since anyone holding a registration's secret could claim one.
 - `source`: `metrickit`, `exit_info` or `uncaught_handler`. `platform`: `ios`, `ipados`, `macos` or `android`.
 - `frames`: 1 to 64 of `{image, symbol?, offset?, build_id?, location?, in_app?}`, top first. Apple sends `offset` (into the image's text segment) and `build_id` (the image's UUID); a frame of the app's own code sets `in_app`.
 - Never the exception's message or the termination reason: a field not listed here is 422.
