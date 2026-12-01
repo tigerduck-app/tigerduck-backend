@@ -62,6 +62,12 @@ def upgrade() -> None:
         "UPDATE course_announcement_items SET reason_code = 'other', note = reason"
         " WHERE state = 'rejected' AND reason IS NOT NULL"
     )
+    # An edit before this revision may have come from an approval too; taking
+    # each for a hand edit asks before a re-extraction overwrites it.
+    op.execute(
+        "UPDATE course_announcement_items SET edited_by = decided_by, edited_at = decided_at"
+        " WHERE state = 'edited' AND decided_by IS NOT NULL"
+    )
     op.execute(_VERSION_FUNCTION)
     op.execute(_VERSION_TRIGGER)
 
