@@ -28,7 +28,7 @@ TIMES = (time(6, 30), time(14, 30), time(22, 30))
 SNAPSHOT_STALE, SNAPSHOT_FAILED = timedelta(hours=8, minutes=30), timedelta(hours=16, minutes=30)
 LEGACY_STALE, LEGACY_FAILED = timedelta(hours=26), timedelta(hours=50)
 WEEKLY_STALE = timedelta(days=8)
-CHECK_STALE = timedelta(days=35)
+CHECK_STALE = timedelta(days=36)
 R2_CAP, R2_WARN = 9_000_000_000, 8_000_000_000
 R2_DAYS = 30
 DISK_BUDGET, DISK_RESERVE = 100 * GIB, 20 * GIB
@@ -199,8 +199,16 @@ def _check(id_: str, rows: list, parts: dict, now: datetime, stale: timedelta, m
     present = [(kind, row) for kind, row in rows if row is not None]
     state = worst(*(check_state(row, now, stale) for _, row in present)) if present else "not_configured"
     last_at = max((t for _, row in present if (t := _last(row))), default=None)
+    # A failed check names the part that failed, not a later one that passed.
     latest = max(
-        (p[0] for kind, _ in present if (p := parts.get(kind))), key=lambda p: p["started_at"], default=None
+        (
+            p
+            for kind, _ in present
+            for p in parts.get(kind, [])[:1]
+            if state != "failed" or p["exit_status"] != 0
+        ),
+        key=lambda p: p["started_at"],
+        default=None,
     )
     return {
         "id": id_,
@@ -313,14 +321,18 @@ async def status_at(conn, now: datetime) -> dict:
     since = full["last_success_at"] if full else None
     entries, newest = logged_since(since)
     disk = next(iter(parts.get("disk", [])), None)
-    free = (jsonb(disk["detail"]) or {}).get("host_free_kb") if disk else None
+    measured = jsonb(disk["detail"]) or {} if disk else {}
+    # The script fails the run when either the host or the database disk is short.
+    free = min((measured[k] for k in ("host_free_kb", "db_free_kb") if k in measured), default=None)
     return {
         "checked_at": now,
         "times": [t.strftime("%H:%M") for t in TIMES],
         "next_at": next_run(now),
         "last_success_at": (status.get("snapshot") or {}).get("last_success_at"),
+        "last_state": backup_state(status.get("snapshot"), now, SNAPSHOT_STALE, SNAPSHOT_FAILED),
         "copies": copies,
         "r2_cap_bytes": R2_CAP,
+        "r2_warn_bytes": R2_WARN,
         "checks": checks,
         "runs": [_run(r) for r in runs],
         "deletion_log": {
@@ -337,7 +349,7 @@ async def status_at(conn, now: datetime) -> dict:
             "budget_bytes": DISK_BUDGET,
             "reserve_bytes": DISK_RESERVE,
             "free_bytes": free * 1024 if free is not None else None,
-            "state": "not_configured" if free is None else "ok" if free * 1024 > DISK_RESERVE else "failed",
+            "state": "not_configured" if free is None else "ok" if free * 1024 >= DISK_RESERVE else "failed",
             "parts": [{"name": "Postgres", "bytes": database_bytes}],
         },
         "retention": retention,

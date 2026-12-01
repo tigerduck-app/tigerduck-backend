@@ -218,8 +218,8 @@ def _logged() -> tuple[set[str], datetime | None]:
 
 
 def logged_since(since: datetime | None) -> tuple[int, datetime | None]:
-    """How many entries the log gained after `since` (all without one), and
-    its newest time."""
+    """How many entries with a time the log gained after `since` (all of
+    them without one), and its newest time."""
     times = [at for _, at in _entries() if at is not None]
     return sum(since is None or at > since for at in times), max(times, default=None)
 

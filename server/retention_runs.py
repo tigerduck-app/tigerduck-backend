@@ -7,12 +7,15 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 
+import structlog
 from sqlalchemy import BigInteger, DateTime, Index, Integer, Text, delete, func, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
 
 from server.config import Settings
 from server.db import Base, session_scope
+
+logger = structlog.get_logger(__name__)
 
 RUN_RETENTION = timedelta(days=365)
 
@@ -39,11 +42,15 @@ async def run_recorded(
     purge: Purge,
     keep_days: int | None,
 ) -> int:
-    """Runs `purge` and records what it deleted."""
+    """Runs `purge` and records what it deleted; a record that fails is
+    logged, since the purge it describes has already committed."""
     deleted = await purge(session_factory, settings)
-    async with session_scope(session_factory) as session:
-        session.add(RetentionRun(rule_key=rule_key, deleted=deleted or 0, keep_days=keep_days))
-        await session.execute(
-            delete(RetentionRun).where(RetentionRun.ran_at < datetime.now(timezone.utc) - RUN_RETENTION)
-        )
+    try:
+        async with session_scope(session_factory) as session:
+            session.add(RetentionRun(rule_key=rule_key, deleted=deleted or 0, keep_days=keep_days))
+            await session.execute(
+                delete(RetentionRun).where(RetentionRun.ran_at < datetime.now(timezone.utc) - RUN_RETENTION)
+            )
+    except Exception:
+        logger.exception("retention.record_failed", rule_key=rule_key)
     return deleted
