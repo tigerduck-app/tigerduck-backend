@@ -42,9 +42,12 @@ const clock = (iso: string) => {
   return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${d.toLocaleTimeString("en-GB")}.${String(d.getMilliseconds()).padStart(3, "0")}`;
 };
 
+/** Loki's `detected_level` values per level, as portal/app/logs.py reads them. */
+const DETECTED: Record<LogLevel, string> = { error: "error|critical|fatal", warning: "warn|warning", info: "info|unknown", debug: "debug|trace" };
+
 /** Grafana Explore on the same range and labels; the text filters stay out of the URL. */
-function exploreUrl(grafana: string, minutes: number, levels: string[], services: string[]) {
-  const selector = `{${services.length ? `service=~"${services.join("|")}"` : 'service=~".+"'}${levels.length ? `, level=~"${levels.join("|")}"` : ""}}`;
+function exploreUrl(grafana: string, minutes: number, levels: LogLevel[], services: string[]) {
+  const selector = `{service=~"${services.join("|") || ".+"}"}${levels.length ? ` | detected_level=~"${levels.map((l) => DETECTED[l]).join("|")}"` : ""}`;
   const left = JSON.stringify({ datasource: "loki", queries: [{ refId: "A", expr: selector }], range: { from: `now-${minutes}m`, to: "now" } });
   return `${grafana}explore?left=${encodeURIComponent(left)}`;
 }
@@ -117,7 +120,7 @@ export function LogsPage() {
         title="Logs"
         actions={
           <Button asChild variant="line" size="form">
-            <a href={exploreUrl(grafana, range[2], levels, services)} target="_blank" rel="noreferrer">
+            <a href={exploreUrl(grafana, range[2], levels as LogLevel[], services)} target="_blank" rel="noreferrer">
               Grafana Explore
               <ExternalLink aria-label="opens in a new tab" />
             </a>
@@ -143,7 +146,7 @@ export function LogsPage() {
           </label>
           <label className="flex min-w-0 flex-[1_1_220px] flex-col gap-1.5 text-[13px] font-medium">
             Contains
-            <Input value={draft.contains} onChange={(e) => setDraft({ ...draft, contains: e.target.value })} placeholder="event or key=value" />
+            <Input value={draft.contains} onChange={(e) => setDraft({ ...draft, contains: e.target.value })} placeholder="Text in the line" />
           </label>
           <div className="flex min-w-0 flex-[1_1_300px] flex-col gap-1.5">
             <span id="subject-label" className="flex items-center gap-2 text-[13px] font-medium">

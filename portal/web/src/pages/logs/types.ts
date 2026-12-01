@@ -35,4 +35,5 @@ export type LogResult = {
   facets: { level: { value: string; count: number }[]; service: { value: string; count: number }[] };
 };
 
-export const SERVICES = ["backend", "worker", "scheduler", "push", "llm", "portal"] as const;
+/** Compose services (monitoring/alloy/config.alloy), until the counts load. */
+export const SERVICES = ["backend", "portal", "postgres", "grafana", "loki", "alloy", "prometheus"] as const;

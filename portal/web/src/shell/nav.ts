@@ -73,7 +73,7 @@ export const NAV: NavGroup[] = [
     label: "Diagnostics",
     items: [
       { title: "Recent crashes", to: "/crashes", icon: Bug, phase: 2, feature: "phase2" },
-      { title: "Logs", to: "/logs", icon: FileText, phase: 2, feature: "phase2", legacy: true },
+      { title: "Logs", to: "/logs", icon: FileText, phase: 2 },
       { title: "Audit log", to: "/audit", icon: ScrollText, phase: 2, feature: "phase2" },
       { title: "Data inspection", to: "/inspect", icon: Search, until: "phase2" },
     ],
