@@ -160,12 +160,21 @@ def hard_ok(checks: dict | None) -> bool:
     return all((checks or {}).get(code, {}).get("ok") is not False for code in HARD_CHECKS)
 
 
-def waits_on_choice(item) -> bool:
-    """A re-extraction over a change an operator edited, or bringing back one
-    they deleted, waits on their choice (`resolve`)."""
-    return item["reextracted_payload"] is not None or (
-        item["action"] == "add" and item["deleted_change_id"] is not None
-    )
+def choice_of(item) -> str | None:
+    """The choice an item waits on (`resolve`): `edited` for a re-extraction
+    over a change an operator edited, `deleted` for one bringing back a
+    change they deleted. Once set it never clears."""
+    if item["reextracted_payload"] is not None:
+        return "edited"
+    if item["action"] == "add" and item["deleted_change_id"] is not None:
+        return "deleted"
+    return None
+
+
+# choice_of as SQL over items `i`.
+WAITS_ON_CHOICE_SQL = (
+    "(i.reextracted_payload IS NOT NULL OR (i.action = 'add' AND i.deleted_change_id IS NOT NULL))"
+)
 
 
 def _item_to_dict(row) -> dict:
@@ -262,8 +271,8 @@ SELECT own.id AS item_id, d.decided_at, d.decided_by, d.action, d.payload,
 FROM course_announcement_items AS own
 JOIN course_announcement_items AS related
   ON related.id = own.id
-  OR COALESCE(related.course_change_id, related.deleted_change_id)
-     = COALESCE(own.course_change_id, own.deleted_change_id)
+  OR ARRAY[related.course_change_id, related.deleted_change_id]
+     && ARRAY[own.course_change_id, own.deleted_change_id]
 JOIN course_announcement_item_decisions AS d ON d.item_id = related.id
 WHERE own.id = ANY($2::bigint[])
   AND related.extraction_id IN (
@@ -404,9 +413,21 @@ async def get_announcement(
     )
 
 
-_APPROVING = """
+# The items an approval locks before any change or course lock, in id order:
+# its items and every item of the changes they name, as _lock_items in
+# course_changes.py locks those. What it reads of them after is current.
+LOCK_ITEMS = """
+SELECT 1 FROM course_announcement_items
+WHERE id = ANY($1::bigint[])
+   OR course_change_id IN (
+       SELECT course_change_id FROM course_announcement_items WHERE id = ANY($1::bigint[]))
+ORDER BY id
+FOR UPDATE
+"""
+
+APPROVING = """
 SELECT i.id, i.course_no, i.kind, i.action, i.payload, i.course_change_id, i.version,
-       i.checks, i.reextracted_payload, i.deleted_change_id, e.announcement_id
+       i.checks, i.reextracted_payload, i.deleted_change_id, i.edited_by, e.announcement_id
 FROM course_announcement_items AS i
 JOIN course_announcement_extractions AS e ON e.id = i.extraction_id
 WHERE i.id = $1
@@ -429,16 +450,15 @@ async def approve_one(
     `choosing`: the item's choice was made, so it may go. Returns the refusal,
     if any."""
     actor = request.state.actor
-    # Payload and links never change once an item is stored; the locks
-    # come inside the write, items before the change they name.
-    item = await conn.fetchrow(_APPROVING, item_id)
+    await conn.execute(LOCK_ITEMS, [item_id])
+    item = await conn.fetchrow(APPROVING, item_id)
     if item is None or (shown and item["announcement_id"] != shown[0]):
         return _bad("item not found", 404)
     if shown and item["version"] != shown[1]:
         return _bad("the item changed since it was shown", 409)
     if shown and not hard_ok(json.loads(item["checks"]) if item["checks"] else None):
         return _bad("the item fails a hard check", 409)
-    if not choosing and waits_on_choice(item):
+    if not choosing and choice_of(item):
         return _bad("the item waits on a choice", 409)
     change_id = item["course_change_id"]
     if item["action"] == "add":

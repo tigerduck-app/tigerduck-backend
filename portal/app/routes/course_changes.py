@@ -431,13 +431,25 @@ async def _record_on_items(
     """Marks the items that wrote change `change_id` `edited` or `removed`.
     An operator's own edit or delete is appended to their history, and keeps
     who edited it, or the deleted change's id, for a re-extraction to offer
-    the choice it then waits on."""
+    the choice it then waits on; an approved item's edit is no hand edit.
+    A hand edit also puts the pending replace items of the change to that
+    choice."""
+    if by_hand and state == "edited":
+        await conn.execute(
+            "UPDATE course_announcement_items SET edited_by = $2, edited_at = now(),"
+            " reextracted_payload = payload, updated_at = now()"
+            " WHERE course_change_id = $1 AND state = 'pending' AND action = 'replace'",
+            change_id,
+            actor,
+        )
     await conn.execute(
         "WITH marked AS ("
         " UPDATE course_announcement_items SET state = $2::text, decided_by = $3,"
         " decided_at = now(), updated_at = now(),"
-        " edited_by = CASE WHEN $4 AND $2::text = 'edited' THEN $3 ELSE edited_by END,"
-        " edited_at = CASE WHEN $4 AND $2::text = 'edited' THEN now() ELSE edited_at END,"
+        " edited_by = CASE WHEN $2::text = 'edited' THEN CASE WHEN $4 THEN $3 END"
+        " ELSE edited_by END,"
+        " edited_at = CASE WHEN $2::text = 'edited' THEN CASE WHEN $4 THEN now() END"
+        " ELSE edited_at END,"
         " deleted_change_id = CASE WHEN $4 AND $2::text = 'removed' THEN $1 ELSE deleted_change_id END"
         " WHERE course_change_id = $1 AND state IN ('applied', 'approved', 'edited')"
         " RETURNING id)"

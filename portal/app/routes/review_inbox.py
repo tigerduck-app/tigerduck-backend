@@ -15,8 +15,12 @@ from ..audit import audit
 from ..db import get_pool
 from .course_announcements import (
     _TERM,
+    APPROVING,
     HARD_CHECKS,
+    LOCK_ITEMS,
+    WAITS_ON_CHOICE_SQL,
     approve_one,
+    choice_of,
     reject_one,
 )
 from .course_changes import _bad, is_id, pending_item
@@ -31,10 +35,7 @@ SELECT a.id, a.subject, a.posted_at, a.course_codes,
        count(*) AS pending,
        count(*) FILTER (WHERE i.action = 'remove') AS removals,
        count(*) FILTER (WHERE {_HELD}) AS held,
-       count(*) FILTER (
-           WHERE i.reextracted_payload IS NOT NULL
-              OR (i.action = 'add' AND i.deleted_change_id IS NOT NULL)
-       ) AS choices
+       count(*) FILTER (WHERE {WAITS_ON_CHOICE_SQL}) AS choices
 FROM course_announcement_items AS i
 JOIN course_announcement_extractions AS e ON e.id = i.extraction_id
 JOIN course_announcements AS a ON a.id = e.announcement_id
@@ -46,6 +47,7 @@ ORDER BY a.posted_at DESC, a.id
 _POLLED = "SELECT max(updated_at) FROM course_announcement_courses WHERE term_code = $1"
 
 CHOICES = ("keep_edited", "take_reextracted", "recreate", "keep_deleted")
+_BATCH_MAX = 100
 
 
 @router.get("/terms/{term}/inbox")
@@ -94,6 +96,8 @@ def _batch(body: dict) -> tuple[list[int], dict[int, int]] | JSONResponse:
     item_ids, versions = body.get("item_ids"), body.get("versions")
     if not isinstance(item_ids, list) or not item_ids or not all(is_id(i) for i in item_ids):
         return _bad("item_ids must be a list of item ids", 422)
+    if len(item_ids) > _BATCH_MAX:
+        return _bad(f"item_ids takes at most {_BATCH_MAX} items", 422)
     if len(set(item_ids)) != len(item_ids):
         return _bad("item_ids must not repeat", 422)
     if not isinstance(versions, dict):
@@ -119,6 +123,8 @@ async def approve_announcement(
     item_ids, shown = batch
     try:
         async with pool.acquire() as conn, conn.transaction():
+            # All of them before the first write takes a course lock.
+            await conn.execute(LOCK_ITEMS, item_ids)
             for item_id in item_ids:
                 refused = await approve_one(
                     conn, request, item_id, "approved_batch",
@@ -158,20 +164,14 @@ async def resolve(
 
 
 async def _resolve(conn, request: Request, item_id: int, choice: str) -> JSONResponse | None:
-    # What an item waits on is stored with it and never changes.
-    waiting = await conn.fetchrow(
-        "SELECT edited_by, reextracted_payload IS NOT NULL AS reextracted,"
-        " action = 'add' AND deleted_change_id IS NOT NULL AS brought_back"
-        " FROM course_announcement_items WHERE id = $1",
-        item_id,
-    )
+    await conn.execute(LOCK_ITEMS, [item_id])
+    waiting = await conn.fetchrow(APPROVING, item_id)
     if waiting is None:
         return _bad("item not found", 404)
     on_edit = choice in ("keep_edited", "take_reextracted")
-    if not (waiting["reextracted"] if on_edit else waiting["brought_back"]):
+    if choice_of(waiting) != ("edited" if on_edit else "deleted"):
         return _bad("the item waits on no such choice", 409)
     if choice in ("take_reextracted", "recreate"):
-        # Takes its locks in the write path's order.
         decision = "took_reextracted" if choice == "take_reextracted" else "recreated"
         return await approve_one(conn, request, item_id, decision, choosing=True)
     item = await pending_item(conn, item_id)

@@ -5,6 +5,7 @@ announcement here is invented."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from datetime import timedelta
@@ -208,6 +209,42 @@ async def test_a_batch_with_one_refused_item_approves_nothing(
     assert await _audit(pool) == []
 
 
+async def test_a_batch_reads_each_version_under_its_lock(term, pool, db_session):
+    """A write holding the item when the batch reads it: the batch waits for
+    it and sees the version it left."""
+    announcement = await _announcement(db_session)
+    item = await _item(db_session, await _extraction(db_session, announcement))
+    await db_session.commit()
+    versions = await _versions(pool, item.id)
+
+    async with pool.acquire() as holder:
+        writing = holder.transaction()
+        await writing.start()
+        await holder.execute(
+            "UPDATE course_announcement_items SET checks = '{}' WHERE id = $1", item.id
+        )
+        batch = asyncio.create_task(approve_announcement(
+            announcement.id, _request(), pool=pool,
+            body={"item_ids": [item.id], "versions": versions},
+        ))
+        async with asyncio.timeout(10):
+            while True:
+                await holder.execute("SELECT pg_stat_clear_snapshot()")
+                if await holder.fetchval(
+                    "SELECT count(*) FROM pg_stat_activity"
+                    " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                ):
+                    break
+                await asyncio.sleep(0.01)
+        await writing.commit()
+    response = await batch
+
+    assert (response.status_code, _body(response)["detail"]) == (
+        409, "the item changed since it was shown",
+    )
+    assert (await _item_row(pool, item.id))["state"] == "pending"
+
+
 async def test_a_batch_names_each_item_once_with_its_version(term, pool, db_session):
     announcement = await _announcement(db_session)
     item = await _item(db_session, await _extraction(db_session, announcement))
@@ -219,6 +256,7 @@ async def test_a_batch_names_each_item_once_with_its_version(term, pool, db_sess
         {"item_ids": [item.id, item.id], "versions": {key: 1}},
         {"item_ids": [item.id], "versions": {}}, {"item_ids": [item.id], "versions": {key: True}},
         {"item_ids": [str(item.id)], "versions": {key: 1}},
+        {"item_ids": list(range(1, 102)), "versions": {str(i): 1 for i in range(1, 102)}},
     ]
     for body in bodies:
         response = await approve_announcement(announcement.id, _request(), pool=pool, body=body)
@@ -308,15 +346,17 @@ async def test_an_edit_by_hand_keeps_its_history_and_the_choice_it_leaves(
 
 
 @pytest.mark.parametrize(
-    ("choice", "state", "room", "decision"),
+    ("choice", "state", "room", "decision", "edited_by"),
     [
         ("keep_edited", "rejected", "IB-305", (LEAD, "kept_edited", "superseded",
-                                               f"Kept {LEAD}'s edit")),
-        ("take_reextracted", "approved", "IB-303", (LEAD, "took_reextracted", None, None)),
+                                               f"Kept {LEAD}'s edit"), LEAD),
+        ("take_reextracted", "approved", "IB-303", (LEAD, "took_reextracted", None, None), None),
     ],
 )
-async def test_choosing_on_an_edited_change(term, pool, db_session, choice, state, room, decision):
-    _, change_id, _, replace = await _edited_by_hand(pool, db_session)
+async def test_choosing_on_an_edited_change(
+    term, pool, db_session, choice, state, room, decision, edited_by
+):
+    _, change_id, approved, replace = await _edited_by_hand(pool, db_session)
 
     response = await resolve(replace, _request(LEAD), pool=pool, body={"choice": choice})
     again = await resolve(replace, _request(LEAD), pool=pool, body={"choice": choice})
@@ -327,6 +367,45 @@ async def test_choosing_on_an_edited_change(term, pool, db_session, choice, stat
     assert await pool.fetchval("SELECT room FROM course_changes WHERE id = $1", change_id) == room
     by, action, _, code, note = (await _decisions(pool, replace))[-1]
     assert (by, action, code, note) == decision
+    # Once the change holds the item's values, a later re-extraction meets no hand edit.
+    assert await pool.fetchval(
+        "SELECT edited_by FROM course_announcement_items WHERE id = $1", approved
+    ) == edited_by
+
+
+async def test_a_hand_edit_puts_a_waiting_replace_to_the_choice(term, pool, db_session):
+    announcement = await _announcement(db_session)
+    approved = await _item(
+        db_session, await _extraction(db_session, announcement, model="m1"),
+        _change("room", room="IB-302"),
+    )
+    await db_session.commit()
+    change_id = _body(await approve_item(approved.id, _request(), pool=pool))["change_id"]
+    replace = await _item(
+        db_session, await _extraction(db_session, announcement, model="m2"),
+        _change("room", room="IB-303"), action="replace", change_id=change_id,
+    )
+    await db_session.commit()
+    shown = await _version(pool, replace.id)
+
+    edited = await update_change(
+        change_id, _request(LEAD), pool=pool,
+        body={"kind": "room", "mode": "day", "day": TUE, "room": "IB-305"},
+    )
+    refused = await approve_item(replace.id, _request(), pool=pool)
+
+    assert edited.status_code == 200, _body(edited)
+    assert (refused.status_code, _body(refused)["detail"]) == (409, "the item waits on a choice")
+    row = await pool.fetchrow(
+        "SELECT edited_by, reextracted_payload, payload, version FROM course_announcement_items"
+        " WHERE id = $1",
+        replace.id,
+    )
+    assert row["edited_by"] == LEAD
+    assert json.loads(row["reextracted_payload"]) == json.loads(row["payload"])
+    assert row["version"] > shown
+    assert _body(await inbox("1151", _request(), pool=pool))["announcements"][0]["choices"] == 1
+    assert await pool.fetchval("SELECT room FROM course_changes WHERE id = $1", change_id) == "IB-305"
 
 
 async def _deleted_by_hand(pool, db_session) -> tuple[str, int, int]:
@@ -371,7 +450,7 @@ async def test_a_delete_by_hand_keeps_its_history_and_who_deleted_it(term, pool,
     ],
 )
 async def test_choosing_on_a_deleted_change(term, pool, db_session, choice, state, changes, decision):
-    _, _, add = await _deleted_by_hand(pool, db_session)
+    announcement_id, _, add = await _deleted_by_hand(pool, db_session)
 
     wrong = await resolve(add, _request(LEAD), pool=pool, body={"choice": "keep_edited"})
     response = await resolve(add, _request(LEAD), pool=pool, body={"choice": choice})
@@ -382,6 +461,10 @@ async def test_choosing_on_a_deleted_change(term, pool, db_session, choice, stat
     assert await pool.fetchval("SELECT count(*) FROM course_changes") == changes
     by, action, _, code, note = (await _decisions(pool, add))[-1]
     assert (by, action, code, note) == decision
+    detail = _body(await get_announcement(announcement_id, _request(), pool=pool))
+    assert [d["action"] for d in _detail_item(detail, add)["history"]] == [
+        "approved", "deleted", decision[1],
+    ]
 
 
 async def test_resolve_takes_a_known_choice_of_a_known_item(term, pool, db_session):
