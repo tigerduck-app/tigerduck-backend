@@ -4,7 +4,7 @@
 
 import type { DeviceRow, DevicesPayload } from "@/types/api";
 import type { DeviceListRow, DeregisterBody } from "@/pages/devices/types";
-import { allDevices, allStudents, removeDevices, type Device } from "./people";
+import { allDevices, allStudents, clearPushTokens, removeDevices, type Device } from "./people";
 import { fail, listMatching, listPage, type Route } from "./util";
 
 const studentOf = () => new Map(allStudents().map((s) => [s.id, s]));
@@ -59,13 +59,16 @@ const OPTS = {
 };
 
 function deregister(body: DeregisterBody) {
+  let signedIn = "match" in body ? [] : (body.device_ids ?? []);
+  let anonymous = "match" in body ? [] : (body.registration_ids ?? []);
   if ("match" in body) {
     const hits = listMatching(rows(), body.match, OPTS);
     // The count the operator confirmed must still hold, or nothing is deleted.
     if (hits.length !== body.expect) fail(409, `The filters now match ${hits.length} devices, not ${body.expect}. Nothing was deregistered.`);
-    return { deleted: removeDevices(new Set(hits.map((r) => r.device_id))) };
+    signedIn = hits.filter((r) => r.user_id).map((r) => r.device_id);
+    anonymous = hits.filter((r) => !r.user_id).map((r) => r.device_id);
   }
-  return { deleted: removeDevices(new Set(body.device_ids)) };
+  return { deleted: removeDevices(new Set(signedIn)) + clearPushTokens(new Set(anonymous)) };
 }
 
 /** Today's route: newest first, `limit` and `offset`, a search across ids and names. */

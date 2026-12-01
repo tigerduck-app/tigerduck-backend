@@ -55,7 +55,9 @@ const LABELS: Record<string, Record<string, string>> = {
   cloud_sync: { on: "On", off: "Off", none: "No account" },
   app_version: { none: "Not reported" },
 };
-const label = (key: string) => (v: string) => (key === "platform" ? platformLabel(v) : (LABELS[key]?.[v] ?? v));
+// Own keys only: a reported version may be "__proto__".
+const label = (key: string) => (v: string) =>
+  key === "platform" ? platformLabel(v) : LABELS[key] && Object.hasOwn(LABELS[key], v) ? LABELS[key][v] : v;
 
 export const DEVICES_KEY = ["devices", "query"];
 
