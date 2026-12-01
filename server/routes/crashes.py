@@ -39,6 +39,9 @@ UPLOAD_WINDOW_SECONDS = 3600
 # Reports a device stores in a day; past it the rest are refused, so a looping
 # app cannot fill the table.
 DEVICE_DAILY_MAX = 50
+# Reports a day of every signed-out device together that name no account:
+# anyone can register a new device id, so the per-device cap does not bound them.
+ANONYMOUS_DAILY_MAX = 1000
 # Namespace ("TDCR") of the per-device upload lock, in the two-int4 key form of
 # the sign-in lock in server/auth/service.py.
 _UPLOAD_LOCK = 0x54444352
@@ -172,6 +175,13 @@ async def _store(
         )
     )
     room = DEVICE_DAILY_MAX - stored_today
+    if registered_at is not None:
+        unnamed_today = await session.scalar(
+            select(func.count()).where(
+                CrashReport.device_id.is_(None), CrashReport.received_at > now - timedelta(days=1)
+            )
+        )
+        room = min(room, ANONYMOUS_DAILY_MAX - unnamed_today)
     if room <= 0:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too_many_crash_reports")
     accounts = await _accounts(
