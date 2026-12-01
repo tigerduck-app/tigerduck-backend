@@ -113,7 +113,6 @@ class StudentIntervention(Base):
         foreign_key_index("student_interventions", "device_id"),
         foreign_key_index("student_interventions", "override_id"),
         foreign_key_index("student_interventions", "undone_by"),
-        Index("uq_student_interventions_request", "request_id", unique=True),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -138,6 +137,3 @@ class StudentIntervention(Base):
     undone_by: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("student_interventions.id", ondelete="SET NULL"), nullable=True
     )
-    # The portal's id for one confirmed run, so a retried request answers
-    # the first run rather than repeating it.
-    request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)

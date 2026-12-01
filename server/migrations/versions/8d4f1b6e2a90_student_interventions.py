@@ -69,7 +69,6 @@ def upgrade() -> None:
             actor TEXT NOT NULL,
             created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
             undone_by BIGINT REFERENCES student_interventions (id) ON DELETE SET NULL,
-            request_id UUID,
             CONSTRAINT chk_student_interventions_reason_code CHECK (reason_code IN (
                 'student_request', 'support_case', 'bug_investigation', 'data_repair', 'test'
             ))
@@ -79,10 +78,6 @@ def upgrade() -> None:
     op.execute(
         "CREATE INDEX IF NOT EXISTS idx_student_interventions_user"
         " ON student_interventions (user_id, created_at DESC, id DESC)"
-    )
-    op.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_student_interventions_request"
-        " ON student_interventions (request_id)"
     )
     # Each foreign key's rows, found when the row it refers to is deleted.
     for table, column in (
