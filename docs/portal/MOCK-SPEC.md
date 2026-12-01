@@ -193,8 +193,8 @@ Grafana panel.
     `stale_after_s`, and `last_state` is what it said then; a light whose numbers are bad now
     stays `bad`, since a stopped backup job is both. `unknown` means the check itself failed,
     with `error`.
-  - `history`: `[{ at, value }]`, oldest first, or null: push accepted per hour over 24 h, from
-    `push_deliveries`. The others have none.
+  - `history`: `[{ at, value }]`, oldest first, or null: push accepted per hour over 24 h. The
+    others have none.
   - `ReviewStats = { pending, oldest_pending_at, reviewed_30d, approved_30d, rejected_30d }`.
     `pending` and `oldest_pending_at` are the inbox's (announcements with an undecided item).
     `reviewed_30d` counts announcements with a decision in the last 30 days;
@@ -226,8 +226,9 @@ Grafana panel.
   kept forever.
 - The backend computes every state; the page only draws it. The page shows a light's count of
   pending reviews from `GET /api/course-announcements/pending`, which it polls anyway.
-- Phase 1 lights with data today: push (`push_deliveries` sent against sent plus failed over
-  24 h, labelled accepted by Apple or Google, never delivered), reviews, backup (the snapshot job
+- Phase 1 lights with data today: push (sent against sent plus failed over 24 h, labelled
+  accepted by Apple or Google, never delivered, from the outcomes the Push page counts:
+  deliveries, jobs that found no device, and bulletin dispatches), reviews, backup (the snapshot job
   in `ops.backup_status` until `backup_runs` exists; see 6.3) and TLS. Backend and jobs, Moodle queue and school
   servers answer `no_data` until G9, G7 and R24.
 - The mock's "Today / All records / Degraded" switch (`?variant=`) exists only in mock mode, to show

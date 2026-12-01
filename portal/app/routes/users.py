@@ -151,7 +151,7 @@ GROUP BY 1
 # each part reads only the last 8 days by the time its index holds; a delivery
 # is updated when it is sent. A job that found no device fails without a
 # delivery; anonymous devices take bulletins without a job.
-_OUTCOMES = """
+PUSH_OUTCOMES = """
 WITH outcomes AS (
     SELECT j.channel, pd.status, COALESCE(pd.sent_at, pd.updated_at) AS at
     FROM push_deliveries pd JOIN push_jobs j ON j.id = pd.push_job_id
@@ -171,7 +171,7 @@ WITH outcomes AS (
 """
 
 _CHANNELS_SQL = f"""
-{_OUTCOMES}
+{PUSH_OUTCOMES}
 SELECT channel,
        count(*) FILTER (WHERE status = 'sent') AS sent,
        count(*) FILTER (WHERE status = 'failed') AS failed
@@ -182,7 +182,7 @@ ORDER BY sent DESC, channel
 """
 
 _DAILY_PUSHES_SQL = f"""
-{_OUTCOMES}
+{PUSH_OUTCOMES}
 SELECT d::date AS day,
        count(o.status) FILTER (WHERE o.status = 'sent') AS sent,
        count(o.status) FILTER (WHERE o.status = 'failed') AS failed

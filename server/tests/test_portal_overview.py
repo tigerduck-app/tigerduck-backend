@@ -73,11 +73,13 @@ async def _deliveries(pool, job: PushJob, status: str, n: int, at: datetime) -> 
     )
 
 
-async def _light(pool, check) -> dict:
+async def _light(pool, check, now: datetime = NOW) -> dict:
     async with pool.acquire() as conn:
-        return await check(conn, NOW)
+        return await check(conn, now)
 
 
+# The Push page's outcomes reach back 8 days from the database's clock, so
+# the push lights are read at the real time.
 @pytest.mark.parametrize(
     ("failed", "state", "value"),
     [(1, "ok", "99.0%"), (2, "warn", "98.0%"), (3, "warn", "97.0%"), (4, "bad", "96.0%")],
@@ -85,41 +87,51 @@ async def _light(pool, check) -> dict:
 async def test_push_is_the_accepted_share_of_the_last_day(
     pool, db_session, failed, state, value
 ) -> None:
+    now = datetime.now(UTC)
     job = await _job(db_session)
-    await _deliveries(pool, job, "sent", 100 - failed, NOW - timedelta(minutes=5))
-    await _deliveries(pool, job, "failed", failed, NOW - timedelta(hours=23))
-    light = await _light(pool, routes._push)
+    await _deliveries(pool, job, "sent", 100 - failed, now - timedelta(minutes=5))
+    await _deliveries(pool, job, "failed", failed, now - timedelta(hours=23))
+    light = await _light(pool, routes._push, now)
     assert (light["state"], light["value"]) == (state, value)
     assert light["detail"] == f"{100 - failed} of 100 accepted"
 
 
 async def test_push_rounds_its_share_down(pool, db_session) -> None:
+    now = datetime.now(UTC)
     job = await _job(db_session)
-    await _deliveries(pool, job, "sent", 197, NOW - timedelta(minutes=5))
-    await _deliveries(pool, job, "failed", 2, NOW - timedelta(minutes=5))
-    light = await _light(pool, routes._push)
+    await _deliveries(pool, job, "sent", 197, now - timedelta(minutes=5))
+    await _deliveries(pool, job, "failed", 2, now - timedelta(minutes=5))
+    light = await _light(pool, routes._push, now)
     assert (light["state"], light["value"]) == ("warn", "98.9%")
 
 
-async def test_push_counts_only_accepted_and_failed_of_the_last_day(pool, db_session) -> None:
+async def test_push_counts_what_the_push_page_counts(pool, db_session) -> None:
+    now = datetime.now(UTC)
+    hour = now.replace(minute=0, second=0, microsecond=0)
     job = await _job(db_session)
-    await _deliveries(pool, job, "sent", 3, NOW - timedelta(minutes=70))
+    await _deliveries(pool, job, "sent", 3, hour - timedelta(minutes=89))
     for status in ("pending", "skipped"):
-        await _deliveries(pool, job, status, 5, NOW - timedelta(minutes=5))
-    await _deliveries(pool, job, "failed", 5, NOW - timedelta(hours=25))
-    light = await _light(pool, routes._push)
-    assert light["detail"] == "3 of 3 accepted"
+        await _deliveries(pool, job, status, 5, now - timedelta(minutes=5))
+    await _deliveries(pool, job, "failed", 5, now - timedelta(hours=25))
+    # A job that found no device fails without a delivery.
+    db_session.add(PushJob(user_id=job.user_id, dedupe_key="none", channel="system",
+                           scenario="s", fire_at=now, payload={}, status="failed",
+                           updated_at=now - timedelta(minutes=5)))
+    await db_session.commit()
+    light = await _light(pool, routes._push, now)
+    assert light["detail"] == "3 of 4 accepted"
     history = light["history"]
     assert len(history) == 24
-    assert history[-1]["at"] == NOW.replace(minute=0, second=0)
+    assert history[-1]["at"] == hour
     assert [p["value"] for p in history[-3:]] == [3, 0, 0]
 
 
 async def test_push_without_deliveries_has_no_data_and_goes_stale(pool, db_session) -> None:
+    now = datetime.now(UTC)
     job = await _job(db_session)
-    assert (await _light(pool, routes._push))["state"] == "no_data"
-    await _deliveries(pool, job, "sent", 1, NOW - timedelta(minutes=31))
-    light = await _light(pool, routes._push)
+    assert (await _light(pool, routes._push, now))["state"] == "no_data"
+    await _deliveries(pool, job, "sent", 1, now - timedelta(minutes=31))
+    light = await _light(pool, routes._push, now)
     assert (light["state"], light["last_state"]) == ("stale", "ok")
 
 

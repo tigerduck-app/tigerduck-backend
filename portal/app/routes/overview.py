@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..db import get_pool
+from .users import PUSH_OUTCOMES
 
 router = APIRouter(prefix="/api/overview")
 logger = logging.getLogger(__name__)
@@ -95,27 +96,28 @@ def _age(span: timedelta) -> str:
     return f"{minutes // (24 * 60)} d"
 
 
-_PUSH_SQL = """
-SELECT count(*) FILTER (WHERE status = 'sent') AS accepted,
-       count(*) AS finished,
-       max(updated_at) AS newest
-FROM push_deliveries
-WHERE status IN ('sent', 'failed') AND updated_at >= $1
+# The outcomes the Push page counts, so the light and the page agree.
+_PUSH_SQL = f"""
+{PUSH_OUTCOMES}
+SELECT count(*) FILTER (WHERE status = 'sent') AS accepted, count(*) AS finished, max(at) AS newest
+FROM outcomes
+WHERE at >= $1
 """
 
-_PUSH_HOURLY_SQL = """
-SELECT h.at, count(d.id) AS value
+_PUSH_HOURLY_SQL = f"""
+{PUSH_OUTCOMES}
+SELECT h.at, count(o.status) FILTER (WHERE o.status = 'sent') AS value
 FROM generate_series(date_trunc('hour', $1::timestamptz) - interval '23 hours',
                      date_trunc('hour', $1::timestamptz), interval '1 hour') AS h(at)
-LEFT JOIN push_deliveries AS d
-  ON d.status = 'sent' AND d.updated_at >= h.at AND d.updated_at < h.at + interval '1 hour'
+LEFT JOIN outcomes AS o ON o.at >= h.at AND o.at < h.at + interval '1 hour'
 GROUP BY h.at ORDER BY h.at
 """
 
 
 async def _push(conn, now: datetime) -> dict:
     """Pushes Apple or Google accepted over the last 24 hours, of those sent
-    or failed; pending and skipped ones were never offered."""
+    or failed, as the Push page counts them; pending and skipped ones were
+    never offered."""
     row = await conn.fetchrow(_PUSH_SQL, now - PUSH_WINDOW)
     if not row["finished"]:
         return _no_data("push", "Push deliveries in the last 24 h")
