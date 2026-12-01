@@ -139,3 +139,23 @@ async def test_the_portal_reads_the_last_finished_days_with_gaps_as_zero(db_sess
     assert school["days"] == [{"day": yesterday, "values": {"moodle": 99.5}}]
     assert (sync["since"], sync["days"]) == (None, [])
     assert isinstance(yesterday, date)
+
+
+async def test_the_migration_reruns_and_downgrades(migration_db_url) -> None:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from server.tests.conftest import _alembic
+
+    _alembic(migration_db_url, "upgrade", "a3d8f2c6e1b7")
+    _alembic(migration_db_url, "stamp", "f1a6c3e8b2d4")
+    _alembic(migration_db_url, "upgrade", "a3d8f2c6e1b7")
+    _alembic(migration_db_url, "downgrade", "f1a6c3e8b2d4")
+    engine = create_async_engine(migration_db_url)
+    try:
+        async with engine.connect() as conn:
+            left = (await conn.execute(text(
+                "SELECT to_regclass('daily_trends'), to_regclass('school_checks_15m')"
+            ))).one()
+    finally:
+        await engine.dispose()
+    assert tuple(left) == (None, None)
