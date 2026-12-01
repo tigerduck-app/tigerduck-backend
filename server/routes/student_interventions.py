@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, get_args
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -105,13 +105,16 @@ TEST_PUSH_TITLE = "TigerDuck"
 TEST_PUSH_BODY = "測試通知 Test notification"
 
 
+BIGINT_MAX = 2**63 - 1
+
+
 class InterventionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: Action
     device_id: uuid.UUID | None = None
-    session_id: int | None = None
-    push_job_id: int | None = None
+    session_id: int | None = Field(default=None, ge=1, le=BIGINT_MAX)
+    push_job_id: int | None = Field(default=None, ge=1, le=BIGINT_MAX)
     switch: Switch | None = None
     value: bool | None = None
 
@@ -334,7 +337,10 @@ async def _resend_push(ctx: Context) -> Plan:
         )
     if job.channel in _NOT_RESENT or job.scenario in _NOT_RESENT_SCENARIOS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "this push cannot be resent")
-    device = await _device(ctx) if ctx.body.device_id is not None else None
+    if ctx.body.device_id is not None:
+        device = await _device(ctx)
+    else:
+        device = await ctx.session.get(UserDevice, job.device_id) if job.device_id else None
     device_id = device.id if device is not None else job.device_id
 
     async def run() -> None:
@@ -349,7 +355,7 @@ async def _resend_push(ctx: Context) -> Plan:
                 device_id=device_id,
                 # The original's key first, which the pipeline and the
                 # portal's counts read by its parts.
-                dedupe_key=f"{job.dedupe_key}:resend:{resend}",
+                dedupe_key=f"{job.dedupe_key.split(':resend:')[0]}:resend:{resend}",
                 channel=job.channel,
                 scenario=job.scenario,
                 fire_at=ctx.now,
@@ -691,7 +697,7 @@ async def intervene(
 @admin_router.post("/interventions/{intervention_id}/undo")
 async def undo(
     user_id: uuid.UUID,
-    intervention_id: int,
+    intervention_id: Annotated[int, Path(ge=1, le=BIGINT_MAX)],
     body: UndoBody,
     request: Request,
     actor: AdminActor,
