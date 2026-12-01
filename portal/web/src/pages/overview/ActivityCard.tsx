@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ErrorAlert } from "@/components/page";
 import { api, errorText } from "@/lib/api";
+import { cn } from "@/lib/cn";
 import { num } from "@/pages/status/format";
 import { INTERVALS, type Activity, type Interval } from "./types";
 
@@ -16,25 +17,40 @@ const config = {
   total: { label: "Total", color: "var(--color-ink-2)" },
 } satisfies ChartConfig;
 
-const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+// On Taipei's clock, where the backend starts each point.
+const TZ = "Asia/Taipei";
+const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
+const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { timeZone: TZ, month: "short", day: "numeric" });
 const stamp = (iso: string) =>
-  new Date(iso).toLocaleString("en-GB", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  new Date(iso).toLocaleString("en-GB", { timeZone: TZ, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+const LABEL: Record<Interval, string> = { 10: "10 min", 30: "30 min", 60: "1 h", 720: "12 h", 1440: "1 d", 10080: "7 d" };
+const SHORT: Record<Interval, string> = { 10: "10 m", 30: "30 m", 60: "1 h", 720: "12 h", 1440: "1 d", 10080: "7 d" };
+// A card too narrow for the legend and every interval on one row drops 7 d, then 12 h, then
+// 30 m, but never the one selected; 1 d then ends the group unless 7 d stays.
+const NARROW: Partial<Record<Interval, string>> = {
+  10080: "@max-[470px]/activity:hidden",
+  720: "@max-[425px]/activity:hidden",
+  30: "@max-[370px]/activity:hidden",
+};
+const ENDS_NARROW = "@max-[470px]/activity:data-[spacing=0]:rounded-r-md";
 
 export function ActivityCard() {
-  const [interval, setStep] = React.useState<Interval>(15);
+  const [interval, setStep] = React.useState<Interval>(60);
   const q = useQuery({
     queryKey: ["overview", "activity", interval],
     queryFn: () => api<Activity>(`/api/overview/activity?interval=${interval}`),
     placeholderData: keepPreviousData,
-    refetchInterval: 60_000,
+    // A point of 12 h or more ends at most twice a day.
+    refetchInterval: interval >= 720 ? 600_000 : 60_000,
   });
   const a = q.data;
   const last = a?.points.at(-1);
   const id = React.useId();
-  const activeLabel = `Active · ${interval === 60 ? "1 h" : `${interval} min`}`;
+  const activeLabel = `Active · ${LABEL[interval]}`;
 
   return (
-    <section aria-labelledby={id} className="flex min-w-0 flex-1 flex-col gap-4 rounded-[14px] border border-line bg-surface px-6 pt-4 pb-4 phone:px-4">
+    <section aria-labelledby={id} className="@container/activity flex min-w-0 flex-1 flex-col gap-4 rounded-[14px] border border-line bg-surface px-6 pt-4 pb-4 phone:px-4">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <div className="flex flex-col gap-1">
           <h2 id={id} className="text-[13px] font-medium text-ink-2">
@@ -65,8 +81,12 @@ export function ActivityCard() {
           aria-label="Interval"
         >
           {INTERVALS.map((i) => (
-            <ToggleGroupItem key={i} value={String(i)} className="tabular-nums">
-              {i === 60 ? "1 h" : `${i} m`}
+            <ToggleGroupItem
+              key={i}
+              value={String(i)}
+              className={cn("tabular-nums", i !== interval && NARROW[i], i === 1440 && interval !== 10080 && ENDS_NARROW)}
+            >
+              {SHORT[i]}
             </ToggleGroupItem>
           ))}
           </ToggleGroup>
@@ -78,11 +98,11 @@ export function ActivityCard() {
           config={config}
           className="aspect-auto min-h-0 w-full flex-1"
           role="img"
-          aria-label={`Active students per ${interval} minutes from ${stamp(a.from)} to ${stamp(a.to)}, ${last?.active ?? 0} in the last; ${last?.total ?? 0} in total`}
+          aria-label={`Active students per ${LABEL[interval]} from ${stamp(a.from)} to ${stamp(a.to)}, ${last?.active ?? 0} in the last; ${last?.total ?? 0} in total`}
         >
           <ComposedChart data={a.points} margin={{ left: 0, right: 0, top: 8 }} barCategoryGap={2}>
             <CartesianGrid vertical={false} />
-            <XAxis dataKey="at" tickLine={false} axisLine={false} tickMargin={8} minTickGap={40} tickFormatter={clock} />
+            <XAxis dataKey="at" tickLine={false} axisLine={false} tickMargin={8} minTickGap={40} tickFormatter={interval >= 720 ? day : clock} />
             <YAxis yAxisId="active" tickLine={false} axisLine={false} width={40} />
             <YAxis yAxisId="total" orientation="right" tickLine={false} axisLine={false} width={48} domain={["dataMin - 10", "dataMax + 10"]} allowDecimals={false} />
             <ChartTooltip content={<ChartTooltipContent indicator="dot" labelFormatter={(v) => stamp(String(v))} />} />
