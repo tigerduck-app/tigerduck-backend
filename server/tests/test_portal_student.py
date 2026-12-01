@@ -381,6 +381,10 @@ async def test_the_records_show_on_the_student_page(pool, db_session):
         " VALUES ($1, $2, 'cloud_sync_enabled', false)", user.id, phone.id,
     )
     await pool.execute(
+        "INSERT INTO device_sync_applies (user_id, device_id, result, code, at)"
+        " VALUES ($1, $2, 'applied', NULL, $3)", user.id, phone.id, NOW - timedelta(days=1),
+    )
+    await pool.execute(
         "INSERT INTO device_sync_applies (user_id, device_id, result, code)"
         " VALUES ($1, $2, 'failed', 'decode')", user.id, phone.id,
     )

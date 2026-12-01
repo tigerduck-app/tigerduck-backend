@@ -1153,6 +1153,36 @@ async def _activity_already_registered(
     )
 
 
+def _attempt_code(provider: str, result: SendResult) -> str:
+    """APNs' reason, such as `Unregistered`, over its HTTP status; FCM's
+    status is its code already and its description free text."""
+    reason = result.description
+    if provider == "apns" and str(result.status).isdigit() and reason and reason.isalnum():
+        return reason[:64]
+    return str(result.status)[:64]
+
+
+async def start_cancel_reason(
+    session: AsyncSession, job: PushJob, *, school_tz: str, now: datetime
+) -> str | None:
+    """Why the pipeline would cancel this Live Activity start before its first
+    delivery, by its read-only checks, for the portal's push check."""
+    activity_id = (job.payload or {}).get("activity_id")
+    if not activity_id:
+        return "missing_activity_id"
+    if job.scenario in _CLASS_SCENARIOS and (
+        quiet := await _classes_quiet(
+            session, user_id=job.user_id, day=_class_day(job, school_tz)
+        )
+    ):
+        return quiet
+    if await _activity_already_registered(
+        session, job=job, activity_id=activity_id, now=now
+    ):
+        return "activity_already_running"
+    return None
+
+
 async def _registered(
     session: AsyncSession,
     *,
@@ -1480,7 +1510,7 @@ async def _send_one(
             provider=delivery.provider,
             attempt=delivery.attempts,
             result="accepted" if result.success else "rejected",
-            code=None if result.success else str(result.status)[:64],
+            code=None if result.success else _attempt_code(delivery.provider, result),
             at=datetime.now(UTC),
         )
     )

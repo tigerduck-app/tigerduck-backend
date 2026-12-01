@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +24,7 @@ from server.auth.schemas import AppBuild, DeviceSecret
 from server.db import SessionDep, in_array
 from server.models import DeviceRegistration
 from server.routes.auth import _client_ip
-from server.routes.user_devices import secret_matches
+from server.routes.user_devices import refuse_secret, secret_matches
 
 router = APIRouter(prefix="/crashes", tags=["crashes"])
 
@@ -36,6 +36,9 @@ MAX_FRAMES = 64
 UPLOAD_MAX_CALLS = 10
 UPLOAD_IP_MAX_CALLS = 300
 UPLOAD_WINDOW_SECONDS = 3600
+# Reports a device stores in a day; past it the rest are refused, so a looping
+# app cannot fill the table.
+DEVICE_DAILY_MAX = 50
 
 # One line of text: Postgres text cannot hold a NUL.
 Line = Annotated[str, StringConstraints(pattern=r"^[^\x00-\x1f\x7f]*$")]
@@ -62,11 +65,12 @@ class CrashReportIn(BaseModel):
     user_id: uuid.UUID | None = None
     source: Literal["metrickit", "exit_info", "uncaught_handler"]
     platform: Literal["ios", "ipados", "macos", "android"]
-    app_version: Line = Field(min_length=1, max_length=32)
+    app_version: str = Field(min_length=1, max_length=32, pattern=r"^[0-9A-Za-z.+_-]+$")
     app_build: AppBuild | None = None
     os_version: Line = Field(max_length=32)
     model: Line = Field(max_length=64)
-    exception_type: Line = Field(min_length=1, max_length=128)
+    # A type, never a message: no colon, as in Kotlin's "Type: message".
+    exception_type: str = Field(min_length=1, max_length=96, pattern=r"^[^\x00-\x1f\x7f:]*$")
     occurred_at: AwareDatetime
     frames: list[CrashFrame] = Field(min_length=1, max_length=MAX_FRAMES)
 
@@ -79,7 +83,7 @@ class CrashUpload(BaseModel):
 
 class AnonymousCrashUpload(CrashUpload):
     # As `AnonymousDeviceRequest.device_id`.
-    device_id: str = Field(min_length=8, max_length=59)
+    device_id: Line = Field(min_length=8, max_length=59)
     device_secret: DeviceSecret
 
 
@@ -121,9 +125,26 @@ async def _accounts(
     return {user_id: device_id for user_id, device_id in rows.all()}
 
 
-async def _store(session: AsyncSession, client_device_id: str, reports: list[CrashReportIn]) -> None:
+async def _store(
+    session: AsyncSession,
+    client_device_id: str,
+    reports: list[CrashReportIn],
+    *,
+    device_id: uuid.UUID | None = None,
+) -> None:
+    """Stores the reports up to the device's daily cap; `device_id` is the
+    signed-in device row, kept for a report that names no account of it."""
     now = datetime.now(UTC)
     kept_from = now - timedelta(days=CRASH_RETENTION_DAYS)
+    stored_today = await session.scalar(
+        select(func.count()).where(
+            CrashReport.client_device_id == client_device_id,
+            CrashReport.received_at > now - timedelta(days=1),
+        )
+    )
+    room = DEVICE_DAILY_MAX - stored_today
+    if room <= 0:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too_many_crash_reports")
     accounts = await _accounts(session, client_device_id, {r.user_id for r in reports if r.user_id})
     rows = []
     for report in reports:
@@ -131,12 +152,12 @@ async def _store(session: AsyncSession, client_device_id: str, reports: list[Cra
             continue
         frames = [f.model_dump(exclude_none=True) for f in report.frames]
         top = top_frame(frames)
-        device_id = accounts.get(report.user_id) if report.user_id else None
+        claimed = accounts.get(report.user_id) if report.user_id else None
         rows.append({
             "client_device_id": client_device_id,
             "client_report_id": report.client_report_id,
-            "user_id": report.user_id if device_id else None,
-            "device_id": device_id,
+            "user_id": report.user_id if claimed else None,
+            "device_id": claimed or device_id,
             "platform": report.platform,
             "app_version": report.app_version,
             "app_build": report.app_build or None,
@@ -150,6 +171,7 @@ async def _store(session: AsyncSession, client_device_id: str, reports: list[Cra
             # A clock ahead of the server's would sort a crash into the future.
             "occurred_at": min(report.occurred_at, now),
         })
+    rows = rows[:room]
     if rows:
         await session.execute(
             pg_insert(CrashReport).values(rows).on_conflict_do_nothing(
@@ -167,8 +189,11 @@ async def upload_crashes(
     client_device_id = await session.scalar(
         select(UserDevice.client_device_id).where(UserDevice.id == auth.device_id)
     )
+    if client_device_id is None:
+        # A phone signed into another account since loses this row.
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "device_not_found")
     _limit(request.app.state.crash_upload_limiter, client_device_id)
-    await _store(session, client_device_id, upload.reports)
+    await _store(session, client_device_id, upload.reports, device_id=auth.device_id)
 
 
 @router.post("/anonymous", status_code=status.HTTP_204_NO_CONTENT)
@@ -178,8 +203,9 @@ async def upload_anonymous_crashes(
     """A signed-out device's reports, owned by the `device_secret` its
     anonymous registration bound; a row with none takes no reports."""
     _limit(request.app.state.crash_ip_limiter, _client_ip(request))
-    _limit(request.app.state.crash_upload_limiter, upload.device_id)
     row = await session.get(DeviceRegistration, upload.device_id)
     if row is None or row.secret_hash is None or not secret_matches(row, upload.device_secret):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "device_secret_invalid")
+        refuse_secret(upload.device_id, "crash_upload")
+    # After the secret, so a wrong one cannot spend this device's uploads.
+    _limit(request.app.state.crash_upload_limiter, upload.device_id)
     await _store(session, upload.device_id, upload.reports)

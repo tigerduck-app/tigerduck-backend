@@ -613,6 +613,10 @@ async def test_unregistered_token_invalidated(
         )
     ).scalar_one()
     assert delivery.failure_code == "unregistered"
+    attempt = await db_session.scalar(
+        select(PushAttempt.code).where(PushAttempt.push_job_id == job.id)
+    )
+    assert attempt == "Unregistered"
 
 
 @pytest.mark.parametrize(
