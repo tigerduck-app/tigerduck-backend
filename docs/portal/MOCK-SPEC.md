@@ -257,7 +257,8 @@ row. Then the adoption chart and, phase 2, the minimum versions.
   stored on `user_devices`. An F-Droid build ("4.1.0-fdroid") is its own version row under its
   minor. A build of `null` is "unknown" (Q15).
 - `GET /api/analytics/app-versions/{family}/{version}` (new; replaces today's per-platform detail)
-  → `VersionDetail`.
+  → `VersionDetail`. Every share is out of the version's devices, so class reminders, a student's
+  setting, count the devices of students who have them on.
 - `GET /api/analytics/app-versions/daily?family=&days=7|30|90` (new) → `{ family, since, days: [{
   day,
   minors: { "4.1": 812, ... } }] }`. "Active" is a sign-in, refresh or sync that Taipei day (Q66),

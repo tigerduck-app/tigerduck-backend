@@ -16,7 +16,8 @@ from .users import (
     ACCOUNT_DEVICES,
     ANDROID_PLATFORMS,
     APPLE_PLATFORMS,
-    FEATURE_COUNTS,
+    CLASS_REMINDERS_ON,
+    DEVICE_FEATURE_COUNTS,
     NOTIFICATION_DOC,
 )
 
@@ -50,8 +51,10 @@ SELECT ud.platform, {_BUILD} AS build, NULLIF(btrim(ud.os_version), '') AS os_ve
 WHERE ud.deleted_at IS NULL AND {_FAMILY} = $1 AND {_VERSION} = $2
 """
 
+# The dialog shows every share out of the version's devices, so class
+# reminders count the devices of users who have them on.
 _DETAIL_FEATURES_SQL = f"""
-SELECT {FEATURE_COUNTS}
+SELECT count(*) FILTER (WHERE {CLASS_REMINDERS_ON}) AS class_reminders, {DEVICE_FEATURE_COUNTS}
 {ACCOUNT_DEVICES}
 {NOTIFICATION_DOC}
 WHERE ud.deleted_at IS NULL AND {_FAMILY} = $1 AND {_VERSION} = $2
@@ -180,7 +183,7 @@ async def daily(
             {"day": day, "minors": {m: by_day.get(day, {}).get(m, 0) for m in minors}}
             for day in (first + timedelta(days=n) for n in range((today - first).days + 1))
         ]
-        if rows
+        if since
         else [],
     }
 

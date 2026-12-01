@@ -158,10 +158,9 @@ GROUP BY 1, 2
 ORDER BY 1, 2
 """
 
-# Each feature switch's devices over `ud` and `u`, with NOTIFICATION_DOC
-# joined. Class reminders are a user's setting, so they count users.
-FEATURE_COUNTS = f"""
-    count(DISTINCT u.id) FILTER (WHERE {CLASS_REMINDERS_ON}) AS class_reminders,
+# Each device switch's devices over `ud`. Class reminders, a user's setting
+# read with NOTIFICATION_DOC joined, are counted by each caller.
+DEVICE_FEATURE_COUNTS = """
     count(*) FILTER (WHERE ud.bulletin_push_enabled) AS bulletin_push,
     count(*) FILTER (WHERE ud.sync_live_activity) AS live_activity,
     count(*) FILTER (WHERE ud.sync_assignment_reminders) AS assignment_reminders,
@@ -170,7 +169,9 @@ FEATURE_COUNTS = f"""
 """
 
 _FEATURES_SQL = f"""
-SELECT count(DISTINCT u.id) AS users, {FEATURE_COUNTS}
+SELECT count(DISTINCT u.id) AS users,
+       count(DISTINCT u.id) FILTER (WHERE {CLASS_REMINDERS_ON}) AS class_reminders,
+       {DEVICE_FEATURE_COUNTS}
 {ACCOUNT_DEVICES}
 {NOTIFICATION_DOC}
 WHERE ud.deleted_at IS NULL

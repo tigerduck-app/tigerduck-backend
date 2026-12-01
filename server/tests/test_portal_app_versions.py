@@ -136,6 +136,8 @@ async def test_one_version_split(pool, db_session) -> None:
     ]
     assert body["models"] == [{"model": "iPhone17,1", "devices": 2}, {"model": None, "devices": 1}]
     assert (body["features"]["cloud_sync"], body["features"]["bulletin_push"]) == (1, 1)
+    # Out of the version's devices, as every other share of the dialog.
+    assert body["features"]["class_reminders"] == 3
     assert body["last_seen"] == {"day": 1, "week": 1, "month": 0, "older": 1}
 
 
@@ -182,6 +184,20 @@ async def test_daily_active_devices_by_minor_since_the_record_began(pool, db_ses
     assert month["days"][0] == {"day": TODAY - timedelta(days=20), "minors": {"4.1": 0, "4.0": 1}}
     android = await routes.daily(pool, "android", 7)
     assert android["days"] == [{"day": TODAY, "minors": {"4.1": 1}}]
+
+
+async def test_a_range_with_no_active_device_still_has_its_days(pool, db_session) -> None:
+    (phone,) = await _devices(db_session, {"platform": "ios"})
+    db_session.add(DeviceActiveDay(device_id=phone.id, day=TODAY - timedelta(days=8), first_at=NOW,
+                                   last_at=NOW, app_version="4.1.0", channel="apple"))
+    await db_session.commit()
+
+    body = await routes.daily(pool, "apple", 7)
+
+    assert body["days"] == [
+        {"day": TODAY - timedelta(days=n), "minors": {}} for n in range(6, -1, -1)
+    ]
+    assert (await routes.daily(pool, "android", 7))["days"] == []
 
 
 async def test_daily_takes_only_its_ranges(pool) -> None:
