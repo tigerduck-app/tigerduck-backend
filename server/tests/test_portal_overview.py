@@ -1,0 +1,309 @@
+"""The portal's Overview (docs/portal/MOCK-SPEC.md 2.1): each light's state
+at its threshold edges, `no_data`, `stale` and `unknown`, the review card's
+counts, and the accounts active per interval, run against the server's
+tables. In the server suite for the reason test_portal_sync_job_retry.py
+gives."""
+
+from __future__ import annotations
+
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import asyncpg
+import pytest
+import pytest_asyncio
+from fastapi import HTTPException
+from sqlalchemy import update
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from portal.app.db import _asyncpg_dsn
+from portal.app.routes import overview as routes
+from server.auth.models import PushJob, User, UserActivityBucket
+from server.course_announcements.models import CourseAnnouncementItem
+from server.tests.conftest import (
+    AnnouncementCourse,
+    extracted_change,
+    extraction_answer,
+)
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+NOW = datetime(2026, 12, 1, 9, 7, 30, tzinfo=UTC)
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def pool(test_settings, db_session):
+    p = await asyncpg.create_pool(_asyncpg_dsn(test_settings.database_url), min_size=1, max_size=2)
+    yield p
+    await p.close()
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def backup_status(pool):
+    """ops.backup_status as monitoring/postgres/monitor-role.sh creates it."""
+    await pool.execute(
+        "CREATE SCHEMA IF NOT EXISTS ops;"
+        " CREATE TABLE IF NOT EXISTS ops.backup_status"
+        " (kind text PRIMARY KEY, last_success_at timestamptz, last_failure_at timestamptz)"
+    )
+    yield
+    await pool.execute("DROP SCHEMA ops CASCADE")
+
+
+async def _job(db_session) -> PushJob:
+    user = User(student_id="b1")
+    db_session.add(user)
+    await db_session.flush()
+    job = PushJob(user_id=user.id, dedupe_key="k", channel="system", scenario="s", fire_at=NOW,
+                  payload={}, status="sent")
+    db_session.add(job)
+    await db_session.commit()
+    return job
+
+
+async def _deliveries(pool, job: PushJob, status: str, n: int, at: datetime) -> None:
+    await pool.execute(
+        "INSERT INTO push_deliveries (push_job_id, user_id, provider, token_kind, token_hash,"
+        " status, updated_at, next_retry_at)"
+        " SELECT $1, $2, 'apns', 'standard', $3 || g, $3, $4, $4 FROM generate_series(1, $5) g",
+        job.id, job.user_id, status, at, n,
+    )
+
+
+async def _light(pool, check) -> dict:
+    async with pool.acquire() as conn:
+        return await check(conn, NOW)
+
+
+@pytest.mark.parametrize(
+    ("failed", "state", "value"),
+    [(1, "ok", "99.0%"), (2, "warn", "98.0%"), (3, "warn", "97.0%"), (4, "bad", "96.0%")],
+)
+async def test_push_is_the_accepted_share_of_the_last_day(
+    pool, db_session, failed, state, value
+) -> None:
+    job = await _job(db_session)
+    await _deliveries(pool, job, "sent", 100 - failed, NOW - timedelta(minutes=5))
+    await _deliveries(pool, job, "failed", failed, NOW - timedelta(hours=23))
+    light = await _light(pool, routes._push)
+    assert (light["state"], light["value"]) == (state, value)
+    assert light["detail"] == f"{100 - failed} of 100 accepted"
+
+
+async def test_push_counts_only_accepted_and_failed_of_the_last_day(pool, db_session) -> None:
+    job = await _job(db_session)
+    await _deliveries(pool, job, "sent", 3, NOW - timedelta(minutes=70))
+    for status in ("pending", "skipped"):
+        await _deliveries(pool, job, status, 5, NOW - timedelta(minutes=5))
+    await _deliveries(pool, job, "failed", 5, NOW - timedelta(hours=25))
+    light = await _light(pool, routes._push)
+    assert light["detail"] == "3 of 3 accepted"
+    history = light["history"]
+    assert len(history) == 24
+    assert history[-1]["at"] == NOW.replace(minute=0, second=0)
+    assert [p["value"] for p in history[-3:]] == [3, 0, 0]
+
+
+async def test_push_without_deliveries_has_no_data_and_goes_stale(pool, db_session) -> None:
+    job = await _job(db_session)
+    assert (await _light(pool, routes._push))["state"] == "no_data"
+    await _deliveries(pool, job, "sent", 1, NOW - timedelta(minutes=31))
+    light = await _light(pool, routes._push)
+    assert (light["state"], light["last_state"]) == ("stale", "ok")
+
+
+@pytest.mark.parametrize(
+    ("pending", "waited", "state", "detail"),
+    [
+        (0, None, "ok", None),
+        (3, timedelta(hours=23), "ok", "Oldest waiting 23 h"),
+        (3, timedelta(hours=25), "warn", "Oldest waiting 1 d"),
+        (21, timedelta(minutes=5), "warn", "Oldest waiting 5 min"),
+        (3, timedelta(days=3, minutes=1), "bad", "Oldest waiting 3 d"),
+    ],
+)
+async def test_reviews_turn_on_the_oldest_wait_and_the_count(pending, waited, state, detail) -> None:
+    stats = {"pending": pending, "oldest_pending_at": waited and NOW - waited}
+    light = routes._reviews(stats, NOW)
+    assert (light["state"], light["value"], light["detail"]) == (state, str(pending), detail)
+
+
+async def test_review_stats_count_the_inbox_and_the_last_30_days(
+    pool, announcement_course: AnnouncementCourse
+) -> None:
+    for n in (1, 2, 3, 4):
+        await announcement_course.post(n)
+        await announcement_course.extract(
+            extraction_answer(labels=["class_cancel"], course_changes=[extracted_change()])
+        )
+    ids = {n: (await announcement_course.items(f"{100 + n}-{900 + n}"))[0].id for n in (1, 2, 3, 4)}
+    decided = {
+        1: ("pending", None),
+        2: ("approved", NOW - timedelta(days=29)),
+        3: ("superseded", NOW - timedelta(days=1)),
+        4: ("rejected", NOW - timedelta(days=31)),
+    }
+    async with announcement_course.factory() as session:
+        for n, (state, at) in decided.items():
+            await session.execute(
+                update(CourseAnnouncementItem)
+                .where(CourseAnnouncementItem.id == ids[n])
+                .values(state=state, decided_at=at, created_at=NOW - timedelta(days=n))
+            )
+        await session.commit()
+    async with pool.acquire() as conn:
+        stats = await routes._review_stats(conn, NOW)
+    assert stats == {
+        "pending": 1,
+        "oldest_pending_at": NOW - timedelta(days=1),
+        "reviewed_30d": 2,
+        "approved_30d": 1,
+        "rejected_30d": 1,
+    }
+
+
+async def test_backup_without_its_table_or_a_run_has_no_data(pool, db_session) -> None:
+    assert (await _light(pool, routes._backup))["needs"] == "ops.backup_status"
+
+
+@pytest.mark.parametrize(
+    ("success", "failure", "state", "value"),
+    [
+        (timedelta(hours=8, minutes=29), None, "ok", "8 h ago"),
+        (timedelta(hours=8, minutes=31), None, "warn", "8 h ago"),
+        (timedelta(hours=2), timedelta(hours=1), "warn", "2 h ago"),
+        (timedelta(hours=2), timedelta(hours=3), "ok", "2 h ago"),
+        (timedelta(hours=16, minutes=31), timedelta(hours=1), "bad", "16 h ago"),
+        (None, timedelta(hours=1), "bad", "Failed"),
+    ],
+)
+async def test_backup_turns_on_the_last_success_and_failure(
+    pool, db_session, backup_status, success, failure, state, value
+) -> None:
+    await pool.execute(
+        "INSERT INTO ops.backup_status VALUES ('snapshot', $1, $2)",
+        success and NOW - success,
+        failure and NOW - failure,
+    )
+    light = await _light(pool, routes._backup)
+    assert (light["state"], light["value"]) == (state, value)
+    failed_last = failure is not None and (success is None or failure < success)
+    assert (light["detail"] is not None) == failed_last
+
+
+async def test_backup_goes_stale_when_no_run_is_recorded(pool, db_session, backup_status) -> None:
+    assert (await _light(pool, routes._backup))["state"] == "no_data"
+    await pool.execute(
+        "INSERT INTO ops.backup_status VALUES ('snapshot', $1, NULL)", NOW - timedelta(hours=9, minutes=1)
+    )
+    light = await _light(pool, routes._backup)
+    assert (light["state"], light["last_state"]) == ("stale", "warn")
+
+
+async def _pin_set(pool, name: str, expires: timedelta, results: dict) -> None:
+    await pool.execute(
+        "INSERT INTO tls_pin_sets (id, domains, pins, expires_at, monitored_hosts, watch_results,"
+        " updated_at) VALUES ($1, '[]', '[]', $2, $3, $4, now())",
+        name, NOW + expires, json.dumps(list(results)), json.dumps(results),
+    )
+
+
+def _check(at: datetime, matches: int | None = 1) -> dict:
+    return {"checked_at": at.isoformat(), "gauges": {"trusted": 1, "matches": matches, "chain": ""}}
+
+
+@pytest.mark.parametrize(
+    ("days", "matches", "state", "detail"),
+    [
+        (60, 1, "ok", "First pin set expires Jan 30"),
+        (59, 1, "warn", "First pin set expires Jan 29"),
+        (30, 1, "warn", "First pin set expires Dec 31"),
+        (29, 1, "bad", "First pin set expires Dec 30"),
+        (200, 0, "bad", "b.example matches no pin"),
+    ],
+)
+async def test_tls_turns_on_the_first_expiry_and_the_pins_served(
+    pool, db_session, days, matches, state, detail
+) -> None:
+    await _pin_set(pool, "a", timedelta(days=days, hours=1), {"a.example": _check(NOW)})
+    await _pin_set(pool, "b", timedelta(days=300), {"b.example": _check(NOW, matches)})
+    light = await _light(pool, routes._tls)
+    assert (light["state"], light["value"], light["detail"]) == (state, f"{days} d", detail)
+
+
+async def test_tls_without_sets_has_no_data_and_goes_stale(pool, db_session) -> None:
+    assert (await _light(pool, routes._tls))["state"] == "no_data"
+    await _pin_set(pool, "a", timedelta(days=90), {"a.example": _check(NOW - timedelta(days=1, minutes=1))})
+    light = await _light(pool, routes._tls)
+    assert (light["state"], light["last_state"]) == ("stale", "ok")
+
+
+async def test_the_overview_lists_every_light_and_a_failed_check_is_unknown(
+    pool, db_session, monkeypatch
+) -> None:
+    async def broken(conn, now):
+        raise asyncpg.UndefinedTableError("relation does not exist")
+
+    monkeypatch.setattr(routes, "_tls", broken)
+    body = await routes.overview(pool)
+    lights = {light["key"]: light for light in body["lights"]}
+    assert list(lights) == ["backend", "moodle_queue", "push", "school", "reviews", "backup", "tls"]
+    assert {k for k, light in lights.items() if light["state"] == "no_data"} == {
+        "backend", "moodle_queue", "school", "push", "backup",
+    }
+    assert lights["backend"]["needs"] == "G9, job results"
+    assert (lights["tls"]["state"], lights["tls"]["error"]) == ("unknown", "UndefinedTableError")
+    assert body["reviews"]["pending"] == 0
+
+
+async def _active(db_session, user: User, family: str, *buckets: datetime) -> None:
+    db_session.add_all(
+        UserActivityBucket(bucket=b, family=family, user_id=user.id) for b in buckets
+    )
+
+
+async def test_activity_counts_distinct_accounts_per_interval(pool, db_session) -> None:
+    ann = User(student_id="b1", created_at=NOW - timedelta(days=30))
+    ben = User(student_id="b2", created_at=NOW - timedelta(hours=1))
+    gone = User(student_id="b3", created_at=NOW - timedelta(days=30),
+                deleted_at=NOW - timedelta(minutes=30))
+    db_session.add_all([ann, ben, gone])
+    await db_session.flush()
+    last = datetime(2026, 12, 1, 8, 45, tzinfo=UTC)
+    await _active(db_session, ann, "apple", last, last + timedelta(minutes=5))
+    await _active(db_session, ann, "android", last + timedelta(minutes=10))
+    await _active(db_session, ben, "android", last, last - timedelta(minutes=15))
+    # In the interval still running, so in no point.
+    await _active(db_session, ben, "android", last + timedelta(minutes=15))
+    await db_session.commit()
+
+    async with pool.acquire() as conn:
+        body = await routes.activity_points(conn, NOW, 15)
+        android = await routes.activity_points(conn, NOW, 15, "android")
+    points = body["points"]
+    assert (body["from"], body["to"], len(points)) == (
+        datetime(2026, 11, 30, 21, tzinfo=UTC), datetime(2026, 12, 1, 9, tzinfo=UTC), 48
+    )
+    assert [(p["at"], p["active"], p["total"]) for p in points[-3:]] == [
+        (last - timedelta(minutes=30), 0, 3),
+        (last - timedelta(minutes=15), 1, 2),
+        (last, 2, 2),
+    ]
+    assert [p["active"] for p in android["points"][-2:]] == [1, 2]
+
+
+@pytest.mark.parametrize("interval", [10, 15, 30, 60])
+async def test_each_interval_spans_its_hours(pool, db_session, interval) -> None:
+    async with pool.acquire() as conn:
+        body = await routes.activity_points(conn, NOW, interval)
+    assert body["to"] - body["from"] == timedelta(hours=routes.SPAN_HOURS[interval])
+    assert len(body["points"]) == routes.SPAN_HOURS[interval] * 60 // interval
+
+
+async def test_another_interval_is_refused(pool) -> None:
+    with pytest.raises(HTTPException) as refused:
+        await routes.activity(interval=20, family=None, pool=pool)
+    assert refused.value.status_code == 422
