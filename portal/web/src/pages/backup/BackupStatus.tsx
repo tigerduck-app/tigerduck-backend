@@ -100,7 +100,7 @@ function Body({ s }: { s: Status }) {
     { label: "Off-site", state: copy("offsite").state, value: STATE[copy("offsite").state][0] },
     {
       label: "R2",
-      state: !r2Known ? "not_configured" : r2Used > s.r2_cap_bytes ? "failed" : r2Used > s.r2_warn_bytes ? "stale" : "ok",
+      state: !r2Known ? "not_configured" : r2Used > s.r2_cap_bytes ? "failed" : r2Used >= s.r2_warn_bytes ? "stale" : "ok",
       value: r2Known ? fileSize(r2Used) : "—",
       note: `of ${fileSize(s.r2_cap_bytes)}`,
       bar: r2Known ? [r2Used, s.r2_cap_bytes] : undefined,

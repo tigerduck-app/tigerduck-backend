@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..db import get_pool
-from .backup_status import SNAPSHOT_FAILED, SNAPSHOT_STALE, backup_state
+from .backup_status import latest_parts, run_state
 from .users import PUSH_OUTCOMES
 
 router = APIRouter(prefix="/api/overview")
@@ -206,7 +206,7 @@ async def _backup(conn, now: datetime) -> dict:
     failure = row["last_failure_at"] and row["last_failure_at"].astimezone(TAIPEI)
     failed_last = failure is not None and (success is None or failure > success)
     since = now - success if success else None
-    state: State = _BACKUP_STATE[backup_state(row, now, SNAPSHOT_STALE, SNAPSHOT_FAILED)]
+    state: State = _BACKUP_STATE[run_state(row, await latest_parts(conn), now)]
     detail = f"Last run failed at {failure:%H:%M}" if failed_last and failure else None
     return _measured(
         "backup",

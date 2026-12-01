@@ -68,7 +68,8 @@ RETENTION_PURGES = (
     ("crash_report_retention", prune_crash_reports),
 )
 
-# Each purge's window, recorded with what it deleted for the portal.
+# Each purge's window, recorded with what it deleted for the portal; a purge of
+# several tables records the shortest, so nothing is kept less than it shows.
 RETENTION_DAYS = {
     "bulletin_retention": lambda s: s.bulletin_retention_days,
     "sync_changelog_retention": lambda s: s.sync_changelog_retention_days,
@@ -76,9 +77,12 @@ RETENTION_DAYS = {
     "admin_audit_retention": lambda s: s.admin_audit_retention_days,
     "sync_history_retention": lambda s: s.sync_history_retention_days,
     "auth_session_retention": lambda s: s.auth_session_retention_days,
-    "device_history_retention": lambda s: s.device_active_day_retention_days,
+    "device_history_retention": lambda s: min(
+        s.device_active_day_retention_days, s.version_report_retention_days, s.push_token_retention_days,
+        s.retired_device_retention_days, s.user_activity_retention_days,
+    ),
     "announcement_text_retention": lambda s: s.announcement_text_retention_days,
-    "timeline_record_retention": lambda s: max(RECORD_RETENTION_DAYS.values()),
+    "timeline_record_retention": lambda s: min(RECORD_RETENTION_DAYS.values()),
     "crash_report_retention": lambda s: CRASH_RETENTION_DAYS,
 }
 assert set(RETENTION_DAYS) == {job_id for job_id, _ in RETENTION_PURGES}
