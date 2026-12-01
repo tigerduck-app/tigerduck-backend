@@ -57,6 +57,7 @@ services:
       - tigerduck-db
       - tigerduck-host
       - tigerduck-admin
+      - tigerduck-monitoring
     ports:
       - "40010:40010"
   prometheus:

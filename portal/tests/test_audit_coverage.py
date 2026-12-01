@@ -77,8 +77,6 @@ OTHER_READS = {
     ("device_lists.py", "get_list"),
     ("device_lists.py", "list_lists"),
     ("links.py", "list_links"),
-    ("logs.py", "data"),
-    ("logs.py", "tabs"),
     ("moodle/status.py", "moodle_status"),
     ("overview.py", "activity"),
     ("overview.py", "overview"),

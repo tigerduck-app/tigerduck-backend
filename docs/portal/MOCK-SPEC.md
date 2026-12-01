@@ -547,16 +547,21 @@ Range (15 minutes to one year, Loki's retention), Contains, a student-or-device 
 level and service menus; Live, polling every 2 seconds for lines newer than the newest; a
 virtualized list (TanStack Virtual, 1,000 lines at most, newest first); a Grafana Explore link on
 the same range and labels. Range, levels and services are in the URL; the contains text and the
-student or device text only in the POST body. Today's `/api/logs/tabs` and `/api/logs/data`
-(docker tails) go.
+student or device text only in the POST body. Services are the compose services Alloy labels
+lines with; levels map onto Loki's `detected_level` (a line without one shows as info). The
+portal joins `tigerduck-monitoring` to reach Loki. The docker tails (`/api/logs/tabs`,
+`/api/logs/data`) are gone.
 
 - `POST /logs/query { from, to, levels, services, contains, subject: { kind: "student" | "device",
   text } | null, limit, after? }` → `{ lines: [{ ts, level, service, event, kv: [[key, value]] }],
   truncated, subject: { kind, found } | null, facets: { level, service } }`.
 - The backend resolves the subject to internal ids (student id or exact name; either device id)
-  and filters on the `user` or `device` fields the lines already carry; no new ids go into logs. A
-  student search writes an audit row `logs.search_by_student` with the internal id and no text.
-  422 when `from` is older than one year or not before `to`.
+  and filters on the `user_id` and `device_id` fields the backend's lines already carry; no new
+  ids go into logs. A student search writes an audit row `logs.search_by_student` with the
+  internal id and no text, once per operator and account in 10 minutes as `user.view` does, since
+  Live polls. 422 when `from` is older than one year or not before `to`.
+- `facets` count each level within the chosen services and each service within the chosen levels,
+  over the whole range; a Live poll (`after`) returns only new lines and empty facets.
 
 ### 2.10 Audit log `/audit`, phase 2 (Q21, Q57)
 
