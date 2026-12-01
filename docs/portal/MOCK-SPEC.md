@@ -551,7 +551,8 @@ dialog opened by `?crash=<id>` with the top frames, whether they are symbolicate
 the signature occurred in 30 days. "Since <date>" shows where the data starts.
 
 - `GET /crashes?page=&per_page=&sort=-at&platform=&app_version=&exception_type=&source=` →
-  `ListPage<CrashRow>` with `facets`.
+  `ListPage<CrashRow>` with `facets`. Each filter's values repeat (`platform=ios&platform=android`),
+  since an exception type can hold a comma.
 - `GET /crashes/summary` → `{ last_7d, devices_7d, previous_7d, top: [{ exception_type, top_frame,
   count }], starts_at }`.
 - `GET /crashes/{id}` → `CrashDetail` (`frames: [{ index, image, symbol, location }]`,

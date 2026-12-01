@@ -178,21 +178,30 @@ async def _store(
             CrashReport.received_at > now - timedelta(days=1),
         )
     )
-    room = DEVICE_DAILY_MAX - stored_today
+    accounts = await _accounts(
+        session, client_device_id, {r.user_id for r in fresh if r.user_id}, registered_at
+    )
+    kept = fresh[: DEVICE_DAILY_MAX - stored_today]
     if registered_at is not None:
+        # The signed-out devices' shared cap is on the reports that name no account.
         unnamed_today = await session.scalar(
             select(func.count()).where(
                 CrashReport.device_id.is_(None), CrashReport.received_at > now - timedelta(days=1)
             )
         )
-        room = min(room, ANONYMOUS_DAILY_MAX - unnamed_today)
-    if room <= 0:
+        room = ANONYMOUS_DAILY_MAX - unnamed_today
+        capped = []
+        for report in kept:
+            if report.user_id not in accounts:
+                if room <= 0:
+                    continue
+                room -= 1
+            capped.append(report)
+        kept = capped
+    if not kept:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too_many_crash_reports")
-    accounts = await _accounts(
-        session, client_device_id, {r.user_id for r in fresh if r.user_id}, registered_at
-    )
     rows = []
-    for report in fresh[:room]:
+    for report in kept:
         frames = [f.model_dump(exclude_none=True) for f in report.frames]
         top = top_frame(frames)
         claimed = accounts.get(report.user_id) if report.user_id else None

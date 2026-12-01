@@ -176,6 +176,27 @@ async def test_signed_out_devices_share_a_daily_cap(client, monkeypatch):
     assert [r.client_device_id for r in await _stored(client)] == ["ipad-0001"]
 
 
+async def test_the_shared_cap_leaves_a_named_report_room(client, monkeypatch):
+    monkeypatch.setattr(crashes, "ANONYMOUS_DAILY_MAX", 1)
+    await _register(client, "ipad-0002")
+    await _register(client)
+    await do_login(client)
+    phone = await _phone(client)
+    filled = await client.post("/v4/crashes/anonymous", json={
+        "device_id": "ipad-0002", "device_secret": SECRET, "reports": [_report()],
+    })
+
+    sent = await client.post("/v4/crashes/anonymous", json={
+        "device_id": "iphone-abc", "device_secret": SECRET,
+        "reports": [_report("report-0002"), _report("report-0003", user_id=str(phone.user_id))],
+    })
+
+    assert (filled.status_code, sent.status_code) == (204, 204)
+    assert [(r.client_report_id, r.user_id) for r in await _stored(client)] == [
+        ("report-0001", None), ("report-0003", phone.user_id),
+    ]
+
+
 async def test_overlapping_signed_out_uploads_share_the_daily_cap(client, monkeypatch):
     monkeypatch.setattr(crashes, "ANONYMOUS_DAILY_MAX", 1)
     devices = ("ipad-0001", "ipad-0002")
