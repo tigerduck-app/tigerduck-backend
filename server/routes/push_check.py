@@ -15,17 +15,23 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, or_, select
 
 from server.admin_audit import AdminAuditLog
-from server.auth.models import PUSH_JOB_PENDING_WHERE, DevicePushToken, PushJob, User, UserDevice
+from server.auth.models import (
+    PUSH_JOB_PENDING_WHERE,
+    DevicePushToken,
+    PushJob,
+    User,
+    UserDevice,
+)
 from server.bulletins.user_dispatch import CHANNEL as BULLETIN_CHANNEL
+from server.config import Settings
 from server.db import SessionDep
-from server.sync.models import UserBulletinSubscription
 from server.push.client_versions import schedules_reminders_locally
 from server.push.course_reminders import CHANNEL as COURSE_CHANNEL
 from server.push.dedupe import SCHEDULE_CHANNEL
-from server.config import Settings
 from server.push.pipeline import recipient_rules, send_cancel_reason, token_kind_for
 from server.push.reminders import CHANNEL as REMINDER_CHANNEL
 from server.security import AdminActor, require_shared_secret
+from server.sync.models import UserBulletinSubscription
 
 admin_router = APIRouter(
     prefix="/admin/students/{user_id}",
@@ -93,9 +99,11 @@ async def _next_job(
         query = query.where(PushJob.payload["source_device_id"].astext.is_distinct_from(str(device_id)))
     skipped = None
     for job, at in (await session.execute(query.limit(_JOBS_LOOKED_AT))).all():
-        reason = await send_cancel_reason(session, job, device_id=device_id, settings=settings, now=now)
+        reason, held_until = await send_cancel_reason(
+            session, job, device_id=device_id, settings=settings, now=now
+        )
         if reason is None:
-            return at, None
+            return max(at, held_until) if held_until else at, None
         skipped = skipped or reason
     return None, skipped
 
@@ -144,6 +152,7 @@ async def push_check(
             select(func.count()).where(
                 UserBulletinSubscription.device_id == device.id,
                 UserBulletinSubscription.enabled.is_(True),
+                UserBulletinSubscription.deleted_at.is_(None),
             )
         )
         checks.append(_check("due", "Bulletin subscriptions", bool(subscribed), str(subscribed)))

@@ -565,7 +565,7 @@ async def test_the_push_check_names_a_reminder_whose_countdown_already_rang(
     settings = test_settings.model_copy(update={"push_countdown_dedupe_window_seconds": 300})
 
     reasons = [
-        await send_cancel_reason(db_session, reminder, device_id=d.id, settings=settings, now=datetime.now(UTC))
+        (await send_cancel_reason(db_session, reminder, device_id=d.id, settings=settings, now=datetime.now(UTC)))[0]
         for d in (registered, unregistered)
     ]
 

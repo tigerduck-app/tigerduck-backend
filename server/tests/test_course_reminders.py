@@ -1437,7 +1437,7 @@ async def test_the_push_check_names_a_reminder_whose_class_was_cancelled(
 
     after = await send_cancel_reason(db_session, job, device_id=job.device_id, settings=settings, now=local)
 
-    assert (before, after) == (None, "class_changed")
+    assert (before, after) == ((None, None), ("class_changed", None))
 
 
 @pytest.mark.parametrize(
