@@ -565,11 +565,12 @@ dialog hints, captions) are gone, per the owner's review.
 A custom push records what became of it (Q21):
 
 - `GET /api/custom-push/recent` adds `accepted` and `failed` per item, counted from the request's
-  push jobs (`custom:<request_id>:<device>`) once none is pending or processing, and null until
-  then: a job that ended `sent` or `partial_failed` is accepted, one that ended `failed` failed
-  unless all its deliveries were skipped; cancelled counts in neither. An index on the request id
-  in the dedupe key of custom jobs (`idx_push_jobs_custom_request`) keeps that cheap; push jobs
-  are kept a year, so older sends count none. The table shows "Accepted" (tooltip "Accepted by Apple or Google"; Q54 forbids
+  push jobs (`custom:<request_id>:<device>`) and, for a record push, its bulletin's dispatches to
+  apps with no account, once none is pending or processing, and null until then or when none is
+  kept: a job that ended `sent` or `partial_failed` is accepted, one that ended `failed` failed
+  unless all its deliveries were skipped, a dispatch `sent` or `failed`; cancelled counts in
+  neither. An index on the request id in the dedupe key of custom jobs
+  (`idx_push_jobs_custom_request`) keeps that cheap. The table shows "Accepted" (tooltip "Accepted by Apple or Google"; Q54 forbids
   "delivered") and "Failed".
 
 A course change links its announcement (Q21):
@@ -577,7 +578,7 @@ A course change links its announcement (Q21):
 - `course_changes.source_announcement_id` exists and approval fills it; the course change routes
   do not return it. Add `source_announcement_id` to every change they return.
 - `POST /api/course-changes/terms/{term}/changes` accepts `announcement_id` (checked to exist and
-  be in the same term, 422 otherwise); `item_id`, when given, wins.
+  be of the same term and course, 422 otherwise); `item_id`, when given, wins.
 - Both change tables gain a Source column: an icon link "Source announcement" to
   `/course-announcements/<id>`, or a dash.
 
