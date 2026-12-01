@@ -17,6 +17,7 @@ from sqlalchemy import select
 from server.app_home.models import HomeGreeting, HomeSettings
 from server.auth.models.enums import APP_FAMILIES
 from server.db import SessionDep
+from server.http_cache import not_modified
 from server.push.client_versions import parse_app_version, version_below
 
 router = APIRouter(tags=["app-home"])
@@ -69,6 +70,6 @@ async def app_home(
     }
     etag = 'W/"' + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:32] + '"'
     headers = {"ETag": etag, "Cache-Control": "no-cache"}
-    if request.headers.get("if-none-match") == etag:
+    if not_modified(request.headers.get("if-none-match"), etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
     return JSONResponse({**body, "fetched_at": datetime.now(UTC).isoformat()}, headers=headers)

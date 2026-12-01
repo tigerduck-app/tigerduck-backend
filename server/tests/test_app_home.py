@@ -81,3 +81,27 @@ async def test_register_stores_the_icons_a_version_ships(client):
         stored = (await s.execute(select(AppVersionIcons))).scalars().one()
     assert (stored.family, stored.app_version, stored.icons) == ("apple", "4.2.0", ["Classic"])
     assert stored.first_seen_at == seen.first_seen_at
+
+
+async def test_only_a_phone_app_s_release_number_stores_icons_and_a_family_keeps_a_bounded_few(
+    client, monkeypatch
+):
+    from server.app_home import icons as icon_store
+
+    login = await do_login(client)
+    monkeypatch.setattr(icon_store, "FAMILY_VERSIONS_MAX", 2)
+
+    async def register(platform: str, version: str):
+        answer = await client.post("/v3/devices/register", headers=bearer(login), json={
+            "client_device_id": "iphone-abc", "platform": platform, "app_version": version,
+            "app_icons": ["Classic"],
+        })
+        assert answer.status_code == 200, answer.text
+
+    for platform, version in (("watchos", "4.2.0"), ("ios", "4.2.0 "), ("ios", "9.x"), ("ios", "4.2.0"),
+                              ("android", "4.2.0-fdroid"), ("ios", "4.3.0"), ("ios", "4.4.0")):
+        await register(platform, version)
+
+    async with build_session_factory(client.app.state.engine)() as s:
+        stored = {(r.family, r.app_version) for r in (await s.execute(select(AppVersionIcons))).scalars()}
+    assert stored == {("apple", "4.2.0"), ("apple", "4.3.0"), ("android", "4.2.0-fdroid")}
