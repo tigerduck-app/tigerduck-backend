@@ -1,12 +1,13 @@
 // A page of the term's announcements: search, the extraction filters and
-// the server's paging; the excerpt shows only while the text is revealed.
+// the server's paging.
 
 import { useQuery } from "@tanstack/react-query";
 import { Newspaper, Search } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { monthDayTime } from "@/lib/format";
-import { DataTable, Pager, PiiToggle, useTable } from "@/components/data-table";
+import { DataTable, useTable } from "@/components/data-table";
+import { Pager } from "@/components/list-table";
 import { EmptyState, ErrorAlert, Pill } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -30,8 +31,6 @@ export function AnnouncementList({
   courses,
   selected,
   onSelect,
-  showPii,
-  onTogglePii,
 }: {
   term: string;
   state: ListState;
@@ -39,8 +38,6 @@ export function AnnouncementList({
   courses: ReadonlyMap<string, Course>;
   selected: string | null;
   onSelect: (id: string) => void;
-  showPii: boolean;
-  onTogglePii: () => void;
 }) {
   const q = state.query.trim();
   const listQ = useQuery({
@@ -66,7 +63,7 @@ export function AnnouncementList({
         key: "announcement",
         label: "Announcement",
         className: "w-full max-w-0 py-2.5",
-        cell: (a: Listed) => <ListedCell a={a} name={courses.get(a.course_codes[0])?.name} showPii={showPii} onSelect={onSelect} />,
+        cell: (a: Listed) => <ListedCell a={a} name={courses.get(a.course_codes[0])?.name} onSelect={onSelect} />,
       },
       {
         key: "extraction",
@@ -102,7 +99,6 @@ export function AnnouncementList({
             className="min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-ink-3"
           />
         </label>
-        <PiiToggle shown={showPii} onToggle={onTogglePii} what="announcement text" />
       </div>
       <div
         role="radiogroup"
@@ -157,14 +153,10 @@ export function AnnouncementList({
               }
             />
             <Pager
-              table={{
-                page: state.page,
-                pages: Math.max(1, Math.ceil(total / data.per_page)),
-                perPage: data.per_page,
-                total,
-                rows,
-                setPage: (page) => onState({ ...state, page }),
-              }}
+              page={state.page}
+              perPage={data.per_page}
+              total={total}
+              onPage={(page) => onState({ ...state, page })}
             />
           </>
         )
@@ -176,12 +168,10 @@ export function AnnouncementList({
 function ListedCell({
   a,
   name,
-  showPii,
   onSelect,
 }: {
   a: Listed;
   name: string | undefined;
-  showPii: boolean;
   onSelect: (id: string) => void;
 }) {
   return (
@@ -203,7 +193,7 @@ function ListedCell({
           ))}
         </span>
       )}
-      {showPii && a.excerpt && <span className="w-full truncate text-xs text-ink-3">{a.excerpt}</span>}
+      {a.excerpt && <span className="w-full truncate text-xs text-ink-3">{a.excerpt}</span>}
     </button>
   );
 }

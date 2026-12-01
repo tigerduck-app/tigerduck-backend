@@ -132,7 +132,6 @@ export function AddMembersDialog({
                 <div aria-hidden="true" className="flex size-11 items-center justify-center rounded-full bg-ground">
                   <Search className="h-5 w-5" />
                 </div>
-                <span className="text-[13px]">Type 2 or more characters</span>
               </div>
             ) : (
               <div className="flex flex-col gap-2">

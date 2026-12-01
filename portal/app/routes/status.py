@@ -38,6 +38,7 @@ async def env_info(request: Request) -> JSONResponse:
             "skip_llm_probe": s.skip_llm_probe,
             "backend_public_url": s.backend_public_url,
             "portal_public_url": s.portal_public_url,
+            "grafana_url": s.grafana_url,
             "host_lan_ips": s.host_lan_ips,
             "fcm_config": fcm_config(s.fcm_project_id, s.fcm_credentials_path),
             "apns_config": apns_config(

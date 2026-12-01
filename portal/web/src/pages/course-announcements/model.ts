@@ -161,6 +161,7 @@ export function asChange(item: Item, term: string): Change {
     end: p.end_time ?? null,
     note_zh: p.note_zh ?? null,
     note_en: p.note_en ?? null,
+    source_announcement_id: null,
     created_at: "",
     created_by: "",
     updated_at: "",

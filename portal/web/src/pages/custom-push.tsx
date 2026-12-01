@@ -20,8 +20,12 @@ import type {
   CustomPushSendState,
   DeviceList,
 } from "@/types/api";
+import { live } from "@/shell/live";
 import { CustomPushDialog } from "./custom-push/CustomPushDialog";
 import { CLASSES, ClassIcon, KINDS } from "./custom-push/kinds";
+
+/** Proposed (Q21): what each send ended as, counted when its jobs finish; null while it queues. */
+type RecentSend = CustomPushRecentItem & { accepted: number | null; failed: number | null };
 
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 const SHOWN = 30;
@@ -59,7 +63,9 @@ function KindPill({ kind }: { kind: CustomPushRecentItem["kind"] }) {
   );
 }
 
-const columns: Column<CustomPushRecentItem>[] = [
+const count = (n: number | null | undefined) => (n == null ? "—" : n.toLocaleString("en-US"));
+
+const columns: Column<RecentSend>[] = [
   {
     key: "request",
     label: "Request",
@@ -118,6 +124,31 @@ const columns: Column<CustomPushRecentItem>[] = [
     cell: (r) => (r.is_queueing ? <Pill tone="warning">Queueing</Pill> : r.total.toLocaleString("en-US")),
   },
   {
+    key: "accepted",
+    label: "Accepted",
+    header: (
+      <span className="inline-flex items-center gap-1.5" title="Accepted by Apple or Google">
+        Accepted
+      </span>
+    ),
+    align: "right",
+    hide: "phone",
+    className: "tabular-nums",
+    cell: (r) => count(r.accepted),
+  },
+  {
+    key: "failed",
+    label: "Failed",
+    header: (
+      <span className="inline-flex items-center gap-1.5">
+        Failed
+      </span>
+    ),
+    align: "right",
+    className: "tabular-nums",
+    cell: (r) => <span className={r.failed ? "text-badge-danger-fg" : "text-ink-3"}>{count(r.failed)}</span>,
+  },
+  {
     key: "sent",
     label: "Sent",
     sortValue: (r) => r.sent_at ?? "",
@@ -139,9 +170,9 @@ export function CustomPushPage() {
   });
 
   // shortcut: the 7-day tiles count the latest 100 sends; add a stats route if a week ever holds more.
-  const recentQ = useQuery<CustomPushRecentItem[]>({
+  const recentQ = useQuery<RecentSend[]>({
     queryKey: ["custom-push-recent"],
-    queryFn: () => api<CustomPushRecentItem[]>("/api/custom-push/recent?limit=100"),
+    queryFn: () => api<RecentSend[]>("/api/custom-push/recent?limit=100"),
     // Fast while a send is still queueing, so its count fills in; slower otherwise.
     refetchInterval: (q) => (q.state.data?.some((r) => r.is_queueing) ? 2000 : 10_000),
     refetchOnWindowFocus: true,
@@ -163,7 +194,7 @@ export function CustomPushPage() {
   const sends = recentQ.data;
   const table = useTable({
     rows: sends?.slice(0, SHOWN) ?? [],
-    columns,
+    columns: live("pushOutcomes") ? columns : columns.filter((c) => c.key !== "accepted" && c.key !== "failed"),
     initialSort: { key: "sent", dir: "desc" },
   });
   const going = sends?.filter((s) => s.is_queueing) ?? [];
@@ -210,7 +241,7 @@ export function CustomPushPage() {
 
   return (
     <>
-      <PageHeading group="Push" title="Custom push" actions={newButton} />
+      <PageHeading title="Custom push" actions={newButton} />
 
       {going.length > 0 && (
         <Panel
@@ -263,7 +294,7 @@ export function CustomPushPage() {
         )}
         {sends && sends.length === 0 && <EmptyState icon={Send} title="No sends yet" action={newButton} />}
         {sends && sends.length > 0 && (
-          <DataTable table={table} rowKey={(r) => r.id} minWidth={860} empty="No sends match" />
+          <DataTable table={table} rowKey={(r) => r.id} minWidth={live("pushOutcomes") ? 1000 : 860} empty="No sends match" />
         )}
       </Panel>
 

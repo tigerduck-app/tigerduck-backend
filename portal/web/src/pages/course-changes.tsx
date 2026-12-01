@@ -160,7 +160,7 @@ export function CourseChangesPage() {
   if (calendarQ.isError) {
     return (
       <>
-        <PageHeading group="Academic" title="Course changes" />
+        <PageHeading title="Course changes" />
         <ErrorAlert className="items-center" onRetry={() => calendarQ.refetch()}>
           Failed to load the calendar: {asMessage(calendarQ.error)}
         </ErrorAlert>
@@ -171,7 +171,6 @@ export function CourseChangesPage() {
   return (
     <>
       <PageHeading
-        group="Academic"
         title="Course changes"
         meta={term && <span className="font-sans">{termMeta(term, today)}</span>}
         actions={term && <TermPicker terms={terms} term={term} onPick={(c) => setPicked(c)} />}
@@ -314,7 +313,7 @@ export function CourseChangesPage() {
                   />
                 )}
                 {mine.length > 0 && (
-                  <DataTable table={mineTable} rowKey={(c) => String(c.id)} minWidth={560} empty="No changes match these filters" />
+                  <DataTable table={mineTable} rowKey={(c) => String(c.id)} minWidth={600} empty="No changes match these filters" />
                 )}
               </Panel>
             )}
@@ -458,7 +457,7 @@ function MeetChips({ course }: { course: Course }) {
               role="listitem"
               className="inline-flex min-h-9 items-center gap-2.5 rounded-[10px] bg-ground pl-1 pr-3 text-[13px]"
             >
-              <span className="flex h-7 min-w-10 items-center justify-center rounded-[7px] bg-chart-1 px-2 text-xs font-semibold text-white">
+              <span className="flex h-7 min-w-10 items-center justify-center rounded-[7px] bg-badge-info px-2 text-xs font-semibold text-badge-info-fg">
                 {WEEKDAYS[m.day]}
               </span>
               <span className="font-mono text-xs tabular-nums">{periodSpan(run)?.join("–") ?? run.join(", ")}</span>

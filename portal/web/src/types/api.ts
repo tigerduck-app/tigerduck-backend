@@ -13,6 +13,7 @@ export type EnvInfo = {
   skip_llm_probe: boolean;
   backend_public_url: string;
   portal_public_url: string;
+  grafana_url: string;
   host_lan_ips: string[];
   fcm_config: FcmConfig;
   apns_config: ApnsConfig;
@@ -100,39 +101,14 @@ export type StatusPayload = {
   apns_config: ApnsConfig;
 };
 
-export type LogsTab = {
-  id: string;
-  label: string;
-  kind: "raw" | "filter";
-  container: string;
-  needles?: string[] | null;
-};
-
-export type LogLevel = "error" | "warning" | "info" | "debug";
-
-export type LogLine = {
-  /** Docker's receive time, to the millisecond. */
-  ts: string | null;
-  level: LogLevel | null;
-  logger: string;
-  event: string;
-  kv: [string, string][];
-  raw: string;
-};
-
-export type LogsPayload = {
-  ok: boolean;
-  lines: LogLine[];
-  detail?: string;
-};
-
 export type AccountState = "signed_in" | "needs_sign_in" | "failing";
 
 export type UserStats = {
   users: { total: number; new_7d: number; weekly: { week: string; users: number }[] };
   active: { last_7d: number; daily: { day: string; users: number }[] };
   devices: {
-    versions: { platform: string; app_version: string; devices: number }[];
+    /** `app_build` is new: CFBundleVersion on Apple, versionCode on Android; null before apps send it. */
+    versions: { platform: string; app_version: string; app_build: string | null; devices: number }[];
     /** Users with a signed-in device: what `class_reminders` counts out of. */
     users: number;
     /** Devices with each switch on; `class_reminders`, a user setting, counts users. */
@@ -154,6 +130,8 @@ export type UserStats = {
     daily: { day: string; sent: number; failed: number }[];
   };
 };
+
+export type FeatureKey = keyof UserStats["devices"]["features"];
 
 export type UserRow = {
   id: string;
@@ -414,4 +392,31 @@ export type LinkRow = {
 export type LinkTestResult = {
   ok: boolean;
   detail: string;
+};
+
+// The Logs page's types, until the phase 2 Logs page replaces it.
+export type LogsTab = {
+  id: string;
+  label: string;
+  kind: "raw" | "filter";
+  container: string;
+  needles?: string[] | null;
+};
+
+export type LogLevel = "error" | "warning" | "info" | "debug";
+
+export type LogLine = {
+  /** Docker's receive time, to the millisecond. */
+  ts: string | null;
+  level: LogLevel | null;
+  logger: string;
+  event: string;
+  kv: [string, string][];
+  raw: string;
+};
+
+export type LogsPayload = {
+  ok: boolean;
+  lines: LogLine[];
+  detail?: string;
 };

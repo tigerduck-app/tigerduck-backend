@@ -4,10 +4,10 @@ import * as React from "react";
 import { cn } from "@/lib/cn";
 import { num } from "./format";
 
-export function Spark({ values }: { values: number[] }) {
+export function Spark({ values, className }: { values: number[]; className?: string }) {
   const max = Math.max(1, ...values);
   return (
-    <div aria-hidden="true" className="mt-1.5 flex h-7 items-end gap-0.5">
+    <div aria-hidden="true" className={cn("mt-1.5 flex h-7 items-end gap-0.5", className)}>
       {values.map((v, i) => (
         <span
           key={i}
@@ -118,4 +118,38 @@ export function ColumnChart({
       </div>
     </div>
   );
+}
+
+export type Bar = { key: string; label: React.ReactNode; value: number; color?: string };
+
+/**
+ * Labeled bars against `total`, each at least 3px wide so a count of one
+ * still shows. The value column shows the count and its share of `total`.
+ */
+export function BarList({ rows, total, max }: { rows: Bar[]; total: number; max?: number }) {
+  const top = Math.max(1, max ?? Math.max(...rows.map((r) => r.value)));
+  return (
+    <div className="flex flex-col gap-2">
+      {rows.map((r) => (
+        <div key={r.key} className="grid grid-cols-[minmax(0,128px)_minmax(0,1fr)_48px_44px] items-center gap-2.5 text-[13px]">
+          <span className="truncate">{r.label}</span>
+          <div aria-hidden="true" className="h-2.5 rounded-full bg-divider">
+            <div
+              className="h-2.5 min-w-[3px] rounded-full"
+              style={{ width: `${(r.value / top) * 100}%`, background: r.color ?? "var(--color-chart-1)" }}
+            />
+          </div>
+          <span className="text-right font-medium tabular-nums">{num(r.value)}</span>
+          <span className="text-right tabular-nums text-ink-3">{share(r.value, total)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** "59%", "5.3%", "0.2%": a share with a decimal under 10%. */
+export function share(n: number, total: number): string {
+  if (!total || !n) return "0%";
+  const pct = (n / total) * 100;
+  return pct >= 10 ? `${Math.round(pct)}%` : pct >= 0.1 ? `${pct.toFixed(1)}%` : "<0.1%";
 }

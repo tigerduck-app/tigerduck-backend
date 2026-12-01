@@ -48,7 +48,7 @@ export function DataInspectionPage() {
 
   return (
     <>
-      <PageHeading group="Moodle" title="Data inspection" />
+      <PageHeading title="Data inspection" />
       {studentId ? (
         <Student key={studentId} studentId={studentId} query={query} setQuery={setQuery} onPick={pick} onStop={stop} />
       ) : (

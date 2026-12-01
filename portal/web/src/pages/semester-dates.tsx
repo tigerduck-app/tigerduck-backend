@@ -146,9 +146,7 @@ export function SemesterDatesPage() {
   return (
     <>
       <PageHeading
-        group="Academic"
         title="Semester dates"
-        meta="/v3/calendar/semesters · every app"
         actions={
           <>
             <Button variant="line" size="form" onClick={() => open({ kind: "holiday" }, false)}>

@@ -32,8 +32,6 @@ export function CourseAnnouncementsPage() {
   const [picked, setPicked] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [list, setList] = useState<ListState>({ query: "", filter: "all", page: 1 });
-  // Announcement text names students; hidden again on every load.
-  const [showPii, setShowPii] = useState(false);
   const [editing, setEditing] = useState<{ key: number; item: Item } | null>(null);
   const [rejecting, setRejecting] = useState<{ key: number; item: Item } | null>(null);
   const opened = useRef(0);
@@ -152,7 +150,7 @@ export function CourseAnnouncementsPage() {
   if (calendarQ.isError) {
     return (
       <>
-        <PageHeading group="Moodle" title="Course announcements" />
+        <PageHeading title="Course announcements" />
         <ErrorAlert className="items-center" onRetry={() => calendarQ.refetch()}>
           Failed to load the calendar: {asMessage(calendarQ.error)}
         </ErrorAlert>
@@ -164,7 +162,6 @@ export function CourseAnnouncementsPage() {
   return (
     <>
       <PageHeading
-        group="Moodle"
         title="Course announcements"
         meta={
           term && (
@@ -254,8 +251,6 @@ export function CourseAnnouncementsPage() {
               courses={courses}
               selected={shown}
               onSelect={select}
-              showPii={showPii}
-              onTogglePii={() => setShowPii(!showPii)}
             />
           </Panel>
           {detailQ.isLoading && <Skeleton className="h-96" />}
@@ -269,8 +264,6 @@ export function CourseAnnouncementsPage() {
               detail={detailQ.data}
               courses={courses}
               changes={changes}
-              showPii={showPii}
-              onShowPii={() => setShowPii(true)}
               onSelect={select}
               canEdit={canEdit}
               handlers={handlers}

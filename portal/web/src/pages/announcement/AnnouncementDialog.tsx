@@ -145,7 +145,7 @@ export function AnnouncementDialog({
       <FormDialog
         open
         onOpenChange={(open) => !open && onClose()}
-        title={isEdit ? `Save bulletin #${bulletin.id}?` : "Broadcast announcement?"}
+        title={isEdit ? `Save bulletin #${bulletin.id}?` : "Broadcast bulletin?"}
         meta={
           env && (
             <span className="inline-flex items-center gap-1.5 text-ink-2">
@@ -183,7 +183,7 @@ export function AnnouncementDialog({
     <FormDialog
       open
       onOpenChange={(open) => !open && onClose()}
-      title={isEdit ? `Edit bulletin #${bulletin.id}` : "New announcement"}
+      title={isEdit ? `Edit bulletin #${bulletin.id}` : "New bulletin"}
       meta={
         isEdit
           ? `${bulletin.source} · Posted ${bulletin.posted_at ? monthDayTime(bulletin.posted_at) : "—"}`

@@ -145,7 +145,7 @@ export function TlsPinDialog({
         <>
           <div className="flex flex-col gap-1.5">
             <label htmlFor="pin-hosts" className="text-[13px] font-medium">
-              Hosts <span className="font-normal text-ink-3">· one host or host:port per line</span>
+              Hosts
             </label>
             <textarea
               id="pin-hosts"

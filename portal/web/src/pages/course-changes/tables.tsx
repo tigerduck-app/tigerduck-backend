@@ -1,6 +1,8 @@
 // The Course changes page's tables: courses, one course's changes, and the term's.
 
-import { ArrowRight, Pencil, Trash2 } from "lucide-react";
+import { Link } from "react-router-dom";
+import { live } from "@/shell/live";
+import { ArrowRight, Newspaper, Pencil, Trash2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { monthDay } from "@/lib/format";
 import { Button } from "@/components/ui/button";
@@ -20,6 +22,28 @@ import {
 } from "./model";
 
 const CHANGE_FILTERS = ["With changes", "None"];
+
+// Q21: a change links the course announcement it came from or was added from.
+const sourceColumn: Column<Change> = {
+  key: "source",
+  label: "Source",
+  hide: "phone",
+  className: "whitespace-nowrap py-2.5",
+  cell: (c) =>
+    c.source_announcement_id ? (
+      <Link
+        to={`/course-announcements/${encodeURIComponent(c.source_announcement_id)}`}
+        aria-label="Source announcement"
+        title="Source announcement"
+        className="inline-flex size-9 items-center justify-center rounded-lg text-link hover:bg-soft"
+      >
+        <Newspaper aria-hidden="true" className="size-4" />
+      </Link>
+    ) : (
+      <span className="text-ink-3">—</span>
+    ),
+};
+const sourceColumns = live("changeSources") ? [sourceColumn] : [];
 
 export function courseColumns(selected: string | undefined, onPick: (no: string) => void): Column<Course>[] {
   return [
@@ -158,6 +182,7 @@ export function courseChangeColumns(
       className: "whitespace-nowrap py-2.5 text-[13px] tabular-nums text-ink-3",
       cell: (c) => monthDay(c.created_at),
     },
+    ...sourceColumns,
     {
       key: "actions",
       label: "",
@@ -258,6 +283,7 @@ export function AllChanges({
         className: "whitespace-nowrap py-2.5 text-[13px] tabular-nums text-ink-3",
         cell: (c) => monthDay(c.created_at),
       },
+      ...sourceColumns,
       {
         key: "actions",
         label: "",
@@ -272,5 +298,5 @@ export function AllChanges({
       },
     ],
   });
-  return <DataTable table={table} rowKey={(c) => String(c.id)} minWidth={760} empty="No changes match these filters" />;
+  return <DataTable table={table} rowKey={(c) => String(c.id)} minWidth={820} empty="No changes match these filters" />;
 }

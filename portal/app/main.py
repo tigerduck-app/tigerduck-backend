@@ -145,4 +145,6 @@ async def spa(full_path: str, request: Request):
             },
             status_code=503,
         )
-    return FileResponse(index, media_type="text/html")
+    # Each build renames the page chunks the shell loads, so a cached shell
+    # would ask for files a deploy removed.
+    return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})

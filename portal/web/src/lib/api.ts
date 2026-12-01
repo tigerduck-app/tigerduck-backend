@@ -19,7 +19,7 @@ async function parseResponse(res: Response): Promise<unknown> {
   }
 }
 
-type RequestInitJson = Omit<RequestInit, "body" | "headers"> & {
+export type RequestInitJson = Omit<RequestInit, "body" | "headers"> & {
   json?: unknown;
   headers?: Record<string, string>;
 };
@@ -28,6 +28,7 @@ export async function api<T = unknown>(
   path: string,
   init: RequestInitJson = {},
 ): Promise<T> {
+  if (import.meta.env.MODE === "mock") return (await import("@/mock")).mockApi<T>(path, init);
   const { json, headers = {}, ...rest } = init;
   const opts: RequestInit = {
     ...rest,

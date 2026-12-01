@@ -16,6 +16,7 @@ from app.config import Settings
 def _no_url_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TIGERDUCK_BACKEND_PUBLIC_URL", raising=False)
     monkeypatch.delenv("TIGERDUCK_PORTAL_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("TIGERDUCK_GRAFANA_ROOT_URL", raising=False)
 
 
 def test_development_points_at_the_published_localhost_ports(
@@ -27,6 +28,7 @@ def test_development_points_at_the_published_localhost_ports(
 
     assert settings.backend_public_url == "http://localhost:40000"
     assert settings.portal_public_url == "http://localhost:40010"
+    assert settings.grafana_url == "http://localhost:40020/"
 
 
 def test_a_missing_env_points_at_proxy_net_like_start_sh(
@@ -49,3 +51,12 @@ def test_production_points_at_proxy_net(monkeypatch: pytest.MonkeyPatch) -> None
 
     assert settings.backend_public_url == "http://tigerduck-internal:40000"
     assert settings.portal_public_url == "http://tigerduck-portal:40010"
+
+
+def test_production_links_grafana_where_compose_serves_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TIGERDUCK_ENV", "production")
+
+    assert Settings.from_env().grafana_url == "https://portal.tigerduck.app/grafana/"
+
+    monkeypatch.setenv("TIGERDUCK_GRAFANA_ROOT_URL", "https://ops.example.test/grafana/")
+    assert Settings.from_env().grafana_url == "https://ops.example.test/grafana/"
