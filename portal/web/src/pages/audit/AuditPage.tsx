@@ -14,6 +14,8 @@ import { ACTION_LABEL, REASON_LABEL, type AuditRow } from "./types";
 const FILTERS = ["actor", "action", "target_kind", "reason_code"] as const;
 const FILTER_LABEL: Record<(typeof FILTERS)[number], string> = { actor: "Actor", action: "Action", target_kind: "Target", reason_code: "Reason" };
 const TARGET_LABEL: Record<AuditRow["target_kind"], string> = { student: "Student", device: "Device", course_change: "Course change", announcement: "Announcement", system: "System" };
+// Only a deleted account keeps a page: the student page shows its receipt.
+const DELETED_LABEL: Record<AuditRow["target_kind"], string> = { student: "Deleted account", device: "Deleted device", course_change: "Deleted", announcement: "Deleted", system: "Deleted" };
 const FORMAT: Record<(typeof FILTERS)[number], (v: string) => string> = {
   actor: (v) => v,
   action: (v) => ACTION_LABEL[v] ?? v,
@@ -28,11 +30,15 @@ function target(r: AuditRow) {
     return (
       <span className="flex items-center gap-2">
         <Pill tone="neutral" className="px-[7px] py-px text-[11px]">
-          Deleted account
+          {DELETED_LABEL[r.target_kind]}
         </Pill>
-        <Link to={`/students/${r.target_id}`} className="font-mono text-xs text-link hover:underline">
-          {short}
-        </Link>
+        {r.target_kind === "student" ? (
+          <Link to={`/students/${r.target_id}`} className="font-mono text-xs text-link hover:underline">
+            {short}
+          </Link>
+        ) : (
+          <span className="font-mono text-xs text-ink-3">{short}</span>
+        )}
       </span>
     );
   if (r.target_kind === "student" || r.target_kind === "device")
