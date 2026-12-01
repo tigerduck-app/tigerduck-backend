@@ -55,7 +55,7 @@ export const NAV: NavGroup[] = [
       { title: "Course announcements", to: "/course-announcements", icon: Newspaper, pendingBadge: true, phase: 1 },
       { title: "Students", to: "/students", icon: Users, phase: 1 },
       { title: "Devices", to: "/devices", icon: Smartphone, phase: 1 },
-      { title: "App versions", to: "/analytics/versions", icon: ChartColumn, phase: 1, feature: "versions" },
+      { title: "App versions", to: "/analytics/versions", icon: ChartColumn, phase: 1 },
     ],
   },
   {
