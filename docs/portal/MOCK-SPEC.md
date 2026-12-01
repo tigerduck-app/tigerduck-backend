@@ -553,15 +553,21 @@ portal joins `tigerduck-monitoring` to reach Loki. The docker tails (`/api/logs/
 `/api/logs/data`) are gone.
 
 - `POST /logs/query { from, to, levels, services, contains, subject: { kind: "student" | "device",
-  text } | null, limit, after? }` → `{ lines: [{ ts, level, service, event, kv: [[key, value]] }],
+  text } | null, limit, after? }` → `{ lines: [{ id, ts, level, service, event, kv: [[key, value]] }],
   truncated, subject: { kind, found } | null, facets: { level, service } }`.
-- The backend resolves the subject to internal ids (student id or exact name; either device id)
-  and filters on the `user_id` and `device_id` fields the backend's lines already carry; no new
-  ids go into logs. A student search writes an audit row `logs.search_by_student` with the
-  internal id and no text, once per operator and account in 10 minutes as `user.view` does, since
-  Live polls. 422 when `from` is older than one year or not before `to`.
+- The backend resolves the subject to internal ids and filters, by equality, on the `user_id` and
+  `device_id` fields the backend's lines already carry; no new ids go into logs. A student (student
+  id or exact name) matches their `users.id` and their devices' `user_devices.id`, not the client
+  ids, which a phone keeps across accounts; a device matches either id, or an anonymous device's
+  `device_registrations.device_id`. Finding a student writes an audit row
+  `logs.search_by_student` with the internal id and no text, whatever Loki answers, once per
+  operator and account in 10 minutes as `user.view` does, since Live polls. 422 when `from` is
+  older than one year or not before `to`; a `to` ahead of now ends now.
 - `facets` count each level within the chosen services and each service within the chosen levels,
-  over the whole range; a Live poll (`after`) returns only new lines and empty facets.
+  over the whole range, or over the lines returned when that count fails. A Live poll sends the
+  newest line shown as `after` and gets the lines from 30 seconds before it, since Alloy ships
+  each container's lines in batches; each line's `id` stays the same across answers, so the page
+  drops those it shows already. A Live poll's facets are empty.
 
 ### 2.10 Audit log `/audit`, phase 2 (Q21, Q57)
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import zlib
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -81,7 +82,7 @@ def _any(values: tuple[str, ...]) -> str:
 @dataclass(frozen=True)
 class Subject:
     """The ids a student's or device's lines carry, in `user_id` and
-    `device_id` (either of a device's two ids)."""
+    `device_id`."""
 
     user_ids: tuple[str, ...]
     device_ids: tuple[str, ...]
@@ -93,11 +94,10 @@ def pipeline(services: list[str], contains: str, subject: Subject | None) -> str
     if contains:
         query += f" |~ {_string('(?i)' + _literal(contains))}"
     if subject:
-        held = []
-        if subject.user_ids:
-            held.append(f"user_id=~{_any(subject.user_ids)}")
-        if subject.device_ids:
-            held.append(f"device_id=~{_any(subject.device_ids)}")
+        # Equality, never a regex: an id is matched whole.
+        held = [f"user_id={_string(i)}" for i in subject.user_ids] + [
+            f"device_id={_string(i)}" for i in subject.device_ids
+        ]
         query += (
             f" |~ {_any(subject.user_ids + subject.device_ids)}"
             ' | json user_id="user_id", device_id="device_id" | __error__=""'
@@ -138,25 +138,27 @@ def lines(streams: list[dict], limit: int) -> tuple[list[dict], bool]:
     shown = []
     for ns, labels, text in entries[:limit]:
         event, kv = parse_line(text)
+        service = labels.get("service", "")
         shown.append({
+            # The same line in two answers, which the page's live mode merges.
+            "id": f"{ns}-{zlib.crc32(f'{service} {text}'.encode()):08x}",
             "ts": _iso(ns),
             "level": level_of(labels.get("detected_level")),
-            "service": labels.get("service", ""),
+            "service": service,
             "event": event,
             "kv": kv,
         })
     return shown, len(entries) > limit
 
 
-def facets(series: list[dict], levels: Sequence[str], services: Sequence[str]) -> dict:
-    """Each level's count within the chosen services, and each service's
-    within the chosen levels."""
+def facets(
+    counted: list[tuple[str, str, int]], levels: Sequence[str], services: Sequence[str]
+) -> dict:
+    """From (service, level, lines): each level's count within the chosen
+    services, and each service's within the chosen levels."""
     by_level: Counter[str] = Counter()
     by_service: Counter[str] = Counter()
-    for s in series:
-        service = s["metric"].get("service", "")
-        level = level_of(s["metric"].get("detected_level"))
-        n = int(float(s["value"][1]))
+    for service, level, n in counted:
         if not services or service in services:
             by_level[level] += n
         if not levels or level in levels:
