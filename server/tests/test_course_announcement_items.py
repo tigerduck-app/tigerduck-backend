@@ -1755,6 +1755,22 @@ async def test_a_change_an_operator_deleted_stated_again_waits_on_their_choice(
     assert await announcement_course.changes() == []
 
 
+async def _by_hand_on_change(announcement_course, change_id: int, action: str) -> None:
+    """Change `change_id` edited or deleted on the Course changes page, as far
+    as its history goes (portal/app/routes/course_changes.py `_keep_history`)."""
+    async with announcement_course.factory() as session:
+        await session.execute(text(
+            "INSERT INTO course_change_history (change_id, term_code, changed_by, action, before)"
+            " SELECT id, term_code, 'lead@example.com', :action, to_jsonb(c)"
+            " FROM course_changes AS c WHERE id = :id"
+        ), {"id": change_id, "action": action})
+        if action == "deleted":
+            await session.execute(
+                text("DELETE FROM course_changes WHERE id = :id"), {"id": change_id}
+            )
+        await session.commit()
+
+
 async def test_a_change_moved_by_hand_then_deleted_is_matched_as_it_was_deleted(
     announcement_course,
 ):
@@ -1762,15 +1778,7 @@ async def test_a_change_moved_by_hand_then_deleted_is_matched_as_it_was_deleted(
     await announcement_course.extract(CANCEL_19)
     (first,) = await announcement_course.items()
     moved = await announcement_course.applied(key, date(2026, 11, 16))
-    async with announcement_course.factory() as session:
-        # As the Course changes page deletes it (portal/app/routes/course_changes.py).
-        await session.execute(text(
-            "INSERT INTO course_change_history (change_id, term_code, changed_by, action, before)"
-            " SELECT id, term_code, 'lead@example.com', 'deleted', to_jsonb(c)"
-            " FROM course_changes AS c WHERE id = :id"
-        ), {"id": moved})
-        await session.execute(text("DELETE FROM course_changes WHERE id = :id"), {"id": moved})
-        await session.commit()
+    await _by_hand_on_change(announcement_course, moved, "deleted")
     await _by_hand(announcement_course, first.id, state="removed", deleted_change_id=moved)
 
     await announcement_course.post(text="11/16（一）停課", edited=timedelta(hours=1))
@@ -1784,6 +1792,44 @@ async def test_a_change_moved_by_hand_then_deleted_is_matched_as_it_was_deleted(
 
     item = (await announcement_course.items())[-1]
     assert (item.action, item.deleted_change_id) == ("add", moved)
+
+
+async def test_an_edit_over_a_change_added_by_hand_and_edited_waits_on_a_choice(
+    announcement_course,
+):
+    """A change added by hand from the announcement has no item; its history
+    says an operator edited it."""
+    key = await announcement_course.post(text="11/19 第 6 節改到 IB-305")
+    change = await announcement_course.applied(
+        key, date(2026, 11, 19), kind="room", room="IB-305", periods=["6"]
+    )
+    await _by_hand_on_change(announcement_course, change, "edited")
+
+    await announcement_course.post(text="11/19 第 6 節改到 IB-303", edited=timedelta(hours=1))
+    await announcement_course.extract(
+        extraction_answer(labels=["class_change"], course_changes=[_room("IB-303", "6")])
+    )
+
+    item = (await announcement_course.items())[-1]
+    assert (item.action, item.course_change_id, item.edited_by) == (
+        "replace", change, "lead@example.com",
+    )
+    assert item.reextracted_payload == item.payload
+
+
+async def test_a_change_added_by_hand_and_deleted_stated_again_waits_on_a_choice(
+    announcement_course,
+):
+    key = await announcement_course.post()
+    change = await announcement_course.applied(key, date(2026, 11, 19))
+    await _by_hand_on_change(announcement_course, change, "deleted")
+
+    await announcement_course.post(text="提醒：11/19（四）停課", edited=timedelta(hours=1))
+    await announcement_course.extract(CANCEL_19, auto_apply=True)
+
+    item = (await announcement_course.items())[-1]
+    assert (item.action, item.state, item.deleted_change_id) == ("add", "pending", change)
+    assert await announcement_course.changes() == []
 
 
 async def test_a_change_an_operator_deleted_is_not_what_another_day_states(
