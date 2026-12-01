@@ -1,6 +1,7 @@
 """Prune auth_sessions rows `auth_session_retention_days` past their expiry,
-and the device history: active days, app version reports, retired devices
-and push tokens that are no longer active.
+and the device history: active days, app version reports, the accounts
+active per 5 minutes, retired devices and push tokens that are no longer
+active.
 
 A session row matters to the refresh path until its token expires: before
 then, the token presented again may be rotated again or must be refused as a
@@ -13,10 +14,10 @@ in `device_active_days`, written as the activity happens
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 import structlog
-from sqlalchemy import exists, func, or_
+from sqlalchemy import exists, func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
@@ -27,11 +28,12 @@ from server.auth.models import (
     DevicePushToken,
     PushTokenStatus,
     SessionRevokedReason,
+    UserActivityBucket,
     UserDevice,
     VersionReportingDay,
 )
 from server.config import Settings
-from server.db import delete_in_batches
+from server.db import delete_in_batches, session_scope
 from server.push.session_reauth import GIVE_UP_AFTER
 
 logger = structlog.get_logger(__name__)
@@ -79,6 +81,21 @@ async def prune_expired_sessions(
     return deleted
 
 
+# The distinct accounts of each Taipei day before :before, per family and over
+# all of them; a day written by an earlier night whose purge stopped early
+# keeps its full count.
+_COUNT_ACTIVE_USERS = text("""
+INSERT INTO active_users_daily (day, family, users)
+SELECT day, coalesce(family, 'all'), count(DISTINCT user_id)
+FROM (
+    SELECT (bucket AT TIME ZONE :tz)::date AS day, family, user_id
+    FROM user_activity_5m WHERE bucket < :before
+) AS a
+GROUP BY GROUPING SETS ((day, family), (day))
+ON CONFLICT (day, family) DO NOTHING
+""")
+
+
 async def prune_device_history(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
@@ -89,9 +106,15 @@ async def prune_device_history(
     reports = today - timedelta(days=settings.version_report_retention_days)
     tokens = now - timedelta(days=settings.push_token_retention_days)
     devices = now - timedelta(days=settings.retired_device_retention_days)
+    activity = datetime.combine(
+        today - timedelta(days=settings.user_activity_retention_days), time(), SCHOOL_TZ
+    )
+    async with session_scope(session_factory) as session:
+        await session.execute(_COUNT_ACTIVE_USERS, {"tz": SCHOOL_TZ.key, "before": activity})
     purges = (
         (DeviceActiveDay, [DeviceActiveDay.day < days]),
         (VersionReportingDay, [VersionReportingDay.day < reports]),
+        (UserActivityBucket, [UserActivityBucket.bucket < activity]),
         (
             DevicePushToken,
             [
@@ -116,6 +139,7 @@ async def prune_device_history(
         stopped_early=stopped_early,
         active_day_retention_days=settings.device_active_day_retention_days,
         version_report_retention_days=settings.version_report_retention_days,
+        user_activity_retention_days=settings.user_activity_retention_days,
         push_token_retention_days=settings.push_token_retention_days,
         retired_device_retention_days=settings.retired_device_retention_days,
     )

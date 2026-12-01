@@ -1,14 +1,18 @@
 """What the backend sees of the apps, kept per Taipei day: the days each
 device was active with its app version, build and channel
 (`device_active_days`), and how often the apps leave the version out
-(`version_reporting_days`). Both are pruned in server/auth/retention.py."""
+(`version_reporting_days`); and per 5 minutes, the accounts with a signed-in
+request (`user_activity_5m`). All are pruned in server/auth/retention.py."""
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
 
 import structlog
+from fastapi import BackgroundTasks
 from sqlalchemy import (
     ColumnElement,
     Date,
@@ -20,12 +24,18 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import Insert, insert
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.academic_calendar.terms import SCHOOL_TZ
-from server.auth.models import DeviceActiveDay, UserDevice, VersionReportingDay
+from server.auth.models import (
+    DeviceActiveDay,
+    UserActivityBucket,
+    UserDevice,
+    VersionReportingDay,
+)
 from server.auth.models.enums import APP_FAMILIES
+from server.db import session_scope
 
 logger = structlog.get_logger(__name__)
 
@@ -142,6 +152,80 @@ async def count_version_report(
             set_={column: getattr(VersionReportingDay, column) + 1},
         ),
     )
+
+
+#: A `user_activity_5m` bucket's width.
+ACTIVITY_BUCKET_SECONDS = 300
+
+
+def activity_bucket(at: datetime) -> datetime:
+    """The start of the `user_activity_5m` bucket `at` falls in."""
+    seconds = int(at.timestamp())
+    return datetime.fromtimestamp(seconds - seconds % ACTIVITY_BUCKET_SECONDS, UTC)
+
+
+@dataclass
+class _QueuedActivity:
+    """The (account, device) pairs this worker has queued a row for in the
+    current bucket, so a pair costs one write per bucket."""
+
+    bucket: datetime | None = None
+    pairs: set[tuple[uuid.UUID, uuid.UUID | None]] = field(default_factory=set)
+
+    def claim(self, bucket: datetime, pair: tuple[uuid.UUID, uuid.UUID | None]) -> bool:
+        if bucket != self.bucket:
+            self.bucket, self.pairs = bucket, set()
+        if pair in self.pairs:
+            return False
+        self.pairs.add(pair)
+        return True
+
+    def release(self, bucket: datetime, pair: tuple[uuid.UUID, uuid.UUID | None]) -> None:
+        if bucket == self.bucket:
+            self.pairs.discard(pair)
+
+
+_QUEUED = _QueuedActivity()
+
+
+def note_signed_in_request(
+    background_tasks: BackgroundTasks,
+    app_state: Any,
+    user_id: uuid.UUID,
+    device_id: uuid.UUID | None,
+    at: datetime,
+) -> None:
+    """Record the account active in `at`'s bucket once the response is out,
+    in a transaction of its own: the request's may be rolled back, and an
+    insert racing another worker's would wait for it to commit."""
+    bucket = activity_bucket(at)
+    if _QUEUED.claim(bucket, (user_id, device_id)):
+        background_tasks.add_task(_record_activity, app_state, bucket, user_id, device_id)
+
+
+async def _record_activity(
+    app_state: Any, bucket: datetime, user_id: uuid.UUID, device_id: uuid.UUID | None
+) -> None:
+    family = (
+        select(case(APP_FAMILIES, value=UserDevice.platform, else_="other"))
+        .where(UserDevice.id == device_id)
+        .scalar_subquery()
+    )
+    stmt = (
+        insert(UserActivityBucket)
+        .values(bucket=bucket, family=func.coalesce(family, "other"), user_id=user_id)
+        .on_conflict_do_nothing()
+    )
+    try:
+        async with session_scope(app_state.session_factory) as session:
+            await session.execute(stmt)
+    except SQLAlchemyError as exc:
+        _QUEUED.release(bucket, (user_id, device_id))
+        logger.warning(
+            "auth.activity.write_failed",
+            table=UserActivityBucket.__tablename__,
+            error=type(exc).__name__,
+        )
 
 
 async def _write_stats(session: AsyncSession, stmt: Insert) -> None:
