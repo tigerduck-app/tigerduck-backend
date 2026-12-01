@@ -351,7 +351,9 @@ account, cloud sync, last active, joined. A row opens `/students/{internal id}`.
   - Sorts: `last_active_at`, `created_at`, `student_id`, `devices`.
   - `q` matches a student id prefix, a name substring, or either device id exactly.
 - This list search is the diagnostics search of Q40; no separate search endpoint is needed.
-- Not audited per query; opening a student page is (see 2.7).
+- Each query writes `user.list` with its row count and never the search text, at most one row per
+  operator and route per 10 minutes (`portal/app/audit.py`); opening a student page writes
+  `user.view` (see 2.7).
 
 ### 2.5 Devices `/devices`, phase 1 (Q44, Q63, Q68)
 
@@ -362,13 +364,14 @@ without open `/devices/{id}`. Selecting rows, or "Select all N matching", offers
 
 - `POST /api/devices/query` (new; replaces `GET /api/devices` for this page) with
   `{ page, per_page, sort, filters, q }` → `ListPage<DeviceListRow>`.
-  - Filters: `account` (`signed_in`, `anonymous`), `platform`, `app_version`, `push` (`on`, `off`,
+  - Filters: `account` (`signed_in`, `none` for an app that never signed in), `platform`, `app_version`, `push` (`on`, `off`,
     `no_token`), `cloud_sync` (`on`, `off`).
   - Sorts: `last_seen_at`, `created_at`, `platform`, `app_version`, `os_version`, `model`.
 - `POST /api/devices/deregister` takes `{ device_ids }` or `{ match: DeviceQuery, expect }`.
   With `match`, the server counts the matching devices in the same transaction and answers 409
   "The filters now match N devices, not M. Nothing was deregistered." when that differs from
-  `expect`. Soft delete and push token invalidation as today; one audit row with the count and the
+  `expect`. Soft delete and push token invalidation as today; an app that never signed in loses its
+  registration, so its bulletin pushes stop until it registers again; one audit row with the count and the
   filters, never the search text.
 - `GET /api/devices?search=` stays only for Device lists' "Add members" until it moves to this
   query (see 2.12).
