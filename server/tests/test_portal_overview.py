@@ -306,6 +306,19 @@ async def test_tls_goes_stale_when_a_host_has_failed_its_checks_for_a_day(pool, 
     assert (light["state"], light["last_state"]) == ("stale", "ok")
 
 
+async def test_tls_is_stale_while_a_host_has_never_been_checked(pool, db_session) -> None:
+    never = {"checked_at": NOW.isoformat(), "error": "timeout"}
+    await _pin_set(pool, "a", timedelta(days=90), {"a.example": _check(NOW), "b.example": never})
+    await _pin_set(pool, "b", timedelta(days=90), {"c.example": {}})
+    light = await _light(pool, routes._tls)
+    assert (light["state"], light["last_state"], light["detail"]) == (
+        "stale", "ok", "b.example not checked yet",
+    )
+    # A known bad result still shows.
+    await _pin_set(pool, "c", timedelta(days=90), {"d.example": _check(NOW, matches=0)})
+    assert (await _light(pool, routes._tls))["state"] == "bad"
+
+
 async def test_the_overview_lists_every_light_and_a_failed_check_is_unknown(
     pool, db_session, monkeypatch
 ) -> None:

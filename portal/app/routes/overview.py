@@ -220,7 +220,7 @@ async def _tls(conn, now: datetime) -> dict:
         return _no_data("tls", "tls_pin_sets")
     first = min(r["expires_at"] for r in sets)
     days = (first - now).days
-    unmatched, checked = [], []
+    unmatched, unchecked, checked = [], [], []
     for r in sets:
         results = json.loads(r["watch_results"])
         for host in json.loads(r["monitored_hosts"]):
@@ -229,6 +229,8 @@ async def _tls(conn, now: datetime) -> dict:
             # as measured when a check last reached it.
             if result.get("last_success_at"):
                 checked.append(datetime.fromisoformat(result["last_success_at"]))
+            else:
+                unchecked.append(host)
             if (result.get("gauges") or {}).get("matches") == 0:
                 unmatched.append(host)
     state: State = (
@@ -243,6 +245,12 @@ async def _tls(conn, now: datetime) -> dict:
         if unmatched
         else f"First pin set expires {first.astimezone(TAIPEI):%b} {first.astimezone(TAIPEI).day}"
     )
+    if unchecked and state != "bad":
+        # No check has reached it, so nothing says what it serves.
+        return _light(
+            "tls", "stale", last_state=state, value=f"{days} d",
+            detail=f"{min(unchecked)} not checked yet",
+        )
     return _measured(
         "tls", state, min(checked) if checked else None, now, value=f"{days} d", detail=detail
     )

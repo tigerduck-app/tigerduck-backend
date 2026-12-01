@@ -234,7 +234,8 @@ Grafana panel.
   deliveries, failed jobs with no sent or refused delivery other than those whose deliveries were
   all skipped, and bulletin dispatches), reviews, backup (the snapshot job in `ops.backup_status`
   until `backup_runs` exists; see 6.3) and TLS (measured at the oldest of the hosts' last
-  successful checks, so a host failing its checks for a day turns it stale). Backend and jobs, Moodle queue and school
+  successful checks, so a host failing its checks for a day turns it stale, as does a host no
+  check has reached yet, unless the light is bad). Backend and jobs, Moodle queue and school
   servers answer `no_data` until G9, G7 and R24.
 - The mock's "Today / All records / Degraded" switch (`?variant=`) exists only in mock mode, to show
   each state. The real endpoint takes no parameter.
