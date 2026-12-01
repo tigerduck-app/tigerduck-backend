@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from ..audit import audit
 from ..db import get_pool
 from ..lists import ListQuery, ListSpec, list_page, matching_rows
+from ..switches import acting
 
 router = APIRouter(prefix="/api/devices")
 
@@ -45,13 +46,13 @@ WITH dev AS (
         u.id::text                             AS user_uuid,
         ud.platform                            AS platform,
         """ + DEVICE_CLASS_SQL + """         AS device_class,
-        ud.server_push_enabled                 AS server_push_enabled,
+        """ + acting("server_push", "ud") + """ AS server_push_enabled,
         ud.created_at                          AS created_at,
         ud.updated_at                          AS updated_at,
         ud.client_device_id                    AS client_device_id,
         ud.app_version                         AS app_version,
         ud.os_version                          AS os_version,
-        ud.cloud_sync_enabled                  AS cloud_sync_enabled,
+        """ + acting("cloud_sync", "ud") + """ AS cloud_sync_enabled,
         ud.last_seen_at                        AS last_seen_at,
         u.student_id                           AS student_id,
         u.display_name                         AS display_name,
@@ -176,8 +177,8 @@ SELECT ud.id::text AS device_id, ud.client_device_id, u.id::text AS user_id,
                 SELECT 1 FROM device_push_tokens t
                 WHERE t.device_id = ud.id AND t.token_kind = 'standard' AND t.status = 'active'
             ) THEN 'no_token'
-            WHEN ud.server_push_enabled THEN 'on' ELSE 'off' END AS push,
-       ud.cloud_sync_enabled AS cloud_sync,
+            WHEN """ + acting("server_push", "ud") + """ THEN 'on' ELSE 'off' END AS push,
+       """ + acting("cloud_sync", "ud") + """ AS cloud_sync,
        COALESCE(ud.last_seen_at, ud.created_at) AS last_seen_at, ud.created_at,
        'signed_in' AS account_filter
 FROM user_devices ud
@@ -369,6 +370,12 @@ async def _deregister_signed_in(conn, request: Request, device_ids: list[str]) -
             SET status = 'invalidated'
             WHERE device_id::text = ANY($1::text[])
               AND status = 'active'
+        """, device_ids)
+        # As `release_signed_out` in server/auth/switch_overrides.py.
+        await conn.execute("""
+            UPDATE admin_sync_overrides
+            SET released_at = now(), released_by = 'signed_out'
+            WHERE device_id::text = ANY($1::text[]) AND released_at IS NULL
         """, device_ids)
     return len(deleted)
 

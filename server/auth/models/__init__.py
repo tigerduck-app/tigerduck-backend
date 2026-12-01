@@ -34,6 +34,13 @@ from .device import (
     UserDevice,
     VersionReportingDay,
 )
+from .intervention import (
+    OVERRIDABLE_SWITCHES,
+    REASON_CODES,
+    SWITCH_COLUMNS,
+    AdminSyncOverride,
+    StudentIntervention,
+)
 from .push import (
     PUSH_JOB_DEDUPE_ACTIVE_STATUSES,
     PUSH_JOB_DEDUPE_ACTIVE_WHERE,
@@ -50,6 +57,11 @@ from .push import (
 
 __all__ = [
     "APPLE_HANDHELD_PLATFORMS",
+    "AdminSyncOverride",
+    "OVERRIDABLE_SWITCHES",
+    "REASON_CODES",
+    "SWITCH_COLUMNS",
+    "StudentIntervention",
     "AuthSession",
     "CredentialStatus",
     "ActiveUsersDay",

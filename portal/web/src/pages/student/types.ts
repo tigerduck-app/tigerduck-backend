@@ -24,6 +24,10 @@ export type StudentDevice = {
 
 export type SwitchKey = "cloud_sync" | "sync_courses" | "sync_assignments" | "sync_live_activity" | "server_push" | "bulletin_push";
 
+/** The switches an admin override can change; the server acts on the rest only as the app sets them. */
+export const OVERRIDABLE_SWITCHES = ["cloud_sync", "server_push", "bulletin_push"] as const satisfies readonly SwitchKey[];
+export type OverridableSwitch = (typeof OVERRIDABLE_SWITCHES)[number];
+
 export type StudentDetail = {
   id: string;
   student_id: string;
@@ -107,7 +111,7 @@ export type InterventionBody = {
   device_id?: string;
   session_id?: string;
   push_job_id?: number;
-  switch?: SwitchKey;
+  switch?: OverridableSwitch;
   value?: boolean;
   reason_code: string;
   reason: string;
@@ -120,6 +124,9 @@ export type InterventionPreview = {
   rows: { label: string; before: string; after: string }[];
   removes: { label: string; count: number }[] | null;
   notifies: boolean;
+  /** The held preview a run takes, once, until `expires_at`. Absent from an undo's local preview. */
+  request_id?: string;
+  expires_at?: string;
 };
 
 export type Session = {

@@ -23,7 +23,7 @@ from server.auth.service import PROVIDER_NTUST_SSO
 from server.db import SessionDep
 from server.security import require_shared_secret
 from server.syncjobs.models import SyncJob, SyncJobStatus, SyncPolicy
-from server.syncjobs.provisioning import ensure_sync_jobs
+from server.syncjobs.provisioning import ensure_sync_jobs, request_run
 
 router = APIRouter(prefix="/sync-jobs", tags=["sync-jobs"])
 admin_router = APIRouter(
@@ -182,13 +182,7 @@ async def run_now(
                 },
             )
 
-    if job.status == SyncJobStatus.failed.value:
-        job.attempts = 0  # manual revive
-    job.status = SyncJobStatus.pending.value
-    job.priority = 1
-    job.run_after = now
-    # Reassign (not mutate) so SQLAlchemy detects the JSONB change.
-    job.cursor = {**(job.cursor or {}), "manual_requested_at": now.isoformat()}
+    request_run(job, now)
     logger.info(
         "syncjobs.run_now",
         user_id=str(auth.user_id),

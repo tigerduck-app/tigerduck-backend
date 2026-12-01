@@ -15,14 +15,16 @@ from typing import NoReturn
 
 import structlog
 from fastapi import APIRouter, HTTPException, Request, status
-from sqlalchemy import delete as sa_delete, func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.models import DevicePlatform, DeviceRegistration
 
 from server.auth.activity import count_version_report, device_seen
 from server.auth.dependencies import AnyAppVersionDep, CurrentAuthDep
 from server.auth.service import forget_credentials_once_signed_out, lock_accounts
+from server.auth.switch_overrides import release_reported, release_signed_out
 from server.auth.models import (
     AuthSession,
     DevicePushToken,
@@ -366,6 +368,16 @@ async def register_device(
         device.server_push_enabled = payload.server_push_enabled
     device.deleted_at = None
     await session.flush()
+    await release_reported(
+        session,
+        device,
+        {
+            "cloud_sync": payload.cloud_sync_enabled,
+            "bulletin_push": payload.bulletin_push_enabled,
+            "server_push": payload.server_push_enabled,
+        },
+        now,
+    )
     await device_seen(session, auth.user_id, device.id, now)
 
     push_token_id: int | None = None
@@ -517,33 +529,14 @@ async def list_devices(
     )
 
 
-@router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_device(
-    device_id: str, auth: AnyAppVersionDep, session: SessionDep
-) -> None:
-    """Soft-delete a device and cut its access: revoke its auth sessions
-    and invalidate its push tokens — a removed device must not keep
-    working tokens.
-
-    `device_id` is the client-owned `client_device_id` (the app's persistent
-    UUID) — the identifier the clients hold — scoped to the authed user, not
-    the server-side row PK.
-    """
-    await lock_accounts(session, auth.user_id)
-    device = (
-        await session.execute(
-            select(UserDevice).where(
-                UserDevice.client_device_id == device_id,
-                UserDevice.user_id == auth.user_id,
-                UserDevice.deleted_at.is_(None),
-            )
-        )
-    ).scalar_one_or_none()
-    if device is None:
-        raise HTTPException(status_code=404, detail="device not found")
-
-    now = datetime.now(UTC)
+async def sign_out_device(session: AsyncSession, device: UserDevice, now: datetime) -> None:
+    """Soft-deletes `device` and cuts its access: revokes its auth sessions,
+    invalidates its push tokens, releases its switch overrides, forgets the
+    Moodle token once no device of the student is left, and unlinks its
+    anonymous registration. The caller holds the account's lock
+    (`lock_accounts`)."""
     device.deleted_at = now
+    await release_signed_out(session, [device.id], now)
 
     # Locked in id order, as a refresh locks its sessions (`lock_contest`), so
     # the two cannot deadlock. A refresh holding its locks when a pass starts
@@ -577,7 +570,7 @@ async def delete_device(
     for token in tokens:
         token.status = PushTokenStatus.invalidated.value
 
-    await forget_credentials_once_signed_out(session, auth.user_id)
+    await forget_credentials_once_signed_out(session, device.user_id)
 
     # Unlink the matching anonymous registration (if any) so the device
     # falls back to the anonymous bulletin pipeline after sign-out.
@@ -585,10 +578,39 @@ async def delete_device(
         update(DeviceRegistration)
         .where(
             DeviceRegistration.device_id == device.client_device_id,
-            DeviceRegistration.linked_user_id == auth.user_id,
+            DeviceRegistration.linked_user_id == device.user_id,
         )
         .values(linked_user_id=None)
     )
+
+
+@router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_device(
+    device_id: str, auth: AnyAppVersionDep, session: SessionDep
+) -> None:
+    """Soft-delete a device and cut its access: revoke its auth sessions
+    and invalidate its push tokens — a removed device must not keep
+    working tokens.
+
+    `device_id` is the client-owned `client_device_id` (the app's persistent
+    UUID) — the identifier the clients hold — scoped to the authed user, not
+    the server-side row PK.
+    """
+    await lock_accounts(session, auth.user_id)
+    device = (
+        await session.execute(
+            select(UserDevice).where(
+                UserDevice.client_device_id == device_id,
+                UserDevice.user_id == auth.user_id,
+                UserDevice.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if device is None:
+        raise HTTPException(status_code=404, detail="device not found")
+
+    now = datetime.now(UTC)
+    await sign_out_device(session, device, now)
 
     logger.info(
         "device.v3.deleted",
@@ -647,6 +669,19 @@ async def update_device_preferences(
         device.sync_assignment_reminders = payload.sync_assignment_reminders
     if payload.sync_live_activity is not None:
         device.sync_live_activity = payload.sync_live_activity
+    await release_reported(
+        session,
+        device,
+        {
+            "cloud_sync": payload.cloud_sync_enabled,
+            "sync_courses": payload.sync_courses,
+            "sync_assignments": payload.sync_assignments,
+            "sync_live_activity": payload.sync_live_activity,
+            "server_push": payload.server_push_enabled,
+            "bulletin_push": payload.bulletin_push_enabled,
+        },
+        datetime.now(UTC),
+    )
 
     await session.flush()
     await _cleanup_orphaned_sync_data(session, auth.user_id)
@@ -666,32 +701,17 @@ async def update_device_preferences(
 
 
 async def _cleanup_orphaned_sync_data(
-    session: "AsyncSession", user_id
+    session: AsyncSession, user_id
 ) -> None:
     """Delete user sync data when no active device needs it.
 
     Called after a device preference update (post-flush). Checks ALL
-    active cloud-enabled devices for the user — the current device's
-    updated values are already flushed to the DB at this point.
-
-    Each deleted course/assignment gets a per-entity `delete` changelog
-    entry (same shape as DELETE /sync/courses) so clients that later poll
-    /changes drop their stale local copies. Overrides ride along via the
-    ON DELETE CASCADE on their parent rows and the client-side cascade,
-    and tombstones are server-side bookkeeping with no changelog type.
-    Assignment marks dropped on their own get no entry either: both apps
-    read marks from /sync/full only.
+    active cloud-enabled devices for the user, by their own switches: an
+    operator's override (`admin_sync_overrides`) never counts here (Q56).
+    The current device's updated values are already flushed to the DB at
+    this point.
     """
-    from server.sync.changelog import append_change, lock_sync_state
-    from server.sync.models import (
-        UserAssignment,
-        UserAssignmentOverride,
-        UserCourse,
-        UserCourseOverride,
-        UserCourseRoster,
-        UserCourseTombstone,
-        UserSemesterReset,
-    )
+    from server.sync.shared_data import delete_shared_data
 
     active_devices = (
         await session.execute(
@@ -707,68 +727,10 @@ async def _cleanup_orphaned_sync_data(
     any_assignments = any(d.sync_assignments for d in active_devices)
     # The assignment switch covers the marks; the list also feeds reminders.
     any_reminders = any(d.sync_assignment_reminders for d in active_devices)
-    # (entity_type, entity_id, payload) for the per-row delete entries
-    deleted_entries: list[tuple[str, str, dict | None]] = []
-    # Before any row it deletes, as every writer of the user's sync data
-    # takes it, so two writers never wait on each other's rows.
-    if not (any_courses and any_assignments):
-        state = await lock_sync_state(session, user_id)
-
-    if not any_courses:
-        await session.execute(
-            sa_delete(UserCourseOverride).where(
-                UserCourseOverride.user_id == user_id
-            )
-        )
-        await session.execute(
-            sa_delete(UserCourseTombstone).where(
-                UserCourseTombstone.user_id == user_id
-            )
-        )
-        await session.execute(
-            sa_delete(UserSemesterReset).where(UserSemesterReset.user_id == user_id)
-        )
-        await session.execute(
-            sa_delete(UserCourseRoster).where(UserCourseRoster.user_id == user_id)
-        )
-        rows = (
-            await session.execute(
-                sa_delete(UserCourse)
-                .where(UserCourse.user_id == user_id)
-                .returning(UserCourse.id, UserCourse.course_key)
-            )
-        ).all()
-        deleted_entries.extend(
-            ("course", str(row.id), {"course_key": row.course_key})
-            for row in rows
-        )
-
-    if not any_assignments:
-        await session.execute(
-            sa_delete(UserAssignmentOverride).where(
-                UserAssignmentOverride.user_id == user_id
-            )
-        )
-    if not any_assignments and not any_reminders:
-        rows = (
-            await session.execute(
-                sa_delete(UserAssignment)
-                .where(UserAssignment.user_id == user_id)
-                .returning(UserAssignment.id)
-            )
-        ).all()
-        deleted_entries.extend(
-            ("assignment", str(row.id), None) for row in rows
-        )
-
-    if deleted_entries:
-        for entity_type, entity_id, payload in deleted_entries:
-            await append_change(
-                session,
-                user_id=user_id,
-                entity_type=entity_type,
-                entity_id=entity_id,
-                operation="delete",
-                payload=payload,
-                locked_state=state,
-            )
+    await delete_shared_data(
+        session,
+        user_id,
+        courses=not any_courses,
+        assignment_marks=not any_assignments,
+        assignments=not any_assignments and not any_reminders,
+    )

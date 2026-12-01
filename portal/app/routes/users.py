@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..audit import audit
 from ..db import get_pool
+from ..switches import acting
 from .moodle._push_queue import payload_of, summary
 
 router = APIRouter(prefix="/api/users")
@@ -67,7 +68,7 @@ FROM users u
 LEFT JOIN LATERAL (
     SELECT array_agg(platform ORDER BY created_at, id) AS platforms,
            max(last_seen_at) AS last_active_at,
-           bool_or(cloud_sync_enabled) AS cloud_sync,
+           bool_or({acting('cloud_sync')}) AS cloud_sync,
            count(*) AS devices,
            array_agg(id::text) || array_agg(lower(client_device_id)) AS device_ids,
            bool_or(platform IN {ANDROID_PLATFORMS}) AS android,
@@ -160,11 +161,11 @@ ORDER BY 1, 2
 
 # Each device switch's devices over `ud`. Class reminders, a user's setting
 # read with NOTIFICATION_DOC joined, are counted by each caller.
-DEVICE_FEATURE_COUNTS = """
-    count(*) FILTER (WHERE ud.bulletin_push_enabled) AS bulletin_push,
+DEVICE_FEATURE_COUNTS = f"""
+    count(*) FILTER (WHERE {acting('bulletin_push', 'ud')}) AS bulletin_push,
     count(*) FILTER (WHERE ud.sync_live_activity) AS live_activity,
     count(*) FILTER (WHERE ud.sync_assignment_reminders) AS assignment_reminders,
-    count(*) FILTER (WHERE ud.cloud_sync_enabled) AS cloud_sync,
+    count(*) FILTER (WHERE {acting('cloud_sync', 'ud')}) AS cloud_sync,
     count(*) FILTER (WHERE ud.sync_course_names) AS course_name_sync
 """
 
@@ -292,9 +293,10 @@ LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso
 WHERE u.id = $1 AND u.deleted_at IS NULL
 """
 
-_DEVICES_SQL = """
+_DEVICES_SQL = f"""
 SELECT ud.id, ud.device_name, ud.device_model, ud.platform, ud.os_version, ud.app_version,
-       ud.last_seen_at, ud.created_at, ud.cloud_sync_enabled, ud.bulletin_push_enabled,
+       ud.last_seen_at, ud.created_at, {acting('cloud_sync', 'ud')} AS cloud_sync_enabled,
+       {acting('bulletin_push', 'ud')} AS bulletin_push_enabled,
        ud.sync_live_activity,
        (
            SELECT json_build_object('provider', t.provider, 'environment', t.environment)

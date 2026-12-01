@@ -28,6 +28,7 @@ from server.auth.models import (
     SessionRevokedReason,
     UserDevice,
 )
+from server.auth.switch_overrides import effective
 from server.config import Settings
 from server.db import in_array, session_scope
 from server.models import DeviceRegistration
@@ -120,7 +121,7 @@ def sessionless_devices(now: datetime) -> Select:
         .join(newest, true())
         .where(
             UserDevice.deleted_at.is_(None),
-            UserDevice.cloud_sync_enabled.is_(True),
+            effective("cloud_sync").is_(True),
             UserDevice.platform.in_(_PLATFORMS),
             announced > now - _SEEN_WITHIN,
             pushable,

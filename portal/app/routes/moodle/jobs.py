@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 from ...audit import audit, audit_each
 from ...db import get_pool, transaction_retrying_deadlocks
 from ...operator_text import Reason
+from ...switches import acting
 from ..course_changes import BIGINT_MAX
 
 router = APIRouter(prefix="/api/moodle")
@@ -78,7 +79,7 @@ WAITING_TO_SIGN_IN = f"""
       AND EXISTS (
           SELECT 1 FROM user_devices d
           WHERE d.user_id = sj.user_id AND d.deleted_at IS NULL
-            AND d.cloud_sync_enabled AND d.platform IN ('ios', 'ipados')
+            AND {acting('cloud_sync', 'd')} AND d.platform IN ('ios', 'ipados')
       )
 """
 
