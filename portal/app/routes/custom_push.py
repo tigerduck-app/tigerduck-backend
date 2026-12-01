@@ -50,15 +50,20 @@ async def send(request: Request, body: SendRequest) -> JSONResponse:
 # A send's jobs, one per signed-in device: accepted by Apple or Google when
 # sent to at least one token, failed when every token was refused or the job
 # gave up; one whose deliveries were all skipped offered nothing
-# (server/push/pipeline.py). Counted once none is left to run.
+# (server/push/pipeline.py). A record push reaches apps with no account as a
+# bulletin, one dispatch each (server/routes/custom_push.py). Counted once
+# none is left to run, and only while any is kept.
 _RECENT_SQL = """
 SELECT s.request_id, s.title, s.kind, s.target_classes, s.total, s.created_at,
-       j.queueing > 0 AS is_queueing,
-       CASE WHEN j.running = 0 THEN j.accepted END AS accepted,
-       CASE WHEN j.running = 0 THEN j.failed END AS failed
+       j.queueing + a.running > 0 AS is_queueing,
+       CASE WHEN j.running + a.running = 0 AND j.jobs + a.dispatches > 0
+            THEN j.accepted + a.accepted END AS accepted,
+       CASE WHEN j.running + a.running = 0 AND j.jobs + a.dispatches > 0
+            THEN j.failed + a.failed END AS failed
 FROM custom_push_sends s
 CROSS JOIN LATERAL (
-    SELECT count(*) FILTER (WHERE status = 'pending') AS queueing,
+    SELECT count(*) AS jobs,
+           count(*) FILTER (WHERE status = 'pending') AS queueing,
            count(*) FILTER (WHERE status IN ('pending', 'processing')) AS running,
            count(*) FILTER (WHERE status IN ('sent', 'partial_failed')) AS accepted,
            count(*) FILTER (
@@ -67,6 +72,15 @@ CROSS JOIN LATERAL (
     FROM push_jobs
     WHERE channel = 'custom' AND split_part(dedupe_key, ':', 2) = s.request_id
 ) AS j
+CROSS JOIN LATERAL (
+    SELECT count(*) AS dispatches,
+           count(*) FILTER (WHERE d.status = 'pending') AS running,
+           count(*) FILTER (WHERE d.status = 'sent') AS accepted,
+           count(*) FILTER (WHERE d.status = 'failed') AS failed
+    FROM bulletins b
+    JOIN bulletin_dispatches d ON d.bulletin_id = b.id
+    WHERE b.source = 'custom_push' AND b.external_id = 'custom-' || s.request_id
+) AS a
 ORDER BY s.created_at DESC
 LIMIT $1
 """

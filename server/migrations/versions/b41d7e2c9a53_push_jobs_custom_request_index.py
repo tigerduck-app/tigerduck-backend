@@ -21,15 +21,26 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
+_INDEX = "idx_push_jobs_custom_request"
+
+
 def upgrade() -> None:
-    op.create_index(
-        'idx_push_jobs_custom_request',
-        'push_jobs',
-        [sa.text("split_part(dedupe_key, ':', 2)")],
-        unique=False,
-        postgresql_where=sa.text("channel = 'custom'"),
-    )
+    """Built without blocking the push pipeline's writes; a second run changes nothing."""
+    with op.get_context().autocommit_block():
+        # A build that failed leaves an invalid index, which IF NOT EXISTS keeps.
+        invalid = op.get_bind().scalar(
+            sa.text("SELECT NOT indisvalid FROM pg_index WHERE indexrelid = to_regclass(:i)"),
+            {"i": _INDEX},
+        )
+        if invalid:
+            op.execute(f"DROP INDEX CONCURRENTLY {_INDEX}")
+        op.execute(
+            f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {_INDEX}"
+            " ON push_jobs (split_part(dedupe_key, ':', 2))"
+            " WHERE channel = 'custom'"
+        )
 
 
 def downgrade() -> None:
-    op.drop_index('idx_push_jobs_custom_request', table_name='push_jobs')
+    with op.get_context().autocommit_block():
+        op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {_INDEX}")
