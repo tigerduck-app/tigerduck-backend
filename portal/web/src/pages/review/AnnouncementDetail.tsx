@@ -19,6 +19,10 @@ import { bodyOf, emptyFields, isPending, type ChangeFields } from "./model";
 import type { BatchApprove, BatchResult, InboxDetail, InboxItem } from "./types";
 
 export const detailKey = (id: string) => [KEY, "announcement", id];
+export const detailQuery = (id: string) => ({
+  queryKey: detailKey(id),
+  queryFn: () => api<InboxDetail>(`/api/course-announcements/announcements/${encodeURIComponent(id)}`),
+});
 
 const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -49,10 +53,7 @@ export function AnnouncementDetail({
   onChanged: () => Promise<unknown>;
   onDone: () => void;
 }) {
-  const detail = useQuery({
-    queryKey: detailKey(id),
-    queryFn: () => api<InboxDetail>(`/api/course-announcements/announcements/${encodeURIComponent(id)}`),
-  });
+  const detail = useQuery(detailQuery(id));
   const heading = useRef<HTMLHeadingElement>(null);
   const focused = useRef(false);
   useEffect(() => {
