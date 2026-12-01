@@ -17,21 +17,23 @@ const config = {
   total: { label: "Total", color: "var(--color-ink-2)" },
 } satisfies ChartConfig;
 
-const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { month: "short", day: "numeric" });
+// On Taipei's clock, where the backend starts each point.
+const TZ = "Asia/Taipei";
+const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
+const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { timeZone: TZ, month: "short", day: "numeric" });
 const stamp = (iso: string) =>
-  new Date(iso).toLocaleString("en-GB", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  new Date(iso).toLocaleString("en-GB", { timeZone: TZ, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 const LABEL: Record<Interval, string> = { 10: "10 min", 30: "30 min", 60: "1 h", 720: "12 h", 1440: "1 d", 10080: "7 d" };
 const SHORT: Record<Interval, string> = { 10: "10 m", 30: "30 m", 60: "1 h", 720: "12 h", 1440: "1 d", 10080: "7 d" };
 // A card too narrow for the legend and every interval on one row drops 7 d, then 12 h, then
-// 30 m; 1 d then ends the group.
+// 30 m, but never the one selected; 1 d then ends the group unless 7 d stays.
 const NARROW: Partial<Record<Interval, string>> = {
   10080: "@max-[470px]/activity:hidden",
   720: "@max-[425px]/activity:hidden",
   30: "@max-[370px]/activity:hidden",
-  1440: "@max-[470px]/activity:data-[spacing=0]:rounded-r-md",
 };
+const ENDS_NARROW = "@max-[470px]/activity:data-[spacing=0]:rounded-r-md";
 
 export function ActivityCard() {
   const [interval, setStep] = React.useState<Interval>(60);
@@ -79,7 +81,11 @@ export function ActivityCard() {
           aria-label="Interval"
         >
           {INTERVALS.map((i) => (
-            <ToggleGroupItem key={i} value={String(i)} className={cn("tabular-nums", NARROW[i])}>
+            <ToggleGroupItem
+              key={i}
+              value={String(i)}
+              className={cn("tabular-nums", i !== interval && NARROW[i], i === 1440 && interval !== 10080 && ENDS_NARROW)}
+            >
               {SHORT[i]}
             </ToggleGroupItem>
           ))}
