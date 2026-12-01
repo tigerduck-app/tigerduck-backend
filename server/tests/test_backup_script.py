@@ -43,13 +43,15 @@ case "$4" in
         case "$5" in tigerduck_r2:*) echo encrypted > "$6" ;; esac
         case "$6" in tigerduck_r2:*) if [ "${STUB_FAIL:-}" = upload ]; then exit 1; fi ;; esac ;;
     delete) if [ "${STUB_FAIL:-}" = prune ]; then exit 1; fi ;;
-    # The bucket grows by STUB_SNAPSHOT_BYTES for each R2 snapshot taken
-    # and shrinks by 1 GB for each time restic forgot; STUB_R2_OUTSIDE of it
-    # is outside the restic repository, STUB_R2_FULL under full/.
+    # The bucket grows by STUB_SNAPSHOT_BYTES for each R2 database snapshot
+    # taken and STUB_LOG_BYTES for each deletion log, and shrinks by 1 GB for
+    # each time restic forgot; STUB_R2_OUTSIDE of it is outside the restic
+    # repository, STUB_R2_FULL under full/.
     size)
         forgot=$(grep -c -- "--keep-last" "$STUB_LOG" || true)
-        taken=$(cat "$STUB_LOG.r2" 2>/dev/null | wc -l)
-        bytes=$(( ${STUB_R2_BYTES:-1000} + taken * ${STUB_SNAPSHOT_BYTES:-0} - forgot * 1000000000 ))
+        taken=$(grep -c '^database$' "$STUB_LOG.r2" 2>/dev/null || true)
+        logs=$(grep -c '^deletions$' "$STUB_LOG.r2" 2>/dev/null || true)
+        bytes=$(( ${STUB_R2_BYTES:-1000} + ${taken:-0} * ${STUB_SNAPSHOT_BYTES:-0} + ${logs:-0} * ${STUB_LOG_BYTES:-0} - forgot * 1000000000 ))
         case "$6" in
             */restic) bytes=$(( bytes - ${STUB_R2_OUTSIDE:-0} )) ;;
             */full) bytes=${STUB_R2_FULL:-0} ;;
@@ -95,11 +97,30 @@ case "$*" in
     *pg_dump*) echo PGDMP ;;
     "volume ls -q"*)
         if [ "${STUB_FAIL:-}" != volume ]; then echo tigerduck_tigerduck_account_deletions; fi ;;
-    # The deletion log, read in a container of its own; the portal starts
-    # each write with a newline. STUB_DELETIONS=missing: no file yet.
+    # The deletion log, read in a container of its own: its last argument
+    # runs against a folder standing in for the volume. The portal starts
+    # each write with a newline. STUB_DELETIONS=missing: no file yet, or
+    # given: the one the test wrote.
     *":/deletions:ro"*)
         if [ "${STUB_FAIL:-}" = deletions ]; then exit 1; fi
-        if [ "${STUB_DELETIONS:-}" != missing ]; then printf '\\n{"user_id":"u1"}\\n'; fi ;;
+        dir="$STUB_LOG.deletions"
+        mkdir -p "$dir"
+        case "${STUB_DELETIONS:-}" in
+            missing | given) ;;
+            # Lost after the first read: a second read would find none.
+            vanishing)
+                if [ ! -e "$dir/.read" ]; then
+                    printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id":"u1"}\\n' > "$dir/deletions.jsonl"
+                    touch "$dir/.read"
+                else
+                    rm -f "$dir/deletions.jsonl"
+                fi ;;
+            # Without the entry the repository's last deletion log holds.
+            lost) printf '\\n{"user_id":"u1"}\\n' > "$dir/deletions.jsonl" ;;
+            *) printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id":"u1"}\\n' > "$dir/deletions.jsonl" ;;
+        esac
+        for script; do :; done
+        (cd "$dir" && sh -c "${script//\\/deletions\\//./}") ;;
     # The backend, stopped.
     *tigerduck-internal*) exit 1 ;;
     *pg_restore*)
@@ -115,7 +136,15 @@ case "$*" in
         echo "psql restore stdin: $(cat)" >> "$STUB_LOG.env"
         if [ "${STUB_FAIL:-}" = psql_restore ]; then exit 1; fi ;;
     # One line per statement, with the variables psql was given.
-    *psql*) echo "psql: $* :: $(tr '\\n' ' ')" >> "$STUB_LOG.sql" ;;
+    # STUB_FAIL=record: recording a snapshot fails.
+    *psql*)
+        sql="$(tr '\\n' ' ')"
+        echo "psql: $* :: $sql" >> "$STUB_LOG.sql"
+        # STUB_FAIL=status-KIND: recording that kind's success fails.
+        case "${STUB_FAIL:-}" in
+            status-*) case "$* $sql" in *"kind=${STUB_FAIL#status-} "*last_success_at*) exit 1 ;; esac ;;
+        esac
+        case "$sql" in *backup_snapshots*) if [ "${STUB_FAIL:-}" = record ]; then exit 1; fi ;; esac ;;
 esac
 """,
     "date": """#!/bin/bash
@@ -130,31 +159,71 @@ esac
     "df": """#!/bin/bash
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\ndisk 0 0 %s 0%% /\\n' "${STUB_HOST_FREE_KB:-104857600}"
 """,
+    # The system's grep; STUB_FAIL=grep fails it on the repository's last
+    # deletion log, as a read error would.
+    "grep": """#!/bin/bash
+case "$*" in *deletions.previous*) if [ "${STUB_FAIL:-}" = grep ]; then exit 2; fi ;; esac
+exec /usr/bin/grep "$@"
+""",
     # Logs argv and its settings, which come only through the environment;
     # runs the command a backup streams from, as restic does.
     "restic": """#!/bin/bash
 echo "argv: $*" >> "$STUB_LOG"
 echo "restic env: $RESTIC_REPOSITORY password=$RESTIC_PASSWORD rest=${RESTIC_REST_USERNAME:-}:${RESTIC_REST_PASSWORD:-} aws=${AWS_ACCESS_KEY_ID:-}:${AWS_SECRET_ACCESS_KEY:-} region=${AWS_DEFAULT_REGION:-} cacert=${RESTIC_CACERT:-}" >> "$STUB_LOG.env"
 case "$RESTIC_REPOSITORY" in rest:*) target=offsite ;; *) target=r2 ;; esac
+# STUB_FAIL=offsite-down: the off-site repository answers nothing.
+if [ "${STUB_FAIL:-}" = offsite-down ] && [ "$target" = offsite ]; then exit 1; fi
 case "$1" in
     backup)
         if [ "${STUB_FAIL:-}" = "snapshot-$target" ]; then exit 1; fi
         case "$*" in *"--tag database"*) database=1 ;; *) database="" ;; esac
-        while [ "$1" != -- ]; do shift; done
-        shift
-        dump="$("$@")" || exit 1
+        if [ -z "$database" ] && [ "${STUB_FAIL:-}" = "deletions-upload-$target" ]; then exit 1; fi
+        case " $* " in
+            *" --stdin "*) cat > "$STUB_LOG.stream" ;;
+            *)
+                while [ "$1" != -- ]; do shift; done
+                shift
+                "$@" > "$STUB_LOG.stream" || exit 1 ;;
+        esac
+        # As restic 0.20 does, an empty stream is refused.
+        if [ ! -s "$STUB_LOG.stream" ]; then
+            echo "error: failed to save: no data read" >&2
+            echo "Warning: at least one source file could not be read" >&2
+            exit 3
+        fi
+        dump="$(cat "$STUB_LOG.stream")"
         echo "restic stdin: $dump" >> "$STUB_LOG.env"
-        if [ -n "$database" ] && [ "$target" = r2 ]; then echo taken >> "$STUB_LOG.r2"; fi
+        if [ -z "$database" ]; then cp "$STUB_LOG.stream" "$STUB_LOG.deletions-$target"; fi
+        if [ "$target" = r2 ]; then
+            if [ -n "$database" ]; then echo database; else echo deletions; fi >> "$STUB_LOG.r2"
+        fi
         echo '{"message_type":"status","percent_done":1}'
         if [ "${STUB_FAIL:-}" = summary ]; then exit 0; fi
         echo "{\\"message_type\\":\\"summary\\",\\"data_added\\":1234,\\"data_added_packed\\":567,\\"snapshot_id\\":\\"snap$target\\"}" ;;
-    # STUB_SNAPSHOTS database snapshots and as many deletion logs, less
-    # those forgotten, with those taken since.
+    # Forgetting keeps the newest N of each tag.
+    forget)
+        n=$(printf '%s\\n' "$*" | sed -n 's/.*--keep-last \\([0-9]*\\).*/\\1/p')
+        if [ -n "$n" ] && [ "$target" = r2 ]; then echo "keep $n" >> "$STUB_LOG.r2"; fi ;;
+    # STUB_SNAPSHOTS database snapshots and as many deletion logs, with
+    # those taken and forgotten since.
     snapshots)
-        forgot=$(grep -c -- "--keep-last" "$STUB_LOG" || true)
-        taken=$(cat "$STUB_LOG.r2" 2>/dev/null | wc -l)
-        each=$(( ${STUB_SNAPSHOTS:-3} - forgot + taken ))
-        case "$*" in *"--tag database"*) ;; *) each=$(( each * 2 )) ;; esac
+        # STUB_PREVIOUS_DELETIONS=none or null: no deletion log stored yet, listed as [] or null.
+        case "$*" in
+            *"--tag deletions --latest 1"*)
+                if [ "${STUB_FAIL:-}" = deletions-list ]; then exit 1; fi
+                case "${STUB_PREVIOUS_DELETIONS:-}" in none | null) if [ ! -e "$STUB_LOG.deletions-$target" ]; then if [ "$STUB_PREVIOUS_DELETIONS" = none ]; then echo '[]'; else echo null; fi; exit 0; fi ;; esac ;;
+        esac
+        case "$*" in *"--tag deletions"*) tag=deletions ;; *) tag=database ;; esac
+        each=${STUB_SNAPSHOTS:-3}
+        if [ -e "$STUB_LOG.r2" ]; then
+            while read -r event n; do
+                case "$event" in
+                    "$tag") each=$(( each + 1 )) ;;
+                    keep) if [ "$each" -gt "$n" ]; then each=$n; fi ;;
+                esac
+            done < "$STUB_LOG.r2"
+        fi
+        case "$*" in *"--tag "*) ;; *) each=$(( each * 2 )) ;; esac
         for _ in $(seq 1 "$each"); do
             printf '{"time":"2026-01-04T06:30:00.123+08:00","short_id":"x"}'
         done ;;
@@ -162,7 +231,7 @@ case "$1" in
         if [ "${STUB_FAIL:-}" = "dump-$target" ]; then exit 1; fi
         case "$*" in
             *"--tag deletions"*)
-                if [ "${STUB_FAIL:-}" = garbled ]; then echo '{"user_id":'; elif [ "${STUB_FAIL:-}" = torn ]; then printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "a\\n'; else printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n'; fi ;;
+                if [ -e "$STUB_LOG.deletions-$target" ]; then cat "$STUB_LOG.deletions-$target"; elif [ "${STUB_FAIL:-}" = garbled ]; then echo '{"user_id":'; elif [ "${STUB_FAIL:-}" = torn ]; then printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "a\\n'; else printf '\\n{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-30T00:00:00+00:00"}\\n'; fi ;;
             *) echo "PLAIN-from-$target" ;;
         esac ;;
     check) if [ "${STUB_FAIL:-}" = "check-$target" ]; then exit 1; fi ;;

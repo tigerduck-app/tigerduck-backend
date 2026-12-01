@@ -32,6 +32,28 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.8.1
+
+- **No migration; only the host's backup script changes.** The restic
+  snapshot job (`deploy/backup/tigerduck-backup.sh`) stores the account
+  deletion log while the portal has written none yet; restic refuses an
+  empty stream, so 4.8.0's snapshots failed that part. After each
+  repository's dump the job reads the log and stores it there, before the
+  next dump starts, only when it still holds every entry of that
+  repository's latest deletion snapshot; otherwise (a lost or recreated
+  volume) that repository gets no log until it is put back
+  (`deploy/backup/README.md`, Restore). The script also reads rclone's and
+  restic's JSON answers with Perl's JSON::PP.
+- **New kinds in `ops.backup_status`:** `deletions_offsite` and
+  `deletions_r2`, for the log stored beside each repository's dump;
+  `td-backup-failed` covers them like every kind.
+- **Bringing back an account deregistered by mistake** now names it:
+  `TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=<user id>
+  deploy/backup/tigerduck-backup.sh snapshot` lets that account go from
+  the log, and no other; rerun it until both `deletions_*` parts succeed.
+- Rollback: check out 4.8.0 and run `./start.sh`. The `deletions_*` rows
+  stay in `ops.backup_status` until deleted by hand.
+
 ## Upgrading to 4.8.0
 
 - **Not before the privacy policy changes.** The published policy promises
@@ -313,7 +335,12 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   to delete, after deleting the others, so the container restarts and
   tries again. To bring back an account deregistered by mistake:
   stop the portal and the backend, delete its line from `deletions.jsonl`,
-  restore by hand a dump taken before the Deregister, then `./start.sh`.
+  restore by hand a dump taken before the Deregister, then `./start.sh`,
+  and once restic snapshots run, store the shorter log once with
+  `TIGERDUCK_BACKUP_BROUGHT_BACK_USER_ID=<its user id>
+  deploy/backup/tigerduck-backup.sh snapshot`, again until both
+  `deletions_*` parts succeed; until then each snapshot refuses a log
+  missing an account of the last one.
   The log lives in a volume on this host. A rebuilt host replays it only
   once the log itself is restored from the host backup that keeps it
   beside each database dump, as the restore section of
