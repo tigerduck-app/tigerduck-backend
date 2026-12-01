@@ -8,11 +8,10 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import ValidationError
 
 from ..audit import audit
 from ..db import get_pool, jsonb
-from ..lists import DEFAULT_PER_PAGE, ListQuery, ListSpec, list_page, version_order
+from ..lists import DEFAULT_PER_PAGE, ListSpec, list_page, list_query, version_order
 
 router = APIRouter(prefix="/api/crashes")
 
@@ -85,16 +84,10 @@ async def crashes(
     exception_type: Annotated[str, Query(max_length=2000)] = "",
     source: Annotated[str, Query(max_length=2000)] = "",
 ) -> dict:
-    """The filters arrive comma-joined, as the page puts them in its URL."""
-    picked = {"platform": platform, "app_version": app_version,
-              "exception_type": exception_type, "source": source}
-    try:
-        query = ListQuery(
-            page=page, per_page=per_page, sort=sort,
-            filters={key: value.split(",") for key, value in picked.items() if value},
-        )
-    except ValidationError as error:
-        raise HTTPException(422, "Invalid filter") from error
+    query = list_query(page, per_page, sort, {
+        "platform": platform, "app_version": app_version,
+        "exception_type": exception_type, "source": source,
+    })
     async with pool.acquire() as conn:
         listed = await list_page(conn, CRASHES, query)
         await audit(conn, request, "user.list", count=len(listed["items"]))

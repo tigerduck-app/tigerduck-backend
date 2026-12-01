@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 DEFAULT_PER_PAGE = 50
 MAX_PER_PAGE = 200
@@ -31,6 +31,17 @@ class ListQuery(BaseModel):
     sort: str = ""
     filters: dict[str, FilterValues] = Field(default_factory=dict, max_length=20)
     q: Text = ""
+
+
+def list_query(page: int, per_page: int, sort: str, filters: dict[str, str]) -> ListQuery:
+    """A GET list's query, each filter comma-joined as the page's URL holds it."""
+    try:
+        return ListQuery(
+            page=page, per_page=per_page, sort=sort,
+            filters={key: value.split(",") for key, value in filters.items() if value},
+        )
+    except ValidationError as error:
+        raise HTTPException(422, "Invalid list query") from error
 
 
 def version_order(column: str) -> str:
