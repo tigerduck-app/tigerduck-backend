@@ -44,6 +44,7 @@ from .routes import (
     links,
     logs,
     moodle,
+    overview,
     status,
     students,
     tls_pins,
@@ -115,6 +116,7 @@ app.include_router(moodle.router)
 app.include_router(audit.router)
 app.include_router(tls_pins.router)
 app.include_router(users.router)
+app.include_router(overview.router)
 app.include_router(students.router)
 
 

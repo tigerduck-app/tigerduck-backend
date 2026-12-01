@@ -9,7 +9,7 @@ import base64
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import func, select, text, update
 
 from server.auth import service
@@ -281,7 +281,9 @@ async def test_a_sign_out_from_a_deregistered_device_and_a_sign_in_do_not_deadlo
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=test_settings)))
 
     async def sign_out(session) -> None:
-        auth = await require_user(request, session, f"Bearer {signed_in.access_token}")
+        auth = await require_user(
+            request, session, BackgroundTasks(), f"Bearer {signed_in.access_token}"
+        )
         await delete_device("iphone-1", auth, session)
 
     async with factory() as signing_in, factory() as signing_out:

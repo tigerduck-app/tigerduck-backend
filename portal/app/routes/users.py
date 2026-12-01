@@ -193,9 +193,12 @@ GROUP BY 1
 
 # Push jobs and their deliveries are kept a year (server/push/retention.py), so
 # each part reads only the last 8 days by the time its index holds; a delivery
-# is updated when it is sent. A job that found no device fails without a
-# delivery; anonymous devices take bulletins without a job.
-_OUTCOMES = """
+# is updated when it is sent. A job that found no device, or ran out of
+# attempts with a delivery still pending, fails with no sent or failed
+# delivery; one whose deliveries were all skipped offered nothing
+# (`all_tokens_skipped`, server/push/pipeline.py). Anonymous devices take
+# bulletins without a job.
+PUSH_OUTCOMES = """
 WITH outcomes AS (
     SELECT j.channel, pd.status, COALESCE(pd.sent_at, pd.updated_at) AS at
     FROM push_deliveries pd JOIN push_jobs j ON j.id = pd.push_job_id
@@ -203,7 +206,8 @@ WITH outcomes AS (
     UNION ALL
     SELECT j.channel, j.status, j.updated_at
     FROM push_jobs j
-    WHERE j.status = 'failed' AND j.updated_at > now() - interval '8 days' AND NOT EXISTS (
+    WHERE j.status = 'failed' AND j.updated_at > now() - interval '8 days'
+      AND j.last_error IS DISTINCT FROM 'all_tokens_skipped' AND NOT EXISTS (
         SELECT 1 FROM push_deliveries pd
         WHERE pd.push_job_id = j.id AND pd.status IN ('sent', 'failed')
     )
@@ -215,7 +219,7 @@ WITH outcomes AS (
 """
 
 _CHANNELS_SQL = f"""
-{_OUTCOMES}
+{PUSH_OUTCOMES}
 SELECT channel,
        count(*) FILTER (WHERE status = 'sent') AS sent,
        count(*) FILTER (WHERE status = 'failed') AS failed
@@ -226,7 +230,7 @@ ORDER BY sent DESC, channel
 """
 
 _DAILY_PUSHES_SQL = f"""
-{_OUTCOMES}
+{PUSH_OUTCOMES}
 SELECT d::date AS day,
        count(o.status) FILTER (WHERE o.status = 'sent') AS sent,
        count(o.status) FILTER (WHERE o.status = 'failed') AS failed
@@ -268,27 +272,6 @@ async def user_stats(pool=Depends(get_pool)) -> dict:
             "daily": [dict(r) for r in daily_pushes],
         },
     }
-
-
-# shortcut: the Status table filters in the browser, so the list is capped;
-# page it on the server once users outgrow this.
-_LIST_LIMIT = 5000
-
-_LIST_SQL = f"""
-SELECT id, student_id, display_name, created_at, platforms, last_active_at, cloud_sync,
-       account_state AS account
-FROM ({STUDENT_ROWS_SQL}) s
-ORDER BY last_active_at DESC NULLS LAST, created_at DESC
-LIMIT $1
-"""
-
-
-@router.get("")
-async def list_users(request: Request, pool=Depends(get_pool)) -> dict:
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(_LIST_SQL, _LIST_LIMIT)
-        await audit(conn, request, "user.list", count=len(rows))
-    return {"items": [dict(r) for r in rows], "limit": _LIST_LIMIT}
 
 
 _USER_SQL = f"""
