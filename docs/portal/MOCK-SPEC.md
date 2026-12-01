@@ -495,12 +495,13 @@ Sessions.
   most 200 characters.
 - Opening the page writes an audit row `student.view` (target internal id, no search text), as each tab's read
   does, once per operator and account in 10 minutes.
-- Until the tables of migrations 6 and 7 land, the reads answer from what exists:
-  `account.failure`, `notifications` and `applies` are empty, and `attempts` lists
-  settled deliveries (`push_deliveries`). A job is `stuck` while running with a lock older than
-  `sync_job_stale_lock_minutes` (10), `queued` when pending and due, `idle` otherwise. The timeline
-  shows sign-ins (a session no rotation replaced), session ends other than rotations, sync runs,
-  settled pushes and the changes to the student's enrolled courses.
+- `account.failure` is the newest of the account's `auth_attempts` since its last sign-in, with
+  their count. `attempts` lists `push_attempts`, one per APNs or FCM send; a send that raised is
+  `error`. A job is `stuck` while running with a lock older than `sync_job_stale_lock_minutes`
+  (10), `queued` when pending and due, `idle` otherwise. The timeline shows sign-ins (a session no
+  rotation replaced) and refused ones, session ends other than rotations, sync runs and the
+  applies an app reports, settled pushes, switches an app changed, the changes to the student's
+  enrolled courses and interventions. Crashes come with migration 7.
 
 Behaviour the backend must keep:
 
@@ -846,11 +847,14 @@ One Alembic revision each, in this order; each ships with the backend change tha
      null FK)`.
    - `admin_audit_log.reason_code text null`; audit retention 365 days to 3 years.
 6. **Timeline sources (phase 2, with R1, R3, R15, R18, R20, R21).** `auth_attempts` (user,
-   device, stage, code, at), `device_sync_applies` (device, at, result, error code), `push_attempts`
-   (job, device, provider, result, provider code), `device_switch_changes` (device, switch, value,
-   at), `user_devices.notification_permission text null` and `notification_permission_at`. The
-   timeline merges these with `sync_runs`, `push_jobs`, `course_changes`, `auth_sessions`,
-   `crash_reports` and `student_interventions` at read time by one cursor; no copy table.
+   device, stage `login | refresh | credentials`, code, at; a refused refresh of a rotated token is
+   `refresh_duplicate` or `refresh_reuse`, R15), `device_sync_applies` (device, at, result, error
+   code; `POST /v4/sync/applied`), `push_attempts` (job, device, provider, attempt, result, provider
+   code), `device_switch_changes` (device, switch as its `user_devices` column, value, at),
+   `user_devices.notification_permission text null` and `notification_permission_at`. Kept 30
+   days, push attempts 14. The timeline merges these with `sync_runs`, `push_jobs`,
+   `course_changes`, `auth_sessions`, `crash_reports` and `student_interventions` at read time by
+   one cursor; no copy table.
 7. **Crashes (phase 2).** `crash_reports (id, client_report_id unique, device_id uuid, user_id uuid
    null, platform, app_version, app_build, os_version, model, source, exception_type, signature,
    frames jsonb, symbolicated bool, occurred_at, received_at)`, indexes on (`occurred_at desc`) and

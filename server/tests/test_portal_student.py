@@ -21,7 +21,7 @@ from server.auth.models import (  # noqa: E402
     AuthSession,
     DevicePushToken,
     ExternalAccount,
-    PushDelivery,
+    PushAttempt,
     PushJob,
     User,
     UserDevice,
@@ -281,17 +281,14 @@ async def test_the_push_queue_lists_queued_pushes_and_sent_ones(pool, db_session
     )
     db_session.add_all([job, sent, went])
     await db_session.flush()
-    token = (await pool.fetchval("SELECT id FROM device_push_tokens"))
     db_session.add_all([
-        PushDelivery(
-            push_job_id=sent.id, user_id=user.id, device_id=phone.id, push_token_id=token,
-            provider="apns", token_kind="standard", token_hash="h1", status="failed",
-            failure_code="BadDeviceToken", sent_at=NOW - timedelta(hours=1),
+        PushAttempt(
+            push_job_id=sent.id, user_id=user.id, device_id=phone.id, provider="apns",
+            attempt=1, result="rejected", code="BadDeviceToken", at=NOW - timedelta(hours=1),
         ),
-        PushDelivery(
-            push_job_id=went.id, user_id=user.id, device_id=phone.id, push_token_id=token,
-            provider="apns", token_kind="standard", token_hash="h1", status="sent",
-            sent_at=NOW - timedelta(hours=2),
+        PushAttempt(
+            push_job_id=went.id, user_id=user.id, device_id=phone.id, provider="apns",
+            attempt=1, result="accepted", at=NOW - timedelta(hours=2),
         ),
     ])
     await db_session.commit()
@@ -346,3 +343,59 @@ async def test_an_override_shows_as_the_switch_and_its_intervention_on_the_timel
         ("Released: the app reported", "released"),
     ]
     assert signed_out[0]["status"] == "Released: signed out"
+
+
+async def test_the_records_show_on_the_student_page(pool, db_session):
+    user, phone = await _student(db_session)
+    await pool.execute(
+        "UPDATE users SET last_login_at = $2 WHERE id = $1", user.id, NOW - timedelta(days=2)
+    )
+    await pool.execute(
+        "UPDATE user_devices SET notification_permission = 'denied' WHERE id = $1", phone.id
+    )
+    job = await pool.fetchval(
+        "INSERT INTO push_jobs (user_id, dedupe_key, channel, scenario, fire_at, available_at,"
+        " payload, status) VALUES ($1, 'system:x', 'system', 'reauth_required', now(), now(),"
+        " '{\"kind\": \"reauth\"}'::jsonb, 'sent') RETURNING id",
+        user.id,
+    )
+    for at, code in ((NOW - timedelta(days=3), "old"), (NOW - timedelta(hours=2), "moodle_verification_failed"),
+                     (NOW - timedelta(hours=1), "moodle_unreachable")):
+        await pool.execute(
+            "INSERT INTO auth_attempts (user_id, device_id, stage, code, at)"
+            " VALUES ($1, $2, 'login', $3, $4)", user.id, phone.id, code, at,
+        )
+    await pool.execute(
+        "INSERT INTO device_switch_changes (user_id, device_id, switch, value)"
+        " VALUES ($1, $2, 'cloud_sync_enabled', false)", user.id, phone.id,
+    )
+    await pool.execute(
+        "INSERT INTO device_sync_applies (user_id, device_id, result, code)"
+        " VALUES ($1, $2, 'failed', 'decode')", user.id, phone.id,
+    )
+    await pool.execute(
+        "INSERT INTO push_attempts (push_job_id, user_id, device_id, provider, attempt, result, code)"
+        " VALUES ($1, $2, $3, 'apns', 1, 'rejected', 'exception')", job, user.id, phone.id,
+    )
+
+    shown = await routes.student(user.id, _request(), pool=pool)
+    entries = (await routes.timeline(user.id, _request(), pool=pool, kinds="sign_in,switch,sync"))["entries"]
+    sync = await routes.sync(user.id, _request(), pool=pool)
+    queue = await routes.push_queue(user.id, _request(), pool=pool)
+
+    failure = shown["account"]["failure"]
+    assert (failure["stage"], failure["code"], failure["count"]) == ("login", "moodle_unreachable", 2)
+    assert shown["devices"][0]["notifications"] == "denied"
+    titled = {(e["kind"], e["title"], e["status"]) for e in entries}
+    assert {
+        ("sign_in", "Sign-in refused", "Refused"),
+        ("switch", "Cloud sync Off", "Changed in the app"),
+        ("sync", "Apply failed on the device", "Failed"),
+    } <= titled
+    assert [(a["result"], a["error_code"]) for a in sync["applies"]] == [("failed", "decode")]
+    assert [(a["provider"], a["result"], a["code"]) for a in queue["attempts"]] == [
+        ("apns", "error", "exception"),
+    ]
+    # A cursor at one of the new entries pages on.
+    cursor = routes.next_cursor(entries)
+    assert routes.parse_cursor(cursor)[1] == entries[-1]["id"]
