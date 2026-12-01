@@ -165,6 +165,16 @@ async def list_devices(
     )
 
 
+# A registration `r`'s platform as a signed-in device names it.
+REGISTRATION_PLATFORM_SQL = """CASE WHEN r.platform = 'android' THEN 'android'
+            WHEN r.device_class = 'ipad' THEN 'ipados'
+            WHEN r.device_class = 'mac' THEN 'macos'
+            ELSE 'ios' END"""
+# The token a registration `r`'s pushes go to, or null (`_delivery_token` in
+# server/routes/user_devices.py): Android keeps its FCM token in pts_token_hex.
+REGISTRATION_TOKEN_SQL = """NULLIF(CASE WHEN r.platform = 'android' THEN r.pts_token_hex
+                   ELSE r.device_token_hex END, '')"""
+
 # The Devices page's server-paged list (docs/portal/MOCK-SPEC.md 2.5): signed-in
 # devices, and the registrations of apps that never signed in.
 _QUERY_SQL = """
@@ -186,14 +196,9 @@ JOIN users u ON u.id = ud.user_id AND u.deleted_at IS NULL
 WHERE ud.deleted_at IS NULL
 UNION ALL
 SELECT r.device_id, r.device_id, NULL, NULL, NULL,
-       CASE WHEN r.platform = 'android' THEN 'android'
-            WHEN r.device_class = 'ipad' THEN 'ipados'
-            WHEN r.device_class = 'mac' THEN 'macos'
-            ELSE 'ios' END,
+       """ + REGISTRATION_PLATFORM_SQL + """,
        '', NULL, NULL, NULL,
-       -- `_delivery_token` in server/routes/user_devices.py: Android keeps its FCM token in pts_token_hex.
-       CASE WHEN COALESCE(CASE WHEN r.platform = 'android' THEN r.pts_token_hex
-                               ELSE r.device_token_hex END, '') = '' THEN 'no_token'
+       CASE WHEN """ + REGISTRATION_TOKEN_SQL + """ IS NULL THEN 'no_token'
             WHEN r.server_push_enabled THEN 'on' ELSE 'off' END,
        NULL, r.updated_at, r.created_at, 'none'
 FROM device_registrations r
