@@ -121,6 +121,8 @@ async def _status_rows(conn) -> dict:
 
 
 SNAPSHOT_TARGETS = ("snapshot_r2", "snapshot_offsite")
+# The script's row for a whole snapshot run, one that could not start included.
+SNAPSHOT_RUN = "run_snapshot"
 
 
 def failed_twice(parts: dict, kind: str) -> bool:
@@ -129,8 +131,9 @@ def failed_twice(parts: dict, kind: str) -> bool:
 
 
 def run_state(row, parts: dict, now: datetime) -> State:
-    """The snapshot run's, which fails once a repository's last two failed."""
-    two = any(failed_twice(parts, kind) for kind in SNAPSHOT_TARGETS)
+    """The snapshot run's, which fails once its last two runs, or a
+    repository's last two, failed."""
+    two = any(failed_twice(parts, kind) for kind in (SNAPSHOT_RUN, *SNAPSHOT_TARGETS))
     return backup_state(row, now, SNAPSHOT_STALE, SNAPSHOT_FAILED, two_failed=two)
 
 

@@ -93,6 +93,19 @@ async def test_two_failed_runs_in_a_row_fail_the_last_backup_on_both_pages(pool,
     assert (body["last_state"], light["state"]) == ("failed", "bad")
 
 
+async def test_two_runs_that_could_not_start_fail_the_last_backup(pool, db_session, ops):
+    await pool.execute("INSERT INTO ops.backup_status VALUES ('snapshot', $1, $2)", NOW - 9 * H, NOW - H)
+    for ago, status in ((17 * H, 0), (9 * H, 1), (H, 1)):
+        await pool.execute(
+            "INSERT INTO ops.backup_parts (kind, started_at, finished_at, exit_status) VALUES ('run_snapshot', $1, $1, $2)",
+            NOW - ago, status,
+        )
+
+    body = await _status(pool)
+
+    assert body["last_state"] == "failed"
+
+
 async def test_every_nightly_purge_has_a_row():
     from server.scheduler.runtime import RETENTION_PURGES
 
