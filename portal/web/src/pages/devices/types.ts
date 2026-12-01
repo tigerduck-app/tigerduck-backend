@@ -24,4 +24,5 @@ export type DeviceListRow = {
 export type DeviceQuery = ListQuery & { q: string };
 
 /** Deregister picked ids, or every device the filters match, refused if the count changed (Q68). */
-export type DeregisterBody = { device_ids: string[] } | { match: DeviceQuery; expect: number };
+/** `device_ids` are signed-in devices; `registration_ids` are apps that never signed in. */
+export type DeregisterBody = { device_ids?: string[]; registration_ids?: string[] } | { match: DeviceQuery; expect: number };
