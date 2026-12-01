@@ -3,7 +3,7 @@
 // already carry. The range, levels and services are in the URL; the text and
 // the student or device stay in the POST body (Q63). Live mode polls.
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -36,6 +36,8 @@ const POLL_MS = 2000;
 const ROW = 34;
 const LIMIT = 1000;
 
+const SERVICE_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const newestFirst = (a: LokiLine, b: LokiLine) => b.ts.localeCompare(a.ts);
 const listParam = (p: URLSearchParams, key: string) => (p.get(key) ?? "").split(",").filter(Boolean);
 const clock = (iso: string) => {
   const d = new Date(iso);
@@ -56,14 +58,16 @@ export function LogsPage() {
   const grafana = useGrafanaUrl() ?? "";
   const [params, setParams] = useSearchParams();
   const range = RANGES.find(([k]) => k === params.get("range")) ?? RANGES[1];
-  const levels = listParam(params, "level");
-  const services = listParam(params, "service");
+  // As the API checks them, so an edited URL cannot reach Grafana's query either.
+  const levels = listParam(params, "level").filter((l): l is LogLevel => (LEVELS as string[]).includes(l));
+  const services = listParam(params, "service").filter((s) => SERVICE_NAME.test(s));
   const [draft, setDraft] = useState({ contains: "", kind: "student" as "student" | "device", subject: "" });
   const [sent, setSent] = useState(draft);
   const [live, setLive] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
-  const set = (key: string, value: string | null) =>
+  const set = (key: string, value: string | null) => {
+    setNow(Date.now());
     setParams(
       (old) => {
         const p = new URLSearchParams(old);
@@ -73,11 +77,12 @@ export function LogsPage() {
       },
       { replace: true },
     );
+  };
 
   const body: LogQuery = {
     from: new Date(now - range[2] * 60_000).toISOString(),
     to: new Date(now).toISOString(),
-    levels: levels as LogLevel[],
+    levels,
     services,
     contains: sent.contains,
     subject: sent.subject.trim() ? { kind: sent.kind, text: sent.subject.trim() } : null,
@@ -88,25 +93,50 @@ export function LogsPage() {
     queryFn: () => api<LogResult>("/api/logs/query", { method: "POST", json: body }),
   });
 
-  // Live mode appends what arrived since the newest line, newest first.
+  // Live mode adds what reached Loki since, newest first: one poll at a time,
+  // and an answer that returns after the search changed is dropped.
   const [fresh, setFresh] = useState<LokiLine[]>([]);
   const [liveError, setLiveError] = useState<unknown>(null);
   useEffect(() => setFresh([]), [q.data]);
+  const latest = useRef({ body, fresh });
+  latest.current = { body, fresh };
+  const data = q.data;
+  const minutes = range[2];
   useEffect(() => {
-    if (!live || !q.data) return;
+    if (!live || !data) return;
+    let busy = false;
+    let stopped = false;
     const t = setInterval(async () => {
-      const newest = fresh[0]?.ts ?? q.data.lines[0]?.ts ?? body.from;
+      if (busy) return;
+      busy = true;
+      const { body: base, fresh: shown } = latest.current;
+      const newest = shown[0]?.ts ?? data.lines[0]?.ts ?? base.from;
+      const at = Date.now();
       try {
-        const r = await api<LogResult>("/api/logs/query", { method: "POST", json: { ...body, to: new Date().toISOString(), after: newest } });
+        const r = await api<LogResult>("/api/logs/query", {
+          method: "POST",
+          json: { ...base, from: new Date(at - minutes * 60_000).toISOString(), to: new Date(at).toISOString(), after: newest },
+        });
+        if (stopped) return;
         setLiveError(null);
-        if (r.lines.length) setFresh((old) => [...r.lines, ...old].slice(0, LIMIT));
+        setFresh((old) => {
+          const seen = new Set([...old, ...data.lines].map((l) => l.id));
+          const added = r.lines.filter((l) => !seen.has(l.id));
+          return added.length ? [...added, ...old].sort(newestFirst).slice(0, LIMIT) : old;
+        });
       } catch (e) {
-        setLiveError(e);
+        if (!stopped) setLiveError(e);
+      } finally {
+        busy = false;
       }
     }, POLL_MS);
-    return () => clearInterval(t);
-  });
-  const lines = [...fresh, ...(q.data?.lines ?? [])];
+    return () => {
+      stopped = true;
+      clearInterval(t);
+    };
+  }, [live, data, minutes]);
+  // A late line can be older than the newest of the search.
+  const lines = useMemo(() => [...fresh, ...(q.data?.lines ?? [])].sort(newestFirst).slice(0, LIMIT), [fresh, q.data]);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -120,7 +150,7 @@ export function LogsPage() {
         title="Logs"
         actions={
           <Button asChild variant="line" size="form">
-            <a href={exploreUrl(grafana, range[2], levels as LogLevel[], services)} target="_blank" rel="noreferrer">
+            <a href={exploreUrl(grafana, range[2], levels, services)} target="_blank" rel="noreferrer">
               Grafana Explore
               <ExternalLink aria-label="opens in a new tab" />
             </a>
@@ -202,7 +232,7 @@ export function LogsPage() {
 
 function Lines({ lines }: { lines: LokiLine[] }) {
   const box = useRef<HTMLDivElement>(null);
-  const v = useVirtualizer({ count: lines.length, getScrollElement: () => box.current, estimateSize: () => ROW, overscan: 20 });
+  const v = useVirtualizer({ count: lines.length, getScrollElement: () => box.current, estimateSize: () => ROW, overscan: 20, getItemKey: (i) => lines[i].id });
   if (lines.length === 0) return <p className="rounded-[14px] border border-line bg-surface px-6 py-10 text-center text-[13px] text-ink-3">No line matches.</p>;
   return (
     <div

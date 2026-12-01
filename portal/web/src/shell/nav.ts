@@ -32,7 +32,7 @@ import { useEnv } from "@/hooks/use-env";
 import { live, type Feature } from "@/shell/live";
 
 export type Phase = 1 | 2;
-/** `feature`: shown once that page is live, or before then when `legacy` serves its route.
+/** `feature`: shown once that page is live.
  *  `until`: shown only until that page is live. */
 export type NavItem = {
   title: string;
@@ -41,7 +41,6 @@ export type NavItem = {
   pendingBadge?: boolean;
   phase?: Phase;
   feature?: Feature;
-  legacy?: boolean;
   until?: Feature;
 };
 export type NavGroup = { label: string | null; items: NavItem[] };
@@ -104,7 +103,7 @@ export const useGrafanaUrl = () => useEnv().data?.grafana_url;
 
 /** Whether production shows the item now (mock mode shows every redesigned page). */
 export const navShown = (item: NavItem): boolean =>
-  (!item.feature || item.legacy || live(item.feature)) && !(item.until && live(item.until));
+  (!item.feature || live(item.feature)) && !(item.until && live(item.until));
 
 const ITEMS = NAV.flatMap((g) => g.items.map((item) => ({ ...item, group: g.label })));
 

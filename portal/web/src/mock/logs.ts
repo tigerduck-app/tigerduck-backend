@@ -39,7 +39,7 @@ function lineAt(ms: number, r: () => number, user: string, device: string): Loki
   let roll = r() * TOTAL;
   const make = KINDS.find(([w]) => (roll -= w) < 0)?.[1] ?? KINDS[0][1];
   const [level, service, event, kv] = make(r, user, device);
-  return { ts: new Date(ms).toISOString(), level, service, event, kv };
+  return { id: `${ms}-${event}`, ts: new Date(ms).toISOString(), level, service, event, kv };
 }
 
 let devicesWithAccount: ReturnType<typeof allDevices> | null = null;
