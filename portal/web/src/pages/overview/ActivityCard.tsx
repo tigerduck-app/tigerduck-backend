@@ -30,7 +30,7 @@ const NARROW: Partial<Record<Interval, string>> = {
   10080: "@max-[470px]/activity:hidden",
   720: "@max-[425px]/activity:hidden",
   30: "@max-[370px]/activity:hidden",
-  1440: "@max-[470px]/activity:rounded-r-md",
+  1440: "@max-[470px]/activity:data-[spacing=0]:rounded-r-md",
 };
 
 export function ActivityCard() {
@@ -39,7 +39,8 @@ export function ActivityCard() {
     queryKey: ["overview", "activity", interval],
     queryFn: () => api<Activity>(`/api/overview/activity?interval=${interval}`),
     placeholderData: keepPreviousData,
-    refetchInterval: 60_000,
+    // A point of 12 h or more ends at most twice a day.
+    refetchInterval: interval >= 720 ? 600_000 : 60_000,
   });
   const a = q.data;
   const last = a?.points.at(-1);
@@ -95,7 +96,7 @@ export function ActivityCard() {
         >
           <ComposedChart data={a.points} margin={{ left: 0, right: 0, top: 8 }} barCategoryGap={2}>
             <CartesianGrid vertical={false} />
-            <XAxis dataKey="at" tickLine={false} axisLine={false} tickMargin={8} minTickGap={40} tickFormatter={interval >= 1440 ? day : clock} />
+            <XAxis dataKey="at" tickLine={false} axisLine={false} tickMargin={8} minTickGap={40} tickFormatter={interval >= 720 ? day : clock} />
             <YAxis yAxisId="active" tickLine={false} axisLine={false} width={40} />
             <YAxis yAxisId="total" orientation="right" tickLine={false} axisLine={false} width={48} domain={["dataMin - 10", "dataMax + 10"]} allowDecimals={false} />
             <ChartTooltip content={<ChartTooltipContent indicator="dot" labelFormatter={(v) => stamp(String(v))} />} />

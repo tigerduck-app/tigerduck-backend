@@ -419,6 +419,8 @@ async def test_each_interval_spans_its_hours(pool, db_session, interval, hours) 
     ("interval", "to"),
     [
         # NOW is Tuesday 2026-12-01 17:07:30 in Taipei.
+        (10, datetime(2026, 12, 1, 17, tzinfo=routes.TAIPEI)),
+        (30, datetime(2026, 12, 1, 17, tzinfo=routes.TAIPEI)),
         (60, datetime(2026, 12, 1, 17, tzinfo=routes.TAIPEI)),
         (720, datetime(2026, 12, 1, 12, tzinfo=routes.TAIPEI)),
         (1440, datetime(2026, 12, 1, tzinfo=routes.TAIPEI)),
@@ -429,6 +431,13 @@ async def test_points_start_on_taipeis_clock(pool, interval, to) -> None:
     async with pool.acquire() as conn:
         body = await routes.activity_points(conn, NOW, interval)
     assert body["to"] == to
+
+
+async def test_a_week_before_the_first_point_still_starts_on_monday(pool) -> None:
+    sunday = datetime(2026, 11, 1, 10, tzinfo=routes.TAIPEI)
+    async with pool.acquire() as conn:
+        body = await routes.activity_points(conn, sunday, 10080)
+    assert body["to"] == datetime(2026, 10, 26, tzinfo=routes.TAIPEI)
 
 
 async def test_another_interval_is_refused(pool) -> None:
