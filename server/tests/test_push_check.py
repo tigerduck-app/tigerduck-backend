@@ -61,7 +61,7 @@ async def test_a_class_reminder_that_is_due_would_go_out(admin_client):
     result = await _check(admin_client, user_id, device_id, "class_reminder")
 
     assert (result["verdict"], result["blocked_by"]) == ("would_send", None)
-    assert [c["id"] for c in result["checks"]] == ["account", "device", "token", "platform", "due"]
+    assert [c["id"] for c in result["checks"]] == ["device", "token", "platform", "due"]
     assert result["next_at"] is not None
     async with admin_client.app.state.session_factory() as s:
         audit = (await s.execute(select(AdminAuditLog))).scalars().one()
@@ -74,7 +74,7 @@ async def test_the_first_failing_rule_is_named(admin_client):
     result = await _check(admin_client, user_id, android, "class_reminder")
 
     assert (result["verdict"], result["blocked_by"]) == ("blocked", "iPhone or iPad")
-    assert [c["ok"] for c in result["checks"]] == [True, True, True, False, False]
+    assert [c["ok"] for c in result["checks"]] == [True, True, False, False]
 
 
 async def test_an_operators_override_and_a_missing_token_block_as_the_pipeline_would(admin_client):
@@ -102,3 +102,49 @@ async def test_another_students_device_is_refused(admin_client):
     )
 
     assert resp.status_code == 422
+
+
+async def test_a_due_job_waiting_for_its_round_counts(admin_client):
+    user_id, device_id = await _device(admin_client)
+    async with admin_client.app.state.session_factory() as s:
+        s.add(PushJob(
+            user_id=user_id, dedupe_key="course:1:reminder_10m:due", channel="course",
+            scenario="reminder_10m", fire_at=NOW - timedelta(minutes=1),
+            available_at=NOW - timedelta(minutes=1), payload={"kind": "course_reminder"},
+        ))
+        await s.commit()
+
+    result = await _check(admin_client, user_id, device_id, "class_reminder")
+
+    assert result["verdict"] == "would_send"
+
+
+async def test_a_wake_from_the_device_itself_and_an_activity_end_are_not_its_push(admin_client):
+    user_id, device_id = await _device(admin_client)
+    async with admin_client.app.state.session_factory() as s:
+        s.add_all([
+            PushJob(
+                user_id=user_id, dedupe_key="system:sync:1", channel="system", scenario="sync_trigger",
+                fire_at=NOW, available_at=NOW, payload={"source_device_id": str(device_id)},
+            ),
+            PushJob(
+                user_id=user_id, device_id=device_id, dedupe_key="schedule:end:1", channel="schedule",
+                scenario="live_activity", fire_at=NOW, available_at=NOW,
+                payload={"kind": "live_activity_end"},
+            ),
+        ])
+        await s.commit()
+
+    wake = await _check(admin_client, user_id, device_id, "sync_wake")
+    activity = await _check(admin_client, user_id, device_id, "live_activity")
+
+    assert wake["checks"][-1] == {"id": "due", "label": "Something to send", "ok": False, "detail": "Nothing scheduled"}
+    assert activity["checks"][-1]["ok"] is False
+
+
+async def test_a_bulletin_needs_a_subscription(admin_client):
+    user_id, device_id = await _device(admin_client)
+
+    result = await _check(admin_client, user_id, device_id, "bulletin")
+
+    assert (result["blocked_by"], result["checks"][-1]["detail"]) == ("Bulletin subscriptions", "0")

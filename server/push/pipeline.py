@@ -545,9 +545,24 @@ def deliverable(token_kind: str, now: datetime) -> tuple[ColumnElement[bool], ..
     The portal's custom push counts its audience by it
     (`push/custom_push_targeting.py`).
     """
+    return recipient_conditions("custom", None, token_kind, now, rules=("device", "token"))
+
+
+def recipient_conditions(
+    channel: str,
+    scenario: str | None,
+    token_kind: str,
+    now: datetime,
+    *,
+    rules: tuple[str, ...] | None = None,
+    token: bool = True,
+) -> tuple[ColumnElement[bool], ...]:
+    """The clauses of `recipient_rules`, or of those named in `rules`; with
+    `token=False`, all but the token's, for a query not joined to tokens."""
     return tuple(
         clause
-        for rule in recipient_rules("custom", None, token_kind, now)[:2]
+        for rule in recipient_rules(channel, scenario, token_kind, now)
+        if (rules is None or rule.id in rules) and (token or rule.id != "token")
         for clause in rule.where
     )
 
