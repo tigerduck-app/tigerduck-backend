@@ -1,20 +1,9 @@
-// A review item's change, its checks and its actions, as the Review table
-// and the announcement's detail both show them.
+// A review item's change and its checks, as the review page shows them.
 
-import { Check as CheckIcon, Pencil, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { Pill } from "@/components/page";
 import { DetailCell } from "../course-changes/tables";
 import { dateText, KIND, type Change, type Course } from "../course-changes/model";
 import { ACTION_LABEL, asChange, checksOf, type Item } from "./model";
-
-export type ItemHandlers = {
-  onApprove: (item: Item) => void;
-  /** Absent where the change cannot be opened in the editor. */
-  onEdit?: (item: Item) => void;
-  onReject: (item: Item) => void;
-  busy: boolean;
-};
 
 export function KindPills({ item, term }: { item: Item; term: string }) {
   const kind = KIND[asChange(item, term).kind];
@@ -77,34 +66,6 @@ export function CheckPills({ item }: { item: Item }) {
           </Pill>
         ))
       )}
-    </div>
-  );
-}
-
-export function ItemActions({ item, onApprove, onEdit, onReject, busy }: ItemHandlers & { item: Item }) {
-  return (
-    <div className="inline-flex items-center gap-1 phone:max-w-[110px] phone:flex-wrap phone:justify-end">
-      {item.approvable && (
-        <Button variant="ink" size="sm" className="rounded-[9px] [&_svg]:size-3.5" disabled={busy} onClick={() => onApprove(item)}>
-          <CheckIcon strokeWidth={2.4} />
-          Approve
-        </Button>
-      )}
-      {onEdit && (
-        <Button
-          variant="quiet"
-          size="iconSm"
-          aria-label="Edit and approve"
-          title="Edit and approve"
-          disabled={busy}
-          onClick={() => onEdit(item)}
-        >
-          <Pencil />
-        </Button>
-      )}
-      <Button variant="quiet" size="iconSm" aria-label="Reject" title="Reject" disabled={busy} onClick={() => onReject(item)}>
-        <X />
-      </Button>
     </div>
   );
 }

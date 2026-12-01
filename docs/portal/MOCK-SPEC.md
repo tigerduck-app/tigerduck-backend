@@ -413,10 +413,15 @@ deletes in place.
   "Deleted by <name> on <date>" with Re-create and Keep deleted.
 - `POST /api/course-announcements/items/{id}/resolve { choice }` (new), `choice` one of
   `keep_edited`, `take_reextracted`, `recreate`, `keep_deleted`. Keeping records a rejection with
-  `superseded`; taking applies the item.
+  `superseded` and the note "Kept <name>'s edit" or "Kept deleted"; taking applies the item. An
+  item waiting on a choice is refused by approve and batch approve alone (409 "the item waits on
+  a choice"), and a choice it does not wait on is 409.
 - History (Q23, Q64): each item lists its decisions oldest first: approved (alone or with the
   announcement), rejected with its reason, edited, deleted, re-extracted, and the choices. Rows are
-  appended, never updated. Each holds the submitted values or the reason.
+  appended, never updated. Each holds the submitted values or the reason. An item's history also
+  holds the decisions on the announcement's other items that wrote, or wrote and lost, the same
+  change, so a re-extracted item shows the approval and the edit before it. Re-extraction is
+  recorded by `course-announcements`; an approval the backend applies by itself records none.
 - Add change: `POST /api/course-changes/terms/{term}/changes` accepts `announcement_id`, stored as
   `source_announcement_id` (2.11).
 - Names: the mock's two maintainers are "Alex" and "Kai". The backend names a maintainer by a
@@ -757,17 +762,20 @@ One Alembic revision each, in this order; each ships with the backend change tha
    `min_version_history (id, channel, min_version, reason, at, by)`. The gate reads the first
    table through a cached setting.
 3. **Review inbox (phase 1).** On `course_announcement_items`:
-   - `version integer not null default 1`, raised on every state change;
+   - `version integer not null default 1`, raised by a trigger whenever the item's state,
+     payload, checks, change or choice changes, whichever writer changes it;
    - `reason_code text null`, `note text null`, `handled_manually boolean null`; backfill
      `reason_code = 'other'`, `note = reason` where `reason` is set, then drop `reason` in a later
      revision;
    - `edited_by text null`, `edited_at timestamptz null` (copied from the change's last hand edit);
    - `reextracted_payload jsonb null`, `deleted_change_id bigint null`.
-   New `course_announcement_item_decisions (id bigserial, item_id bigint FK, at, by, action,
-   values jsonb null, reason_code text null, note text null, handled_manually boolean null)`,
-   append only (Q23, Q64). New `course_change_history (id, change_id bigint, at, by, action,
-   before jsonb)`, a change's values before each edit or delete (Q23), deleted 1 year after its
-   term ends (Q67), like the decisions.
+   New `course_announcement_item_decisions (id bigserial, item_id bigint FK, decided_at,
+   decided_by, action, payload jsonb null, reason_code text null, note text null,
+   handled_manually boolean null)`, append only (Q23, Q64); the API names `decided_at`,
+   `decided_by` and `payload` `at`, `by` and `values`. New `course_change_history (id, change_id,
+   term_code, changed_at, changed_by, action, before jsonb)`, a change's values before each edit
+   or delete (Q23), with no foreign key so it outlives the delete. Both go with the announcement
+   text 1 year after their term ends (Q67), and a rejection's `note` with them.
 4. **Custom push counts (phase 1).** No column: `idx_push_jobs_custom_request` on
    `split_part(dedupe_key, ':', 2)` where `channel = 'custom'`.
 5. **Interventions (phase 2).**

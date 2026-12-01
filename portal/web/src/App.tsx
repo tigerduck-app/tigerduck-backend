@@ -40,7 +40,6 @@ const StackPage = page(() => import("@/pages/stack"), "StackPage");
 const StudentPage = page(() => import("@/pages/student/StudentPage"), "StudentPage");
 const StudentsPage = page(() => import("@/pages/students/StudentsPage"), "StudentsPage");
 const TlsPinsPage = page(() => import("@/pages/tls-pins"), "TlsPinsPage");
-const LegacyCourseAnnouncementsPage = page(() => import("@/pages/course-announcements"), "CourseAnnouncementsPage");
 const LegacyDevicesPage = page(() => import("@/pages/devices"), "DevicesPage");
 const LegacyLogsPage = page(() => import("@/pages/logs"), "LogsPage");
 const DataInspectionPage = page(() => import("@/pages/moodle/Inspection"), "DataInspectionPage");
@@ -95,10 +94,7 @@ export function App() {
                   <Route path="logs" element={live("phase2") ? <LogsPage /> : framed(<LegacyLogsPage />)} />
                   <Route path="audit" element={live("phase2") ? <AuditPage /> : <Navigate to="/" replace />} />
 
-                  <Route
-                    path="course-announcements/:id?"
-                    element={live("review") ? <ReviewPage /> : framed(<LegacyCourseAnnouncementsPage />)}
-                  />
+                  <Route path="course-announcements/:id?" element={<ReviewPage />} />
                   <Route path="course-changes" element={framed(<CourseChangesPage />)} />
                   <Route path="semester-dates" element={framed(<SemesterDatesPage />)} />
                   <Route path="bulletins" element={framed(<AnnouncementPage />)} />
