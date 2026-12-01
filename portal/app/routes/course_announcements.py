@@ -359,8 +359,10 @@ async def get_announcement(
         deleted = await _deleted_by(conn, [r["deleted_change_id"] for r in shown])
         items = [_review_item(r, history.get(r["id"], []), deleted) for r in shown]
         added = await conn.fetch(
+            # A rejected or superseded item naming the change shows no controls for it.
             _CHANGES + " AND c.source_announcement_id = $2 AND NOT EXISTS ("
-            " SELECT 1 FROM course_announcement_items AS i WHERE i.course_change_id = c.id)"
+            " SELECT 1 FROM course_announcement_items AS i WHERE i.course_change_id = c.id"
+            " AND i.state IN ('pending', 'applied', 'approved', 'edited'))"
             " ORDER BY c.start_date, c.id",
             a["term_code"],
             announcement_id,

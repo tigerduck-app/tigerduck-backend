@@ -572,3 +572,26 @@ async def test_the_detail_lists_changes_added_by_hand_from_the_announcement(
     detail = _body(await get_announcement(announcement.id, _request(), pool=pool))
 
     assert [c["id"] for c in detail["added"]] == [by_hand]
+
+
+async def test_a_change_added_by_hand_stays_listed_after_its_edit_is_kept(
+    term, pool, db_session
+):
+    """Keep edit rejects the re-extraction's replace item, which still names
+    the change and has no controls; the change stays under the added ones."""
+    announcement = await _announcement(db_session)
+    extraction = await _extraction(db_session, announcement)
+    by_hand = await _applied_change(
+        db_session, "room", day=THU, room="IB-401", source_announcement_id=announcement.id
+    )
+    stated = _change("room", day=THU, room="IB-402")
+    replace = await _item(db_session, extraction, stated, action="replace", change_id=by_hand)
+    replace.reextracted_payload = stated
+    replace.edited_by = LEAD
+    await db_session.commit()
+
+    response = await resolve(replace.id, _request(LEAD), pool=pool, body={"choice": "keep_edited"})
+    assert response.status_code == 200, _body(response)
+    detail = _body(await get_announcement(announcement.id, _request(), pool=pool))
+
+    assert [c["id"] for c in detail["added"]] == [by_hand]
