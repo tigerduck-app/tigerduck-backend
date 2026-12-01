@@ -369,12 +369,13 @@ without open `/devices/{id}`. Selecting rows, or "Select all N matching", offers
   - Sorts: `last_seen_at`, `created_at`, `platform`, `app_version`, `os_version`, `model`.
 - `POST /api/devices/deregister` takes `{ device_ids, registration_ids }` (signed-in devices, and
   apps that never signed in, whose ids can coincide) or `{ match: DeviceQuery, expect }`.
-  With `match`, the server counts the matching devices in the same transaction and answers 409
-  "The filters now match N devices, not M. Nothing was deregistered." when that differs from
-  `expect`, before the writes or after them, when a row changed meanwhile; a 409 rolls everything
-  back. Soft delete and push token invalidation as today; an app that never signed in has its push
+  With `match`, the server reads the matching devices in the same transaction, locks them with
+  their accounts and push tokens, reads the filters again, and answers 409 "The filters now match N
+  devices, not M. Nothing was deregistered." unless the same rows match and their count is
+  `expect`, or when the writes reach another count; a 409 rolls everything back. Soft delete and push token invalidation as today; an app that never signed in has its push
   token cleared and keeps its registration, secret and subscriptions, so its pushes stop until it
-  registers again; one audit row with the count and the filters, never the search text.
+  registers again (an app from before secrets can then be claimed by its id, as after a refused
+  token); one audit row with the count and the filters, never the search text.
 - `GET /api/devices?search=` stays only for Device lists' "Add members" until it moves to this
   query (see 2.12).
 
