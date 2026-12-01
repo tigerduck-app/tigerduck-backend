@@ -139,6 +139,7 @@ export function selectColumn<R extends RowData>(label: (row: R) => string): List
     header: ({ table }) => (
       <Checkbox
         aria-label="Select every row on this page"
+        disabled={!table.options.enableRowSelection}
         checked={table.getIsAllPageRowsSelected() ? true : table.getIsSomePageRowsSelected() ? "indeterminate" : false}
         onCheckedChange={(v) => table.toggleAllPageRowsSelected(v === true)}
       />
@@ -146,6 +147,7 @@ export function selectColumn<R extends RowData>(label: (row: R) => string): List
     cell: ({ row }) => (
       <Checkbox
         aria-label={`Select ${label(row.original)}`}
+        disabled={!row.getCanSelect()}
         checked={row.getIsSelected()}
         onCheckedChange={(v) => row.toggleSelected(v === true)}
         onClick={(e) => e.stopPropagation()}

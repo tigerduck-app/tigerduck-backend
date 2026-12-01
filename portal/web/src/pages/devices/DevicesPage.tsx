@@ -120,7 +120,8 @@ export function DevicesPage() {
     },
     getRowId: (d) => d.device_id,
     selection: selection.kind === "ids" ? selection.ids : Object.fromEntries((devices.data?.items ?? []).map((d) => [d.device_id, true])),
-    onSelectionChange: (ids) => setSelection({ kind: "ids", ids }),
+    // Rows kept from the previous query while the next loads are not what a bulk action would reach.
+    onSelectionChange: devices.isPlaceholderData ? undefined : (ids) => setSelection({ kind: "ids", ids }),
     hidden: { model: false, created_at: false },
   });
   const total = devices.data?.total ?? 0;
