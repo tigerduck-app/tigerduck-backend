@@ -115,7 +115,8 @@ async def flush_school_counts(session_factory: async_sessionmaker[AsyncSession],
                     set_={"ok": SchoolCheck.ok + stmt.excluded.ok, "failed": SchoolCheck.failed + stmt.excluded.failed},
                 )
             )
-    except Exception:
+    except BaseException:
+        # A cancelled write, as at shutdown, rolls back too.
         _school.update(taken)
         raise
 
