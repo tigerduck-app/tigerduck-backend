@@ -237,6 +237,7 @@ async def test_the_nightly_jobs_run_at_their_times_at_school(test_settings) -> N
         "announcement_text_retention": "03:35:00",
         "timeline_record_retention": "03:40:00",
         "crash_report_retention": "03:45:00",
+        "school_check_retention": "03:50:00",
         "device_retirement": "04:00:00",
     }
     assert all(timedelta(0) < at - started <= timedelta(days=1) for at in runs.values())

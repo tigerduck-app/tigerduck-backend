@@ -181,6 +181,29 @@ async def test_the_trend_counts_what_the_push_page_counts(db_session, pool, prep
     assert counted["skipped"] == 1
 
 
+async def test_a_quiet_metric_keeps_its_saved_days(db_session, pool, prepared_engine, test_settings):
+    long_ago = datetime.now(UTC).astimezone(routes.TAIPEI).date() - timedelta(days=30)
+    await pool.execute("INSERT INTO daily_trends (metric, day, key, value) VALUES ('sync', $1, 'ok', 4)", long_ago)
+
+    await trends.count_daily_trends(build_session_factory(prepared_engine), test_settings)
+
+    assert ("sync", long_ago.isoformat(), "ok", 4.0) in await _rows(prepared_engine)
+
+
+async def test_the_school_counts_are_pruned_past_their_window(db_session, prepared_engine, test_settings):
+    now = datetime.now(UTC)
+    old, kept = trends._bucket(now - timedelta(days=91)), trends._bucket(now - timedelta(days=89))
+    factory = build_session_factory(prepared_engine)
+    async with factory() as s:
+        s.add_all([trends.SchoolCheck(bucket=at, target="moodle", ok=1, failed=0) for at in (old, kept)])
+        await s.commit()
+
+    assert await trends.prune_school_checks(factory, test_settings) == 1
+
+    async with factory() as s:
+        assert (await s.execute(select(trends.SchoolCheck.bucket))).scalars().all() == [kept]
+
+
 async def test_the_portal_reads_the_last_finished_days_with_gaps_as_zero(db_session, pool, monkeypatch):
     yesterday = datetime.now(UTC).astimezone(routes.TAIPEI).date() - timedelta(days=1)
     for metric, day, key, value in (

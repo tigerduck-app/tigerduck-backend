@@ -108,8 +108,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   into `daily_trends`, kept forever; the first night reaches back over the
   raw rows' year, so the Push and Sync trend cards start with history. The
   school servers' card starts empty: Moodle, course system and bulletin
-  requests are counted from this version on, into `school_checks_15m`
-  (90 days), and its first day appears after the first night.
+  requests are counted from this version on, into `school_checks_15m`,
+  which the nightly `school_check_retention` (03:50 Taipei) keeps 90 days,
+  and its first day appears after the first night.
 - **Migration `a3d8f2c6e1b7`** adds `daily_trends` and `school_checks_15m`.
 - **The redesigned portal pages are live**: the Student and Device pages,
   Recent crashes, the audit log, Home, the Backup status and the trend

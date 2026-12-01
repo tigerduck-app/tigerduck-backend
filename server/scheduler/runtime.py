@@ -48,7 +48,7 @@ from server.syncjobs.executor import SyncWorker, run_sync_tick
 from server.syncjobs.retention import prune_sync_history
 from server.db import session_scope
 from server.retention_runs import run_recorded
-from server.trends import count_daily_trends, flush_school_counts
+from server.trends import SCHOOL_RETENTION, count_daily_trends, flush_school_counts, prune_school_checks
 from server.tls_pins.document import PinSigner, ensure_current_document
 from server.tls_pins.watcher import run_pin_watch
 
@@ -67,6 +67,7 @@ RETENTION_PURGES = (
     ("announcement_text_retention", clear_announcement_text),
     ("timeline_record_retention", prune_timeline_records),
     ("crash_report_retention", prune_crash_reports),
+    ("school_check_retention", prune_school_checks),
 )
 
 # Each purge's window, recorded with what it deleted for the portal.
@@ -81,6 +82,7 @@ RETENTION_DAYS = {
     "announcement_text_retention": lambda s: s.announcement_text_retention_days,
     "timeline_record_retention": lambda s: max(RECORD_RETENTION_DAYS.values()),
     "crash_report_retention": lambda s: CRASH_RETENTION_DAYS,
+    "school_check_retention": lambda s: SCHOOL_RETENTION.days,
 }
 assert set(RETENTION_DAYS) == {job_id for job_id, _ in RETENTION_PURGES}
 
@@ -134,8 +136,10 @@ def build_scheduler(
       app version reports, retired devices and push tokens no longer active,
       `announcement_text_retention` clears the text of course
       announcements of terms long over, and `timeline_record_retention`
-      the Student page's records (`RECORD_RETENTION_DAYS`), and
-      `crash_report_retention` crash reports past a year; each after its
+      the Student page's records (`RECORD_RETENTION_DAYS`),
+      `crash_report_retention` crash reports past a year, and
+      `school_check_retention` the 15-minute school request counts past 90
+      days; each after its
       window in server/config.py or there.
     * `device_retirement` — deregister the devices that are gone, daily at
       04:00 Taipei.

@@ -21,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from server.academic_calendar.terms import SCHOOL_TZ as TAIPEI
 from server.config import Settings
-from server.db import Base, lift_timeouts, session_scope
+from server.db import Base, delete_in_batches, lift_timeouts, session_scope
 
 logger = structlog.get_logger(__name__)
 
@@ -171,9 +171,10 @@ METRICS = {"push": _PUSH_SQL, "sync": _SYNC_SQL, "school": _SCHOOL_SQL}
 async def count_daily_trends(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings, now: datetime | None = None
 ) -> int:
-    """Counts each metric's last finished days again, from its last counted
-    day (or a year back, the raw rows' window) to yesterday, and prunes the
-    15-minute school counts past 90 days. Returns the rows written."""
+    """Counts each metric's days after its last counted day, and its last
+    `RECOUNT_DAYS` finished days again, to yesterday; the first night reaches
+    a year back, the raw rows' window. A metric quiet for longer keeps its
+    saved days, whose raw rows may be gone. Returns the rows written."""
     at = now or datetime.now(timezone.utc)
     last = at.astimezone(TAIPEI).date() - timedelta(days=1)
     written = 0
@@ -183,7 +184,11 @@ async def count_daily_trends(
             # The first night reads a year of raw rows.
             await lift_timeouts(session)
             counted = await session.scalar(select(func.max(DailyTrend.day)).where(DailyTrend.metric == metric))
-            first = (counted - timedelta(days=RECOUNT_DAYS - 1)) if counted else last - timedelta(days=BACKFILL_DAYS)
+            first = (
+                min(counted + timedelta(days=1), last - timedelta(days=RECOUNT_DAYS - 1))
+                if counted
+                else last - timedelta(days=BACKFILL_DAYS)
+            )
             start = datetime.combine(first, time(), TAIPEI)
             rows = (await session.execute(text(sql), {"first": first, "last": last, "start": start})).all()
             await session.execute(
@@ -196,7 +201,14 @@ async def count_daily_trends(
                     )
                 )
             written += len(rows)
-    async with session_scope(session_factory) as session:
-        await session.execute(delete(SchoolCheck).where(SchoolCheck.bucket < at - SCHOOL_RETENTION))
     logger.info("trends.counted", rows=written, last=last.isoformat())
     return written
+
+
+async def prune_school_checks(session_factory: async_sessionmaker[AsyncSession], settings: Settings) -> int:
+    """The 15-minute school counts past `SCHOOL_RETENTION`."""
+    deleted, stopped = await delete_in_batches(
+        session_factory, SchoolCheck, SchoolCheck.bucket < datetime.now(timezone.utc) - SCHOOL_RETENTION
+    )
+    logger.info("school_checks.retention.done", deleted=deleted, stopped_early=stopped)
+    return deleted
