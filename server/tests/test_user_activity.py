@@ -52,6 +52,9 @@ async def test_a_signed_in_request_marks_its_account_once_per_bucket(client, mon
     bucket = datetime(2026, 12, 1, 9, 10, tzinfo=UTC)
     monkeypatch.setattr(activity, "session_scope", counted)
     monkeypatch.setattr(activity, "activity_bucket", lambda at: bucket)
+    # An earlier test's request at the real time leaves a later bucket, behind
+    # which this fixed one counts as outlived and is written each time.
+    monkeypatch.setattr(activity, "_RECORDED", activity._RecordedActivity())
     tokens = await do_login(client)
     assert await _rows(client, UserActivityBucket.family) == []
     for _ in range(3):
