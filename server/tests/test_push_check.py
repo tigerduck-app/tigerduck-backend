@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from server.admin_audit import AdminAuditLog
 from server.auth.models import AdminSyncOverride, DevicePushToken, PushJob, User, UserDevice
+from server.push.dedupe import activity_end_key
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -140,6 +141,36 @@ async def test_a_wake_from_the_device_itself_and_an_activity_end_are_not_its_pus
 
     assert wake["checks"][-1] == {"id": "due", "label": "Something to send", "ok": False, "detail": "Nothing scheduled"}
     assert activity["checks"][-1]["ok"] is False
+
+
+async def test_a_start_for_a_running_activity_is_named_and_a_delay_moves_the_time(admin_client):
+    user_id, device_id = await _device(admin_client)
+    later = NOW + timedelta(hours=1)
+    async with admin_client.app.state.session_factory() as s:
+        s.add_all([
+            PushJob(
+                user_id=user_id, device_id=device_id, dedupe_key="schedule:start:a1", channel="schedule",
+                scenario="live_activity", fire_at=NOW, available_at=NOW,
+                payload={"kind": "live_activity_start", "activity_id": "a1"},
+            ),
+            PushJob(
+                user_id=user_id, device_id=device_id, dedupe_key=activity_end_key(device_id, "a1"),
+                channel="schedule", scenario="live_activity", fire_at=later, available_at=later,
+                payload={"kind": "live_activity_end", "activity_id": "a1"},
+            ),
+            PushJob(
+                user_id=user_id, dedupe_key="system:sync:2", channel="system", scenario="sync_trigger",
+                fire_at=NOW, available_at=later, payload={},
+            ),
+        ])
+        await s.commit()
+
+    activity = await _check(admin_client, user_id, device_id, "live_activity")
+    wake = await _check(admin_client, user_id, device_id, "sync_wake")
+
+    assert activity["checks"][-1]["detail"] == "activity_already_running"
+    assert activity["verdict"] == "blocked"
+    assert datetime.fromisoformat(wake["next_at"]) == later
 
 
 async def test_a_bulletin_needs_a_subscription(admin_client):
