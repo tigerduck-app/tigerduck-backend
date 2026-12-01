@@ -496,7 +496,8 @@ Sessions.
 - Opening the page writes an audit row `student.view` (target internal id, no search text), as each tab's read
   does, once per operator and account in 10 minutes.
 - `account.failure` is the newest of the account's `auth_attempts` since its last sign-in, with
-  their count. `attempts` lists `push_attempts`, one per APNs or FCM send; a send that raised is
+  their count, leaving out duplicate refreshes, a refused refresh a later session answered and a
+  refused Moodle token a later stored one answered. Only 4xx refusals are recorded, not an outage. `attempts` lists `push_attempts`, one per APNs or FCM send; a send that raised is
   `error`. A job is `stuck` while running with a lock older than `sync_job_stale_lock_minutes`
   (10), `queued` when pending and due, `idle` otherwise. The timeline shows sign-ins (a session no
   rotation replaced) and refused ones, session ends other than rotations, sync runs and the
