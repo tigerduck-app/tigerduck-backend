@@ -24,9 +24,11 @@ from .user import (
 )
 from .device import (
     PUSH_TOKEN_ACTIVE_WHERE,
+    ActiveUsersDay,
     AuthSession,
     DeviceActiveDay,
     DevicePushToken,
+    UserActivityBucket,
     UserDevice,
     VersionReportingDay,
 )
@@ -48,6 +50,7 @@ __all__ = [
     "APPLE_HANDHELD_PLATFORMS",
     "AuthSession",
     "CredentialStatus",
+    "ActiveUsersDay",
     "DeviceActiveDay",
     "DevicePushToken",
     "ExternalAccount",
@@ -74,5 +77,6 @@ __all__ = [
     "UserDevice",
     "UserDevicePlatform",
     "UserStatus",
+    "UserActivityBucket",
     "VersionReportingDay",
 ]

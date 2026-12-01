@@ -21,7 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from server.db import Base
+from server.db import Base, foreign_key_index
 from .enums import PushTokenStatus
 
 # User and UserDevice reference each other, so a runtime import here
@@ -268,6 +268,36 @@ class VersionReportingDay(Base):
     missing: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     blank: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     present: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+
+class UserActivityBucket(Base):
+    """An account with a signed-in request in a 5-minute bucket, per app
+    family (server/auth/activity.py). The portal's Overview counts the
+    distinct accounts of each interval from it."""
+
+    __tablename__ = "user_activity_5m"
+    __table_args__ = (foreign_key_index("user_activity_5m", "user_id"),)
+
+    bucket: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    # APP_FAMILIES of the calling device's platform, or `other`.
+    family: Mapped[str] = mapped_column(String(16), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+
+class ActiveUsersDay(Base):
+    """The distinct accounts of a Taipei day per app family, and over every
+    family as `all`, written from `user_activity_5m` before its rows of the
+    day are pruned (server/auth/retention.py) and kept for good."""
+
+    __tablename__ = "active_users_daily"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    family: Mapped[str] = mapped_column(String(16), primary_key=True)
+    users: Mapped[int] = mapped_column(Integer)
 
 
 class DevicePushToken(Base):

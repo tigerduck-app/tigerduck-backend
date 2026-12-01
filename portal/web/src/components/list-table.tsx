@@ -66,7 +66,7 @@ export function useListQuery(filterKeys: readonly string[], defaultSort: string)
   const page = Math.max(1, Number(params.get("page")) || 1);
   const sort = params.get("sort") ?? defaultSort;
   const filters = Object.fromEntries(
-    filterKeys.map((k) => [k, (params.get(k) ?? "").split(",").filter(Boolean)] as const).filter(([, v]) => v.length),
+    filterKeys.map((k) => [k, params.getAll(k)] as const).filter(([, v]) => v.length),
   );
   const update = (change: (p: URLSearchParams) => void, keepPage = false) =>
     setParams(
@@ -86,7 +86,12 @@ export function useListQuery(filterKeys: readonly string[], defaultSort: string)
     setPage: (n: number) => update((p) => (n > 1 ? p.set("page", String(n)) : p.delete("page")), true),
     setPerPage: (n: number) => update((p) => (n === PER_PAGE ? p.delete("per_page") : p.set("per_page", String(n)))),
     setSort: (s: string) => update((p) => (s === defaultSort ? p.delete("sort") : p.set("sort", s))),
-    setFilter: (key: string, values: string[]) => update((p) => (values.length ? p.set(key, values.join(",")) : p.delete(key))),
+    // One parameter per value: an app version may hold a comma.
+    setFilter: (key: string, values: string[]) =>
+      update((p) => {
+        p.delete(key);
+        values.forEach((v) => p.append(key, v));
+      }),
     clearFilters: () => update((p) => filterKeys.forEach((k) => p.delete(k))),
   };
 }
@@ -139,6 +144,7 @@ export function selectColumn<R extends RowData>(label: (row: R) => string): List
     header: ({ table }) => (
       <Checkbox
         aria-label="Select every row on this page"
+        disabled={!table.options.enableRowSelection}
         checked={table.getIsAllPageRowsSelected() ? true : table.getIsSomePageRowsSelected() ? "indeterminate" : false}
         onCheckedChange={(v) => table.toggleAllPageRowsSelected(v === true)}
       />
@@ -146,6 +152,7 @@ export function selectColumn<R extends RowData>(label: (row: R) => string): List
     cell: ({ row }) => (
       <Checkbox
         aria-label={`Select ${label(row.original)}`}
+        disabled={!row.getCanSelect()}
         checked={row.getIsSelected()}
         onCheckedChange={(v) => row.toggleSelected(v === true)}
         onClick={(e) => e.stopPropagation()}
@@ -175,7 +182,7 @@ export function ListTable<R extends RowData>({
   table: ListTableModel<R>;
   label: string;
   loading: boolean;
-  rowHref?: (row: R) => string;
+  rowHref?: (row: R) => string | undefined;
   /** The column whose cell carries the row's link. */
   linkColumn?: string;
   /** The link's name, when the cell's text does not say where it goes. */

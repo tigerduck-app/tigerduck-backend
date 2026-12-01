@@ -1,5 +1,5 @@
 // Stack: the containers, database, LLM, secrets and endpoints behind the
-// backend, from the same /api/status payload the Status page reads.
+// backend, from /api/status.
 
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";

@@ -242,5 +242,13 @@ export function removeDevices(ids: ReadonlySet<string>): number {
   return before - devices.length;
 }
 
+/** Clears the push token of apps that never signed in, as deregistering one does. */
+export function clearPushTokens(ids: ReadonlySet<string>): number {
+  let cleared = 0;
+  devices = allDevices().map((d) => (ids.has(d.device_id) && !d.user_uuid ? (cleared++, { ...d, push_token: null }) : d));
+  byStudent = null;
+  return cleared;
+}
+
 /** The fixture student every walkthrough opens: several devices, a failing sync and a recent crash. */
 export const DEMO_STUDENT_INDEX = 4;

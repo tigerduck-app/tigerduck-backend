@@ -58,7 +58,6 @@ PERSONAL_READS = {
     ("moodle/logs.py", "sync_logs"),
     ("moodle/status.py", "moodle_stats"),
     ("users.py", "get_user"),
-    ("users.py", "list_users"),
 }
 # GETs that return neither.
 OTHER_READS = {
@@ -78,6 +77,8 @@ OTHER_READS = {
     ("logs.py", "data"),
     ("logs.py", "tabs"),
     ("moodle/status.py", "moodle_status"),
+    ("overview.py", "activity"),
+    ("overview.py", "overview"),
     ("status.py", "env_info"),
     ("status.py", "health"),
     ("status.py", "ready"),
