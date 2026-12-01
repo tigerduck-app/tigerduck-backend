@@ -453,7 +453,7 @@ async def _record_on_items(
     who edited it, or the deleted change's id, for a re-extraction to offer
     the choice it then waits on; an approved item's edit is no hand edit.
     A hand edit also puts the pending replace items of the change to that
-    choice."""
+    choice and gives its pending removals the edited values."""
     if by_hand and state == "edited":
         await conn.execute(
             "UPDATE course_announcement_items SET edited_by = $2, edited_at = now(),"
@@ -461,6 +461,14 @@ async def _record_on_items(
             " WHERE course_change_id = $1 AND state = 'pending' AND action = 'replace'",
             change_id,
             actor,
+        )
+        # A pending removal now removes the edited values, and the version a
+        # reviewer saw no longer approves it.
+        await conn.execute(
+            "UPDATE course_announcement_items SET payload = $2::jsonb, updated_at = now()"
+            " WHERE course_change_id = $1 AND state = 'pending' AND action = 'remove'",
+            change_id,
+            values,
         )
     await conn.execute(
         "WITH marked AS ("

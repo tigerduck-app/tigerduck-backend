@@ -287,6 +287,37 @@ async def test_a_batch_locks_its_courses_in_order_before_the_first_write(
     assert took_earlier is False
 
 
+async def test_a_batch_refuses_a_removal_whose_change_was_edited_since_shown(
+    term, pool, db_session,
+):
+    gone = await _applied_change(db_session, "room", day=THU, room="IB-201")
+    announcement = await _announcement(db_session)
+    remove = await _item(
+        db_session, await _extraction(db_session, announcement), action="remove", change_id=gone
+    )
+    await db_session.commit()
+    versions = await _versions(pool, remove.id)
+    edited = await update_change(
+        gone, _request(LEAD), pool=pool,
+        body={"kind": "room", "mode": "day", "day": TUE, "room": "IB-202"},
+    )
+    assert edited.status_code == 200, _body(edited)
+
+    response = await approve_announcement(
+        announcement.id, _request(), pool=pool,
+        body={"item_ids": [remove.id], "versions": versions},
+    )
+
+    assert (response.status_code, _body(response)["detail"]) == (
+        409, "the item changed since it was shown",
+    )
+    assert await pool.fetchval("SELECT room FROM course_changes WHERE id = $1", gone) == "IB-202"
+    payload = await pool.fetchval(
+        "SELECT payload FROM course_announcement_items WHERE id = $1", remove.id
+    )
+    assert json.loads(payload)["room"] == "IB-202"
+
+
 async def test_a_batch_names_each_item_once_with_its_version(term, pool, db_session):
     announcement = await _announcement(db_session)
     item = await _item(db_session, await _extraction(db_session, announcement))
