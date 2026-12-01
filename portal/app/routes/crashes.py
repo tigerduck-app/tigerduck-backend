@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 
 from ..audit import audit
 from ..db import get_pool, jsonb
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api/crashes")
 _ROWS_SQL = """
 SELECT c.id::text AS id, c.id AS seq, c.occurred_at AS at, c.received_at, c.platform,
        c.app_version, c.app_build, c.os_version, c.model, c.exception_type, c.top_frame,
-       c.source, c.signature, c.frames, c.symbolicated,
+       c.source, c.signature, c.symbolicated,
        -- The Device page's id: the account's device, or the app's own.
        COALESCE(c.device_id::text, c.client_device_id) AS device_id, c.client_device_id,
        c.user_id::text AS user_id, u.student_id, u.display_name
@@ -105,15 +105,20 @@ async def summary(pool: Annotated[Any, Depends(get_pool)]) -> dict:
 
 @router.get("/{crash_id}")
 async def crash(
-    crash_id: int, request: Request, pool: Annotated[Any, Depends(get_pool)]
+    crash_id: Annotated[int, Path(ge=1, le=2**63 - 1)],
+    request: Request,
+    pool: Annotated[Any, Depends(get_pool)],
 ) -> dict:
     async with pool.acquire() as conn:
         row = await conn.fetchrow(f"SELECT * FROM ({_ROWS_SQL}) c WHERE seq = $1", crash_id)
         if row is None:
             raise HTTPException(404, "crash not found")
+        frames = jsonb(await conn.fetchval("SELECT frames FROM crash_reports WHERE id = $1", crash_id))
         same = await conn.fetchval(_SAME_SIGNATURE_SQL, row["signature"])
-        await audit(conn, request, "user.list", count=1)
-    frames = jsonb(row["frames"])
+        if row["user_id"]:
+            await audit(conn, request, "student.view", user_id=row["user_id"])
+        else:
+            await audit(conn, request, "user.list", count=1)
     return {
         **{k: row[k] for k in _ROW},
         "frames": [
