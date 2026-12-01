@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..audit import audit
 from ..db import get_pool
+from ..switches import acting
 from .moodle._push_queue import payload_of, summary
 
 router = APIRouter(prefix="/api/users")
@@ -67,7 +68,7 @@ FROM users u
 LEFT JOIN LATERAL (
     SELECT array_agg(platform ORDER BY created_at, id) AS platforms,
            max(last_seen_at) AS last_active_at,
-           bool_or(cloud_sync_enabled) AS cloud_sync,
+           bool_or({acting('cloud_sync')}) AS cloud_sync,
            count(*) AS devices,
            array_agg(id::text) || array_agg(lower(client_device_id)) AS device_ids,
            bool_or(platform IN {ANDROID_PLATFORMS}) AS android,
@@ -292,9 +293,10 @@ LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso
 WHERE u.id = $1 AND u.deleted_at IS NULL
 """
 
-_DEVICES_SQL = """
+_DEVICES_SQL = f"""
 SELECT ud.id, ud.device_name, ud.device_model, ud.platform, ud.os_version, ud.app_version,
-       ud.last_seen_at, ud.created_at, ud.cloud_sync_enabled, ud.bulletin_push_enabled,
+       ud.last_seen_at, ud.created_at, {acting('cloud_sync', 'ud')} AS cloud_sync_enabled,
+       {acting('bulletin_push', 'ud')} AS bulletin_push_enabled,
        ud.sync_live_activity,
        (
            SELECT json_build_object('provider', t.provider, 'environment', t.environment)

@@ -205,6 +205,9 @@ async def test_reapply_puts_back_by_content_the_audit_rows_the_restored_dump_lac
             '{"devices": 0}',
         )
         await conn.execute(insert, exported_at + timedelta(minutes=30), "user.view", user_id, "{}")
+        await conn.execute(
+            "UPDATE admin_audit_log SET reason_code = 'support_case' WHERE action = 'user.deregister'"
+        )
         carried = await restore_db.audit_since(conn, exported_at)
         # Restoring the export brings back its audit log.
         await conn.execute(
@@ -215,7 +218,9 @@ async def test_reapply_puts_back_by_content_the_audit_rows_the_restored_dump_lac
             first = await restore_db.reapply(conn, carried, exported_at)
         again = await restore_db.reapply(conn, carried, exported_at)
 
-        rows = await conn.fetch("SELECT action, detail FROM admin_audit_log ORDER BY ts")
+        rows = await conn.fetch(
+            "SELECT action, detail, reason_code FROM admin_audit_log ORDER BY ts"
+        )
         revision = await live_revision(conn)
     finally:
         await conn.close()
@@ -223,8 +228,37 @@ async def test_reapply_puts_back_by_content_the_audit_rows_the_restored_dump_lac
     assert (first, again) == (2, 0)
     assert [r["action"] for r in rows] == ["backup.export", "user.deregister", "user.view"]
     assert json.loads(rows[1]["detail"]) == {"devices": 0}
+    assert [r["reason_code"] for r in rows] == [None, "support_case", None]
     # The suite builds its schema without Alembic.
     assert revision is None
+
+
+async def test_reapply_into_a_dump_from_before_reason_code_leaves_it_out(
+    test_settings, db_session
+) -> None:
+    exported_at = datetime.now(UTC) - timedelta(hours=1)
+    conn = await asyncpg.connect(portal_db._asyncpg_dsn(test_settings.database_url))
+    try:
+        await conn.execute(
+            "INSERT INTO admin_audit_log (ts, actor, action, reason_code)"
+            " VALUES ($1, 'ops', 'student.intervene', 'test')",
+            exported_at + timedelta(minutes=5),
+        )
+        carried = await restore_db.audit_since(conn, exported_at)
+        tx = conn.transaction()
+        await tx.start()
+        try:
+            await conn.execute("DELETE FROM admin_audit_log")
+            await conn.execute("ALTER TABLE admin_audit_log DROP COLUMN reason_code")
+            put_back = await restore_db.reapply(conn, carried, exported_at)
+            actions = await conn.fetch("SELECT action FROM admin_audit_log")
+        finally:
+            await tx.rollback()
+    finally:
+        await conn.close()
+
+    assert put_back == 1
+    assert [r["action"] for r in actions] == ["student.intervene"]
 
 
 async def test_the_known_revisions_are_every_alembic_revision(monkeypatch) -> None:

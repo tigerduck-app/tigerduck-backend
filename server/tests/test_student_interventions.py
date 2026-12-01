@@ -24,9 +24,11 @@ from server.auth.models import (
     UserDevice,
 )
 from server.auth.switch_overrides import release_reported
+from server.push.custom_push_targeting import TargetFilter, resolve_signed_in_targets
 from server.sync.models import UserChangeLog, UserCourse, UserCourseOverride
 from server.syncjobs.devices import has_syncing_device
 from server.syncjobs.models import SyncJob
+from server.tests.test_user_devices_v3 import bearer, do_login
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -61,7 +63,16 @@ async def _run(admin_client, user_id, body: dict):
     shown = await admin_client.post(f"{path}/preview", json=body, headers=ACTOR)
     assert shown.status_code == 200, shown.text
     return shown.json(), await admin_client.post(
-        path, json={**body, **WHY, "expect": shown.json()}, headers=ACTOR
+        path,
+        json={**body, **WHY, "expect": shown.json(), "request_id": str(uuid.uuid4())},
+        headers=ACTOR,
+    )
+
+
+async def _undo(admin_client, user_id, intervention_id, request_id: str | None = None):
+    return await admin_client.post(
+        f"/admin/students/{user_id}/interventions/{intervention_id}/undo",
+        json={**WHY, "request_id": request_id or str(uuid.uuid4())}, headers=ACTOR,
     )
 
 
@@ -103,10 +114,7 @@ async def test_a_switch_override_holds_until_the_app_reports_it(admin_client):
         override = (await s.execute(select(AdminSyncOverride))).scalars().one()
         assert override.released_by == "app_report"
 
-    undone = await admin_client.post(
-        f"/admin/students/{user_id}/interventions/{entry['intervention']['id']}/undo",
-        json=WHY, headers=ACTOR,
-    )
+    undone = await _undo(admin_client, user_id, entry["intervention"]["id"])
     assert undone.status_code == 409
 
 
@@ -117,15 +125,14 @@ async def test_an_override_is_undone_while_it_holds(admin_client):
     })
     done = ran.json()["entry"]["intervention"]["id"]
 
-    undone = await admin_client.post(
-        f"/admin/students/{user_id}/interventions/{done}/undo", json=WHY, headers=ACTOR
-    )
-    again = await admin_client.post(
-        f"/admin/students/{user_id}/interventions/{done}/undo", json=WHY, headers=ACTOR
-    )
+    request_id = str(uuid.uuid4())
+    undone = await _undo(admin_client, user_id, done, request_id)
+    repeated = await _undo(admin_client, user_id, done, request_id)
+    again = await _undo(admin_client, user_id, done)
 
     assert undone.status_code == 200, undone.text
     assert undone.json()["entry"]["title"] == "Override undone"
+    assert repeated.json() == undone.json()
     assert again.status_code == 409
     override = (await _one(admin_client, select(AdminSyncOverride)))[0]
     assert override.released_by == "undo"
@@ -144,7 +151,8 @@ async def test_a_run_is_refused_when_what_the_operator_saw_changed(admin_client)
     shown["rows"][0]["before"] = "Off (app)"
 
     ran = await admin_client.post(
-        f"/admin/students/{user_id}/interventions", json={**body, **WHY, "expect": shown}, headers=ACTOR
+        f"/admin/students/{user_id}/interventions",
+        json={**body, **WHY, "expect": shown, "request_id": str(uuid.uuid4())}, headers=ACTOR,
     )
 
     assert ran.status_code == 409
@@ -304,3 +312,90 @@ async def test_an_unknown_student_or_another_students_device_is_refused(admin_cl
     )
 
     assert (unknown.status_code, other.status_code, unreasoned.status_code) == (404, 422, 422)
+
+
+async def test_a_repeated_submit_answers_with_the_first_run(admin_client):
+    user_id, phone = await _student(admin_client)
+    body = {"action": "deregister_device", "device_id": str(phone)}
+    shown = (await admin_client.post(
+        f"/admin/students/{user_id}/interventions/preview", json=body, headers=ACTOR
+    )).json()
+    run = {**body, **WHY, "expect": shown, "request_id": str(uuid.uuid4())}
+
+    first = await admin_client.post(f"/admin/students/{user_id}/interventions", json=run, headers=ACTOR)
+    again = await admin_client.post(f"/admin/students/{user_id}/interventions", json=run, headers=ACTOR)
+
+    assert first.status_code == 200, first.text
+    assert again.json() == first.json()
+    assert await _one(admin_client, select(func.count()).select_from(StudentIntervention)) == [1]
+    assert await _one(admin_client, select(func.count()).select_from(AdminAuditLog)) == [1]
+
+
+async def test_only_the_switches_the_server_acts_on_take_an_override(admin_client):
+    user_id, phone = await _student(admin_client)
+
+    refused = await admin_client.post(
+        f"/admin/students/{user_id}/interventions/preview",
+        json={"action": "sync_switch", "device_id": str(phone), "switch": "sync_courses", "value": False},
+        headers=ACTOR,
+    )
+
+    assert refused.status_code == 422
+
+
+async def test_a_test_push_needs_a_token_the_device_can_take(admin_client):
+    user_id, phone = await _student(admin_client)
+    async with admin_client.app.state.session_factory() as s:
+        token = (await s.execute(select(DevicePushToken))).scalars().one()
+        token.status = "invalidated"
+        await s.commit()
+
+    refused = await admin_client.post(
+        f"/admin/students/{user_id}/interventions/preview",
+        json={"action": "test_push", "device_id": str(phone)}, headers=ACTOR,
+    )
+
+    assert refused.status_code == 422
+
+
+async def test_a_server_push_override_takes_the_device_out_of_custom_pushes(admin_client):
+    user_id, phone = await _student(admin_client)
+    everyone = TargetFilter(target_classes=["iphone"], user_id=str(user_id))
+    factory = admin_client.app.state.session_factory
+    async with factory() as s:
+        before = await resolve_signed_in_targets(s, everyone, NOW)
+
+    _, ran = await _run(admin_client, user_id, {
+        "action": "sync_switch", "device_id": str(phone), "switch": "server_push", "value": False,
+    })
+
+    assert ran.status_code == 200, ran.text
+    async with factory() as s:
+        after = await resolve_signed_in_targets(s, everyone, NOW)
+        assert (await s.get(UserDevice, phone)).server_push_enabled is True
+    assert ([t.device_id for t in before], after) == ([phone], [])
+
+
+async def test_the_apps_own_routes_release_an_override(client, admin_client):
+    login = await do_login(client)
+    factory = admin_client.app.state.session_factory
+    async with factory() as s:
+        device = (await s.execute(select(UserDevice))).scalars().one()
+        user_id, phone, app_sync = device.user_id, device.id, device.cloud_sync_enabled
+    for switch in ("cloud_sync", "server_push"):
+        _, ran = await _run(admin_client, user_id, {
+            "action": "sync_switch", "device_id": str(phone), "switch": switch, "value": False,
+        })
+        assert ran.status_code == 200, ran.text
+
+    changed = await client.patch(
+        "/v3/devices/iphone-abc/preferences", headers=bearer(login),
+        json={"cloud_sync_enabled": not app_sync},
+    )
+    signed_out = await client.delete("/v3/devices/iphone-abc", headers=bearer(login))
+
+    assert (changed.status_code, signed_out.status_code) == (200, 204), changed.text
+    released = await _one(admin_client, select(AdminSyncOverride).order_by(AdminSyncOverride.id))
+    assert [(o.switch, o.released_by) for o in released] == [
+        ("cloud_sync", "app_change"), ("server_push", "signed_out"),
+    ]

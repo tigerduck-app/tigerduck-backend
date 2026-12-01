@@ -332,6 +332,8 @@ async def test_an_override_shows_as_the_switch_and_its_intervention_on_the_timel
     held = (await routes.timeline(user.id, _request(), pool=pool, kinds="intervention"))["entries"]
     await pool.execute("UPDATE admin_sync_overrides SET released_at = now(), released_by = 'app_report'")
     released = (await routes.timeline(user.id, _request(), pool=pool, kinds="intervention"))["entries"]
+    await pool.execute("UPDATE admin_sync_overrides SET released_by = 'signed_out'")
+    signed_out = (await routes.timeline(user.id, _request(), pool=pool, kinds="intervention"))["entries"]
 
     device = shown["devices"][0]
     assert device["switches"]["cloud_sync"] is False
@@ -343,3 +345,4 @@ async def test_an_override_shows_as_the_switch_and_its_intervention_on_the_timel
     assert [(e["status"], e["intervention"]["undo"]) for e in released] == [
         ("Released: the app reported", "released"),
     ]
+    assert signed_out[0]["status"] == "Released: signed out"

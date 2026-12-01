@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from ...audit import audit
 from ...db import get_pool
 from ...student_ids import student_id_key
+from ...switches import acting
 from ._push_queue import queued
 from ._shared import logger
 
@@ -257,9 +258,10 @@ async def sync_events(
         devices = await conn.fetch(
             "SELECT id, client_device_id, platform, device_class, device_name, device_model, "
             "app_version, os_version, locale, last_seen_at, last_login_at, created_at, "
-            "cloud_sync_enabled, sync_courses, sync_course_colors, sync_course_names, "
-            "sync_assignments, sync_assignment_reminders, sync_live_activity, "
-            "server_push_enabled, bulletin_push_enabled, deleted_at, "
+            f"{acting('cloud_sync')} AS cloud_sync_enabled, sync_courses, sync_course_colors, "
+            "sync_course_names, sync_assignments, sync_assignment_reminders, sync_live_activity, "
+            f"{acting('server_push')} AS server_push_enabled, "
+            f"{acting('bulletin_push')} AS bulletin_push_enabled, deleted_at, "
             "EXISTS (SELECT 1 FROM device_push_tokens t "
             "  WHERE t.device_id = user_devices.id AND t.token_kind = 'standard' "
             "  AND t.status = 'active' "

@@ -14,37 +14,44 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.admin_audit import AdminAuditLog
 from server.auth.models import (
+    OVERRIDABLE_SWITCHES,
     REASON_CODES,
     SWITCH_COLUMNS,
     AdminSyncOverride,
     AuthSession,
     CredentialStatus,
+    DevicePushToken,
     ExternalAccount,
     ExternalAccountCredential,
     PushJob,
+    PushTokenKind,
     SessionRevokedReason,
     StudentIntervention,
     User,
     UserDevice,
 )
 from server.auth.service import lock_accounts, lock_contest, revoke_contest
-from server.db import SessionDep
+from server.db import SessionDep, storable_text
+from server.push.dedupe import SCHEDULE_CHANNEL
 from server.push.job_payloads import build_custom_push_payload
+from server.push.pipeline import deliverable
 from server.routes.user_devices import sign_out_device
 from server.security import AdminActor, require_shared_secret
 from server.sync.shared_data import count_shared_data, delete_shared_data
 from server.syncjobs.executor import recover_stale_jobs
-from server.syncjobs.models import SyncJob, SyncJobStatus
-from server.syncjobs.provisioning import ensure_sync_jobs
+from server.syncjobs.credentials import revive_credentials
+from server.syncjobs.models import SyncJob, SyncJobStatus, SyncPolicy
+from server.syncjobs.provisioning import request_run
 
 admin_router = APIRouter(
     prefix="/admin/students/{user_id}",
@@ -63,21 +70,12 @@ Action = Literal[
     "reset_moodle_sign_in",
     "delete_sync_data",
 ]
-Switch = Literal[
-    "cloud_sync", "sync_courses", "sync_assignments", "sync_live_activity", "server_push", "bulletin_push"
-]
+Switch = Literal["cloud_sync", "server_push", "bulletin_push"]
 ReasonCode = Literal["student_request", "support_case", "bug_investigation", "data_repair", "test"]
 assert set(ReasonCode.__args__) == set(REASON_CODES)
-assert set(Switch.__args__) == set(SWITCH_COLUMNS)
+assert set(Switch.__args__) == set(OVERRIDABLE_SWITCHES)
 
-SWITCH_LABEL = {
-    "cloud_sync": "Cloud sync",
-    "sync_courses": "Sync courses",
-    "sync_assignments": "Sync assignments",
-    "sync_live_activity": "Live Activities",
-    "server_push": "Server push",
-    "bulletin_push": "Bulletin push",
-}
+SWITCH_LABEL = {"cloud_sync": "Cloud sync", "server_push": "Server push", "bulletin_push": "Bulletin push"}
 # The audit action of each intervention.
 AUDIT_ACTION = {
     "sync_switch": "sync_switch.override",
@@ -92,7 +90,7 @@ AUDIT_ACTION = {
 }
 UNDO_AUDIT_ACTION = "sync_switch.undo"
 # A Live Activity update or a sync trigger is not a message a student reads.
-_NOT_RESENT = {"schedule"}
+_NOT_RESENT = {SCHEDULE_CHANNEL}
 _NOT_RESENT_SCENARIOS = {"sync_trigger"}
 # What a test push shows on the student's device.
 TEST_PUSH_TITLE = "TigerDuck"
@@ -110,18 +108,32 @@ class InterventionBody(BaseModel):
     value: bool | None = None
 
 
-class RunBody(InterventionBody):
-    reason_code: ReasonCode
-    reason: str = Field(min_length=1, max_length=200)
-    # The preview the operator confirmed; its before values must still hold.
-    expect: dict | None = None
+def _reason(value: str) -> str:
+    value = storable_text(value).strip()
+    if not value or "\n" in value or "\r" in value:
+        raise ValueError("reason must be one line of text")
+    return value
+
+
+Reason = Annotated[str, Field(min_length=1, max_length=200), AfterValidator(_reason)]
 
 
 class UndoBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason_code: ReasonCode
-    reason: str = Field(min_length=1, max_length=200)
+    reason: Reason
+    # The portal's id for this confirmation: a retried request answers the
+    # first run instead of running again.
+    request_id: uuid.UUID
+
+
+class RunBody(InterventionBody):
+    reason_code: ReasonCode
+    reason: Reason
+    request_id: uuid.UUID
+    # The preview the operator confirmed; its before values must still hold.
+    expect: dict
 
 
 @dataclass
@@ -258,20 +270,28 @@ async def _rerun_sync(ctx: Context) -> Plan:
     rerun = [j for j in jobs if j.status in (SyncJobStatus.pending.value, SyncJobStatus.failed.value)]
     if not rerun:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "no sync job to run again")
+    # The worker claims no job of a policy that is off.
+    off = set(
+        (
+            await ctx.session.execute(
+                select(SyncPolicy.job_type).where(
+                    SyncPolicy.job_type.in_([j.job_type for j in rerun]), SyncPolicy.enabled.is_(False)
+                )
+            )
+        ).scalars()
+    )
+    after = f"{len(rerun)} queued now"
+    if off:
+        after += f"; policy off: {', '.join(sorted(off))}"
 
     async def run() -> None:
-        # As the app's run-now revives a job (server/routes/sync_jobs.py).
         for job in rerun:
-            if job.status == SyncJobStatus.failed.value:
-                job.attempts = 0
-            job.status = SyncJobStatus.pending.value
-            job.priority = 1
-            job.run_after = ctx.now
+            request_run(job, ctx.now)
 
     return Plan(
         title="Re-run Moodle sync",
         target="Sync jobs",
-        rows=[("Sync jobs", _tally(jobs), f"{len(rerun)} queued now")],
+        rows=[("Sync jobs", _tally(jobs), after)],
         run=run,
     )
 
@@ -286,19 +306,18 @@ async def _clear_stuck_jobs(ctx: Context) -> Plan:
     if not stuck:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "no sync job is stuck")
 
+    # A stale lock counts as an attempt (`recover_stale_jobs`), so a job at
+    # its last attempt fails rather than runs again.
+    failing = sum(1 for j in stuck if j.attempts + 1 >= j.max_attempts)
+    after = f"{len(stuck) - failing} requeued" + (f", {failing} failed at the attempt limit" if failing else "")
+
     async def run() -> None:
         await recover_stale_jobs(ctx.session, cutoff, ctx.now, user_id=ctx.user.id)
 
     return Plan(
         title="Clear stuck sync jobs",
         target="Sync jobs",
-        rows=[
-            (
-                "Stuck jobs",
-                f"{len(stuck)}: {', '.join(j.job_type for j in stuck)}",
-                "0, requeued",
-            )
-        ],
+        rows=[("Stuck jobs", f"{len(stuck)}: {', '.join(j.job_type for j in stuck)}", after)],
         run=run,
     )
 
@@ -344,6 +363,16 @@ async def _resend_push(ctx: Context) -> Plan:
 
 async def _test_push(ctx: Context) -> Plan:
     device = await _device(ctx)
+    reachable = await ctx.session.scalar(
+        select(
+            select(DevicePushToken.id)
+            .join(UserDevice, UserDevice.id == DevicePushToken.device_id)
+            .where(UserDevice.id == device.id, *deliverable(PushTokenKind.standard.value, ctx.now))
+            .exists()
+        )
+    )
+    if not reachable:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "this device has no push token to send to")
 
     async def run() -> None:
         request_id = uuid.uuid4().hex
@@ -443,10 +472,7 @@ async def _reset_moodle_sign_in(ctx: Context) -> Plan:
     before = f"Failed{f' since {since.date().isoformat()}' if since else ''} ({account.last_auth_error or 'unknown'})"
 
     async def run() -> None:
-        account.credential_status = CredentialStatus.active.value
-        account.last_auth_error = None
-        # Revives the jobs the failure disabled, as a sign-in does.
-        await ensure_sync_jobs(ctx.session, user_id=ctx.user.id, external_account_id=account.id)
+        await revive_credentials(ctx.session, account)
 
     return Plan(
         title="Reset Moodle sign-in",
@@ -512,7 +538,14 @@ async def _context(
 
 
 def _record(
-    ctx: Context, plan: Plan, action: str, reason_code: str, reason: str, *, override_id: int | None
+    ctx: Context,
+    plan: Plan,
+    action: str,
+    reason_code: str,
+    reason: str,
+    *,
+    override_id: int | None,
+    request_id: uuid.UUID,
 ) -> StudentIntervention:
     after: dict = {"value": plan.rows[0][2], "rows": plan.shown()["rows"], "removes": plan.shown()["removes"]}
     if "switch" in plan.made:
@@ -527,6 +560,7 @@ def _record(
         before={"title": plan.title, "target": plan.target, "value": plan.rows[0][1]},
         after=after,
         actor=ctx.actor,
+        request_id=request_id,
     )
     ctx.session.add(row)
     return row
@@ -568,9 +602,36 @@ def _entry(row: StudentIntervention, *, undo: str | None) -> dict:
     }
 
 
-def _saw_the_same(expect: dict | None, plan: Plan) -> bool:
-    if expect is None:
-        return True
+async def _answered(session: AsyncSession, user_id: uuid.UUID, request_id: uuid.UUID) -> dict | None:
+    """The entry of the run this request already made, if it made one."""
+    done = (
+        await session.execute(
+            select(StudentIntervention).where(StudentIntervention.request_id == request_id)
+        )
+    ).scalar_one_or_none()
+    if done is None:
+        return None
+    if done.user_id != user_id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "request_id was used for another student")
+    override = await session.get(AdminSyncOverride, done.override_id) if done.override_id else None
+    undo = None
+    if override is not None:
+        undo = "undone" if done.undone_by else ("available" if override.released_at is None else "released")
+    return _entry(done, undo=undo)
+
+
+async def _commit(session: AsyncSession) -> None:
+    try:
+        await session.commit()
+    except IntegrityError as e:
+        # Another run on the same device's switch, or the same request, won the race.
+        await session.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "This changed since the preview. Nothing was changed."
+        ) from e
+
+
+def _saw_the_same(expect: dict, plan: Plan) -> bool:
     shown = plan.shown()
     said = [r.get("before") for r in expect.get("rows") or []]
     return said == [r["before"] for r in shown["rows"]] and expect.get("removes") == shown["removes"]
@@ -591,6 +652,8 @@ async def intervene(
     user_id: uuid.UUID, body: RunBody, request: Request, actor: AdminActor, session: SessionDep
 ) -> dict:
     ctx = await _context(request, session, user_id, body, actor)
+    if (first := await _answered(session, user_id, body.request_id)) is not None:
+        return {"entry": first}
     plan = await PLANS[body.action](ctx)
     if not _saw_the_same(body.expect, plan):
         raise HTTPException(
@@ -599,13 +662,20 @@ async def intervene(
     if plan.run is not None:
         await plan.run()
     row = _record(
-        ctx, plan, body.action, body.reason_code, body.reason, override_id=plan.made.get("override_id")
+        ctx, plan, body.action, body.reason_code, body.reason,
+        override_id=plan.made.get("override_id"), request_id=body.request_id,
     )
     _audit(ctx, AUDIT_ACTION[body.action], body.reason_code, plan.device_id)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as e:
+        await session.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "This changed since the preview. Nothing was changed."
+        ) from e
     await session.refresh(row)
     entry = _entry(row, undo="available" if row.override_id else None)
-    await session.commit()
+    await _commit(session)
     return {"entry": entry}
 
 
@@ -619,6 +689,8 @@ async def undo(
     session: SessionDep,
 ) -> dict:
     ctx = await _context(request, session, user_id, InterventionBody(action="sync_switch"), actor)
+    if (first := await _answered(session, user_id, body.request_id)) is not None:
+        return {"entry": first}
     done = await session.get(StudentIntervention, intervention_id, with_for_update=True)
     if done is None or done.user_id != ctx.user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "intervention not found")
@@ -648,11 +720,13 @@ async def undo(
         ],
         device_id=override.device_id,
     )
-    row = _record(ctx, plan, "sync_switch", body.reason_code, body.reason, override_id=None)
+    row = _record(
+        ctx, plan, "sync_switch", body.reason_code, body.reason, override_id=None, request_id=body.request_id
+    )
     _audit(ctx, UNDO_AUDIT_ACTION, body.reason_code, override.device_id)
     await session.flush()
     done.undone_by = row.id
     await session.refresh(row)
     entry = _entry(row, undo=None)
-    await session.commit()
+    await _commit(session)
     return {"entry": entry}

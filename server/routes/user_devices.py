@@ -17,13 +17,14 @@ import structlog
 from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.models import DevicePlatform, DeviceRegistration
 
 from server.auth.activity import count_version_report, device_seen
 from server.auth.dependencies import AnyAppVersionDep, CurrentAuthDep
 from server.auth.service import forget_credentials_once_signed_out, lock_accounts
-from server.auth.switch_overrides import release_reported
+from server.auth.switch_overrides import release_reported, release_signed_out
 from server.auth.models import (
     AuthSession,
     DevicePushToken,
@@ -528,12 +529,14 @@ async def list_devices(
     )
 
 
-async def sign_out_device(session, device: UserDevice, now: datetime) -> None:
+async def sign_out_device(session: AsyncSession, device: UserDevice, now: datetime) -> None:
     """Soft-deletes `device` and cuts its access: revokes its auth sessions,
-    invalidates its push tokens, forgets the Moodle token once no device of
-    the student is left, and unlinks its anonymous registration. The caller
-    holds the account's lock (`lock_accounts`)."""
+    invalidates its push tokens, releases its switch overrides, forgets the
+    Moodle token once no device of the student is left, and unlinks its
+    anonymous registration. The caller holds the account's lock
+    (`lock_accounts`)."""
     device.deleted_at = now
+    await release_signed_out(session, [device.id], now)
 
     # Locked in id order, as a refresh locks its sessions (`lock_contest`), so
     # the two cannot deadlock. A refresh holding its locks when a pass starts
@@ -698,7 +701,7 @@ async def update_device_preferences(
 
 
 async def _cleanup_orphaned_sync_data(
-    session: "AsyncSession", user_id
+    session: AsyncSession, user_id
 ) -> None:
     """Delete user sync data when no active device needs it.
 

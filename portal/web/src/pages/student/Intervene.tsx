@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorAlert, FormDialog } from "@/components/page";
 import { api, errorText } from "@/lib/api";
-import { REASON_CODES, SWITCH_LABEL, type InterventionBody, type InterventionPreview, type StudentDevice, type SwitchKey, type TimelineEntry } from "./types";
+import { OVERRIDABLE_SWITCHES, REASON_CODES, SWITCH_LABEL, type InterventionBody, type InterventionPreview, type OverridableSwitch, type StudentDevice, type TimelineEntry } from "./types";
 
 export type Request =
   | { mode: "run"; body: Omit<InterventionBody, "reason" | "reason_code">; device?: StudentDevice }
@@ -31,6 +31,8 @@ function Form({ studentId, request, onClose }: { studentId: string; request: Req
   const [code, setCode] = useState("");
   const [reason, setReason] = useState("");
   const [tried, setTried] = useState(false);
+  // One per dialog: the server answers a repeated submit with the first result.
+  const [requestId] = useState(() => crypto.randomUUID());
 
   const preview = useQuery({
     queryKey: ["student", studentId, "preview", body],
@@ -45,8 +47,8 @@ function Form({ studentId, request, onClose }: { studentId: string; request: Req
   const run = useMutation({
     mutationFn: () =>
       iv
-        ? api(`/api/students/${studentId}/interventions/${iv.id}/undo`, { method: "POST", json: { reason_code: code, reason: reason.trim() } })
-        : api(`/api/students/${studentId}/interventions`, { method: "POST", json: { ...body, reason_code: code, reason: reason.trim(), expect: shown } }),
+        ? api(`/api/students/${studentId}/interventions/${iv.id}/undo`, { method: "POST", json: { request_id: requestId, reason_code: code, reason: reason.trim() } })
+        : api(`/api/students/${studentId}/interventions`, { method: "POST", json: { ...body, request_id: requestId, reason_code: code, reason: reason.trim(), expect: shown } }),
     onSuccess: async () => {
       toast.success(shown ? `${shown.title}: done` : "Done");
       onClose();
@@ -197,7 +199,7 @@ function SwitchFields({
 }: {
   device: StudentDevice;
   value: Omit<InterventionBody, "reason" | "reason_code">;
-  onChange: (sw: SwitchKey, value: boolean) => void;
+  onChange: (sw: OverridableSwitch, value: boolean) => void;
 }) {
   const id = useId();
   const sw = value.switch ?? "cloud_sync";
@@ -207,12 +209,12 @@ function SwitchFields({
         <label htmlFor={`${id}-switch`} className="text-[13px] font-medium">
           Switch
         </label>
-        <Select value={sw} onValueChange={(v) => onChange(v as SwitchKey, !device.switches[v as SwitchKey])}>
+        <Select value={sw} onValueChange={(v) => onChange(v as OverridableSwitch, !device.switches[v as OverridableSwitch])}>
           <SelectTrigger id={`${id}-switch`}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {(Object.keys(SWITCH_LABEL) as SwitchKey[]).map((k) => (
+            {OVERRIDABLE_SWITCHES.map((k) => (
               <SelectItem key={k} value={k}>
                 {SWITCH_LABEL[k]}
               </SelectItem>

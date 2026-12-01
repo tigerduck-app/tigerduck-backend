@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.auth.models import SWITCH_COLUMNS, AdminSyncOverride, UserDevice
+from server.db import in_array
 
 
 def effective(switch: str) -> ColumnElement[bool]:
@@ -56,3 +57,16 @@ async def release_reported(
         override.released_by = (
             "app_change" if sent[override.switch] != override.app_value_before else "app_report"
         )
+
+
+async def release_signed_out(session: AsyncSession, device_ids: list, now: datetime) -> None:
+    """Releases the overrides of devices that sign out or are deregistered,
+    so a later sign-in on one starts from the app's own switches."""
+    await session.execute(
+        update(AdminSyncOverride)
+        .where(
+            in_array(AdminSyncOverride.device_id, device_ids),
+            AdminSyncOverride.released_at.is_(None),
+        )
+        .values(released_at=now, released_by="signed_out")
+    )

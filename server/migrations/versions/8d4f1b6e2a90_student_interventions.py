@@ -38,12 +38,11 @@ def upgrade() -> None:
             created_by TEXT NOT NULL,
             released_at TIMESTAMP WITH TIME ZONE,
             released_by VARCHAR(16),
-            CONSTRAINT chk_admin_sync_overrides_switch CHECK (switch IN (
-                'cloud_sync', 'sync_courses', 'sync_assignments', 'sync_live_activity',
-                'server_push', 'bulletin_push'
-            )),
+            CONSTRAINT chk_admin_sync_overrides_switch CHECK (
+                switch IN ('cloud_sync', 'server_push', 'bulletin_push')
+            ),
             CONSTRAINT chk_admin_sync_overrides_released_by CHECK (
-                released_by IN ('app_change', 'app_report', 'undo', 'replaced')
+                released_by IN ('app_change', 'app_report', 'undo', 'replaced', 'signed_out')
             ),
             CONSTRAINT chk_admin_sync_overrides_released CHECK (
                 (released_at IS NULL) = (released_by IS NULL)
@@ -70,6 +69,7 @@ def upgrade() -> None:
             actor TEXT NOT NULL,
             created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
             undone_by BIGINT REFERENCES student_interventions (id) ON DELETE SET NULL,
+            request_id UUID,
             CONSTRAINT chk_student_interventions_reason_code CHECK (reason_code IN (
                 'student_request', 'support_case', 'bug_investigation', 'data_repair', 'test'
             ))
@@ -79,6 +79,10 @@ def upgrade() -> None:
     op.execute(
         "CREATE INDEX IF NOT EXISTS idx_student_interventions_user"
         " ON student_interventions (user_id, created_at DESC, id DESC)"
+    )
+    op.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_student_interventions_request"
+        " ON student_interventions (request_id)"
     )
     # Each foreign key's rows, found when the row it refers to is deleted.
     for table, column in (

@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict
 from ..audit import audit
 from ..db import get_pool
 from ..operator_text import Reason
+from ..switches import OVERRIDABLE, acting
 from .moodle._push_queue import payload_of, queued, summary
 from .moodle.push import forward_to_backend, run_pipeline_now
 from .users import (
@@ -75,7 +76,8 @@ DEVICE_SELECT = f"""
 SELECT id, user_id, id::text AS device_id, client_device_id, platform, app_version, deleted_at,
        COALESCE(device_model, '') AS model, NULLIF(app_build, '') AS app_build, os_version,
        COALESCE(last_seen_at, created_at) AS last_seen_at, created_at,
-       sync_assignment_reminders, {", ".join(SWITCHES.values())},
+       sync_assignment_reminders,
+       {", ".join(f"{acting(k)} AS {c}" if k in OVERRIDABLE else c for k, c in SWITCHES.items())},
        (
            SELECT json_build_object('provider', t.provider, 'environment', t.environment)
            FROM device_push_tokens t
@@ -243,11 +245,8 @@ def device_view(row) -> dict:
         "notifications": None,
         "last_seen_at": row["last_seen_at"],
         "created_at": row["created_at"],
-        # What the server acts on: an operator's override while it holds, else the app's value.
-        "switches": {
-            key: overrides[key]["value"] if key in overrides else row[column]
-            for key, column in SWITCHES.items()
-        },
+        # What the server acts on (DEVICE_SELECT), with the held overrides marked.
+        "switches": {key: row[column] for key, column in SWITCHES.items()},
         "overrides": overrides,
     }
 
@@ -315,7 +314,14 @@ def _undo_state(d: dict) -> str | None:
     return "available" if d["held"] else "released"
 
 
-_UNDO_STATUS = {"released": "Released: the app reported", "undone": "Undone"}
+# An override's status by `admin_sync_overrides.released_by`.
+_RELEASED_STATUS = {
+    "undo": "Undone",
+    "app_change": "Released: changed in the app",
+    "app_report": "Released: the app reported",
+    "replaced": "Replaced by a later override",
+    "signed_out": "Released: signed out",
+}
 
 
 def _intervention_entry(d: dict) -> tuple[str, str | None, str, str, dict]:
@@ -333,7 +339,8 @@ def _intervention_entry(d: dict) -> tuple[str, str | None, str, str, dict]:
     }
     if after.get("switch"):
         shown["switch"] = after["switch"]
-    return before.get("title", d["action"]), before.get("target"), "ok", _UNDO_STATUS.get(undo, "Done"), shown
+    status = "Undone" if undo == "undone" else _RELEASED_STATUS.get(d["released_by"], "Done")
+    return before.get("title", d["action"]), before.get("target"), "ok", status, shown
 
 
 def _sync_entry(d: dict) -> tuple[str, str | None, str, str]:
