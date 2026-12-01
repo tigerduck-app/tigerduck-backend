@@ -51,6 +51,7 @@ from server.push.custom_push_targeting import (
 )
 from server.routes.user_devices import sign_out_device
 from server.security import AdminActor, require_shared_secret
+from server.sync.changelog import lock_sync_state
 from server.sync.shared_data import count_shared_data, delete_shared_data
 from server.syncjobs.executor import recover_stale_jobs
 from server.syncjobs.credentials import revive_credentials
@@ -337,18 +338,23 @@ async def _resend_push(ctx: Context) -> Plan:
     device_id = device.id if device is not None else job.device_id
 
     async def run() -> None:
+        resend = uuid.uuid4().hex
+        payload = job.payload
+        # The apps show a popup once per `notification_id`.
+        if payload.get("notification_id"):
+            payload = {**payload, "notification_id": resend}
         ctx.session.add(
             PushJob(
                 user_id=ctx.user.id,
                 device_id=device_id,
                 # The original's key first, which the pipeline and the
                 # portal's counts read by its parts.
-                dedupe_key=f"{job.dedupe_key}:resend:{uuid.uuid4().hex}",
+                dedupe_key=f"{job.dedupe_key}:resend:{resend}",
                 channel=job.channel,
                 scenario=job.scenario,
                 fire_at=ctx.now,
                 available_at=ctx.now,
-                payload=job.payload,
+                payload=payload,
             )
         )
 
@@ -472,6 +478,8 @@ async def _reset_moodle_sign_in(ctx: Context) -> Plan:
 
 
 async def _delete_sync_data(ctx: Context) -> Plan:
+    # Held through the delete, so an upload cannot add rows the operator did not see.
+    await lock_sync_state(ctx.session, ctx.user.id)
     counts = await count_shared_data(ctx.session, ctx.user.id)
 
     async def run() -> None:
