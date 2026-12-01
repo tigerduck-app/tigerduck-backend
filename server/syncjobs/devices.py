@@ -15,6 +15,7 @@ from server.auth.models import (
     PushTokenStatus,
     UserDevice,
 )
+from server.auth.switch_overrides import effective
 from server.config import Settings
 
 
@@ -29,7 +30,7 @@ def has_syncing_device(
     return sa.exists().where(
         UserDevice.user_id == user_id,
         UserDevice.deleted_at.is_(None),
-        UserDevice.cloud_sync_enabled.is_(True),
+        effective("cloud_sync").is_(True),
         sa.or_(
             UserDevice.last_seen_at
             > now - timedelta(days=settings.sync_job_device_active_days),

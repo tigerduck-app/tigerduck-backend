@@ -59,6 +59,7 @@ from server.sync.models import (
     UserCourseOverride,
     UserSettingsDocument,
 )
+from server.auth.switch_overrides import effective
 
 logger = structlog.get_logger(__name__)
 
@@ -273,7 +274,7 @@ async def _users_with_a_recipient(
     ).where(
         in_array(UserDevice.user_id, user_ids),
         UserDevice.deleted_at.is_(None),
-        UserDevice.cloud_sync_enabled.is_(True),
+        effective("cloud_sync").is_(True),
         UserDevice.sync_assignment_reminders.is_(True),
         UserDevice.platform.in_(APPLE_HANDHELD_PLATFORMS),
     )

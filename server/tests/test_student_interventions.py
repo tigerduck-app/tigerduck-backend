@@ -1,0 +1,306 @@
+"""The portal's interventions on a student, on the admin listener
+(docs/portal/MOCK-SPEC.md 2.7): each previews its before and after, runs
+only on what the operator saw, and writes its history row and an audit row
+with the reason code only."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import func, select
+
+from server.admin_audit import AdminAuditLog
+from server.auth.models import (
+    AdminSyncOverride,
+    AuthSession,
+    DevicePushToken,
+    ExternalAccount,
+    ExternalAccountCredential,
+    PushJob,
+    StudentIntervention,
+    User,
+    UserDevice,
+)
+from server.auth.switch_overrides import release_reported
+from server.sync.models import UserChangeLog, UserCourse, UserCourseOverride
+from server.syncjobs.devices import has_syncing_device
+from server.syncjobs.models import SyncJob
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+ACTOR = {"X-Admin-Actor": "ops@example.com"}
+NOW = datetime.now(UTC)
+WHY = {"reason_code": "support_case", "reason": "Student reports no reminders"}
+
+
+async def _student(admin_client) -> tuple[uuid.UUID, uuid.UUID]:
+    async with admin_client.app.state.session_factory() as s:
+        user = User(student_id="B11000001", display_name="Wang")
+        s.add(user)
+        await s.flush()
+        account = ExternalAccount(user_id=user.id, provider="ntust_sso", external_user_id="b1")
+        phone = UserDevice(
+            user_id=user.id, client_device_id="C-1", platform="ios", device_model="iPhone17,1",
+            cloud_sync_enabled=True, last_seen_at=NOW,
+        )
+        s.add_all([account, phone])
+        await s.flush()
+        s.add(DevicePushToken(
+            device_id=phone.id, provider="apns", token_kind="standard", environment="production",
+            token_hash="h1", token_value="t", status="active",
+        ))
+        s.add(SyncJob(user_id=user.id, external_account_id=account.id, job_type="ntust_courses"))
+        await s.commit()
+        return user.id, phone.id
+
+
+async def _run(admin_client, user_id, body: dict):
+    path = f"/admin/students/{user_id}/interventions"
+    shown = await admin_client.post(f"{path}/preview", json=body, headers=ACTOR)
+    assert shown.status_code == 200, shown.text
+    return shown.json(), await admin_client.post(
+        path, json={**body, **WHY, "expect": shown.json()}, headers=ACTOR
+    )
+
+
+async def _one(admin_client, query):
+    async with admin_client.app.state.session_factory() as s:
+        return (await s.execute(query)).scalars().all()
+
+
+async def test_a_switch_override_holds_until_the_app_reports_it(admin_client):
+    user_id, phone = await _student(admin_client)
+    body = {"action": "sync_switch", "device_id": str(phone), "switch": "cloud_sync", "value": False}
+
+    shown, ran = await _run(admin_client, user_id, body)
+
+    assert shown["rows"] == [{"label": "Cloud sync", "before": "On (app)", "after": "Off (admin)"}]
+    assert ran.status_code == 200, ran.text
+    entry = ran.json()["entry"]
+    assert (entry["title"], entry["intervention"]["undo"], entry["intervention"]["switch"]) == (
+        "Set Cloud sync Off", "available", "cloud_sync",
+    )
+    factory = admin_client.app.state.session_factory
+    async with factory() as s:
+        device = await s.get(UserDevice, phone)
+        # The device's own column keeps the app's value; the server acts on the override.
+        assert device.cloud_sync_enabled is True
+        syncing = await s.scalar(select(has_syncing_device(
+            admin_client.app.state.settings, NOW, User.id
+        )).where(User.id == user_id))
+        assert syncing is False
+        audit = (await s.execute(select(AdminAuditLog))).scalars().one()
+        assert (audit.action, audit.reason_code, audit.detail) == ("sync_switch.override", "support_case", {})
+        row = (await s.execute(select(StudentIntervention))).scalars().one()
+        assert (row.reason, row.before["value"], row.after["value"]) == (
+            "Student reports no reminders", "On (app)", "Off (admin)",
+        )
+
+        await release_reported(s, device, {"cloud_sync": True}, NOW)
+        await s.commit()
+        override = (await s.execute(select(AdminSyncOverride))).scalars().one()
+        assert override.released_by == "app_report"
+
+    undone = await admin_client.post(
+        f"/admin/students/{user_id}/interventions/{entry['intervention']['id']}/undo",
+        json=WHY, headers=ACTOR,
+    )
+    assert undone.status_code == 409
+
+
+async def test_an_override_is_undone_while_it_holds(admin_client):
+    user_id, phone = await _student(admin_client)
+    _, ran = await _run(admin_client, user_id, {
+        "action": "sync_switch", "device_id": str(phone), "switch": "server_push", "value": False,
+    })
+    done = ran.json()["entry"]["intervention"]["id"]
+
+    undone = await admin_client.post(
+        f"/admin/students/{user_id}/interventions/{done}/undo", json=WHY, headers=ACTOR
+    )
+    again = await admin_client.post(
+        f"/admin/students/{user_id}/interventions/{done}/undo", json=WHY, headers=ACTOR
+    )
+
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["entry"]["title"] == "Override undone"
+    assert again.status_code == 409
+    override = (await _one(admin_client, select(AdminSyncOverride)))[0]
+    assert override.released_by == "undo"
+    rows = await _one(admin_client, select(StudentIntervention).order_by(StudentIntervention.id))
+    assert rows[0].undone_by == rows[1].id
+    actions = await _one(admin_client, select(AdminAuditLog.action).order_by(AdminAuditLog.id))
+    assert actions == ["sync_switch.override", "sync_switch.undo"]
+
+
+async def test_a_run_is_refused_when_what_the_operator_saw_changed(admin_client):
+    user_id, phone = await _student(admin_client)
+    body = {"action": "sync_switch", "device_id": str(phone), "switch": "cloud_sync", "value": False}
+    shown = (await admin_client.post(
+        f"/admin/students/{user_id}/interventions/preview", json=body, headers=ACTOR
+    )).json()
+    shown["rows"][0]["before"] = "Off (app)"
+
+    ran = await admin_client.post(
+        f"/admin/students/{user_id}/interventions", json={**body, **WHY, "expect": shown}, headers=ACTOR
+    )
+
+    assert ran.status_code == 409
+    assert await _one(admin_client, select(func.count()).select_from(StudentIntervention)) == [0]
+
+
+async def test_sync_jobs_run_again_and_stuck_ones_are_taken_back(admin_client):
+    user_id, _ = await _student(admin_client)
+    factory = admin_client.app.state.session_factory
+    async with factory() as s:
+        job = (await s.execute(select(SyncJob))).scalars().one()
+        job.status, job.attempts, job.run_after = "failed", 3, NOW + timedelta(days=1)
+        await s.commit()
+
+    _, ran = await _run(admin_client, user_id, {"action": "rerun_sync"})
+    assert ran.status_code == 200, ran.text
+    job = (await _one(admin_client, select(SyncJob)))[0]
+    assert (job.status, job.attempts) == ("pending", 0)
+    assert job.run_after <= datetime.now(UTC)
+
+    refused = await admin_client.post(
+        f"/admin/students/{user_id}/interventions/preview", json={"action": "clear_stuck_jobs"},
+        headers=ACTOR,
+    )
+    assert refused.status_code == 422
+    async with factory() as s:
+        job = (await s.execute(select(SyncJob))).scalars().one()
+        job.status, job.locked_by, job.locked_at = "running", "w1", NOW - timedelta(minutes=11)
+        await s.commit()
+    shown, ran = await _run(admin_client, user_id, {"action": "clear_stuck_jobs"})
+    assert shown["rows"][0]["before"] == "1: ntust_courses"
+    assert ran.status_code == 200, ran.text
+    job = (await _one(admin_client, select(SyncJob)))[0]
+    assert (job.status, job.locked_at) == ("pending", None)
+
+
+async def test_a_push_is_resent_and_a_test_push_goes_to_one_device(admin_client):
+    user_id, phone = await _student(admin_client)
+    async with admin_client.app.state.session_factory() as s:
+        sent = PushJob(
+            user_id=user_id, dedupe_key="system:account:1:reauth_required", channel="system",
+            scenario="reauth_required", fire_at=NOW, available_at=NOW,
+            payload={"kind": "reauth"}, status="sent",
+        )
+        s.add(sent)
+        await s.commit()
+        sent_id = sent.id
+
+    shown, ran = await _run(admin_client, user_id, {"action": "resend_push", "push_job_id": sent_id})
+    _, tested = await _run(admin_client, user_id, {"action": "test_push", "device_id": str(phone)})
+
+    assert (shown["notifies"], shown["target"]) == (True, "Every device")
+    assert ran.status_code == 200 and tested.status_code == 200
+    jobs = await _one(admin_client, select(PushJob).where(PushJob.status == "pending").order_by(PushJob.id))
+    assert jobs[0].dedupe_key.startswith("system:account:1:reauth_required:resend:")
+    assert (jobs[0].payload, jobs[0].device_id) == ({"kind": "reauth"}, None)
+    assert (jobs[1].channel, jobs[1].device_id, jobs[1].payload["kind"]) == (
+        "custom", phone, "custom_push_popup",
+    )
+
+
+async def test_ending_a_session_ends_its_live_rival_too(admin_client):
+    user_id, phone = await _student(admin_client)
+    async with admin_client.app.state.session_factory() as s:
+        a, b = (
+            AuthSession(user_id=user_id, device_id=phone, refresh_token_hash=h,
+                        issued_at=NOW, expires_at=NOW + timedelta(days=30))
+            for h in ("ra", "rb")
+        )
+        s.add_all([a, b])
+        await s.flush()
+        a.replaced_by_session_id = b.id
+        await s.commit()
+        first = a.id
+
+    _, ran = await _run(admin_client, user_id, {"action": "end_session", "session_id": str(first)})
+
+    assert ran.status_code == 200, ran.text
+    ended = await _one(admin_client, select(AuthSession.revoked_reason))
+    assert ended == ["admin_revoked", "admin_revoked"]
+
+
+async def test_a_device_is_deregistered_as_its_own_sign_out_does(admin_client):
+    user_id, phone = await _student(admin_client)
+
+    _, ran = await _run(admin_client, user_id, {"action": "deregister_device", "device_id": str(phone)})
+
+    assert ran.status_code == 200, ran.text
+    device = (await _one(admin_client, select(UserDevice)))[0]
+    assert device.deleted_at is not None
+    assert await _one(admin_client, select(DevicePushToken.status)) == ["invalidated"]
+
+
+async def test_a_failed_moodle_sign_in_is_reset_only_with_a_stored_token(admin_client):
+    user_id, _ = await _student(admin_client)
+    factory = admin_client.app.state.session_factory
+    async with factory() as s:
+        account = (await s.execute(select(ExternalAccount))).scalars().one()
+        account.credential_status, account.last_auth_error = "invalid", "credential_invalid"
+        job = (await s.execute(select(SyncJob))).scalars().one()
+        job.status = "disabled"
+        await s.commit()
+        account_id = account.id
+
+    missing = await admin_client.post(
+        f"/admin/students/{user_id}/interventions/preview", json={"action": "reset_moodle_sign_in"},
+        headers=ACTOR,
+    )
+    assert missing.status_code == 409
+    async with factory() as s:
+        s.add(ExternalAccountCredential(
+            external_account_id=account_id, encryption_key_id="k", ciphertext=b"c", nonce=b"n", aad="a",
+        ))
+        await s.commit()
+
+    shown, ran = await _run(admin_client, user_id, {"action": "reset_moodle_sign_in"})
+
+    assert shown["rows"][0]["before"] == "Failed (credential_invalid)"
+    assert ran.status_code == 200, ran.text
+    account = (await _one(admin_client, select(ExternalAccount)))[0]
+    assert account.credential_status == "active"
+    assert {j.status for j in await _one(admin_client, select(SyncJob))} == {"pending"}
+
+
+async def test_shared_sync_data_is_counted_then_deleted(admin_client):
+    user_id, _ = await _student(admin_client)
+    async with admin_client.app.state.session_factory() as s:
+        course = UserCourse(user_id=user_id, semester="1151", course_key="CS1", course_no="CS1", course_name="OS")
+        s.add(course)
+        await s.flush()
+        s.add(UserCourseOverride(user_id=user_id, user_course_id=course.id, color_hex="#FF0000"))
+        await s.commit()
+
+    shown, ran = await _run(admin_client, user_id, {"action": "delete_sync_data"})
+
+    removes = {r["label"]: r["count"] for r in shown["removes"]}
+    assert (removes["Courses"], removes["Course colors"], removes["Custom course names"]) == (1, 1, 0)
+    assert ran.status_code == 200, ran.text
+    assert await _one(admin_client, select(func.count()).select_from(UserCourse)) == [0]
+    logged = await _one(admin_client, select(UserChangeLog.operation))
+    assert logged == ["delete"]
+
+
+async def test_an_unknown_student_or_another_students_device_is_refused(admin_client):
+    user_id, phone = await _student(admin_client)
+    body = {"action": "test_push", "device_id": str(phone)}
+
+    unknown = await admin_client.post(
+        f"/admin/students/{uuid.uuid4()}/interventions/preview", json=body, headers=ACTOR
+    )
+    other = await admin_client.post(
+        f"/admin/students/{user_id}/interventions/preview",
+        json={**body, "device_id": str(uuid.uuid4())}, headers=ACTOR,
+    )
+    unreasoned = await admin_client.post(
+        f"/admin/students/{user_id}/interventions", json=body, headers=ACTOR
+    )
+
+    assert (unknown.status_code, other.status_code, unreasoned.status_code) == (404, 422, 422)

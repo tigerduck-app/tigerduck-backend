@@ -563,6 +563,23 @@ async def lock_contest(session: AsyncSession, session_id: int) -> None:
         locked |= missing
 
 
+async def revoke_contest(
+    session: AsyncSession, session_id: int, now: datetime, reason: SessionRevokedReason
+) -> None:
+    """Revoke `session_id` and the live sessions linked to it
+    (`_linked_ids`): a refresh retried within its grace leaves rivals live
+    beside it, and any of them would keep the device signed in. The caller
+    holds them (`lock_contest`)."""
+    await session.execute(
+        update(AuthSession)
+        .where(
+            in_array(AuthSession.id, list(await _linked_ids(session, session_id))),
+            AuthSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=now, revoked_reason=reason.value)
+    )
+
+
 async def settle_contest(
     session: AsyncSession, winner: AuthSession, now: datetime
 ) -> None:

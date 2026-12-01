@@ -106,6 +106,7 @@ from server.push.router import PushRouter
 from server.push.session_reauth import announced_while_sessionless, send_after
 from server.push.sync_trigger import MIN_GAP as SYNC_TRIGGER_GAP
 from server.syncjobs.moodle_client import SubmissionStatusChecker
+from server.auth.switch_overrides import effective
 
 logger = structlog.get_logger(__name__)
 
@@ -675,7 +676,7 @@ async def _materialize(
             job.locked_at = None
             logger.info("push.sync_trigger_paced", job_id=job.id)
             return False
-        token_query = token_query.where(UserDevice.cloud_sync_enabled.is_(True))
+        token_query = token_query.where(effective("cloud_sync").is_(True))
         source_device_id = (job.payload or {}).get("source_device_id")
 
     is_assignment_reminder = job.channel == REMINDER_CHANNEL
@@ -687,7 +688,7 @@ async def _materialize(
         # expectation of server-driven reminders, and the child one
         # because that is the row the settings screen actually renders.
         token_query = token_query.where(
-            UserDevice.cloud_sync_enabled.is_(True),
+            effective("cloud_sync").is_(True),
             UserDevice.sync_assignment_reminders.is_(True),
             UserDevice.platform.in_(APPLE_HANDHELD_PLATFORMS),
         )
@@ -709,7 +710,7 @@ async def _materialize(
         # still gets its bulletin_user_matches row stamped and does not
         # receive a backlog replay the day it opts back in. Deliberately
         # independent of server_push_enabled, which this job never consults.
-        token_query = token_query.where(UserDevice.bulletin_push_enabled.is_(True))
+        token_query = token_query.where(effective("bulletin_push").is_(True))
         # Subscriptions are per device, so the job names the devices whose
         # own rules matched. A job written before that names none and goes
         # to every device, as it always did.

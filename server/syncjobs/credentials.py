@@ -30,6 +30,7 @@ from server.auth.models import (
     UserDevice,
 )
 from server.auth.service import PROVIDER_NTUST_SSO
+from server.auth.switch_overrides import effective
 from server.push.notification_copy import REAUTH_SCENARIO
 from server.syncjobs.models import SyncJob, SyncJobStatus
 
@@ -184,7 +185,7 @@ async def mark_credentials_invalid(
             .where(
                 UserDevice.user_id == user_id,
                 UserDevice.deleted_at.is_(None),
-                UserDevice.cloud_sync_enabled.is_(True),
+                effective("cloud_sync").is_(True),
                 UserDevice.platform.in_(_REAUTH_CAPABLE_PLATFORMS),
             )
             .limit(1)

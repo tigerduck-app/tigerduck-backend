@@ -308,3 +308,38 @@ async def test_the_push_queue_lists_queued_pushes_and_sent_ones(pool, db_session
     await pool.execute("DELETE FROM user_devices WHERE id = $1", phone.id)
     after = await routes.push_queue(user.id, _request(), pool=pool)
     assert [a["device_id"] for a in after["attempts"]] == [None, None]
+
+
+async def test_an_override_shows_as_the_switch_and_its_intervention_on_the_timeline(
+    pool, db_session
+):
+    user, phone = await _student(db_session)
+    override = await pool.fetchval(
+        "INSERT INTO admin_sync_overrides (user_id, device_id, switch, value, app_value_before,"
+        " created_by) VALUES ($1, $2, 'cloud_sync', false, true, 'ops') RETURNING id",
+        user.id, phone.id,
+    )
+    await pool.execute(
+        "INSERT INTO student_interventions (user_id, device_id, override_id, action, reason_code,"
+        " reason, before, after, actor) VALUES ($1, $2, $3, 'sync_switch', 'test', 'Check',"
+        " $4::jsonb, $5::jsonb, 'ops')",
+        user.id, phone.id, override,
+        json.dumps({"title": "Set Cloud sync Off", "target": "iPhone17,1 C-1", "value": "On (app)"}),
+        json.dumps({"value": "Off (admin)", "switch": "cloud_sync"}),
+    )
+
+    shown = await routes.student(user.id, _request(), pool=pool)
+    held = (await routes.timeline(user.id, _request(), pool=pool, kinds="intervention"))["entries"]
+    await pool.execute("UPDATE admin_sync_overrides SET released_at = now(), released_by = 'app_report'")
+    released = (await routes.timeline(user.id, _request(), pool=pool, kinds="intervention"))["entries"]
+
+    device = shown["devices"][0]
+    assert device["switches"]["cloud_sync"] is False
+    assert (device["overrides"]["cloud_sync"]["value"], device["overrides"]["cloud_sync"]["by"]) == (False, "ops")
+    assert [(e["title"], e["status"], e["intervention"]["undo"]) for e in held] == [
+        ("Set Cloud sync Off", "Done", "available"),
+    ]
+    assert held[0]["intervention"]["switch"] == "cloud_sync"
+    assert [(e["status"], e["intervention"]["undo"]) for e in released] == [
+        ("Released: the app reported", "released"),
+    ]

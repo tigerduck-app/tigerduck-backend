@@ -253,56 +253,63 @@ async def _suspended(worker: SyncWorker) -> bool:
     return until is not None
 
 
+async def recover_stale_jobs(
+    session: AsyncSession, cutoff: datetime, now: datetime, *, user_id: uuid.UUID | None = None
+) -> list[SyncJob]:
+    """Takes back the running jobs, of every user or one, whose lock is
+    older than `cutoff`, skipping a job another transaction holds, and fails
+    their running runs."""
+    query = (
+        select(SyncJob)
+        .where(
+            SyncJob.status == SyncJobStatus.running.value,
+            SyncJob.locked_at < cutoff,
+        )
+        .with_for_update(skip_locked=True)
+    )
+    if user_id is not None:
+        query = query.where(SyncJob.user_id == user_id)
+    jobs = list((await session.execute(query)).scalars())
+    if not jobs:
+        return jobs
+    for job in jobs:
+        job.locked_by = None
+        job.locked_at = None
+        # A stale lock means a worker died (or hung) mid-run — count it
+        # as an attempt so a crash-looping job still terminates at
+        # max_attempts instead of retrying forever.
+        job.attempts += 1
+        job.last_failure_at = now
+        job.last_error = f"{ERROR_SYNC_FAILED}:stale_lock"
+        if job.attempts >= job.max_attempts:
+            job.status = SyncJobStatus.failed.value
+        else:
+            job.status = SyncJobStatus.pending.value
+    await session.execute(
+        update(SyncRun)
+        .where(
+            SyncRun.sync_job_id.in_([j.id for j in jobs]),
+            SyncRun.status == SyncRunStatus.running.value,
+        )
+        .values(
+            status=SyncRunStatus.failed.value,
+            error="stale_lock_recovered",
+            finished_at=now,
+        )
+    )
+    return jobs
+
+
 async def _recover_stale_jobs(worker: SyncWorker) -> None:
     cutoff = datetime.now(UTC) - timedelta(
         minutes=worker.settings.sync_job_stale_lock_minutes
     )
     async with session_scope(worker.session_factory) as session:
-        jobs = (
-            (
-                await session.execute(
-                    select(SyncJob)
-                    .where(
-                        SyncJob.status == SyncJobStatus.running.value,
-                        SyncJob.locked_at < cutoff,
-                    )
-                    .with_for_update(skip_locked=True)
-                )
+        jobs = await recover_stale_jobs(session, cutoff, datetime.now(UTC))
+        if jobs:
+            logger.warning(
+                "syncjobs.stale_recovered", count=len(jobs), worker=worker.worker_id
             )
-            .scalars()
-            .all()
-        )
-        if not jobs:
-            return
-        now = datetime.now(UTC)
-        for job in jobs:
-            job.locked_by = None
-            job.locked_at = None
-            # A stale lock means a worker died (or hung) mid-run — count it
-            # as an attempt so a crash-looping job still terminates at
-            # max_attempts instead of retrying forever.
-            job.attempts += 1
-            job.last_failure_at = now
-            job.last_error = f"{ERROR_SYNC_FAILED}:stale_lock"
-            if job.attempts >= job.max_attempts:
-                job.status = SyncJobStatus.failed.value
-            else:
-                job.status = SyncJobStatus.pending.value
-        await session.execute(
-            update(SyncRun)
-            .where(
-                SyncRun.sync_job_id.in_([j.id for j in jobs]),
-                SyncRun.status == SyncRunStatus.running.value,
-            )
-            .values(
-                status=SyncRunStatus.failed.value,
-                error="stale_lock_recovered",
-                finished_at=now,
-            )
-        )
-        logger.warning(
-            "syncjobs.stale_recovered", count=len(jobs), worker=worker.worker_id
-        )
 
 
 async def _claim_due_job(worker: SyncWorker) -> tuple[int, int] | None:
