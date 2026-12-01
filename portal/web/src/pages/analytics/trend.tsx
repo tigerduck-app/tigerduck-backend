@@ -53,7 +53,7 @@ function Trend({
     <>
       <CartesianGrid vertical={false} />
       <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={32} tickFormatter={(v: string) => monthDay(v, true)} />
-      <YAxis tickLine={false} axisLine={false} width={44} domain={percent ? [85, 100] : undefined} unit={percent ? "%" : undefined} />
+      <YAxis tickLine={false} axisLine={false} width={44} domain={percent ? [(low: number) => Math.min(85, Math.floor(low)), 100] : undefined} unit={percent ? "%" : undefined} />
       <ChartTooltip content={<ChartTooltipContent indicator="dot" labelFormatter={(v) => monthDay(String(v), true)} />} />
     </>
   );

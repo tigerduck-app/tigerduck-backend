@@ -356,9 +356,11 @@ accounts, cloud sync). Each page ends with a phase 2 trend card.
 - As built: one table, `daily_trends (metric, day, key, value)`, counted each night at 00:30
   Taipei from push_deliveries, push_jobs, bulletin_dispatches and sync_runs (the last three finished
   days again, the raw rows' year on the first night), and from `school_checks_15m (bucket, target,
-  ok, failed)`, which the backend's Moodle, course system and bulletin requests fill, kept 90 days.
-  A request counts as failed when it cannot connect, times out or answers 429 or 5xx; a refusal of
-  one account is the server answering. `since` is null before the first night; the days are the
+  ok, failed)`, kept 90 days, which the event hooks of the backend's Moodle, course system and
+  bulletin clients fill (`school_hooks` in `server/trends.py`), one count per request sent, retries
+  included. A request counts as failed when it cannot connect, times out or answers 429 or 5xx; a
+  refusal of one account is the server answering. Sync has no partly series: a run that saved part
+  of its data records success. `since` is null before the first night; the days are the
   last finished Taipei days, a count's missing day 0 and a percentage's missing day absent.
 
 ### 2.4 Students `/students`, phase 1 (Q6, Q40, Q44, Q63, Q68)

@@ -58,7 +58,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from server.academic_calendar.terms import current_term_code, is_term_code
 from server.course_catalog.models import CourseCatalogEnglish, CourseCatalogSnapshot
 from server.db import session_scope
-from server.trends import count_school
+from server.trends import school_hooks
 
 logger = structlog.get_logger(__name__)
 
@@ -160,14 +160,11 @@ async def _call(client: httpx.AsyncClient, path: str, body: dict | None = None) 
             else:
                 response = await client.post(f"{BASE_URL}/{path}", json=body)
         except httpx.TransportError as exc:
-            count_school("courses", False)
             error = type(exc).__name__
             continue
         if response.status_code == 429 or response.status_code >= 500:
-            count_school("courses", False)
             error = f"HTTP {response.status_code}"
             continue
-        count_school("courses", True)
         if response.status_code != 200:
             raise CatalogFetchError(f"{path}: HTTP {response.status_code}")
         try:
@@ -442,7 +439,10 @@ async def refresh_course_catalog(
     failed: list[str] = []
     english_failed: list[str] = []
     async with httpx.AsyncClient(
-        transport=transport, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT}
+        transport=transport,
+        timeout=REQUEST_TIMEOUT,
+        headers={"User-Agent": USER_AGENT},
+        event_hooks=school_hooks("courses"),
     ) as client:
         semesters = await _target_semesters(client, current)
         lists = await _option_lists(client)

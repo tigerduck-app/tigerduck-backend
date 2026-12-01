@@ -43,7 +43,7 @@ import httpx
 import structlog
 
 from server.db import BIGINT_VALUES, storable_text
-from server.trends import count_school
+from server.trends import school_hooks
 
 logger = structlog.get_logger(__name__)
 
@@ -341,17 +341,6 @@ def _without_token(exc: BaseException, token: str) -> BaseException:
     return exc
 
 
-async def _moodle_get(client: httpx.AsyncClient, url: str, params: dict) -> httpx.Response:
-    """One request to Moodle, counted for the portal's school trend."""
-    try:
-        response = await client.get(url, params=params)
-    except httpx.RequestError:
-        count_school("moodle", False)
-        raise
-    count_school("moodle", response.status_code != 429 and response.status_code < 500)
-    return response
-
-
 async def _get_moodle_userid(
     client: httpx.AsyncClient,
     base_url: str,
@@ -365,7 +354,7 @@ async def _get_moodle_userid(
         "wsfunction": "core_webservice_get_site_info",
         "moodlewsrestformat": "json",
     }
-    response = await _moodle_get(client, f"{base_url}{_WS_PATH}", params)
+    response = await client.get(f"{base_url}{_WS_PATH}", params=params)
     if response.status_code == 429:
         raise MoodleRateLimited("http_429")
     try:
@@ -395,7 +384,7 @@ async def _checked_call(
     an `answer` is refused. Raised codes are fixed strings, never the
     request."""
     try:
-        response = await _moodle_get(client, url, params)
+        response = await client.get(url, params=params)
     except httpx.RequestError as exc:
         raise MoodleUnavailable(type(exc).__name__) from exc
     if response.status_code == 429:
@@ -496,7 +485,7 @@ class HttpAssignmentFetcher:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
                 transport=self._transport,
-                event_hooks=self._event_hooks,
+                event_hooks=school_hooks("moodle", self._event_hooks),
             ) as client:
                 response = await client.get(
                     f"{self._base_url}{_WS_PATH}", params=params
@@ -638,7 +627,7 @@ class HttpAssignmentFetcher:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
                 transport=self._transport,
-                event_hooks=self._event_hooks,
+                event_hooks=school_hooks("moodle", self._event_hooks),
             ) as client:
                 if userid is None:
                     userid = await _get_moodle_userid(
@@ -827,7 +816,7 @@ class HttpAssignmentFetcher:
         async with httpx.AsyncClient(
             timeout=timeout_seconds,
             transport=self._transport,
-            event_hooks=self._event_hooks,
+            event_hooks=school_hooks("moodle", self._event_hooks),
         ) as client:
             userid = self._userids.get(key)
             if userid is None:
@@ -886,7 +875,7 @@ class HttpCourseFetcher:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
                 transport=self._transport,
-                event_hooks=self._event_hooks,
+                event_hooks=school_hooks("moodle", self._event_hooks),
             ) as client:
                 userid = await _get_moodle_userid(
                     client, self._base_url, token, on_fullname
@@ -1007,7 +996,7 @@ class HttpForumFetcher:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
                 transport=self._transport,
-                event_hooks=self._event_hooks,
+                event_hooks=school_hooks("moodle", self._event_hooks),
             ) as client:
                 return await _checked_call(
                     client,

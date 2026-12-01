@@ -1,6 +1,6 @@
 """The daily trends of the portal's Push and Sync pages (docs/portal/MOCK-SPEC.md
 2.3): what each night counts from the raw push, sync and school rows, what
-it counts again, the school requests counted where they are sent, and what
+it counts again, the school requests counted by their clients, and what
 the portal reads. In the server suite for the reason
 test_portal_sync_job_retry.py gives."""
 
@@ -10,12 +10,16 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import select, text
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from portal.app.db import get_pool  # noqa: E402
 from portal.app.routes import trends as routes  # noqa: E402
+from portal.app.routes.users import PUSH_OUTCOMES  # noqa: E402
 from server import trends  # noqa: E402
 from server.auth.models import ExternalAccount, PushJob, User  # noqa: E402
 from server.db import build_session_factory  # noqa: E402
@@ -56,7 +60,7 @@ async def _seed(db_session, pool) -> None:
         SyncRun(sync_job_id=sync.id, user_id=user.id, status=status, error=error, started_at=DEC_2,
                 finished_at=DEC_2)
         for status, error in (("succeeded", None), ("succeeded", "grades_partial"), ("failed", "http_503"),
-                              ("failed", "credential_invalid"), ("running", None))
+                              ("failed", "credential_invalid:moodle_token_invalid"), ("running", None))
     ])
     await db_session.commit()
     await _deliveries(pool, job, "sent", 3, DEC_2)
@@ -64,15 +68,18 @@ async def _seed(db_session, pool) -> None:
     await pool.execute(
         "UPDATE push_deliveries SET sent_at = $1 WHERE status = 'sent'", DEC_2,
     )
+    # Its deliveries were all skipped: the job is counted, once.
+    await _deliveries(pool, skipped, "skipped", 2, DEC_1)
 
 
 async def test_a_night_counts_each_finished_day_and_recounts_the_last_three(db_session, pool, prepared_engine, test_settings):
     trends._school.clear()
     await _seed(db_session, pool)
-    trends.count_school("moodle", True, DEC_2)
-    trends.count_school("moodle", True, DEC_2)
-    trends.count_school("moodle", False, DEC_2)
-    trends.count_school("courses", True, DEC_2)
+    bucket = trends._bucket(DEC_2)
+    trends._school.update({
+        (bucket, "moodle", "sent"): 3, (bucket, "moodle", "answered"): 2,
+        (bucket, "courses", "sent"): 1, (bucket, "courses", "answered"): 1,
+    })
     factory = build_session_factory(prepared_engine)
     await trends.flush_school_counts(factory, test_settings)
     await trends.count_daily_trends(factory, test_settings, NOW)
@@ -81,7 +88,7 @@ async def test_a_night_counts_each_finished_day_and_recounts_the_last_three(db_s
     assert {
         ("push", "2026-12-02", "accepted", 3.0), ("push", "2026-12-02", "failed", 1.0),
         ("push", "2026-12-02", "cancelled", 1.0), ("push", "2026-12-01", "skipped", 1.0),
-        ("sync", "2026-12-02", "ok", 1.0), ("sync", "2026-12-02", "partial", 1.0),
+        ("sync", "2026-12-02", "ok", 2.0),
         ("sync", "2026-12-02", "failed", 1.0), ("sync", "2026-12-02", "sign_in", 1.0),
         ("school", "2026-12-02", "moodle", 66.7), ("school", "2026-12-02", "courses", 100.0),
     } == counted
@@ -95,26 +102,83 @@ async def test_a_night_counts_each_finished_day_and_recounts_the_last_three(db_s
     assert not any(r[:3] == ("push", "2026-12-02", "failed") for r in recounted)
 
 
-async def test_a_school_request_is_counted_where_it_is_sent(db_session, prepared_engine, test_settings):
-    import httpx
+async def _school_counts(engine) -> dict[str, tuple[int, int]]:
+    async with build_session_factory(engine)() as s:
+        rows = (await s.execute(text("SELECT target, sum(ok), sum(failed) FROM school_checks_15m GROUP BY target"))).all()
+    return {r[0]: (r[1], r[2]) for r in rows}
 
+
+async def test_a_school_request_is_counted_by_its_client(db_session, prepared_engine, test_settings):
     from server.course_catalog import refresh
 
     trends._school.clear()
-    calls = iter([httpx.Response(503), httpx.Response(200, json={"ok": 1})])
-    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: next(calls)))
+    answers = iter([httpx.Response(503), httpx.Response(200, json={"ok": 1}), httpx.Response(404)])
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/down"):
+            raise httpx.ConnectError("down", request=request)
+        return next(answers)
+
+    async def stop(request: httpx.Request) -> None:
+        if request.url.path.endswith("/stopped"):
+            raise RuntimeError("stopped before sending")
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(answer), event_hooks=trends.school_hooks("courses", {"request": [stop]})
+    )
     refresh.RETRY_BASE_SECONDS, saved = 0, refresh.RETRY_BASE_SECONDS
     try:
+        # A 503 and its retry; the course system's own retry is not counted twice.
         assert await refresh._call(client, "path") == {"ok": 1}
+        # A 404 is the server answering.
+        assert (await client.get("https://school.test/missing")).status_code == 404
+        with pytest.raises(httpx.ConnectError):
+            await client.get("https://school.test/down")
+        with pytest.raises(RuntimeError):
+            await client.get("https://school.test/stopped")
     finally:
         refresh.RETRY_BASE_SECONDS = saved
         await client.aclose()
 
-    await trends.flush_school_counts(build_session_factory(prepared_engine), test_settings)
+    factory = build_session_factory(prepared_engine)
+    await trends.flush_school_counts(factory, test_settings)
+    assert await _school_counts(prepared_engine) == {"courses": (2, 2)}
 
-    async with build_session_factory(prepared_engine)() as s:
-        rows = (await s.execute(text("SELECT target, sum(ok), sum(failed) FROM school_checks_15m GROUP BY target"))).all()
-    assert [tuple(r) for r in rows] == [("courses", 1, 1)]
+    # A request flushed as sent and answered after evens out in its bucket.
+    bucket = trends._bucket(DEC_2)
+    trends._school[(bucket, "bulletins", "sent")] += 1
+    await trends.flush_school_counts(factory, test_settings)
+    trends._school[(bucket, "bulletins", "answered")] += 1
+    await trends.flush_school_counts(factory, test_settings)
+    assert (await _school_counts(prepared_engine))["bulletins"] == (1, 0)
+
+
+async def test_the_trend_counts_what_the_push_page_counts(db_session, pool, prepared_engine, test_settings):
+    at = datetime.now(UTC) - timedelta(days=1)
+    user = User(student_id="b1")
+    db_session.add(user)
+    await db_session.flush()
+    job = PushJob(user_id=user.id, dedupe_key="k", channel="course", scenario="s", fire_at=at, payload={},
+                  status="sent")
+    no_device, skipped = (
+        PushJob(user_id=user.id, dedupe_key=key, channel="course", scenario="s", fire_at=at, payload={},
+                status="failed", last_error=error, updated_at=at)
+        for key, error in (("none", "no_active_tokens"), ("skipped", "all_tokens_skipped"))
+    )
+    db_session.add_all([job, no_device, skipped])
+    await db_session.commit()
+    for status, n in (("sent", 3), ("failed", 2), ("pending", 1), ("skipped", 1)):
+        await _deliveries(pool, job, status, n, at)
+    await _deliveries(pool, skipped, "skipped", 2, at)
+
+    await trends.count_daily_trends(build_session_factory(prepared_engine), test_settings)
+
+    page = {r["status"]: r["n"] for r in await pool.fetch(
+        PUSH_OUTCOMES + "SELECT status, count(*) AS n FROM outcomes GROUP BY status"
+    )}
+    counted = {key: value for metric, _, key, value in await _rows(prepared_engine) if metric == "push"}
+    assert (counted["accepted"], counted["failed"]) == (page["sent"], page["failed"]) == (3, 3)
+    assert counted["skipped"] == 1
 
 
 async def test_the_portal_reads_the_last_finished_days_with_gaps_as_zero(db_session, pool, monkeypatch):
@@ -139,6 +203,16 @@ async def test_the_portal_reads_the_last_finished_days_with_gaps_as_zero(db_sess
     assert school["days"] == [{"day": yesterday, "values": {"moodle": 99.5}}]
     assert (sync["since"], sync["days"]) == (None, [])
     assert isinstance(yesterday, date)
+
+
+async def test_the_portal_takes_the_days_from_the_query_string(pool):
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[get_pool] = lambda: pool
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://portal") as client:
+        week = await client.get("/api/analytics/trends/push", params={"days": "7"})
+        other = await client.get("/api/analytics/trends/push", params={"days": "8"})
+    assert (week.status_code, week.json()["since"], other.status_code) == (200, None, 422)
 
 
 async def test_the_migration_reruns_and_downgrades(migration_db_url) -> None:

@@ -87,6 +87,7 @@ from server.tls_pins.document import (
     refresh_gauges,
 )
 from server.tls_pins.watcher import restore_host_gauges
+from server.trends import flush_school_counts
 
 logger = structlog.get_logger(__name__)
 
@@ -438,6 +439,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         scheduler.shutdown(wait=False)
+        with contextlib.suppress(Exception):
+            await flush_school_counts(jobs_session_factory, settings)
         retention_purges.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await retention_purges

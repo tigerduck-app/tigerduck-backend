@@ -8,22 +8,22 @@ the requests the backend sends them. The daily rows are kept forever, the
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
-from zoneinfo import ZoneInfo
 
+import httpx
 import structlog
 from sqlalchemy import Date, DateTime, Double, Integer, Text, delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
 
+from server.academic_calendar.terms import SCHOOL_TZ as TAIPEI
 from server.config import Settings
-from server.db import Base, session_scope
+from server.db import Base, lift_timeouts, session_scope
 
 logger = structlog.get_logger(__name__)
-
-TAIPEI = ZoneInfo("Asia/Taipei")
 
 SchoolTarget = Literal["moodle", "courses", "bulletins"]
 SCHOOL_TARGETS: tuple[SchoolTarget, ...] = ("moodle", "courses", "bulletins")
@@ -55,15 +55,37 @@ class SchoolCheck(Base):
     failed: Mapped[int] = mapped_column(Integer, server_default=text("0"))
 
 
-_school: Counter[tuple[datetime, str, bool]] = Counter()
+# (bucket, target, "sent" or "answered") since the last flush.
+_school: Counter[tuple[datetime, str, str]] = Counter()
 
 
-def count_school(target: SchoolTarget, ok: bool, now: datetime | None = None) -> None:
-    """Counts one request to a school server: `ok` when it answered, even
-    with a refusal of this account or item."""
-    at = now or datetime.now(timezone.utc)
-    bucket = at - timedelta(minutes=at.minute % 15, seconds=at.second, microseconds=at.microsecond)
-    _school[(bucket, target, ok)] += 1
+def _bucket(at: datetime) -> datetime:
+    return at - timedelta(minutes=at.minute % 15, seconds=at.second, microseconds=at.microsecond)
+
+
+def school_hooks(target: SchoolTarget, hooks: Mapping[str, list] | None = None) -> dict[str, list]:
+    """`hooks` and two more that count each request a client sends to a
+    school server: sent, then answered unless 429 or 5xx, since a refusal of
+    one account or item is the server answering. One never answered failed.
+    Last among the request hooks, so a request an earlier one stops was
+    never sent."""
+
+    async def sent(request: httpx.Request) -> None:
+        bucket = _bucket(datetime.now(timezone.utc))
+        request.extensions["school_bucket"] = bucket
+        _school[(bucket, target, "sent")] += 1
+
+    async def answered(response: httpx.Response) -> None:
+        bucket = response.request.extensions.get("school_bucket")
+        if bucket is not None and response.status_code != 429 and response.status_code < 500:
+            _school[(bucket, target, "answered")] += 1
+
+    hooks = hooks or {}
+    return {
+        **hooks,
+        "request": [*hooks.get("request", []), sent],
+        "response": [*hooks.get("response", []), answered],
+    }
 
 
 async def flush_school_counts(session_factory: async_sessionmaker[AsyncSession], settings: Settings) -> None:
@@ -74,9 +96,14 @@ async def flush_school_counts(session_factory: async_sessionmaker[AsyncSession],
     if not taken:
         return
     rows: dict[tuple[datetime, str], dict] = {}
-    for (bucket, target, ok), n in taken.items():
+    for (bucket, target, kind), n in taken.items():
         row = rows.setdefault((bucket, target), {"bucket": bucket, "target": target, "ok": 0, "failed": 0})
-        row["ok" if ok else "failed"] += n
+        # A request answered after a flush that took it as sent evens out there.
+        if kind == "sent":
+            row["failed"] += n
+        else:
+            row["ok"] += n
+            row["failed"] -= n
     try:
         async with session_scope(session_factory) as session:
             stmt = insert(SchoolCheck).values(list(rows.values()))
@@ -98,7 +125,7 @@ SELECT day, key, count(*) AS value FROM (
     SELECT {_TAIPEI_DAY.format(col="COALESCE(pd.sent_at, pd.updated_at)")} AS day,
            CASE pd.status WHEN 'sent' THEN 'accepted' ELSE pd.status END AS key
     FROM push_deliveries pd
-    WHERE pd.status IN ('sent', 'failed', 'skipped') AND pd.updated_at >= :start
+    WHERE pd.status IN ('sent', 'failed') AND pd.updated_at >= :start
     UNION ALL
     SELECT {_TAIPEI_DAY.format(col="j.updated_at")},
            CASE WHEN j.status = 'cancelled' THEN 'cancelled'
@@ -118,9 +145,9 @@ GROUP BY day, key
 
 _SYNC_SQL = f"""
 SELECT {_TAIPEI_DAY.format(col="finished_at")} AS day,
-       CASE WHEN status = 'succeeded' AND error IS NULL THEN 'ok'
-            WHEN status = 'succeeded' THEN 'partial'
-            WHEN error = 'credential_invalid' THEN 'sign_in'
+       CASE WHEN status = 'succeeded' THEN 'ok'
+            -- server/syncjobs/executor.py writes `credential_invalid:<reason>`.
+            WHEN error LIKE 'credential\\_invalid%' THEN 'sign_in'
             ELSE 'failed' END AS key,
        count(*) AS value
 FROM sync_runs
@@ -141,8 +168,6 @@ HAVING sum(ok) + sum(failed) > 0
 METRICS = {"push": _PUSH_SQL, "sync": _SYNC_SQL, "school": _SCHOOL_SQL}
 
 
-
-
 async def count_daily_trends(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings, now: datetime | None = None
 ) -> int:
@@ -152,8 +177,11 @@ async def count_daily_trends(
     at = now or datetime.now(timezone.utc)
     last = at.astimezone(TAIPEI).date() - timedelta(days=1)
     written = 0
-    async with session_scope(session_factory) as session:
-        for metric, sql in METRICS.items():
+    # Each metric commits on its own, so one that fails leaves the others counted.
+    for metric, sql in METRICS.items():
+        async with session_scope(session_factory) as session:
+            # The first night reads a year of raw rows.
+            await lift_timeouts(session)
             counted = await session.scalar(select(func.max(DailyTrend.day)).where(DailyTrend.metric == metric))
             first = (counted - timedelta(days=RECOUNT_DAYS - 1)) if counted else last - timedelta(days=BACKFILL_DAYS)
             start = datetime.combine(first, time(), TAIPEI)
@@ -168,6 +196,7 @@ async def count_daily_trends(
                     )
                 )
             written += len(rows)
+    async with session_scope(session_factory) as session:
         await session.execute(delete(SchoolCheck).where(SchoolCheck.bucket < at - SCHOOL_RETENTION))
     logger.info("trends.counted", rows=written, last=last.isoformat())
     return written

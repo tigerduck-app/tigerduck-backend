@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from ..db import get_pool
 
@@ -17,21 +17,27 @@ router = APIRouter(prefix="/api/analytics/trends")
 TAIPEI = ZoneInfo("Asia/Taipei")
 SERIES = {
     "push": [("accepted", "Accepted"), ("failed", "Failed"), ("skipped", "Skipped by a rule"), ("cancelled", "Cancelled")],
-    "sync": [("ok", "Succeeded"), ("partial", "Partly succeeded"), ("failed", "Failed"), ("sign_in", "Needed sign-in")],
+    "sync": [("ok", "Succeeded"), ("failed", "Failed"), ("sign_in", "Needed sign-in")],
     "school": [("moodle", "Moodle"), ("courses", "Course system"), ("bulletins", "Bulletins")],
 }
 # Percentages: a day without requests has no value rather than 0.
 PERCENT = {"school"}
+DAYS = (7, 30, 90, 365)
 
 
 @router.get("/{metric}")
 async def trend(
     metric: Literal["push", "sync", "school"],
-    days: Literal[7, 30, 90, 365] = 30,
+    days: int = 30,
     pool=Depends(get_pool),
 ) -> dict:
+    # A query string's number is text, which a Literal of ints refuses.
+    if days not in DAYS:
+        raise HTTPException(422, f"days is one of {', '.join(map(str, DAYS))}")
     last = datetime.now(UTC).astimezone(TAIPEI).date() - timedelta(days=1)
     async with pool.acquire() as conn:
+        if not await conn.fetchval("SELECT to_regclass('daily_trends') IS NOT NULL"):
+            return {"since": None, "series": [{"key": key, "label": label} for key, label in SERIES[metric]], "days": []}
         since = await conn.fetchval("SELECT min(day) FROM daily_trends WHERE metric = $1", metric)
         first = max(since, last - timedelta(days=days - 1)) if since else last
         rows = await conn.fetch(
