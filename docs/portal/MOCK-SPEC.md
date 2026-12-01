@@ -571,8 +571,8 @@ the signature occurred in 30 days. "Since <date>" shows where the data starts.
 - Upload from the apps: `POST /v4/crashes` with a session or `POST /v4/crashes/anonymous` with the
   anonymous registration's device secret, at most 20 reports a call, deduplicated by the device and
   a client report id (`docs/api-v4.md`). Never the exception message or reason string (Q60). A
-  report keeps the account it names only when its device signed into it, and a signed-out upload
-  names none. Its top frame is the
+  report keeps the account it names only when it is the uploading session's, and a signed-out
+  upload names none. Its top frame is the
   first in-app frame and its signature hashes the exception type and that frame.
 - Symbolication: Xcode Cloud uploads each build's dSYMs and the Android release workflow its R8
   `mapping.txt`, keyed by version and build; a worker symbolicates on arrival and again when a
