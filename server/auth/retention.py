@@ -18,6 +18,7 @@ from datetime import UTC, datetime, time, timedelta
 
 import structlog
 from sqlalchemy import exists, func, or_, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
@@ -109,13 +110,21 @@ async def prune_device_history(
     activity = datetime.combine(
         today - timedelta(days=settings.user_activity_retention_days), time(), SCHOOL_TZ
     )
-    async with session_scope(session_factory) as session:
-        await lift_timeouts(session)
-        await session.execute(_COUNT_ACTIVE_USERS, {"tz": SCHOOL_TZ.key, "before": activity})
+    # The buckets go only once their days are counted; the rest goes regardless.
+    activity_purge = [(UserActivityBucket, [UserActivityBucket.bucket < activity])]
+    try:
+        async with session_scope(session_factory) as session:
+            await lift_timeouts(session)
+            await session.execute(
+                _COUNT_ACTIVE_USERS, {"tz": SCHOOL_TZ.key, "before": activity}
+            )
+    except SQLAlchemyError:
+        logger.exception("auth.devices.retention.active_users_failed")
+        activity_purge = []
     purges = (
         (DeviceActiveDay, [DeviceActiveDay.day < days]),
         (VersionReportingDay, [VersionReportingDay.day < reports]),
-        (UserActivityBucket, [UserActivityBucket.bucket < activity]),
+        *activity_purge,
         (
             DevicePushToken,
             [

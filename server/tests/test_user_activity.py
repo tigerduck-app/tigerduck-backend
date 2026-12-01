@@ -4,16 +4,17 @@ counts (`active_users_daily`), written before the year-old buckets go."""
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, time, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 
 from server.academic_calendar.terms import SCHOOL_TZ
-from server.auth import activity
+from server.auth import activity, retention
 from server.auth.activity import activity_bucket
-from server.auth.models import ActiveUsersDay, User, UserActivityBucket
+from server.auth.models import ActiveUsersDay, User, UserActivityBucket, VersionReportingDay
 from server.auth.retention import prune_device_history
 from server.config import Settings
 from server.db import build_session_factory
@@ -59,6 +60,15 @@ async def test_a_signed_in_request_marks_its_account_once_per_bucket(client, mon
         (bucket, "apple")
     ]
     assert len(writes) == 1
+
+
+async def test_a_late_request_from_an_earlier_bucket_keeps_the_current_one() -> None:
+    recorded = activity._RecordedActivity()
+    pair = (uuid.uuid4(), None)
+    bucket = datetime(2026, 12, 1, 9, 10, tzinfo=UTC)
+    assert recorded.claim(bucket, pair)
+    assert recorded.claim(bucket - timedelta(minutes=5), pair)
+    assert not recorded.claim(bucket, pair)
 
 
 async def test_each_family_of_an_account_is_marked(client) -> None:
@@ -152,3 +162,34 @@ async def test_daily_counts_are_kept_before_the_buckets_go(db_session, prepared_
         (gone_day, "apple", 2),
     ]
     assert kept == [cutoff]
+
+
+async def test_a_failed_daily_count_keeps_the_buckets_and_prunes_the_rest(
+    db_session, prepared_engine, monkeypatch
+) -> None:
+    user = User(student_id="b1")
+    db_session.add(user)
+    await db_session.flush()
+    settings = Settings()
+    today = datetime.now(UTC).astimezone(SCHOOL_TZ).date()
+    old = datetime.combine(
+        today - timedelta(days=settings.user_activity_retention_days + 1), time(), SCHOOL_TZ
+    )
+    db_session.add_all([
+        UserActivityBucket(bucket=old, family="apple", user_id=user.id),
+        VersionReportingDay(
+            day=today - timedelta(days=settings.version_report_retention_days + 1),
+            endpoint="e", family="apple", present=1,
+        ),
+    ])
+    await db_session.commit()
+    monkeypatch.setattr(
+        retention, "_COUNT_ACTIVE_USERS", text("SELECT :tz, :before FROM no_such_table")
+    )
+
+    await prune_device_history(build_session_factory(prepared_engine), settings)
+
+    async with build_session_factory(prepared_engine)() as session:
+        buckets = (await session.execute(select(UserActivityBucket.bucket))).scalars().all()
+        reports = (await session.execute(select(VersionReportingDay.day))).scalars().all()
+    assert (buckets, reports) == ([old], [])

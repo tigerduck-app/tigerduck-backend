@@ -137,8 +137,10 @@ async def _push(conn, now: datetime) -> dict:
     )
 
 
+# `pending` counts items, as GET /api/course-announcements/pending does for the
+# sidebar and the card.
 _REVIEWS_SQL = """
-SELECT count(DISTINCT e.announcement_id) FILTER (WHERE i.state = 'pending') AS pending,
+SELECT count(*) FILTER (WHERE i.state = 'pending') AS pending,
        min(i.created_at) FILTER (WHERE i.state = 'pending') AS oldest_pending_at,
        count(DISTINCT e.announcement_id) FILTER (WHERE i.state <> 'pending') AS reviewed_30d,
        count(*) FILTER (WHERE i.state = 'approved') AS approved_30d,
@@ -223,8 +225,10 @@ async def _tls(conn, now: datetime) -> dict:
         results = json.loads(r["watch_results"])
         for host in json.loads(r["monitored_hosts"]):
             result = results.get(host) or {}
-            if result.get("checked_at"):
-                checked.append(datetime.fromisoformat(result["checked_at"]))
+            # A failed check keeps the last chain's result, so a host counts
+            # as measured when a check last reached it.
+            if result.get("last_success_at"):
+                checked.append(datetime.fromisoformat(result["last_success_at"]))
             if (result.get("gauges") or {}).get("matches") == 0:
                 unmatched.append(host)
     state: State = (
@@ -240,7 +244,7 @@ async def _tls(conn, now: datetime) -> dict:
         else f"First pin set expires {first.astimezone(TAIPEI):%b} {first.astimezone(TAIPEI).day}"
     )
     return _measured(
-        "tls", state, max(checked) if checked else None, now, value=f"{days} d", detail=detail
+        "tls", state, min(checked) if checked else None, now, value=f"{days} d", detail=detail
     )
 
 
@@ -280,8 +284,8 @@ SELECT s.at,
         WHERE a.bucket >= s.at AND a.bucket < s.at + $3::interval
           AND ($4::text IS NULL OR a.family = $4)) AS active,
        (SELECT count(*) FROM users AS u
-        WHERE u.created_at < s.at + $3::interval
-          AND (u.deleted_at IS NULL OR u.deleted_at >= s.at + $3::interval)) AS total
+        WHERE u.created_at <= s.at + $3::interval
+          AND (u.deleted_at IS NULL OR u.deleted_at > s.at + $3::interval)) AS total
 FROM generate_series($1::timestamptz, $2::timestamptz - $3::interval, $3::interval) AS s(at)
 ORDER BY s.at
 """

@@ -113,18 +113,25 @@ async def test_push_counts_what_the_push_page_counts(pool, db_session) -> None:
     for status in ("pending", "skipped"):
         await _deliveries(pool, job, status, 5, now - timedelta(minutes=5))
     await _deliveries(pool, job, "failed", 5, now - timedelta(hours=25))
-    # A job that found no device fails without a delivery; one whose
-    # deliveries were all skipped fails having offered nothing.
-    no_device, all_skipped = (
+    # A job that found no device, or ran out of attempts with a delivery still
+    # pending, fails with nothing sent or refused; one whose deliveries were
+    # all skipped fails having offered nothing.
+    no_device, stuck, all_skipped = (
         PushJob(user_id=job.user_id, dedupe_key=key, channel="system", scenario="s",
-                fire_at=now, payload={}, status="failed", updated_at=now - timedelta(minutes=5))
-        for key in ("no device", "all skipped")
+                fire_at=now, payload={}, status="failed", last_error=error,
+                updated_at=now - timedelta(minutes=5))
+        for key, error in (
+            ("no device", "no_active_tokens"),
+            ("stuck", "max_attempts"),
+            ("all skipped", "all_tokens_skipped"),
+        )
     )
-    db_session.add_all([no_device, all_skipped])
+    db_session.add_all([no_device, stuck, all_skipped])
     await db_session.commit()
+    await _deliveries(pool, stuck, "pending", 1, now - timedelta(minutes=5))
     await _deliveries(pool, all_skipped, "skipped", 2, now - timedelta(minutes=5))
     light = await _light(pool, routes._push, now)
-    assert light["detail"] == "3 of 4 accepted"
+    assert light["detail"] == "3 of 5 accepted"
     history = light["history"]
     assert len(history) == 24
     assert history[-1]["at"] == hour
@@ -169,24 +176,31 @@ async def test_review_stats_count_the_inbox_and_the_last_30_days(
         4: ("rejected", NOW - timedelta(days=31)),
         5: ("rejected", NOW - timedelta(days=1)),
     }
+    # The pending announcement holds two items, and the inbox counts both.
+    second = extracted_change(start_date="2026-11-26", end_date="2026-11-26")
     for n in decided:
         await announcement_course.post(n)
+        changes = [extracted_change(), second] if n == 1 else [extracted_change()]
         await announcement_course.extract(
-            extraction_answer(labels=["class_cancel"], course_changes=[extracted_change()])
+            extraction_answer(labels=["class_cancel"], course_changes=changes)
         )
-    ids = {n: (await announcement_course.items(f"{100 + n}-{900 + n}"))[0].id for n in decided}
+    ids = {
+        n: [item.id for item in await announcement_course.items(f"{100 + n}-{900 + n}")]
+        for n in decided
+    }
+    assert len(ids[1]) == 2
     async with announcement_course.factory() as session:
         for n, (state, at) in decided.items():
             await session.execute(
                 update(CourseAnnouncementItem)
-                .where(CourseAnnouncementItem.id == ids[n])
+                .where(CourseAnnouncementItem.id.in_(ids[n]))
                 .values(state=state, decided_at=at, created_at=NOW - timedelta(days=n))
             )
         await session.commit()
     async with pool.acquire() as conn:
         stats = await routes._review_stats(conn, NOW)
     assert stats == {
-        "pending": 1,
+        "pending": 2,
         "oldest_pending_at": NOW - timedelta(days=1),
         "reviewed_30d": 2,
         "approved_30d": 1,
@@ -249,8 +263,12 @@ async def _pin_set(pool, name: str, expires: timedelta, results: dict) -> None:
     )
 
 
-def _check(at: datetime, matches: int | None = 1) -> dict:
-    return {"checked_at": at.isoformat(), "gauges": {"trusted": 1, "matches": matches, "chain": ""}}
+def _check(at: datetime, matches: int | None = 1, succeeded: datetime | None = None) -> dict:
+    return {
+        "checked_at": at.isoformat(),
+        "last_success_at": (succeeded or at).isoformat(),
+        "gauges": {"trusted": 1, "matches": matches, "chain": ""},
+    }
 
 
 @pytest.mark.parametrize(
@@ -275,6 +293,15 @@ async def test_tls_turns_on_the_first_expiry_and_the_pins_served(
 async def test_tls_without_sets_has_no_data_and_goes_stale(pool, db_session) -> None:
     assert (await _light(pool, routes._tls))["state"] == "no_data"
     await _pin_set(pool, "a", timedelta(days=90), {"a.example": _check(NOW - timedelta(days=1, minutes=1))})
+    light = await _light(pool, routes._tls)
+    assert (light["state"], light["last_state"]) == ("stale", "ok")
+
+
+async def test_tls_goes_stale_when_a_host_has_failed_its_checks_for_a_day(pool, db_session) -> None:
+    await _pin_set(pool, "a", timedelta(days=90), {
+        "a.example": _check(NOW),
+        "b.example": _check(NOW, succeeded=NOW - timedelta(days=1, minutes=1)),
+    })
     light = await _light(pool, routes._tls)
     assert (light["state"], light["last_state"]) == ("stale", "ok")
 
@@ -318,7 +345,11 @@ async def test_activity_counts_distinct_accounts_per_interval(pool, db_session) 
     ben = User(student_id="b2", created_at=NOW - timedelta(hours=1))
     gone = User(student_id="b3", created_at=NOW - timedelta(days=30),
                 deleted_at=NOW - timedelta(minutes=30))
-    db_session.add_all([ann, ben, gone])
+    # An account counts from the instant it is made until the instant it goes.
+    joined = User(student_id="b4", created_at=datetime(2026, 12, 1, 8, 45, tzinfo=UTC))
+    left = User(student_id="b5", created_at=NOW - timedelta(days=30),
+                deleted_at=datetime(2026, 12, 1, 9, tzinfo=UTC))
+    db_session.add_all([ann, ben, gone, joined, left])
     await db_session.flush()
     last = datetime(2026, 12, 1, 8, 45, tzinfo=UTC)
     await _active(db_session, ann, "apple", last, last + timedelta(minutes=5))
@@ -336,19 +367,19 @@ async def test_activity_counts_distinct_accounts_per_interval(pool, db_session) 
         datetime(2026, 11, 30, 21, tzinfo=UTC), datetime(2026, 12, 1, 9, tzinfo=UTC), 48
     )
     assert [(p["at"], p["active"], p["total"]) for p in points[-3:]] == [
-        (last - timedelta(minutes=30), 0, 3),
-        (last - timedelta(minutes=15), 1, 2),
-        (last, 2, 2),
+        (last - timedelta(minutes=30), 0, 4),
+        (last - timedelta(minutes=15), 1, 4),
+        (last, 2, 3),
     ]
     assert [p["active"] for p in android["points"][-2:]] == [1, 2]
 
 
-@pytest.mark.parametrize("interval", [10, 15, 30, 60])
-async def test_each_interval_spans_its_hours(pool, db_session, interval) -> None:
+@pytest.mark.parametrize(("interval", "hours"), [(10, 6), (15, 12), (30, 24), (60, 48)])
+async def test_each_interval_spans_its_hours(pool, db_session, interval, hours) -> None:
     async with pool.acquire() as conn:
         body = await routes.activity_points(conn, NOW, interval)
-    assert body["to"] - body["from"] == timedelta(hours=routes.SPAN_HOURS[interval])
-    assert len(body["points"]) == routes.SPAN_HOURS[interval] * 60 // interval
+    assert body["to"] - body["from"] == timedelta(hours=hours)
+    assert len(body["points"]) == hours * 60 // interval
 
 
 async def test_another_interval_is_refused(pool) -> None:

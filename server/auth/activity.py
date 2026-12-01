@@ -175,6 +175,9 @@ class _RecordedActivity:
     pairs: set[tuple[uuid.UUID, uuid.UUID | None]] = field(default_factory=set)
 
     def claim(self, bucket: datetime, pair: tuple[uuid.UUID, uuid.UUID | None]) -> bool:
+        if self.bucket is not None and bucket < self.bucket:
+            # A response that outlived its bucket: written, and not remembered.
+            return True
         if bucket != self.bucket:
             self.bucket, self.pairs = bucket, set()
         if pair in self.pairs:
