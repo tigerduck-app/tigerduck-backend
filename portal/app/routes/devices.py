@@ -324,19 +324,22 @@ async def _lock_accounts(conn, device_ids: list[str]) -> None:
 
 async def _hold(conn, rows) -> None:
     """Locks the matched rows, with the accounts and push tokens a device's
-    columns come from, until the transaction ends."""
+    columns come from, until the transaction ends. The locks are as strong as
+    the updates that follow, no stronger: a session refresh inserting a row
+    that references the device takes a key-share lock on it while holding
+    the old session, which `_sign_out` then waits for."""
     signed_in = [r["device_id"] for r in rows if r["user_id"]]
     anonymous = [r["device_id"] for r in rows if not r["user_id"]]
     await _lock_accounts(conn, signed_in)
     await conn.execute(
-        "SELECT 1 FROM user_devices WHERE id::text = ANY($1::text[]) ORDER BY id FOR UPDATE", signed_in
+        "SELECT 1 FROM user_devices WHERE id::text = ANY($1::text[]) ORDER BY id FOR NO KEY UPDATE", signed_in
     )
     await conn.execute(
-        "SELECT 1 FROM device_push_tokens WHERE device_id::text = ANY($1::text[]) ORDER BY id FOR UPDATE",
+        "SELECT 1 FROM device_push_tokens WHERE device_id::text = ANY($1::text[]) ORDER BY id FOR NO KEY UPDATE",
         signed_in,
     )
     await conn.execute(
-        "SELECT 1 FROM device_registrations WHERE device_id = ANY($1::text[]) ORDER BY device_id FOR UPDATE",
+        "SELECT 1 FROM device_registrations WHERE device_id = ANY($1::text[]) ORDER BY device_id FOR NO KEY UPDATE",
         anonymous,
     )
 
