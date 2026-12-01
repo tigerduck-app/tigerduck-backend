@@ -1162,6 +1162,27 @@ def _attempt_code(provider: str, result: SendResult) -> str:
     return str(result.status)[:64]
 
 
+async def start_cancel_reason(
+    session: AsyncSession, job: PushJob, *, school_tz: str, now: datetime
+) -> str | None:
+    """Why the pipeline would cancel this Live Activity start before its first
+    delivery, by its read-only checks, for the portal's push check."""
+    activity_id = (job.payload or {}).get("activity_id")
+    if not activity_id:
+        return "missing_activity_id"
+    if job.scenario in _CLASS_SCENARIOS and (
+        quiet := await _classes_quiet(
+            session, user_id=job.user_id, day=_class_day(job, school_tz)
+        )
+    ):
+        return quiet
+    if await _activity_already_registered(
+        session, job=job, activity_id=activity_id, now=now
+    ):
+        return "activity_already_running"
+    return None
+
+
 async def _registered(
     session: AsyncSession,
     *,
