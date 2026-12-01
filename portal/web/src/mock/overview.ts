@@ -67,13 +67,15 @@ const REVIEWS: Record<string, ReviewStats> = {
 
 // Signed-in accounts active per 10 min across a Taipei day: night low, peaks at classes and evening.
 const HOURLY = [0.35, 0.22, 0.1, 0.06, 0.05, 0.06, 0.1, 0.3, 0.9, 0.95, 0.75, 0.72, 0.7, 0.85, 0.8, 0.65, 0.62, 0.6, 0.5, 0.52, 0.6, 0.8, 0.78, 0.55];
-const SPAN_H: Record<Interval, number> = { 10: 6, 15: 12, 30: 24, 60: 48 };
+const SPAN_H: Record<Interval, number> = { 10: 6, 30: 24, 60: 48, 720: 576, 1440: 1152, 10080: 8064 };
 // Longer intervals count each account once however many 10-minute slots it was active in.
-const WIDEN: Record<Interval, number> = { 10: 1, 15: 1.3, 30: 1.9, 60: 2.9 };
+const WIDEN: Record<Interval, number> = { 10: 1, 30: 1.9, 60: 2.9, 720: 4.2, 1440: 4.6, 10080: 5.4 };
+// The first point of each interval on Taipei's clock (Monday 2026-11-30 00:00), as the backend.
+const FIRST_POINT = Date.parse("2026-11-29T16:00:00Z");
 
 function activity(interval: Interval): Activity {
   const step = interval * 60_000;
-  const to = Math.floor(Date.now() / step) * step;
+  const to = Date.now() - ((((Date.now() - FIRST_POINT) % step) + step) % step);
   const n = (SPAN_H[interval] * 60) / interval;
   const rand = seeded(hash(`activity ${interval}`));
   const points = Array.from({ length: n }, (_, i) => {
@@ -82,8 +84,8 @@ function activity(interval: Interval): Activity {
     const hoursAgo = (Date.now() - at) / 3600_000;
     return {
       at: new Date(at).toISOString(),
-      active: Math.round(260 * HOURLY[hour] * WIDEN[interval] * (0.88 + rand() * 0.24)),
-      total: STUDENT_COUNT - Math.floor(hoursAgo * 0.35),
+      active: Math.round(260 * (interval >= 720 ? 0.6 : HOURLY[hour]) * WIDEN[interval] * (0.88 + rand() * 0.24)),
+      total: Math.round(STUDENT_COUNT * Math.exp(-hoursAgo / 20_000)),
     };
   });
   return { interval_min: interval, from: new Date(to - n * step).toISOString(), to: new Date(to).toISOString(), points };
@@ -94,8 +96,8 @@ export const overviewRoutes: Route[] = [
     "GET",
     /^\/api\/overview\/activity$/,
     (_, __, url) => {
-      const interval = Number(url.searchParams.get("interval") ?? 15);
-      return INTERVALS.includes(interval as Interval) ? activity(interval as Interval) : fail(422, "interval must be 10, 15, 30 or 60");
+      const interval = Number(url.searchParams.get("interval") ?? 60);
+      return INTERVALS.includes(interval as Interval) ? activity(interval as Interval) : fail(422, "interval must be 10, 30, 60, 720, 1440 or 10080");
     },
   ],
   [

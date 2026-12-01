@@ -373,7 +373,8 @@ this one wins.
 - **Overview layout (2026-11-30).** The Overview is a bento grid. It has no Grafana or Infrastructure
   section, and the cards fill the page. Card sizes follow importance:
   - The largest card is user activity: total users as a line and active users per interval as bars,
-    with 10, 15, 30 or 60 minute intervals. This needs a new record of active users per 5-minute
+    with 10 min, 30 min, 1 h, 12 h, 1 d or 7 d intervals (owner, 2026-12-01; first 10, 15, 30 or
+    60 minutes). This needs a new record of active users per 5-minute
     bucket.
   - A small course announcement card shows what is left to review, what was reviewed, and the
     approve and reject rates. It turns yellow while anything waits.

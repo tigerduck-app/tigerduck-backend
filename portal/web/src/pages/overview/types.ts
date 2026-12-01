@@ -37,12 +37,14 @@ export type ReviewStats = {
 /** `reviews` is null when its query failed; the reviews light is `unknown` then. */
 export type Overview = { generated_at: string; lights: Light[]; reviews: ReviewStats | null };
 
-export const INTERVALS = [10, 15, 30, 60] as const;
+/** Minutes per point: 10 min, 30 min, 1 h, 12 h, 1 d, 7 d. */
+export const INTERVALS = [10, 30, 60, 720, 1440, 10080] as const;
 export type Interval = (typeof INTERVALS)[number];
 
 /**
- * GET /api/overview/activity?interval=10|15|30|60. New. Distinct signed-in accounts per interval
- * over the span the interval sets, and the account total at the end of each interval.
+ * GET /api/overview/activity?interval=10|30|60|720|1440|10080. Distinct signed-in accounts per
+ * interval over the span the interval sets, and the account total at the end of each interval.
+ * Points start on Taipei's clock: half days at 00:00 and 12:00, weeks on Monday.
  */
 export type Activity = {
   interval_min: Interval;

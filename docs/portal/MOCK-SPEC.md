@@ -169,9 +169,11 @@ phones the Students card is 380 px tall.
 
 - Students, full width: the account total as a line (right axis) and active accounts per interval
   as bars (left axis) in one chart. The two headline numbers sit top left, the active count with
-  the bars' marker; the legend ("Total", "Active · 15 min") sits top right beside the interval
+  the bars' marker; the legend ("Total", "Active · 1 h") sits top right beside the interval
   switch.
-  Interval 10, 15, 30 or 60 minutes (15 by default), spanning 6, 12, 24 and 48 hours.
+  Interval 10 min, 30 min, 1 h, 12 h, 1 d or 7 d (1 h by default), spanning 6, 24 and 48 hours,
+  24 and 48 days and 48 weeks. Points start on Taipei's clock: half days at 00:00 and 12:00,
+  weeks on Monday. A narrow card drops 7 d, then 12 h, then 30 m from the switch.
 - Announcements to review, one cell: waiting now, then two lines at the other cards' secondary
   size, "182 reviewed · 30 d" and "92% approved · 8% rejected". Amber while anything waits.
 - Push, two cells: accepted share and counts, with the 24-hour sparkline beside them.
@@ -206,7 +208,7 @@ Grafana panel.
     whose change is later edited or deleted keeps its decision. The page
     shows each as a share of their sum. `reviews` is null when its query fails, and the reviews
     light is then `unknown`.
-- `GET /api/overview/activity?interval=10|15|30|60` (new) → `{ interval_min, from, to, points:
+- `GET /api/overview/activity?interval=10|30|60|720|1440|10080` (new) → `{ interval_min, from, to, points:
   [{ at, active, total }] }`. Points run from `from` to the last complete interval (36 to 48 of
   them). `active` is the distinct signed-in accounts with a request in that interval (accounts,
   not devices: one student on a phone and a Mac counts once); `total` is the accounts that exist
@@ -216,7 +218,7 @@ Grafana panel.
   `family=apple|android` narrows `active`. 422 for another interval.
 - Activity record (new, migration 10): `user_activity_5m (bucket timestamptz, family text, user_id
   uuid)`, PK (`bucket`, `family`, `user_id`), one row per account, app family and 5-minute bucket
-  with a signed-in request. 10, 15, 30 and 60 minutes are `count(distinct user_id)` over
+  with a signed-in request. Every interval is `count(distinct user_id)` over
   `date_bin` of those buckets, which a sum of per-bucket counts could not give. Written on the
   signed-in request path: the first request of an account in a bucket inserts with `ON CONFLICT
   DO NOTHING`, and each worker keeps the current bucket's (`family`, `user_id`) pairs in memory
