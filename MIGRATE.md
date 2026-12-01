@@ -34,6 +34,10 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ## Upgrading to 4.9.0
 
+- **Not during a backup snapshot.** A running `pg_dump` holds every table,
+  so the migrations wait out their 10-second lock timeout and the backend
+  restarts until the dump ends; check that no `tigerduck-backup.sh` or
+  `pg_dump` runs first.
 - **The portal's phase 1** (`docs/portal/MOCK-SPEC.md`): the new shell with
   the Overview, Students, Devices, App versions, the course announcement
   review inbox and the moved pages replaces the old pages; nothing to set
@@ -59,7 +63,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
     counts keep them; `course_change_history` starts empty. An old
     rejection's `reason` becomes reason code `other` with the text as its
     note; the `reason` column stays until a later revision.
-- Rollback: stop the backend, run
+- Rollback: first decide the review items waiting on a choice, since 4.8.1
+  shows them as plain pending items and approving one writes over the hand
+  edit. Then stop the backend, run
   `docker compose run --rm --no-deps backend alembic downgrade 985325bf4826`
   on 4.9.0, check out 4.8.1 (446158d) and run `./start.sh`. The downgrade
   drops the activity, decision and history tables and the new item columns,
