@@ -26,12 +26,17 @@ export const ACTION_LABEL: Record<string, string> = {
   "moodle.reset_sign_in": "Moodle sign-in reset",
   "sync_data.delete": "Shared sync data deleted",
   "logs.search_by_student": "Logs searched by student",
-  "course_change.edit": "Course change edited",
+  "course_change.create": "Course change added",
+  "course_change.update": "Course change edited",
   "course_change.delete": "Course change deleted",
-  "announcement.approve": "Announcement items approved",
-  "announcement.reject": "Announcement item rejected",
-  "custom_push.send": "Custom push sent",
-  "account.delete": "Account deleted",
+  "course_announcement.reject": "Announcement item rejected",
+  "course_announcement.reextract": "Announcement re-read",
+  "push.custom.send": "Custom push sent",
+  "push.check": "Push check run",
+  "user.deregister": "Account deleted",
+  "student.view": "Student viewed",
+  "device.view": "Device viewed",
+  "audit.list": "Audit log viewed",
 };
 
 export const REASON_LABEL: Record<string, string> = {
