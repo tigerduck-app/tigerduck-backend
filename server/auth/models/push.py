@@ -195,6 +195,14 @@ class PushJob(Base):
             "device_id",
             postgresql_where=sa.text("device_id IS NOT NULL"),
         ),
+        # A custom push's jobs by the request id in their dedupe key
+        # (`custom:<request id>:<device>`), which the portal's recent sends
+        # count every few seconds while one is queueing.
+        Index(
+            "idx_push_jobs_custom_request",
+            sa.text("split_part(dedupe_key, ':', 2)"),
+            postgresql_where=sa.text("channel = 'custom'"),
+        ),
         # A user's jobs, which the portal's user and inspection pages read
         # newest first, and a deregister's cascade deletes.
         Index("idx_push_jobs_user", "user_id", "created_at"),

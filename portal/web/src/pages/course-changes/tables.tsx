@@ -43,7 +43,8 @@ const sourceColumn: Column<Change> = {
       <span className="text-ink-3">—</span>
     ),
 };
-const sourceColumns = live("changeSources") ? [sourceColumn] : [];
+// The link opens an announcement by its id, which only the review page does.
+const sourceColumns = live("review") ? [sourceColumn] : [];
 
 export function courseColumns(selected: string | undefined, onPick: (no: string) => void): Column<Course>[] {
   return [
