@@ -12,11 +12,15 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from portal.app.routes import app_minimums as routes  # noqa: E402
+from server.auth.activity import app_channel  # noqa: E402
+from server.auth.app_minimums import MINIMUM_CHANNELS  # noqa: E402
 from server.auth.models import User, UserDevice, VersionReportingDay  # noqa: E402
+from server.auth.models.enums import UserDevicePlatform  # noqa: E402
 from server.tests.test_portal_app_versions import pool  # noqa: E402, F401
 from server.tests.test_portal_course_announcements import _audit, _request  # noqa: E402
 
@@ -156,10 +160,22 @@ async def test_a_minimum_needs_a_reason() -> None:
             routes.MinimumPut(minimum="4.1.0", reason=reason)
 
 
-async def test_channels_cover_the_servers_platforms() -> None:
-    from server.auth.app_minimums import channel_of
-    from server.auth.models.enums import APP_FAMILIES
+async def test_channels_are_the_gates(db_session) -> None:
+    """The portal's `channel_of` against `app_channel()`, which the gate reads."""
+    specs = [(p.value, v, 1, 1) for p in UserDevicePlatform for v in ("4.1.0", "4.1.0-fdroid")]
+    await _devices(db_session, *specs)
+    rows = (await db_session.execute(
+        select(UserDevice.platform, UserDevice.app_version, app_channel())
+    )).all()
 
-    for platform in APP_FAMILIES:
-        for version in ("4.1.0", "4.1.0-fdroid"):
-            assert routes.channel_of(platform, version) == channel_of(platform, version)
+    assert len(rows) == len(specs)
+    for platform, version, channel in rows:
+        assert routes.channel_of(platform, version) == MINIMUM_CHANNELS.get(channel)
+
+
+async def test_a_version_the_gate_cannot_read_is_never_counted(pool, db_session) -> None:
+    await _devices(db_session, ("ios", "beta", 1, 1), ("ios", "4.1.0", 1, 1))
+
+    apple = _channel(await routes.minimums(pool=pool), "apple")
+
+    assert (apple["active_30d"], apple["options"]) == (1, [{"version": "4.1.0", "blocked": 0}])

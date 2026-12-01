@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from server.auth.app_minimums import below, channel_of
+from server.push.client_versions import version_below
 from server.auth.models import AppMinVersion, UserDevice
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
 
@@ -41,12 +41,8 @@ async def _minimum(db_session, channel: str, version: str | None) -> None:
 
 
 async def test_versions_compare_by_their_numbers() -> None:
-    assert below((4, 0, 9), (4, 1)) and not below((4, 1), (4, 1, 0))
-    assert not below((4, 10), (4, 9, 9))
-    assert [channel_of(p, v) for p, v in [
-        ("ios", "4.1.0"), ("macos", "4.1.0"), ("android", "4.1.0"),
-        ("wearos", "4.1.0-fdroid"), ("web", "4.1.0"),
-    ]] == ["apple", "apple", "play", "fdroid", None]
+    assert version_below((4, 0, 9), (4, 1)) and not version_below((4, 1), (4, 1, 0))
+    assert not version_below((4, 10), (4, 9, 9))
 
 
 async def test_an_app_below_its_minimum_is_retired_until_it_registers_newer(
@@ -77,9 +73,12 @@ async def test_credentials_and_sign_out_are_never_refused(client, db_session) ->
         "/v4/auth/credentials", headers=headers, json={"moodle_token": "tok2"}
     )
     out = await client.post("/v3/auth/logout", headers=headers)
+    other = await _login(client, version="4.0.3", student="B11015000")
+    removed = await client.delete("/v4/devices/ios-B11015000", headers=other)
 
     assert credentials.status_code == 200, credentials.text
     assert out.status_code == 204, out.text
+    assert removed.status_code == 204, removed.text
 
 
 async def test_each_channel_has_its_own_minimum(client, db_session) -> None:

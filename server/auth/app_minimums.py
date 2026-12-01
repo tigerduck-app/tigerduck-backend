@@ -13,37 +13,23 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.auth.activity import FDROID_SUFFIX
 from server.auth.models import AppMinVersion
-from server.auth.models.enums import APP_FAMILIES
-from server.push.client_versions import parse_app_version
+from server.push.client_versions import parse_app_version, version_below
 
 #: How long a worker serves the minimums it read before reading them again.
 CACHE_SECONDS = 30.0
 
 RETIRED = "app_version_retired"
 
+#: `app_channel()` (server/auth/activity.py) to `app_min_versions.channel`;
+#: an Android device whose version is unknown has no channel to gate.
+MINIMUM_CHANNELS = {"apple": "apple", "android_play": "play", "android_fdroid": "fdroid"}
+
 
 @dataclass(frozen=True)
 class _Minimums:
     by_channel: dict[str, tuple[int, ...]]
     read_at: float
-
-
-def channel_of(platform: str, app_version: str) -> str | None:
-    """`apple`, `play` or `fdroid`, as `app_min_versions.channel`."""
-    family = APP_FAMILIES.get(platform)
-    if family == "apple":
-        return "apple"
-    if family == "android":
-        return "fdroid" if app_version.endswith(FDROID_SUFFIX) else "play"
-    return None
-
-
-def below(version: tuple[int, ...], minimum: tuple[int, ...]) -> bool:
-    """`4.1` and `4.1.0` are the same version."""
-    width = max(len(version), len(minimum))
-    return version + (0,) * (width - len(version)) < minimum + (0,) * (width - len(minimum))
 
 
 async def minimums(session: AsyncSession, state: object) -> dict[str, tuple[int, ...]]:
@@ -67,18 +53,16 @@ async def minimums(session: AsyncSession, state: object) -> dict[str, tuple[int,
 
 
 async def refuse_retired(
-    session: AsyncSession, state: object, platform: str | None, app_version: str | None
+    session: AsyncSession, state: object, channel: str | None, app_version: str | None
 ) -> None:
     """410 `app_version_retired` when the device's stored version is below
-    its channel's minimum. A device that never sent a version is not
+    its channel's minimum. `channel` is the device's `app_channel()`. A
+    device that never sent a version, or one that does not parse, is not
     refused here."""
-    version = (app_version or "").strip()
-    if not platform or not version:
+    gated = MINIMUM_CHANNELS.get(channel or "")
+    parsed = parse_app_version(app_version)
+    if gated is None or parsed is None:
         return
-    channel = channel_of(platform, version)
-    parsed = parse_app_version(version)
-    if channel is None or parsed is None:
-        return
-    minimum = (await minimums(session, state)).get(channel)
-    if minimum is not None and below(parsed, minimum):
+    minimum = (await minimums(session, state)).get(gated)
+    if minimum is not None and version_below(parsed, minimum):
         raise HTTPException(status_code=status.HTTP_410_GONE, detail=RETIRED)

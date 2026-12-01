@@ -47,18 +47,23 @@ _ANDROID = tuple(p.strip("'") for p in ANDROID_PLATFORMS.strip("()").split(", ")
 CHANNELS = (
     Channel("apple", "Apple", _APPLE, None),
     Channel("play", "Android Play", _ANDROID, "4.2.0"),
-    Channel("fdroid", "Android F-Droid", ("android",), "4.2.0"),
+    Channel("fdroid", "Android F-Droid", _ANDROID, "4.2.0"),
 )
 
 
-def numbers(version: str) -> tuple[int, ...]:
-    """The leading dotted numbers, padded to four, as the gate compares."""
-    match = re.match(r"\d+(?:\.\d+)*", version, re.ASCII)
-    parts = tuple(int(p) for p in match.group(0).split(".")) if match else ()
+def numbers(version: str) -> tuple[int, ...] | None:
+    """The leading dotted numbers, padded to four, as the gate compares
+    (`version_below`, server/push/client_versions.py); None for a version
+    the gate cannot read, which it never refuses."""
+    match = re.match(r"\d+(?:\.\d+)*", version.strip())
+    if match is None:
+        return None
+    parts = tuple(int(p) for p in match.group(0).split("."))
     return parts + (0,) * (4 - len(parts))
 
 
 def channel_of(platform: str, version: str) -> str | None:
+    """As `app_channel()` in server/auth/activity.py, by the gate's names."""
     if platform in _APPLE:
         return "apple"
     if platform in _ANDROID:
@@ -88,6 +93,7 @@ def _state(channel: Channel, devices: list, saved: Any, now: datetime) -> dict:
         (d["version"].removesuffix(FDROID_SUFFIX), d)
         for d in devices
         if channel_of(d["platform"], d["version"]) == channel.id
+        and numbers(d["version"]) is not None
     ]
     recent = [v for v, d in own if d["seen"] > now - NEWEST]
     newest = max(recent, key=version_key) if recent else ""
@@ -180,12 +186,12 @@ async def set_minimum(
         state = next(c for c in await _channels(conn, now) if c["id"] == channel_id)
         if minimum is not None:
             newest = state["newest_14d"]
-            if not newest or numbers(minimum) > numbers(newest):
-                raise HTTPException(
-                    409, f"Above {newest or 'every version'} seen in the last 14 days."
-                )
             if not allowed(state, minimum):
                 raise HTTPException(409, "Stored versions are not refreshed yet.")
+            if not newest or numbers(minimum) > numbers(newest):
+                raise HTTPException(
+                    409, f"Above {newest or 'every version'}, the newest version seen in 14 days."
+                )
         actor = request.state.actor
         await conn.execute(
             "INSERT INTO app_min_versions (channel, min_version, updated_by)"
