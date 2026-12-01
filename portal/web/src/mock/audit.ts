@@ -18,11 +18,11 @@ const STUDENT_ACTIONS: [string, string | null][] = [
   ["logs.search_by_student", "bug_investigation"],
 ];
 const OTHER_ACTIONS: [string, AuditRow["target_kind"]][] = [
-  ["announcement.approve", "announcement"],
-  ["announcement.reject", "announcement"],
-  ["course_change.edit", "course_change"],
+  ["course_announcement.reextract", "announcement"],
+  ["course_announcement.reject", "announcement"],
+  ["course_change.update", "course_change"],
   ["course_change.delete", "course_change"],
-  ["custom_push.send", "system"],
+  ["push.custom.send", "system"],
 ];
 
 /** Internal ids of deleted accounts: their audit rows stay, their student page shows the receipt. */
@@ -59,8 +59,8 @@ function build(): AuditRow[] {
       out.push({ id: 0, at, actor, action, target_kind: kind, target_id: kind === "system" ? null : kind === "announcement" ? announcementId(Math.floor(rand() * 40)) : String(1 + Math.floor(rand() * 60)), target_exists: true, reason_code: null });
     }
   }
-  out.push({ id: 0, at: minutesAgo(60 * 24 * 21), actor: "system", action: "account.delete", target_kind: "student", target_id: DELETED_IDS[0], target_exists: false, reason_code: null });
-  out.push({ id: 0, at: minutesAgo(60 * 24 * 47), actor: OPERATOR, action: "account.delete", target_kind: "student", target_id: DELETED_IDS[1], target_exists: false, reason_code: "student_request" });
+  out.push({ id: 0, at: minutesAgo(60 * 24 * 21), actor: "system", action: "user.deregister", target_kind: "student", target_id: DELETED_IDS[0], target_exists: false, reason_code: null });
+  out.push({ id: 0, at: minutesAgo(60 * 24 * 47), actor: OPERATOR, action: "user.deregister", target_kind: "student", target_id: DELETED_IDS[1], target_exists: false, reason_code: "student_request" });
   return out.sort((a, b) => b.at.localeCompare(a.at)).map((r, i) => ({ ...r, id: 4999 - i }));
 }
 
