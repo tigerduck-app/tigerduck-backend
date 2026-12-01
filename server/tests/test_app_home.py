@@ -83,7 +83,7 @@ async def test_register_stores_the_icons_a_version_ships(client):
     assert stored.first_seen_at == seen.first_seen_at
 
 
-async def test_only_a_phone_app_s_release_number_stores_icons_and_a_family_keeps_a_bounded_few(
+async def test_only_a_phone_app_s_release_number_stores_icons_and_a_family_keeps_its_latest_few(
     client, monkeypatch
 ):
     from server.app_home import icons as icon_store
@@ -104,4 +104,4 @@ async def test_only_a_phone_app_s_release_number_stores_icons_and_a_family_keeps
 
     async with build_session_factory(client.app.state.engine)() as s:
         stored = {(r.family, r.app_version) for r in (await s.execute(select(AppVersionIcons))).scalars()}
-    assert stored == {("apple", "4.2.0"), ("apple", "4.3.0"), ("android", "4.2.0-fdroid")}
+    assert stored == {("apple", "4.3.0"), ("apple", "4.4.0"), ("android", "4.2.0-fdroid")}
