@@ -224,26 +224,40 @@ def logged_since(since: datetime | None) -> tuple[int, datetime | None]:
     return sum(since is None or at > since for at in times), max(times, default=None)
 
 
-async def reconcile_deletions(conn) -> int:
-    """Appends each account a `user.deregister` audit row names and the log
-    lacks, so the log holds every committed deletion; returns how many. Lines
-    are 644: the backend runs as another user."""
+async def _unlogged(conn, before: datetime | None = None) -> dict[str, str]:
+    """Each account a `user.deregister` audit row (before `before`) names and
+    the log lacks, with the row's time."""
     ids, newest = _logged()
     try:
         rows = await conn.fetch(
             "SELECT target_user_id, ts FROM admin_audit_log"
             " WHERE action = 'user.deregister' AND target_user_id IS NOT NULL"
-            " AND ($1::timestamptz IS NULL OR ts > $1) ORDER BY ts",
+            " AND ($1::timestamptz IS NULL OR ts > $1)"
+            " AND ($2::timestamptz IS NULL OR ts < $2) ORDER BY ts",
             newest and newest - _COMMIT_MARGIN,
+            before,
         )
     except asyncpg.UndefinedTableError:
         # A new install the backend has not migrated yet has deleted no one.
-        return 0
-    missing = {
+        return {}
+    return {
         str(r["target_user_id"]): r["ts"].isoformat()
         for r in rows
         if str(r["target_user_id"]) not in ids
     }
+
+
+async def unlogged_deletions(conn, before: datetime) -> int:
+    """How many deletions committed before `before` the log lacks: an append
+    that failed, which a restore would undo."""
+    return len(await _unlogged(conn, before))
+
+
+async def reconcile_deletions(conn) -> int:
+    """Appends each account a `user.deregister` audit row names and the log
+    lacks, so the log holds every committed deletion; returns how many. Lines
+    are 644: the backend runs as another user."""
+    missing = await _unlogged(conn)
     if missing:
         append_lines(
             DELETIONS_LOG, [{"user_id": u, "at": at} for u, at in missing.items()], 0o644
