@@ -14,8 +14,6 @@ Create Date: 2026-12-01 13:00:00.000000
 from typing import Sequence, Union
 
 from alembic import op
-import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import JSONB
 
 
 # revision identifiers, used by Alembic.
@@ -36,7 +34,7 @@ END
 $$
 """
 _VERSION_TRIGGER = """
-CREATE TRIGGER trg_course_announcement_item_version
+CREATE OR REPLACE TRIGGER trg_course_announcement_item_version
 BEFORE UPDATE ON course_announcement_items
 FOR EACH ROW WHEN (
     (OLD.state, OLD.payload, OLD.checks, OLD.passes_checks, OLD.course_change_id,
@@ -48,82 +46,90 @@ FOR EACH ROW WHEN (
 EXECUTE FUNCTION course_announcement_item_version()
 """
 
+_COLUMNS = (
+    ("reason_code", "varchar(16)"),
+    ("note", "text"),
+    ("handled_manually", "boolean"),
+    ("version", "integer NOT NULL DEFAULT 1"),
+    ("edited_by", "text"),
+    ("edited_at", "timestamp with time zone"),
+    ("reextracted_payload", "jsonb"),
+    ("deleted_change_id", "integer"),
+)
 
+
+# Every statement may run again after a rollback that kept the schema.
 def upgrade() -> None:
-    op.add_column(_ITEMS, sa.Column('reason_code', sa.String(16), nullable=True))
-    op.add_column(_ITEMS, sa.Column('note', sa.Text(), nullable=True))
-    op.add_column(_ITEMS, sa.Column('handled_manually', sa.Boolean(), nullable=True))
-    op.add_column(_ITEMS, sa.Column('version', sa.Integer(), server_default='1', nullable=False))
-    op.add_column(_ITEMS, sa.Column('edited_by', sa.Text(), nullable=True))
-    op.add_column(_ITEMS, sa.Column('edited_at', sa.DateTime(timezone=True), nullable=True))
-    op.add_column(_ITEMS, sa.Column('reextracted_payload', JSONB(), nullable=True))
-    op.add_column(_ITEMS, sa.Column('deleted_change_id', sa.Integer(), nullable=True))
     op.execute(
-        "UPDATE course_announcement_items SET reason_code = 'other', note = reason"
-        " WHERE state = 'rejected' AND reason IS NOT NULL"
+        f"ALTER TABLE {_ITEMS} "
+        + ", ".join(f"ADD COLUMN IF NOT EXISTS {name} {kind}" for name, kind in _COLUMNS)
+    )
+    op.execute(
+        f"UPDATE {_ITEMS} SET reason_code = 'other', note = reason"
+        " WHERE state = 'rejected' AND reason IS NOT NULL AND reason_code IS NULL"
     )
     # An edit before this revision may have come from an approval too; taking
     # each for a hand edit asks before a re-extraction overwrites it.
     op.execute(
-        "UPDATE course_announcement_items SET edited_by = decided_by, edited_at = decided_at"
-        " WHERE state = 'edited' AND decided_by IS NOT NULL"
+        f"UPDATE {_ITEMS} SET edited_by = decided_by, edited_at = decided_at"
+        " WHERE state = 'edited' AND decided_by IS NOT NULL AND edited_by IS NULL"
     )
     op.execute(_VERSION_FUNCTION)
     op.execute(_VERSION_TRIGGER)
-
-    op.create_table(
-        'course_announcement_item_decisions',
-        sa.Column('id', sa.BigInteger(), autoincrement=True, nullable=False),
-        sa.Column('item_id', sa.BigInteger(), nullable=False),
-        sa.Column('decided_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('decided_by', sa.Text(), nullable=False),
-        sa.Column('action', sa.String(16), nullable=False),
-        sa.Column('payload', JSONB(), nullable=True),
-        sa.Column('reason_code', sa.String(16), nullable=True),
-        sa.Column('note', sa.Text(), nullable=True),
-        sa.Column('handled_manually', sa.Boolean(), nullable=True),
-        sa.CheckConstraint(
-            "action IN ('approved', 'approved_batch', 'rejected', 'edited', 'deleted',"
-            " 'reextracted', 'kept_edited', 'took_reextracted', 'recreated', 'kept_deleted')",
-            name='chk_course_announcement_item_decision_action',
-        ),
-        sa.ForeignKeyConstraint(['item_id'], [f'{_ITEMS}.id'], ondelete='CASCADE'),
-        sa.PrimaryKeyConstraint('id'),
+    op.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS course_announcement_item_decisions (
+            id BIGSERIAL PRIMARY KEY,
+            item_id BIGINT NOT NULL REFERENCES {_ITEMS} (id) ON DELETE CASCADE,
+            decided_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+            decided_by TEXT NOT NULL,
+            action VARCHAR(16) NOT NULL,
+            payload JSONB,
+            reason_code VARCHAR(16),
+            note TEXT,
+            handled_manually BOOLEAN,
+            CONSTRAINT chk_course_announcement_item_decision_action CHECK (
+                action IN ('approved', 'approved_batch', 'rejected', 'edited', 'deleted',
+                           'reextracted', 'kept_edited', 'took_reextracted', 'recreated',
+                           'kept_deleted')
+            )
+        )
+        """
     )
-    op.create_index(
-        'ix_course_announcement_item_decisions_item',
-        'course_announcement_item_decisions',
-        ['item_id', 'id'],
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_course_announcement_item_decisions_item"
+        " ON course_announcement_item_decisions (item_id, id)"
     )
-    op.create_table(
-        'course_change_history',
-        sa.Column('id', sa.BigInteger(), autoincrement=True, nullable=False),
-        sa.Column('change_id', sa.Integer(), nullable=False),
-        sa.Column('term_code', sa.String(8), nullable=False),
-        sa.Column('changed_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('changed_by', sa.Text(), nullable=False),
-        sa.Column('action', sa.String(8), nullable=False),
-        sa.Column('before', JSONB(), nullable=False),
-        sa.CheckConstraint("action IN ('edited', 'deleted')", name='chk_course_change_history_action'),
-        sa.PrimaryKeyConstraint('id'),
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS course_change_history (
+            id BIGSERIAL PRIMARY KEY,
+            change_id INTEGER NOT NULL,
+            term_code VARCHAR(8) NOT NULL,
+            changed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+            changed_by TEXT NOT NULL,
+            action VARCHAR(8) NOT NULL,
+            before JSONB NOT NULL,
+            CONSTRAINT chk_course_change_history_action CHECK (action IN ('edited', 'deleted'))
+        )
+        """
     )
-    op.create_index('ix_course_change_history_change', 'course_change_history', ['change_id', 'id'])
-    op.create_index('ix_course_change_history_term', 'course_change_history', ['term_code'])
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_course_change_history_change"
+        " ON course_change_history (change_id, id)"
+    )
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_course_change_history_term"
+        " ON course_change_history (term_code)"
+    )
 
 
 def downgrade() -> None:
-    op.drop_index('ix_course_change_history_term', table_name='course_change_history')
-    op.drop_index('ix_course_change_history_change', table_name='course_change_history')
-    op.drop_table('course_change_history')
-    op.drop_index(
-        'ix_course_announcement_item_decisions_item',
-        table_name='course_announcement_item_decisions',
-    )
-    op.drop_table('course_announcement_item_decisions')
+    op.execute("DROP TABLE IF EXISTS course_change_history")
+    op.execute("DROP TABLE IF EXISTS course_announcement_item_decisions")
     op.execute(f"DROP TRIGGER IF EXISTS trg_course_announcement_item_version ON {_ITEMS}")
     op.execute("DROP FUNCTION IF EXISTS course_announcement_item_version()")
-    for column in (
-        'deleted_change_id', 'reextracted_payload', 'edited_at', 'edited_by',
-        'version', 'handled_manually', 'note', 'reason_code',
-    ):
-        op.drop_column(_ITEMS, column)
+    op.execute(
+        f"ALTER TABLE {_ITEMS} "
+        + ", ".join(f"DROP COLUMN IF EXISTS {name}" for name, _ in _COLUMNS)
+    )

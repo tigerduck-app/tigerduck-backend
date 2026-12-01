@@ -18,8 +18,7 @@ _ITEM = text(
     "INSERT INTO course_announcement_items (id, extraction_id, course_no, kind, action, payload,"
     " state, decided_by, decided_at, reason, passes_checks)"
     " VALUES (:id, 1, 'CS2001301', 'course_change', 'add', '{\"kind\": \"cancelled\"}', :state,"
-    " :by, CASE WHEN :by IS NULL THEN NULL ELSE timestamptz '2026-11-20 10:00+08' END, :reason,"
-    " false)"
+    " CAST(:by AS text), CAST(CAST(:at AS text) AS timestamptz), CAST(:reason AS text), false)"
 )
 
 # id, state, decided_by, reason
@@ -44,7 +43,10 @@ async def _seed(engine: AsyncEngine) -> None:
             " VALUES (1, '101-901', now(), 'done')"
         ))
         for item_id, state, by, reason in _ITEMS:
-            await conn.execute(_ITEM, {"id": item_id, "state": state, "by": by, "reason": reason})
+            at = "2026-11-20 10:00+08" if by else None
+            await conn.execute(
+                _ITEM, {"id": item_id, "state": state, "by": by, "at": at, "reason": reason}
+            )
 
 
 async def _tables(engine: AsyncEngine) -> set[str]:
@@ -89,6 +91,18 @@ async def test_the_upgrade_keeps_reasons_and_edits_and_the_downgrade_undoes_it(
         assert await _tables(engine) == {
             "course_announcement_item_decisions", "course_change_history",
         }
+
+        # A second run, after a rollback that kept the schema, changes nothing.
+        _alembic(migration_db_url, "stamp", BEFORE)
+        _alembic(migration_db_url, "upgrade", REVISION)
+        async with engine.connect() as conn:
+            again = (await conn.execute(text(
+                "SELECT id, reason_code, edited_by, version FROM course_announcement_items"
+                " ORDER BY id"
+            ))).all()
+        assert [tuple(r) for r in again] == [
+            (1, "other", None, 1), (2, None, None, 1), (3, None, "lead", 1), (4, None, None, 2),
+        ]
 
         _alembic(migration_db_url, "downgrade", BEFORE)
 

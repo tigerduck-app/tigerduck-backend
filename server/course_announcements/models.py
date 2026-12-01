@@ -363,7 +363,7 @@ END
 $$
 """
 ITEM_VERSION_TRIGGER_SQL = """
-CREATE TRIGGER trg_course_announcement_item_version
+CREATE OR REPLACE TRIGGER trg_course_announcement_item_version
 BEFORE UPDATE ON course_announcement_items
 FOR EACH ROW WHEN (
     (OLD.state, OLD.payload, OLD.checks, OLD.passes_checks, OLD.course_change_id,
