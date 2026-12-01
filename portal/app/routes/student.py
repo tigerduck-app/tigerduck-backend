@@ -556,7 +556,7 @@ async def sessions(
     return {"sessions": [dict(r) for r in rows]}
 
 
-# Interventions run on the backend's admin listener
+# Interventions and the push check run on the backend's admin listener
 # (server/routes/student_interventions.py), which uses the server's own push
 # pipeline, sync and sign-out code and writes the audit row in the same
 # transaction as the change.
@@ -596,3 +596,8 @@ async def undo_intervention(
     return await forward_to_backend(
         request, "POST", _admin_path(user_id, f"interventions/{intervention_id}/undo"), body.model_dump()
     )
+
+
+@router.post("/push-check")
+async def push_check(user_id: uuid.UUID, request: Request, body: JsonBody) -> JSONResponse:
+    return await forward_to_backend(request, "POST", _admin_path(user_id, "push-check"), body)

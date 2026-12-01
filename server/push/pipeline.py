@@ -453,6 +453,90 @@ async def _process_job(
                 )
 
 
+@dataclass(frozen=True)
+class RecipientRule:
+    """One condition a device and its token meet to get a job, on
+    `device_push_tokens` joined to `user_devices`, named for the portal's
+    push check (portal Student page, docs/portal/MOCK-SPEC.md 2.7)."""
+
+    id: str
+    label: str
+    where: tuple[ColumnElement[bool], ...]
+
+
+def token_kind_for(channel: str, kind: str | None) -> str:
+    """On the schedule channel the job's `kind` decides: a start goes to the
+    device's push-to-start token, an end to the running activity's own update
+    token. Every other channel goes to standard tokens."""
+    if channel != SCHEDULE_CHANNEL:
+        return PushTokenKind.standard.value
+    return "live_activity_update" if kind == "live_activity_end" else "push_to_start"
+
+
+def recipient_rules(channel: str, scenario: str | None, token_kind: str, now: datetime) -> list[RecipientRule]:
+    """What a device meets, in this order, to get a job of `channel` and
+    `scenario`. `_materialize` applies every rule to its token query; the
+    push check names the first one a device fails."""
+    rules = [
+        # A Mac takes no background push.
+        RecipientRule(
+            "device",
+            "Registered device that takes pushes",
+            (
+                UserDevice.deleted_at.is_(None),
+                UserDevice.platform != UserDevicePlatform.macos.value,
+            ),
+        ),
+        RecipientRule(
+            "token",
+            "Push token" if token_kind == PushTokenKind.standard.value else f"Push token ({token_kind})",
+            (
+                DevicePushToken.token_kind == token_kind,
+                DevicePushToken.status == PushTokenStatus.active.value,
+                (DevicePushToken.expires_at.is_(None)) | (DevicePushToken.expires_at > now),
+            ),
+        ),
+    ]
+    if channel in (REMINDER_CHANNEL, COURSE_CHANNEL):
+        # iPhone and iPad only, listed so a client added later fails closed.
+        # Android schedules assignment reminders and posts class reminders
+        # itself (spec 4.2), and its FcmService has no handler for the
+        # server's class reminders, so there a delivery is a high-priority
+        # message that shows nothing, which FCM demotes once enough of them
+        # do. macOS takes no notifications at all.
+        rules.append(
+            RecipientRule(
+                "platform",
+                "iPhone or iPad",
+                (UserDevice.platform.in_(APPLE_HANDHELD_PLATFORMS),),
+            )
+        )
+    if channel == REMINDER_CHANNEL or scenario == "sync_trigger":
+        # A user who turned sync off has no expectation of server-driven
+        # reminders or sync wakes.
+        rules.append(RecipientRule("cloud_sync", "Cloud sync on", (effective("cloud_sync").is_(True),)))
+    if channel == REMINDER_CHANNEL:
+        # The row the settings screen actually renders.
+        rules.append(
+            RecipientRule(
+                "assignment_reminders",
+                "Assignment reminders on",
+                (UserDevice.sync_assignment_reminders.is_(True),),
+            )
+        )
+    if channel == BULLETIN_CHANNEL:
+        # The bulletin opt-out. Per-device, not per-user: matching
+        # (server/bulletins/user_dispatch.py Pass A) and the push_jobs it
+        # writes (Pass B) never look at this column, so an opted-out device
+        # still gets its bulletin_user_matches row stamped and does not
+        # receive a backlog replay the day it opts back in. Deliberately
+        # independent of server_push_enabled, which this job never consults.
+        rules.append(
+            RecipientRule("bulletin_push", "Bulletin push on", (effective("bulletin_push").is_(True),))
+        )
+    return rules
+
+
 def deliverable(token_kind: str, now: datetime) -> tuple[ColumnElement[bool], ...]:
     """The tokens of `token_kind` a delivery can go to, on `device_push_tokens`
     joined to `user_devices`: active and unexpired, on a registered device
@@ -461,12 +545,10 @@ def deliverable(token_kind: str, now: datetime) -> tuple[ColumnElement[bool], ..
     The portal's custom push counts its audience by it
     (`push/custom_push_targeting.py`).
     """
-    return (
-        UserDevice.deleted_at.is_(None),
-        UserDevice.platform != UserDevicePlatform.macos.value,
-        DevicePushToken.token_kind == token_kind,
-        DevicePushToken.status == PushTokenStatus.active.value,
-        (DevicePushToken.expires_at.is_(None)) | (DevicePushToken.expires_at > now),
+    return tuple(
+        clause
+        for rule in recipient_rules("custom", None, token_kind, now)[:2]
+        for clause in rule.where
     )
 
 
@@ -513,16 +595,18 @@ async def _materialize(
         return False
     is_activity_job = job.channel == SCHEDULE_CHANNEL
     is_activity_end = is_activity_job and payload.get("kind") == "live_activity_end"
-    if is_activity_end:
-        target_token_kind = "live_activity_update"
-    elif is_activity_job:
-        target_token_kind = "push_to_start"
-    else:
-        target_token_kind = "standard"
+    target_token_kind = token_kind_for(job.channel, payload.get("kind"))
     token_query = (
         select(DevicePushToken, UserDevice)
         .join(UserDevice, UserDevice.id == DevicePushToken.device_id)
-        .where(UserDevice.user_id == job.user_id, *deliverable(target_token_kind, now))
+        .where(
+            UserDevice.user_id == job.user_id,
+            *(
+                clause
+                for rule in recipient_rules(job.channel, job.scenario, target_token_kind, now)
+                for clause in rule.where
+            ),
+        )
     )
     if job.device_id is not None:
         token_query = token_query.where(UserDevice.id == job.device_id)
@@ -676,41 +760,11 @@ async def _materialize(
             job.locked_at = None
             logger.info("push.sync_trigger_paced", job_id=job.id)
             return False
-        token_query = token_query.where(effective("cloud_sync").is_(True))
         source_device_id = (job.payload or {}).get("source_device_id")
 
     is_assignment_reminder = job.channel == REMINDER_CHANNEL
-    if is_assignment_reminder:
-        # iPhone and iPad only. Android schedules these locally (spec 4.2)
-        # and macOS takes no notifications at all, so a delivery row for
-        # either is a duplicate at best. Both device switches must be on:
-        # the parent one because a user who turned sync off has no
-        # expectation of server-driven reminders, and the child one
-        # because that is the row the settings screen actually renders.
-        token_query = token_query.where(
-            effective("cloud_sync").is_(True),
-            UserDevice.sync_assignment_reminders.is_(True),
-            UserDevice.platform.in_(APPLE_HANDHELD_PLATFORMS),
-        )
-
-    if job.channel == COURSE_CHANNEL:
-        # iPhone and iPad only, listed so a client added later fails closed.
-        # Android posts its own class reminders and FcmService has no
-        # handler for the server's, so there a delivery is a high-priority
-        # message that shows nothing — and FCM demotes an app's
-        # high-priority messages once enough of them show nothing.
-        token_query = token_query.where(
-            UserDevice.platform.in_(APPLE_HANDHELD_PLATFORMS)
-        )
 
     if job.channel == BULLETIN_CHANNEL:
-        # The bulletin opt-out. Per-device, not per-user: matching
-        # (server/bulletins/user_dispatch.py Pass A) and the push_jobs it
-        # writes (Pass B) never look at this column, so an opted-out device
-        # still gets its bulletin_user_matches row stamped and does not
-        # receive a backlog replay the day it opts back in. Deliberately
-        # independent of server_push_enabled, which this job never consults.
-        token_query = token_query.where(effective("bulletin_push").is_(True))
         # Subscriptions are per device, so the job names the devices whose
         # own rules matched. A job written before that names none and goes
         # to every device, as it always did.

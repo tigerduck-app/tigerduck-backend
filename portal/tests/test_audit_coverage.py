@@ -34,6 +34,7 @@ BACKEND_AUDITED_WRITES = {
     ("links.py", "update_link"),
     ("student.py", "intervene"),
     ("student.py", "undo_intervention"),
+    ("student.py", "push_check"),
     *(
         ("tls_pins.py", name)
         for name in (

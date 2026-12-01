@@ -1,0 +1,104 @@
+"""The portal's push check on the admin listener (Q18): the pipeline's own
+recipient rules for one device and one kind, the first that fails named,
+and when such a push is next due."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import select
+
+from server.admin_audit import AdminAuditLog
+from server.auth.models import AdminSyncOverride, DevicePushToken, PushJob, User, UserDevice
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+ACTOR = {"X-Admin-Actor": "ops@example.com"}
+NOW = datetime.now(UTC)
+
+
+async def _device(admin_client, *, platform="ios", app_version="4.1.0", token=True) -> tuple[uuid.UUID, uuid.UUID]:
+    async with admin_client.app.state.session_factory() as s:
+        user = User(student_id="B11000001", display_name="Wang")
+        s.add(user)
+        await s.flush()
+        device = UserDevice(
+            user_id=user.id, client_device_id="C-1", platform=platform, app_version=app_version,
+            cloud_sync_enabled=True, sync_assignment_reminders=True,
+        )
+        s.add(device)
+        await s.flush()
+        if token:
+            s.add(DevicePushToken(
+                device_id=device.id, provider="apns", token_kind="standard",
+                environment="production", token_hash="h1", token_value="t", status="active",
+            ))
+        await s.commit()
+        return user.id, device.id
+
+
+async def _check(admin_client, user_id, device_id, kind):
+    resp = await admin_client.post(
+        f"/admin/students/{user_id}/push-check",
+        json={"device_id": str(device_id), "kind": kind}, headers=ACTOR,
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+async def test_a_class_reminder_that_is_due_would_go_out(admin_client):
+    user_id, device_id = await _device(admin_client)
+    async with admin_client.app.state.session_factory() as s:
+        s.add(PushJob(
+            user_id=user_id, dedupe_key="course:1:reminder_10m:x", channel="course",
+            scenario="reminder_10m", fire_at=NOW + timedelta(hours=1),
+            available_at=NOW + timedelta(hours=1), payload={"kind": "course_reminder"},
+        ))
+        await s.commit()
+
+    result = await _check(admin_client, user_id, device_id, "class_reminder")
+
+    assert (result["verdict"], result["blocked_by"]) == ("would_send", None)
+    assert [c["id"] for c in result["checks"]] == ["account", "device", "token", "platform", "due"]
+    assert result["next_at"] is not None
+    async with admin_client.app.state.session_factory() as s:
+        audit = (await s.execute(select(AdminAuditLog))).scalars().one()
+    assert (audit.action, audit.target_device_id, audit.detail) == ("push.check", device_id, {"kind": "class_reminder"})
+
+
+async def test_the_first_failing_rule_is_named(admin_client):
+    user_id, android = await _device(admin_client, platform="android")
+
+    result = await _check(admin_client, user_id, android, "class_reminder")
+
+    assert (result["verdict"], result["blocked_by"]) == ("blocked", "iPhone or iPad")
+    assert [c["ok"] for c in result["checks"]] == [True, True, True, False, False]
+
+
+async def test_an_operators_override_and_a_missing_token_block_as_the_pipeline_would(admin_client):
+    user_id, device_id = await _device(admin_client, token=False)
+    async with admin_client.app.state.session_factory() as s:
+        s.add(AdminSyncOverride(
+            user_id=user_id, device_id=device_id, switch="cloud_sync", value=False,
+            app_value_before=True, created_by="ops",
+        ))
+        await s.commit()
+
+    result = await _check(admin_client, user_id, device_id, "assignment_reminder")
+
+    assert result["blocked_by"] == "Push token"
+    failed = [c["id"] for c in result["checks"] if not c["ok"]]
+    assert failed == ["token", "cloud_sync", "due"]
+
+
+async def test_another_students_device_is_refused(admin_client):
+    user_id, _ = await _device(admin_client)
+
+    resp = await admin_client.post(
+        f"/admin/students/{user_id}/push-check",
+        json={"device_id": str(uuid.uuid4()), "kind": "bulletin"}, headers=ACTOR,
+    )
+
+    assert resp.status_code == 422

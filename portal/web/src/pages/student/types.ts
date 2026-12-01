@@ -80,7 +80,7 @@ export type TimelineEntry = {
 
 export type TimelinePage = { entries: TimelineEntry[]; next_before: string | null };
 
-export type PushKind = "class_reminder" | "assignment_reminder" | "course_change" | "bulletin" | "live_activity" | "sync_wake";
+export type PushKind = "class_reminder" | "assignment_reminder" | "bulletin" | "live_activity" | "sync_wake";
 
 export type PushCheck = {
   verdict: "would_send" | "blocked";
@@ -167,7 +167,6 @@ export const SWITCH_LABEL: Record<SwitchKey, string> = {
 export const PUSH_KIND_LABEL: Record<PushKind, string> = {
   class_reminder: "Class reminder",
   assignment_reminder: "Assignment reminder",
-  course_change: "Course change",
   bulletin: "Bulletin",
   live_activity: "Live Activity",
   sync_wake: "Sync wake",

@@ -519,6 +519,10 @@ Behaviour the backend must keep:
 - `delete_sync_data` is separate; its preview counts what it deletes (courses, colours, custom
   names, assignments, skipped dates, tombstones) live.
 - `end_session` revokes the refresh token; `deregister_device` is today's soft delete.
+- The push check's kinds are `class_reminder`, `assignment_reminder`, `bulletin`, `live_activity`
+  and `sync_wake`; no course change push exists (a change holds or rewrites class reminders). It
+  evaluates `recipient_rules` (server/push/pipeline.py), which the pipeline applies to its token
+  query, and adds the notification permission once migration 6 stores it.
 - The push check calls the push pipeline's own predicates in order (account, token, platform
   support, server push switch, the kind's switch, the reported notification permission, something
   due) and names the first that fails. It must import the pipeline's code, not copy it (G8).
