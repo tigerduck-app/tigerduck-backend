@@ -547,16 +547,27 @@ Range (15 minutes to one year, Loki's retention), Contains, a student-or-device 
 level and service menus; Live, polling every 2 seconds for lines newer than the newest; a
 virtualized list (TanStack Virtual, 1,000 lines at most, newest first); a Grafana Explore link on
 the same range and labels. Range, levels and services are in the URL; the contains text and the
-student or device text only in the POST body. Today's `/api/logs/tabs` and `/api/logs/data`
-(docker tails) go.
+student or device text only in the POST body. Services are the compose services Alloy labels
+lines with; levels map onto Loki's `detected_level` (a line without one shows as info). The
+portal joins `tigerduck-monitoring` to reach Loki. The docker tails (`/api/logs/tabs`,
+`/api/logs/data`) are gone.
 
 - `POST /logs/query { from, to, levels, services, contains, subject: { kind: "student" | "device",
-  text } | null, limit, after? }` → `{ lines: [{ ts, level, service, event, kv: [[key, value]] }],
+  text } | null, limit, after? }` → `{ lines: [{ id, ts, level, service, event, kv: [[key, value]] }],
   truncated, subject: { kind, found } | null, facets: { level, service } }`.
-- The backend resolves the subject to internal ids (student id or exact name; either device id)
-  and filters on the `user` or `device` fields the lines already carry; no new ids go into logs. A
-  student search writes an audit row `logs.search_by_student` with the internal id and no text.
-  422 when `from` is older than one year or not before `to`.
+- The backend resolves the subject to internal ids and filters, by equality, on the `user_id` and
+  `device_id` fields the backend's lines already carry; no new ids go into logs. A student (student
+  id or exact name) matches their `users.id` and their devices' `user_devices.id`, not the client
+  ids, which a phone keeps across accounts; a device matches either id, or an anonymous device's
+  `device_registrations.device_id`. Finding a student writes an audit row
+  `logs.search_by_student` with the internal id and no text, whatever Loki answers, once per
+  operator and account in 10 minutes as `user.view` does, since Live polls. 422 when `from` is
+  older than one year or not before `to`; a `to` ahead of now ends now.
+- `facets` count each level within the chosen services and each service within the chosen levels,
+  over the whole range, or over the lines returned when that count fails. A Live poll sends the
+  newest line shown as `after` and gets the lines from 30 seconds before it, since Alloy ships
+  each container's lines in batches; each line's `id` stays the same across answers, so the page
+  drops those it shows already. A Live poll's facets are empty.
 
 ### 2.10 Audit log `/audit`, phase 2 (Q21, Q57)
 

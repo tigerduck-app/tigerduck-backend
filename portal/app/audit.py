@@ -22,14 +22,16 @@ INSERT INTO admin_audit_log (actor, action, target_user_id, target_device_id, de
 VALUES ($1, $2, $3::uuid, $4::uuid, $5::jsonb)
 """
 
-# Data Inspection polls every few seconds; one view per actor and account per 10 min.
-_INSERT_VIEW = """
+# Data Inspection and the Logs page's live mode poll every few seconds; one
+# row per action, actor and account per 10 min.
+PER_ACCOUNT_ONCE = {"user.view", "logs.search_by_student"}
+_INSERT_PER_ACCOUNT = """
 INSERT INTO admin_audit_log (actor, action, target_user_id)
-SELECT $1::text, 'user.view', $2::uuid
+SELECT $1::text, $3::text, $2::uuid
 WHERE NOT EXISTS (
     SELECT 1 FROM admin_audit_log
     WHERE target_user_id = $2::uuid AND actor = $1::text
-      AND action = 'user.view' AND ts > now() - interval '10 minutes'
+      AND action = $3::text AND ts > now() - interval '10 minutes'
 )
 """
 
@@ -67,9 +69,9 @@ async def audit(
     **detail: Any,
 ) -> None:
     actor = request.state.actor
-    if action == "user.view":
-        key = f"user.view|{actor}|{user_id}"
-        await _insert_once(conn, key, _INSERT_VIEW, actor, str(user_id))
+    if action in PER_ACCOUNT_ONCE:
+        key = f"{action}|{actor}|{user_id}"
+        await _insert_once(conn, key, _INSERT_PER_ACCOUNT, actor, str(user_id), action)
         return
     if action == "user.list":
         # The path only: a search string stays in the query.

@@ -48,9 +48,15 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   that sends a version now stamps; the readiness meter counts it against the
   devices active in 7 days (`device_active_days`), so it starts low and fills
   over the first 7 days.
+- **The portal's Logs page** searches Loki (`docs/portal/MOCK-SPEC.md`
+  2.9) instead of tailing containers, so the portal joins
+  `tigerduck-monitoring`; `./start.sh` recreates it on the new network.
+  Searching by student writes `logs.search_by_student` audit rows.
 - Rollback keeps the schema: stop the backend, run
   `docker compose run --rm --no-deps backend alembic stamp c7e5a1f3d9b2` on
-  4.10.0, check out 4.9.0 and run `./start.sh`. 4.9.0 ignores the minimums
+  4.10.0, check out 4.9.0 and run `./start.sh`. 4.9.0's portal leaves
+  `tigerduck-monitoring` and tails containers again; the
+  `logs.search_by_student` rows stay in its audit log. 4.9.0 ignores the minimums
   and stamps no version, so after rolling forward again the meter reads low
   until devices register again.
 

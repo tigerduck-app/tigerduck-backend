@@ -16,22 +16,22 @@ const KINDS: [weight: number, make: Make][] = [
   [30, (r, _u, d) => {
     const path = ["/v4/timetable", "/v4/sync/pull", "/v4/bulletins", "/v4/assignments", "/v4/devices/register"][Math.floor(r() * 5)];
     const bad = r() < 0.01;
-    return [bad ? "error" : "info", "backend", "request", [["method", path.includes("register") ? "POST" : "GET"], ["path", path], ["status", bad ? "500" : "200"], ["ms", String(12 + Math.floor(r() * 180))], ["device", d], ...(bad ? ([["error", "IntegrityError"]] as [string, string][]) : [])]];
+    return [bad ? "error" : "info", "backend", "request", [["method", path.includes("register") ? "POST" : "GET"], ["path", path], ["status", bad ? "500" : "200"], ["ms", String(12 + Math.floor(r() * 180))], ["device_id", d], ...(bad ? ([["error", "IntegrityError"]] as [string, string][]) : [])]];
   }],
   [18, (r, u) => {
     const bad = r() < 0.04;
-    return [bad ? "error" : "info", "worker", "sync.run", [["job", r() < 0.5 ? "assignments" : "courses"], ["user", u], ["status", bad ? "failed" : "ok"], ...(bad ? ([["error", "invalid_token"]] as [string, string][]) : ([["fetched", String(Math.floor(r() * 15))], ["changed", String(Math.floor(r() * 3))]] as [string, string][])), ["ms", String(300 + Math.floor(r() * 2400))]]];
+    return [bad ? "error" : "info", "backend", "sync.run", [["job", r() < 0.5 ? "assignments" : "courses"], ["user_id", u], ["status", bad ? "failed" : "ok"], ...(bad ? ([["error", "invalid_token"]] as [string, string][]) : ([["fetched", String(Math.floor(r() * 15))], ["changed", String(Math.floor(r() * 3))]] as [string, string][])), ["ms", String(300 + Math.floor(r() * 2400))]]];
   }],
   [16, (r, _u, d) => {
     const bad = r() < 0.03;
-    return [bad ? "warning" : "info", "push", "push.send", [["kind", ["class_reminder", "assignment_reminder", "bulletin", "live_activity"][Math.floor(r() * 4)]], ["device", d], ["provider", r() < 0.75 ? "apns" : "fcm"], ["status", bad ? "rejected" : "accepted"], ...(bad ? ([["reason", "BadDeviceToken"]] as [string, string][]) : [])]];
+    return [bad ? "warning" : "info", "backend", "push.send", [["kind", ["class_reminder", "assignment_reminder", "bulletin", "live_activity"][Math.floor(r() * 4)]], ["device_id", d], ["provider", r() < 0.75 ? "apns" : "fcm"], ["status", bad ? "rejected" : "accepted"], ...(bad ? ([["reason", "BadDeviceToken"]] as [string, string][]) : [])]];
   }],
-  [6, (r) => ["warning", "worker", "moodle.request", [["host", "moodle.example.edu"], ["status", r() < 0.5 ? "503" : "429"], ["attempt", String(1 + Math.floor(r() * 3))]]]],
-  [6, (r, u, d) => ["info", "backend", "auth.refresh", [["user", u], ["device", d], ["rotated", "true"], ...(r() < 0.02 ? ([["reuse", "true"]] as [string, string][]) : [])]]],
-  [5, (r) => ["info", "scheduler", "job.finished", [["name", ["bulletin_poll", "class_reminders", "moodle_sync_batch", "retention_sweep"][Math.floor(r() * 4)]], ["ms", String(200 + Math.floor(r() * 4000))]]]],
-  [3, (r) => ["info", "llm", "llm.extract", [["announcement", String(48_000 + Math.floor(r() * 900))], ["items", String(Math.floor(r() * 3))], ["ms", String(1800 + Math.floor(r() * 3000))]]]],
+  [6, (r) => ["warning", "backend", "moodle.request", [["host", "moodle.example.edu"], ["status", r() < 0.5 ? "503" : "429"], ["attempt", String(1 + Math.floor(r() * 3))]]]],
+  [6, (r, u, d) => ["info", "backend", "auth.refresh", [["user_id", u], ["device_id", d], ["rotated", "true"], ...(r() < 0.02 ? ([["reuse", "true"]] as [string, string][]) : [])]]],
+  [5, (r) => ["info", "backend", "job.finished", [["name", ["bulletin_poll", "class_reminders", "moodle_sync_batch", "retention_sweep"][Math.floor(r() * 4)]], ["ms", String(200 + Math.floor(r() * 4000))]]]],
+  [3, (r) => ["info", "backend", "llm.extract", [["announcement", String(48_000 + Math.floor(r() * 900))], ["items", String(Math.floor(r() * 3))], ["ms", String(1800 + Math.floor(r() * 3000))]]]],
   [2, (r) => ["info", "portal", "admin.action", [["action", ["course_change.edit", "announcement.approve", "custom_push.send"][Math.floor(r() * 3)]], ["actor", "operator@example.com"]]]],
-  [8, (r, _u, d) => ["debug", "backend", "cache.hit", [["key", ["timetable", "bulletins", "calendar"][Math.floor(r() * 3)]], ["device", d]]]],
+  [8, (r, _u, d) => ["debug", "backend", "cache.hit", [["key", ["timetable", "bulletins", "calendar"][Math.floor(r() * 3)]], ["device_id", d]]]],
 ];
 const TOTAL = KINDS.reduce((s, [w]) => s + w, 0);
 
@@ -39,7 +39,7 @@ function lineAt(ms: number, r: () => number, user: string, device: string): Loki
   let roll = r() * TOTAL;
   const make = KINDS.find(([w]) => (roll -= w) < 0)?.[1] ?? KINDS[0][1];
   const [level, service, event, kv] = make(r, user, device);
-  return { ts: new Date(ms).toISOString(), level, service, event, kv };
+  return { id: `${ms}-${event}`, ts: new Date(ms).toISOString(), level, service, event, kv };
 }
 
 let devicesWithAccount: ReturnType<typeof allDevices> | null = null;

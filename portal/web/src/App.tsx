@@ -40,7 +40,6 @@ const StackPage = page(() => import("@/pages/stack"), "StackPage");
 const StudentPage = page(() => import("@/pages/student/StudentPage"), "StudentPage");
 const StudentsPage = page(() => import("@/pages/students/StudentsPage"), "StudentsPage");
 const TlsPinsPage = page(() => import("@/pages/tls-pins"), "TlsPinsPage");
-const LegacyLogsPage = page(() => import("@/pages/logs"), "LogsPage");
 const DataInspectionPage = page(() => import("@/pages/moodle/Inspection"), "DataInspectionPage");
 const UserDetailPage = page(() => import("@/pages/user-detail"), "UserDetailPage");
 const ListDetailPage = page(() => import("@/pages/lists"), "ListDetailPage");
@@ -89,7 +88,7 @@ export function App() {
                   <Route path="devices" element={<DevicesPage />} />
                   <Route path="devices/:id" element={live("phase2") ? <DevicePage /> : <Navigate to="/devices" replace />} />
                   <Route path="crashes" element={live("phase2") ? <CrashesPage /> : <Navigate to="/" replace />} />
-                  <Route path="logs" element={live("phase2") ? <LogsPage /> : framed(<LegacyLogsPage />)} />
+                  <Route path="logs" element={<LogsPage />} />
                   <Route path="audit" element={live("phase2") ? <AuditPage /> : <Navigate to="/" replace />} />
 
                   <Route path="course-announcements/:id?" element={<ReviewPage />} />
