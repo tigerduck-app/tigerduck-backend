@@ -4,8 +4,7 @@
 // evidence marked in its text.
 
 import type { Tone } from "@/components/page";
-import { WEEKDAYS, shortDate } from "@/lib/academic";
-import { KIND, dateText, type Change, type Course, type Kind } from "../course-changes/model";
+import type { Change, Kind } from "../course-changes/model";
 
 export const KEY = "course-announcements";
 
@@ -42,16 +41,6 @@ export type Item = ItemFields & { kind: "course_change"; course_no: string };
  * when the post lists one or the class was stated as a change of one. */
 export type InfoItem = ItemFields & { kind: "makeup" | "exam"; course_no: string | null };
 
-export type ReviewItem = Item & { announcement_id: string; subject: string; posted_at: string };
-
-export type Review = {
-  term: string;
-  auto_apply: boolean;
-  polled_at: string | null;
-  decided: number;
-  items: ReviewItem[];
-};
-
 export type Filter = "all" | "extracted" | "failed" | "differs";
 export type ExtractionStatus = "queued" | "running" | "done" | "failed" | "superseded";
 
@@ -82,12 +71,7 @@ export type DetailItem = (Item | InfoItem) & {
   state: ItemState;
   decided_by: string | null;
   decided_at: string | null;
-  reason: string | null;
 };
-
-/** Whether the announcement's newest extraction has yet to finish. */
-export const isExtracting = (detail: Detail | undefined) =>
-  detail?.extraction?.status === "queued" || detail?.extraction?.status === "running";
 
 export type Detail = {
   id: string;
@@ -220,46 +204,6 @@ export function checksOf(checks: Checks | null): Check[] {
   });
 }
 
-/** One line per check across the items: it passes when every item passes it. */
-export function mergedChecks(items: readonly Item[]): (Check & { item: Item })[] {
-  const out = new Map<string, Check & { item: Item }>();
-  for (const item of items) {
-    for (const c of checksOf(item.checks)) {
-      const seen = out.get(c.code);
-      if (!seen || (seen.ok && !c.ok)) out.set(c.code, { ...c, item });
-    }
-  }
-  return [...out.values()];
-}
-
-const LONG_WEEKDAY = (iso: string) =>
-  new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
-
-/** What a failed check found, where the page has it: "Meets Tue, Thu", "Dec 3 is a Thursday". */
-export function checkNote(
-  check: Check,
-  change: Change | null,
-  course: Course | undefined,
-  clashing: readonly Change[],
-  labels: readonly string[],
-): string {
-  if (check.ok || !change) return "";
-  const day = change.day ?? change.from ?? "";
-  switch (check.code) {
-    case "class_day":
-      return course ? `Meets ${course.meetings.map((m) => WEEKDAYS[m.day]).join(", ")}` : "";
-    case "weekday":
-      return day ? `${shortDate(day)} is a ${LONG_WEEKDAY(day)}` : "";
-    case "labels":
-      return [labels.join(", "), KIND[change.kind]?.label.toLowerCase()].filter(Boolean).join(" · ");
-    case "rules":
-    case "other_date":
-      return clashing.map((c) => `${KIND[c.kind].label} · ${dateText(c)}`).join(", ");
-    default:
-      return "";
-  }
-}
-
 /** The list's status pill for an announcement. */
 export function statusOf(a: Listed): [string, Tone] {
   if (a.route === "unclassified") return ["Not classified", "neutral"];
@@ -284,14 +228,6 @@ export const STATE_PILL: Partial<Record<ItemState, [string, Tone]>> = {
   superseded: ["Superseded", "neutral"],
   edited: ["Edited", "neutral"],
   removed: ["Removed", "neutral"],
-};
-
-export const EXAM_KIND: Record<string, string> = {
-  midterm: "Midterm",
-  final: "Final",
-  quiz: "Quiz",
-  presentation: "Presentation",
-  other: "Exam",
 };
 
 /** `text` cut into runs, marking every place a span occurs. */

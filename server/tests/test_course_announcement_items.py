@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from server.auth.models import User
@@ -18,6 +18,8 @@ from server.course_announcements.items import mark_past_items
 from server.course_announcements.models import (
     CourseAnnouncement,
     CourseAnnouncementExtraction,
+    CourseAnnouncementItem,
+    CourseAnnouncementItemDecision,
 )
 from server.scheduler.runtime import build_scheduler
 from server.sync.models import UserCourse
@@ -1671,3 +1673,136 @@ async def test_the_daily_pass_is_scheduled_after_midnight_in_taipei(test_setting
     assert build_scheduler(
         async_sessionmaker(), object(), test_settings, llm=object()
     ).get_job("course_announcement_past") is None
+
+
+# --- What an operator did by hand ---------------------------------------------
+
+
+async def _by_hand(announcement_course, item_id: int, **values) -> None:
+    """Item `item_id` as the Course changes page leaves it after an operator
+    edits or deletes the change it wrote."""
+    async with announcement_course.factory() as session:
+        await session.execute(
+            update(CourseAnnouncementItem).where(CourseAnnouncementItem.id == item_id)
+            .values(**values)
+        )
+        await session.commit()
+
+
+async def _decisions(announcement_course, item_id: int) -> list[tuple]:
+    async with announcement_course.factory() as session:
+        rows = await session.execute(
+            select(CourseAnnouncementItemDecision.decided_by,
+                   CourseAnnouncementItemDecision.action,
+                   CourseAnnouncementItemDecision.payload)
+            .where(CourseAnnouncementItemDecision.item_id == item_id)
+            .order_by(CourseAnnouncementItemDecision.id)
+        )
+        return [tuple(r) for r in rows]
+
+
+async def test_an_edit_over_a_change_an_operator_edited_waits_on_their_choice(
+    announcement_course,
+):
+    key = await announcement_course.post(text="11/19 第 6、7 節改到 IB-302")
+    await announcement_course.extract(
+        extraction_answer(labels=["class_change"], course_changes=[_room("IB-302", "6")])
+    )
+    (first,) = await announcement_course.items()
+    change = await announcement_course.applied(
+        key, date(2026, 11, 19), kind="room", room="IB-305", periods=["6"]
+    )
+    edited_at = datetime(2026, 11, 14, 2, 0, tzinfo=UTC)
+    await _by_hand(
+        announcement_course, first.id, state="edited", course_change_id=change,
+        edited_by="lead@example.com", edited_at=edited_at,
+    )
+
+    await announcement_course.post(text="11/19 第 6 節改到 IB-303", edited=timedelta(hours=1))
+    await announcement_course.extract(
+        extraction_answer(labels=["class_change"], course_changes=[_room("IB-303", "6")]),
+        auto_apply=True,
+    )
+
+    item = (await announcement_course.items())[-1]
+    assert (item.action, item.state, item.course_change_id) == ("replace", "pending", change)
+    assert (item.edited_by, item.edited_at) == ("lead@example.com", edited_at)
+    assert item.reextracted_payload == item.payload
+    assert item.payload["room"] == "IB-303"
+    assert await _decisions(announcement_course, item.id) == [
+        ("course-announcements", "reextracted", item.payload)
+    ]
+    assert [c.room for c in await announcement_course.changes()] == ["IB-305"]
+
+
+async def test_a_change_an_operator_deleted_stated_again_waits_on_their_choice(
+    announcement_course,
+):
+    await announcement_course.post()
+    await announcement_course.extract(CANCEL_19)
+    (first,) = await announcement_course.items()
+    await _by_hand(announcement_course, first.id, state="removed", deleted_change_id=4321)
+
+    await announcement_course.post(text="提醒：11/19（四）停課", edited=timedelta(hours=1))
+    await announcement_course.extract(CANCEL_19, auto_apply=True)
+
+    item = (await announcement_course.items())[-1]
+    assert (item.action, item.state, item.deleted_change_id) == ("add", "pending", 4321)
+    assert await _decisions(announcement_course, item.id) == [
+        ("course-announcements", "reextracted", item.payload)
+    ]
+    # Never applied while it waits.
+    assert await announcement_course.changes() == []
+
+
+async def test_a_change_moved_by_hand_then_deleted_is_matched_as_it_was_deleted(
+    announcement_course,
+):
+    key = await announcement_course.post()
+    await announcement_course.extract(CANCEL_19)
+    (first,) = await announcement_course.items()
+    moved = await announcement_course.applied(key, date(2026, 11, 16))
+    async with announcement_course.factory() as session:
+        # As the Course changes page deletes it (portal/app/routes/course_changes.py).
+        await session.execute(text(
+            "INSERT INTO course_change_history (change_id, term_code, changed_by, action, before)"
+            " SELECT id, term_code, 'lead@example.com', 'deleted', to_jsonb(c)"
+            " FROM course_changes AS c WHERE id = :id"
+        ), {"id": moved})
+        await session.execute(text("DELETE FROM course_changes WHERE id = :id"), {"id": moved})
+        await session.commit()
+    await _by_hand(announcement_course, first.id, state="removed", deleted_change_id=moved)
+
+    await announcement_course.post(text="11/16（一）停課", edited=timedelta(hours=1))
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_cancel"],
+            course_changes=[extracted_change(start_date="2026-11-16", end_date="2026-11-16",
+                                             evidence="11/16（一）停課")],
+        )
+    )
+
+    item = (await announcement_course.items())[-1]
+    assert (item.action, item.deleted_change_id) == ("add", moved)
+
+
+async def test_a_change_an_operator_deleted_is_not_what_another_day_states(
+    announcement_course,
+):
+    await announcement_course.post()
+    await announcement_course.extract(CANCEL_19)
+    (first,) = await announcement_course.items()
+    await _by_hand(announcement_course, first.id, state="removed", deleted_change_id=4321)
+
+    await announcement_course.post(text="11/16（一）停課", edited=timedelta(hours=1))
+    await announcement_course.extract(
+        extraction_answer(
+            labels=["class_cancel"],
+            course_changes=[extracted_change(start_date="2026-11-16", end_date="2026-11-16",
+                                             evidence="11/16（一）停課")],
+        )
+    )
+
+    item = (await announcement_course.items())[-1]
+    assert (item.action, item.deleted_change_id) == ("add", None)
+    assert await _decisions(announcement_course, item.id) == []

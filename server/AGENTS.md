@@ -700,6 +700,11 @@ into the backend container via `docker-compose.yml`.
   `server/migrations/versions/` without reviewing first (migrations are
   fine to commit; the warning is to avoid accidentally committing test
   SQL dumps).
+- Do not write a migration statement that fails when it runs again: a
+  rollback keeps the schema, and the next deploy upgrades over it. Use
+  `IF NOT EXISTS` and `IF EXISTS`, `CREATE OR REPLACE`, and backfills that
+  skip the rows they already did; the `test_migration_*` tests stamp the
+  revision back and upgrade again.
 - Do not alter or drop a `user_courses` column the `term_courses` view reads
   without dropping the view first and creating it again in the same
   migration: Postgres refuses the change while the view depends on it, and

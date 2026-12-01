@@ -19,8 +19,14 @@ import { bodyOf, emptyFields, isPending, type ChangeFields } from "./model";
 import type { BatchApprove, BatchResult, InboxDetail, InboxItem } from "./types";
 
 export const detailKey = (id: string) => [KEY, "announcement", id];
+export const detailQuery = (id: string) => ({
+  queryKey: detailKey(id),
+  queryFn: () => api<InboxDetail>(`/api/course-announcements/announcements/${encodeURIComponent(id)}`),
+});
 
 const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+const EXTRACTING_POLL_MS = 3000;
+const extracting = (d: InboxDetail | undefined) => d?.extraction?.status === "queued" || d?.extraction?.status === "running";
 
 /** What the primary button approves: undecided items that pass every hard check and wait on no choice (Q58). */
 export function batchOf(items: readonly InboxItem[]) {
@@ -49,10 +55,17 @@ export function AnnouncementDetail({
   onChanged: () => Promise<unknown>;
   onDone: () => void;
 }) {
-  const detail = useQuery({
-    queryKey: detailKey(id),
-    queryFn: () => api<InboxDetail>(`/api/course-announcements/announcements/${encodeURIComponent(id)}`),
-  });
+  const detail = useQuery({ ...detailQuery(id), refetchInterval: (q) => (extracting(q.state.data) ? EXTRACTING_POLL_MS : false) });
+  // The extraction the page waited on ended: its items reach the inbox and, applied, the term's changes.
+  const awaited = useRef(false);
+  useEffect(() => {
+    if (!detail.data) return;
+    if (extracting(detail.data)) awaited.current = true;
+    else if (awaited.current) {
+      awaited.current = false;
+      void onChanged();
+    }
+  }, [detail.data, onChanged]);
   const heading = useRef<HTMLHeadingElement>(null);
   const focused = useRef(false);
   useEffect(() => {

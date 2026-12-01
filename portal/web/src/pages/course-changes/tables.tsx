@@ -1,7 +1,6 @@
 // The Course changes page's tables: courses, one course's changes, and the term's.
 
 import { Link } from "react-router-dom";
-import { live } from "@/shell/live";
 import { ArrowRight, Newspaper, Pencil, Trash2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { monthDay } from "@/lib/format";
@@ -43,8 +42,6 @@ const sourceColumn: Column<Change> = {
       <span className="text-ink-3">—</span>
     ),
 };
-// The link opens an announcement by its id, which only the review page does.
-const sourceColumns = live("review") ? [sourceColumn] : [];
 
 export function courseColumns(selected: string | undefined, onPick: (no: string) => void): Column<Course>[] {
   return [
@@ -183,7 +180,7 @@ export function courseChangeColumns(
       className: "whitespace-nowrap py-2.5 text-[13px] tabular-nums text-ink-3",
       cell: (c) => monthDay(c.created_at),
     },
-    ...sourceColumns,
+    sourceColumn,
     {
       key: "actions",
       label: "",
@@ -284,7 +281,7 @@ export function AllChanges({
         className: "whitespace-nowrap py-2.5 text-[13px] tabular-nums text-ink-3",
         cell: (c) => monthDay(c.created_at),
       },
-      ...sourceColumns,
+      sourceColumn,
       {
         key: "actions",
         label: "",

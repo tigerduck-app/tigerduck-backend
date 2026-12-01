@@ -27,11 +27,12 @@ from typing import Any
 from sqlalchemy import Date, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from server.academic_calendar.models import CourseChange
+from server.academic_calendar.models import CourseChange, CourseChangeHistory
 from server.academic_calendar.terms import SCHOOL_TZ, TermDates
-from server.course_announcements.apply import apply_items
+from server.course_announcements.apply import ACTOR, apply_items
 from server.course_announcements.checks import (
     EXAM_NAMES,
+    VALUE_FIELDS,
     Announcement,
     Statement,
     change_payload,
@@ -61,6 +62,7 @@ from server.course_announcements.models import (
     CourseAnnouncement,
     CourseAnnouncementExtraction,
     CourseAnnouncementItem,
+    CourseAnnouncementItemDecision,
     ExtractionStatus,
     ItemAction,
     ItemKind,
@@ -93,6 +95,7 @@ async def record_items(
     listed = await listed_rooms(session, term)
     statements = await course_statements(session, term, codes, listed)
     earlier = await _earlier_changes(session, extraction, listed, term_days)
+    edits, deletions = await _hand_changes(session, announcement.id)
     output = normalize_rooms(output, listed)
     facts = _unique(
         (within_term(change_payload(fact), term_days), fact["evidence"])
@@ -188,17 +191,26 @@ async def record_items(
                 other_dates = _other_dates(payload, stored) if moved else []
                 checks["other_date"] = {"ok": not other_dates, "change_ids": other_dates}
                 needs_review = needs_review or bool(other_dates)
-            items.append(
-                _item(
-                    extraction,
-                    code,
-                    action=ItemAction.replace if current else ItemAction.add,
-                    payload=payload,
-                    change=current,
-                    evidence=evidence,
-                    checks=checks,
-                )
+            item = _item(
+                extraction,
+                code,
+                action=ItemAction.replace if current else ItemAction.add,
+                payload=payload,
+                change=current,
+                evidence=evidence,
+                checks=checks,
             )
+            if current is not None and current.id in edits:
+                # Never over an operator's edit unless they choose so.
+                item.edited_by, item.edited_at = edits[current.id]
+                item.reextracted_payload = payload
+            elif current is None:
+                item.deleted_change_id = next(
+                    (gone for no, stored, gone in deletions if no == code and _states(stored, payload)),
+                    None,
+                )
+                needs_review = needs_review or item.deleted_change_id is not None
+            items.append(item)
         for change, source_posted_at in sourced:
             payload = stored_payload(change)
             reason = _removal(
@@ -244,6 +256,14 @@ async def record_items(
                 item.state = ItemState.past.value
     session.add_all(items)
     await session.flush()
+    session.add_all(
+        CourseAnnouncementItemDecision(
+            item_id=item.id, decided_by=ACTOR, action="reextracted", payload=item.payload
+        )
+        for item in items
+        if item.state == ItemState.pending.value
+        and (item.reextracted_payload is not None or item.deleted_change_id is not None)
+    )
     if auto_apply:
         await apply_items(
             session,
@@ -464,6 +484,64 @@ def _agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
         one[key] is None or other[key] is None or one[key] == other[key]
         for key in one.keys() & other.keys()
     )
+
+
+async def _hand_changes(
+    session: AsyncSession, announcement_id: str
+) -> tuple[dict[int, tuple[str, datetime]], list[tuple[str, dict[str, Any], int]]]:
+    """What operators did by hand to the changes the announcement's items
+    wrote: who last edited each and when, and each deleted change's course,
+    values and id (portal/app/routes/course_changes.py), once as its item
+    stated it and once as it was when deleted."""
+    of_announcement = select(CourseAnnouncementExtraction.id).where(
+        CourseAnnouncementExtraction.announcement_id == announcement_id
+    )
+    rows = (
+        await session.execute(
+            select(
+                CourseAnnouncementItem.state,
+                CourseAnnouncementItem.course_no,
+                CourseAnnouncementItem.payload,
+                CourseAnnouncementItem.course_change_id,
+                CourseAnnouncementItem.deleted_change_id,
+                CourseAnnouncementItem.edited_by,
+                CourseAnnouncementItem.edited_at,
+                CourseChangeHistory.before,
+            )
+            .outerjoin(
+                CourseChangeHistory,
+                (CourseChangeHistory.change_id == CourseAnnouncementItem.deleted_change_id)
+                & (CourseChangeHistory.action == "deleted"),
+            )
+            .where(
+                CourseAnnouncementItem.extraction_id.in_(of_announcement),
+                CourseAnnouncementItem.state.in_(
+                    (ItemState.edited.value, ItemState.removed.value)
+                ),
+            )
+            .order_by(CourseAnnouncementItem.edited_at.nulls_first())
+        )
+    ).all()
+    edits = {
+        r.course_change_id: (r.edited_by, r.edited_at)
+        for r in rows
+        if r.state == ItemState.edited.value and r.edited_by and r.course_change_id
+    }
+    deletions = []
+    for r in rows:
+        if r.state != ItemState.removed.value or r.deleted_change_id is None:
+            continue
+        deletions.append((r.course_no, r.payload, r.deleted_change_id))
+        if r.before:
+            deletions.append((r.course_no, _kept_payload(r.before), r.deleted_change_id))
+    return edits, deletions
+
+
+def _kept_payload(before: Mapping[str, Any]) -> dict[str, Any]:
+    """`stored_payload` of a change's row as `course_change_history` keeps it."""
+    columns = ("kind", "mode", "excluded_weekdays", *VALUE_FIELDS, "note_en")
+    days = {key: date.fromisoformat(before[key]) for key in ("start_date", "end_date")}
+    return stored_payload(CourseChange(**{key: before[key] for key in columns}, **days))
 
 
 async def _earlier_changes(

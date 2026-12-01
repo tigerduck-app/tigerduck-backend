@@ -46,6 +46,7 @@ from .routes import (
     logs,
     moodle,
     overview,
+    review_inbox,
     status,
     students,
     tls_pins,
@@ -103,6 +104,7 @@ if (_WEB_DIST / "assets").exists():
 app.include_router(academic_calendar.router)
 app.include_router(course_changes.router)
 app.include_router(course_announcements.router)
+app.include_router(review_inbox.router)
 app.include_router(status.router)
 app.include_router(status.liveness_router)
 app.include_router(logs.router)

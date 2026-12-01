@@ -430,7 +430,6 @@ const announcements: Stored[] = SEEDS.map((s) => ({
       passes_checks: i.checks === null || Object.values(i.checks).every((c) => c.ok),
       decided_by: decided ? OPERATOR : null,
       decided_at: decided ? s.posted : null,
-      reason: null,
       version: 1,
       hard_ok: hardOk(i.checks),
       edited_by: null,

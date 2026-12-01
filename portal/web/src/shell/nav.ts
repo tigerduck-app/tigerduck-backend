@@ -52,7 +52,7 @@ export const NAV: NavGroup[] = [
     label: null,
     items: [
       { title: "Overview", to: "/", icon: Activity, phase: 1 },
-      { title: "Course announcements", to: "/course-announcements", icon: Newspaper, pendingBadge: true, phase: 1, feature: "review", legacy: true },
+      { title: "Course announcements", to: "/course-announcements", icon: Newspaper, pendingBadge: true, phase: 1 },
       { title: "Students", to: "/students", icon: Users, phase: 1 },
       { title: "Devices", to: "/devices", icon: Smartphone, phase: 1 },
       { title: "App versions", to: "/analytics/versions", icon: ChartColumn, phase: 1 },

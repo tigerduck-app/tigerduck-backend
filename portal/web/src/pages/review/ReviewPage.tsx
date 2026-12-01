@@ -12,13 +12,13 @@ import { Kbd } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ErrorAlert } from "@/components/page";
-import { CALENDAR_KEY, fetchCalendar } from "@/lib/academic";
+import { CALENDAR_KEY, fetchCalendar, todayIso } from "@/lib/academic";
 import { api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { CHANGES_KEY } from "@/pages/course-changes";
+import { CHANGES_KEY, defaultTerm } from "@/pages/course-changes";
 import type { Change, Course } from "@/pages/course-changes/model";
 import { KEY, statusOf, type AnnouncementPage } from "@/pages/course-announcements/model";
-import { AnnouncementDetail } from "./AnnouncementDetail";
+import { AnnouncementDetail, detailQuery } from "./AnnouncementDetail";
 import { AnnouncementList, type ListEntry } from "./AnnouncementList";
 import type { Inbox, InboxEntry } from "./types";
 
@@ -39,7 +39,10 @@ export function ReviewPage() {
   const qc = useQueryClient();
 
   const calendar = useQuery({ queryKey: CALENDAR_KEY, queryFn: fetchCalendar });
-  const term = calendar.data?.terms[0]?.code ?? "";
+  const term = defaultTerm(calendar.data?.terms ?? [], todayIso())?.code ?? "";
+  // An announcement opened from a link may belong to another term than the list.
+  const opened = useQuery({ ...detailQuery(id ?? ""), enabled: id !== null });
+  const openTerm = opened.data?.term ?? term;
   const review = useQuery({
     queryKey: [KEY, term, "inbox"],
     queryFn: () => api<Inbox>(`/api/course-announcements/terms/${term}/inbox`),
@@ -54,14 +57,14 @@ export function ReviewPage() {
     placeholderData: keepPreviousData,
   });
   const courses = useQuery({
-    queryKey: [CHANGES_KEY, term, "courses"],
-    queryFn: () => api<{ courses: Course[] }>(`/api/course-changes/terms/${term}/courses`),
-    enabled: term !== "",
+    queryKey: [CHANGES_KEY, openTerm, "courses"],
+    queryFn: () => api<{ courses: Course[] }>(`/api/course-changes/terms/${openTerm}/courses`),
+    enabled: openTerm !== "",
   });
   const changes = useQuery({
-    queryKey: [CHANGES_KEY, term, "changes"],
-    queryFn: () => api<{ changes: Change[] }>(`/api/course-changes/terms/${term}/changes`),
-    enabled: term !== "",
+    queryKey: [CHANGES_KEY, openTerm, "changes"],
+    queryFn: () => api<{ changes: Change[] }>(`/api/course-changes/terms/${openTerm}/changes`),
+    enabled: openTerm !== "",
   });
   const courseMap = new Map((courses.data?.courses ?? []).map((c) => [c.course_no, c]));
 
@@ -111,7 +114,7 @@ export function ReviewPage() {
   });
 
   const refresh = () =>
-    Promise.all([qc.invalidateQueries({ queryKey: [KEY] }), qc.invalidateQueries({ queryKey: [CHANGES_KEY, term] })]);
+    Promise.all([qc.invalidateQueries({ queryKey: [KEY] }), qc.invalidateQueries({ queryKey: [CHANGES_KEY, openTerm] })]);
   // Done moves to the entry after the open one, read before the refetch drops it.
   const afterDone = () => {
     const next = listed[index + 1] ?? listed[index - 1];
@@ -173,11 +176,11 @@ export function ReviewPage() {
             Announcements
           </Link>
         )}
-        {id && term ? (
+        {id && openTerm ? (
           <AnnouncementDetail
             key={id}
             id={id}
-            term={term}
+            term={openTerm}
             courses={courseMap}
             changes={changes.data?.changes ?? NO_CHANGES}
             focusOnMount={focusDetail.current}
