@@ -354,7 +354,7 @@ async def _rotate(
 # Revoked by being replaced with a newer token of the same lineage, so
 # presenting one again is a reuse. A token revoked for any other reason is
 # only dead.
-_REPLACED_REASONS = frozenset(
+REPLACED_REASONS = frozenset(
     {SessionRevokedReason.rotated.value, SessionRevokedReason.superseded.value}
 )
 
@@ -385,7 +385,7 @@ async def _handle_revoked_reuse(
     reuse signed phones out, some for good, while no reuse looked like an
     attack (#123).
     """
-    if auth_session.revoked_reason not in _REPLACED_REASONS:
+    if auth_session.revoked_reason not in REPLACED_REASONS:
         # Logged out or ended by a sign-in on its device, removed with its
         # device, expired or revoked with its family by an earlier release:
         # revoking the device's sessions would end the one a relogin made.
@@ -465,7 +465,7 @@ def _refusal_cause(token: AuthSession, successor: AuthSession | None) -> str:
         return "superseded"
     if successor is not None and (
         successor.first_used_at is not None
-        or successor.revoked_reason in _REPLACED_REASONS
+        or successor.revoked_reason in REPLACED_REASONS
     ):
         return "successor_used"
     return "successor_revoked"

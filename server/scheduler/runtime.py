@@ -16,7 +16,11 @@ from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.admin_audit import prune_admin_audit_log
-from server.auth.retention import prune_device_history, prune_expired_sessions
+from server.auth.retention import (
+    prune_device_history,
+    prune_expired_sessions,
+    prune_timeline_records,
+)
 from server.auth.retirement import retire_dead_devices
 from server.bulletins import jobs as bulletin_jobs
 from server.bulletins.llm.base import LLMProvider
@@ -57,6 +61,7 @@ RETENTION_PURGES = (
     ("auth_session_retention", prune_expired_sessions),
     ("device_history_retention", prune_device_history),
     ("announcement_text_retention", clear_announcement_text),
+    ("timeline_record_retention", prune_timeline_records),
 )
 
 
@@ -100,9 +105,10 @@ def build_scheduler(
       the sync log and finished sync runs, `auth_session_retention` sessions
       past their expiry, `device_history_retention` device active days, the
       app version reports, retired devices and push tokens no longer active,
-      and `announcement_text_retention` clears the text of course
-      announcements of terms long over; each after its window in
-      server/config.py.
+      `announcement_text_retention` clears the text of course
+      announcements of terms long over, and `timeline_record_retention`
+      the Student page's records (`RECORD_RETENTION_DAYS`); each after its
+      window in server/config.py or there.
     * `device_retirement` — deregister the devices that are gone, daily at
       04:00 Taipei.
     * `sync_jobs_tick` — server-side academic sync executor every 30s

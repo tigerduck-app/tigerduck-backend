@@ -60,6 +60,7 @@ from server.auth.models import (
     PushDelivery,
     PushDeliveryStatus,
     PushJob,
+    PushAttempt,
     PushJobStatus,
     PushTokenKind,
     PushTokenStatus,
@@ -1456,6 +1457,18 @@ async def _send_one(
             error=type(exc).__name__,
         )
         result = SendResult(success=False, status="exception", description=str(exc))
+    session.add(
+        PushAttempt(
+            push_job_id=job.id,
+            user_id=delivery.user_id,
+            device_id=delivery.device_id,
+            provider=delivery.provider,
+            attempt=delivery.attempts,
+            result="accepted" if result.success else "rejected",
+            code=None if result.success else str(result.status)[:64],
+            at=datetime.now(UTC),
+        )
+    )
 
     if result.success:
         delivery.status = PushDeliveryStatus.sent.value

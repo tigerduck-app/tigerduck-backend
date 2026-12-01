@@ -121,6 +121,12 @@ class UserDevice(Base):
     sync_live_activity: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=sa.text("true")
     )
+    # The system's notification permission as the app last reported it
+    # (`NOTIFICATION_PERMISSIONS`), and when; null until an app reports it.
+    notification_permission: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    notification_permission_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     last_seen_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -154,7 +160,17 @@ class UserDevice(Base):
             "'watchos', 'wearos', 'android', 'web')",
             name="chk_device_platform",
         ),
+        CheckConstraint(
+            "notification_permission IN ('allowed', 'denied', 'provisional')",
+            name="chk_user_devices_notification_permission",
+        ),
     )
+
+    def report_notification_permission(self, permission: str | None, at: datetime) -> None:
+        """Store the notification permission an app reported, when it sent one."""
+        if permission is not None:
+            self.notification_permission = permission
+            self.notification_permission_at = at
 
     def report_version(self, version: str, build: str | None, at: datetime) -> None:
         """Store the app version and build a sign-in or register sent."""

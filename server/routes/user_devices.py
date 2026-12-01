@@ -24,7 +24,7 @@ from server.models import DevicePlatform, DeviceRegistration
 from server.auth.activity import count_version_report, device_seen
 from server.auth.dependencies import AnyAppVersionDep, CurrentAuthDep
 from server.auth.service import forget_credentials_once_signed_out, lock_accounts
-from server.auth.switch_overrides import release_reported, release_signed_out
+from server.auth.switch_overrides import APP_SWITCH_COLUMNS, apply_app_switches, release_signed_out
 from server.auth.models import (
     AuthSession,
     DevicePushToken,
@@ -353,30 +353,19 @@ async def register_device(
     # UserDevice.locale.
     if payload.locale is not None:
         device.locale = payload.locale
-    if payload.cloud_sync_enabled is not None:
-        if not is_new and device.cloud_sync_enabled != payload.cloud_sync_enabled:
-            logger.info(
-                "device.cloud_sync_reconciled",
-                device_id=str(device.id),
-                old=device.cloud_sync_enabled,
-                new=payload.cloud_sync_enabled,
-            )
-        device.cloud_sync_enabled = payload.cloud_sync_enabled
-    if payload.bulletin_push_enabled is not None:
-        device.bulletin_push_enabled = payload.bulletin_push_enabled
-    if payload.server_push_enabled is not None:
-        device.server_push_enabled = payload.server_push_enabled
+    device.report_notification_permission(payload.notification_permission, now)
     device.deleted_at = None
     await session.flush()
-    await release_reported(
+    await apply_app_switches(
         session,
         device,
         {
-            "cloud_sync": payload.cloud_sync_enabled,
-            "bulletin_push": payload.bulletin_push_enabled,
-            "server_push": payload.server_push_enabled,
+            "cloud_sync_enabled": payload.cloud_sync_enabled,
+            "bulletin_push_enabled": payload.bulletin_push_enabled,
+            "server_push_enabled": payload.server_push_enabled,
         },
         now,
+        is_new=is_new,
     )
     await device_seen(session, auth.user_id, device.id, now)
 
@@ -647,40 +636,17 @@ async def update_device_preferences(
     from server.sync.changelog import lock_sync_state
 
     await lock_sync_state(session, auth.user_id)
-    if payload.server_push_enabled is not None:
-        device.server_push_enabled = payload.server_push_enabled
-    if payload.bulletin_push_enabled is not None:
-        device.bulletin_push_enabled = payload.bulletin_push_enabled
+    now = datetime.now(UTC)
     # Lets a device push a system-language change between register calls.
     # See UserDevice.locale.
     if payload.locale is not None:
         device.locale = payload.locale
-    if payload.sync_courses is not None:
-        device.sync_courses = payload.sync_courses
-    if payload.sync_course_colors is not None:
-        device.sync_course_colors = payload.sync_course_colors
-    if payload.sync_course_names is not None:
-        device.sync_course_names = payload.sync_course_names
-    if payload.sync_assignments is not None:
-        device.sync_assignments = payload.sync_assignments
-    if payload.cloud_sync_enabled is not None:
-        device.cloud_sync_enabled = payload.cloud_sync_enabled
-    if payload.sync_assignment_reminders is not None:
-        device.sync_assignment_reminders = payload.sync_assignment_reminders
-    if payload.sync_live_activity is not None:
-        device.sync_live_activity = payload.sync_live_activity
-    await release_reported(
+    device.report_notification_permission(payload.notification_permission, now)
+    await apply_app_switches(
         session,
         device,
-        {
-            "cloud_sync": payload.cloud_sync_enabled,
-            "sync_courses": payload.sync_courses,
-            "sync_assignments": payload.sync_assignments,
-            "sync_live_activity": payload.sync_live_activity,
-            "server_push": payload.server_push_enabled,
-            "bulletin_push": payload.bulletin_push_enabled,
-        },
-        datetime.now(UTC),
+        payload.model_dump(include=set(APP_SWITCH_COLUMNS)),
+        now,
     )
 
     await session.flush()

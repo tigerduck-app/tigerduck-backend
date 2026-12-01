@@ -61,7 +61,9 @@ async def test_a_class_reminder_that_is_due_would_go_out(admin_client):
     result = await _check(admin_client, user_id, device_id, "class_reminder")
 
     assert (result["verdict"], result["blocked_by"]) == ("would_send", None)
-    assert [c["id"] for c in result["checks"]] == ["account", "device", "token", "platform", "due"]
+    assert [c["id"] for c in result["checks"]] == [
+        "account", "device", "token", "platform", "notifications", "due",
+    ]
     assert result["next_at"] is not None
     async with admin_client.app.state.session_factory() as s:
         audit = (await s.execute(select(AdminAuditLog))).scalars().one()
@@ -74,7 +76,7 @@ async def test_the_first_failing_rule_is_named(admin_client):
     result = await _check(admin_client, user_id, android, "class_reminder")
 
     assert (result["verdict"], result["blocked_by"]) == ("blocked", "iPhone or iPad")
-    assert [c["ok"] for c in result["checks"]] == [True, True, True, False, False]
+    assert [c["ok"] for c in result["checks"]] == [True, True, True, False, True, False]
 
 
 async def test_an_operators_override_and_a_missing_token_block_as_the_pipeline_would(admin_client):
@@ -91,6 +93,19 @@ async def test_an_operators_override_and_a_missing_token_block_as_the_pipeline_w
     assert result["blocked_by"] == "Push token"
     failed = [c["id"] for c in result["checks"] if not c["ok"]]
     assert failed == ["token", "cloud_sync", "due"]
+
+
+async def test_a_denied_notification_permission_blocks_what_shows_a_notification(admin_client):
+    user_id, device_id = await _device(admin_client)
+    async with admin_client.app.state.session_factory() as s:
+        (await s.get(UserDevice, device_id)).notification_permission = "denied"
+        await s.commit()
+
+    reminder = await _check(admin_client, user_id, device_id, "class_reminder")
+    wake = await _check(admin_client, user_id, device_id, "sync_wake")
+
+    assert reminder["blocked_by"] == "Notifications allowed"
+    assert "notifications" not in [c["id"] for c in wake["checks"]]
 
 
 async def test_another_students_device_is_refused(admin_client):
