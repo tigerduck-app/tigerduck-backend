@@ -56,6 +56,7 @@ from server.routes import bulletins_feed as bulletins_feed_routes
 from server.routes import course_catalog as course_catalog_routes
 from server.routes import custom_push as custom_push_routes
 from server.routes import student_interventions as student_interventions_routes
+from server.routes import push_check as push_check_routes
 from server.routes import holiday_overrides as holiday_overrides_routes
 from server.routes import links as links_routes
 from server.routes import bulletins_v3 as bulletins_v3_routes
@@ -667,6 +668,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     admin.include_router(course_announcement_routes.admin_router)
     admin.include_router(custom_push_routes.admin_router)
     admin.include_router(student_interventions_routes.admin_router)
+    admin.include_router(push_check_routes.admin_router)
 
     if settings.api_v3_base_path:
         _mount_api_v3(app, settings.api_v3_base_path)

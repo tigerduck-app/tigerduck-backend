@@ -34,6 +34,7 @@ BACKEND_AUDITED_WRITES = {
     ("links.py", "update_link"),
     ("student.py", "intervene"),
     ("student.py", "undo_intervention"),
+    ("student.py", "push_check"),
     *(
         ("tls_pins.py", name)
         for name in (
@@ -55,6 +56,8 @@ PERSONAL_READS = {
     ),
     ("device_lists.py", "list_members"),
     ("devices.py", "list_devices"),
+    ("device_page.py", "device_detail"),
+    ("device_page.py", "device_timeline"),
     ("moodle/inspection.py", "list_moodle_students"),
     ("moodle/inspection.py", "search_students"),
     ("moodle/inspection.py", "student_timetable"),
