@@ -119,6 +119,27 @@ async def test_without_the_ops_tables_nothing_is_set_up(pool, db_session, monkey
     assert body["deletion_log"]["entries"] == 0
 
 
+async def test_a_deletion_the_log_lacks_fails_the_log(pool, db_session, ops, monkeypatch, tmp_path):
+    log = tmp_path / "deletions.jsonl"
+    log.write_text('{"user_id": "6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1", "at": "2026-11-20T00:00:00+00:00"}\n')
+    monkeypatch.setattr(restore, "DELETIONS_LOG", log)
+    await pool.execute(
+        "INSERT INTO ops.backup_status VALUES ('deletions_r2', $1, NULL)", NOW - H,
+    )
+    await pool.execute(
+        "INSERT INTO admin_audit_log (actor, action, target_user_id, ts) VALUES"
+        " ('ops', 'user.deregister', '6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1', $1),"
+        " ('ops', 'user.deregister', '0b7e4c1d-2f3a-4b5c-8d9e-0f1a2b3c4d5e', $2)",
+        datetime(2026, 11, 20, tzinfo=UTC), NOW - 2 * H,
+    )
+
+    failed = await _status(pool)
+    restore.append_lines(log, [{"user_id": "0b7e4c1d-2f3a-4b5c-8d9e-0f1a2b3c4d5e", "at": (NOW - 2 * H).isoformat()}], 0o644)
+    logged = await _status(pool)
+
+    assert (failed["deletion_log"]["state"], logged["deletion_log"]["state"]) == ("failed", "ok")
+
+
 async def test_the_runs_copies_and_checks_the_host_recorded(pool, db_session, ops, monkeypatch, tmp_path):
     log = tmp_path / "deletions.jsonl"
     log.write_text(

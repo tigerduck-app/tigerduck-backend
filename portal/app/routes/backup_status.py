@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends
 
 from ..db import get_pool, jsonb
-from ..restore import logged_since
+from ..restore import logged_since, unlogged_deletions
 
 router = APIRouter(prefix="/api/backup")
 
@@ -341,6 +341,8 @@ async def status_at(conn, now: datetime) -> dict:
     # The full file's database copy is taken as it starts.
     since = full_part["started_at"] if full_part else full["last_success_at"] if full else None
     entries, newest = logged_since(since)
+    # A deregister appends to the log right after it commits.
+    unlogged = await unlogged_deletions(conn, now - timedelta(minutes=1))
     disk = next(iter(parts.get("disk", [])), None)
     measured = jsonb(disk["detail"]) or {} if disk else {}
     # The script fails the run when either the host or the database disk is short.
@@ -357,7 +359,7 @@ async def status_at(conn, now: datetime) -> dict:
         "checks": checks,
         "runs": [_run(r) for r in runs],
         "deletion_log": {
-            "state": worst(*(
+            "state": "failed" if unlogged else worst(*(
                 "failed" if r["last_failure_at"] and (not r["last_success_at"] or r["last_failure_at"] > r["last_success_at"])
                 else "ok"
                 for r in deletion_rows
