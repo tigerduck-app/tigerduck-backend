@@ -78,6 +78,14 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **Migration `b5e2d7c4a1f8`** adds those four tables (deleted with the
   account) and `user_devices.notification_permission` and
   `notification_permission_at`.
+- **Crash reports** (`docs/portal/MOCK-SPEC.md` 2.8 and 3.2): the apps can
+  upload crash reports to the new `POST /v4/crashes` and
+  `POST /v4/crashes/anonymous`; neither app does yet. The portal's Recent
+  crashes page and the Student and Device timelines read them, unsymbolicated
+  until a release's dSYM or R8 mapping is uploaded. The nightly
+  `crash_report_retention` (03:45 Taipei) keeps them a year.
+- **Migration `c7d2e9a4f1b3`** adds `crash_reports` (deleted with the account
+  it names).
 - Rollback keeps the schema: stop the backend, run
   `docker compose run --rm --no-deps backend alembic stamp c7e5a1f3d9b2` on
   4.10.0, check out 4.9.1 and run `./start.sh`. 4.9.1's portal leaves
@@ -87,8 +95,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   until devices register again.
   4.9.1 ignores the overrides, so the app's own switches apply; an override
   still held when 4.10.0 returns applies again until the app reports that
-  switch. 4.9.1 writes none of the Student page records and does not purge
-  them; 4.10.0's first nightly purge catches up.
+  switch. 4.9.1 writes none of the Student page records or crash reports
+  (its `/v4/crashes` is 404) and does not purge them; 4.10.0's first
+  nightly purge catches up.
 
 ## Upgrading to 4.9.1
 

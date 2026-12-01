@@ -89,6 +89,16 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 
 **`POST /sync/applied`.** Body `{result: "applied" | "failed", code?}`, sent after the client applies a `GET /sync` or `/sync/full` answer, or fails to. `code` is the client's reason for a failure, at most 64 of `a-z 0-9 _ . -`. 204; 400 `device_id_required` for a session without a device; 429 `too_many_sync_reports` past 30 a device in an hour. Not on `/v3`.
 
+**`POST /crashes`** with a session, and **`POST /crashes/anonymous`** with `{device_id, device_secret}` from a signed-out device whose anonymous registration bound that secret (403 `device_secret_invalid` otherwise, a registration with no secret included). Body `{reports: [...]}`, 1 to 20 reports, each `{client_report_id, user_id?, source, platform, app_version, app_build?, os_version, model, exception_type, occurred_at, frames}`:
+
+- `client_report_id`: 8 to 64 of `A-Z a-z 0-9 _ -`; a device's report is stored once, so resending one is safe.
+- `user_id`: the internal user id the app stored at the launch that crashed, or null. The server keeps it only when this device signed into that account.
+- `source`: `metrickit`, `exit_info` or `uncaught_handler`. `platform`: `ios`, `ipados`, `macos` or `android`.
+- `frames`: 1 to 64 of `{image, symbol?, offset?, build_id?, location?, in_app?}`, top first. Apple sends `offset` (into the image's text segment) and `build_id` (the image's UUID); a frame of the app's own code sets `in_app`.
+- Never the exception's message or the termination reason: a field not listed here is 422.
+
+204, also for reports older than a year, which are dropped. 400 `device_id_required` for a session without a device; 429 `too_many_crash_reports` past 10 calls a device in an hour, or 300 an address for signed-out ones. Not on `/v3`.
+
 ### Error envelope
 
 Every non-2xx JSON body on `/v4`, including unknown routes and 500s:
@@ -109,7 +119,7 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 | 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions) |
 | 410 | `api_retired` (+`current_api`), `app_version_retired` |
 | 422 | `invalid_request` (+`fields[{type, loc, msg}]`), `hlc_required`, `add_not_in_courses`, `activity_id_mismatch`, `unknown_namespace` |
-| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts`, `too_many_sync_reports` |
+| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts`, `too_many_sync_reports`, `too_many_crash_reports` |
 | 500 | `internal_error` |
 | 503 | `auth_not_configured`, `moodle_unreachable` |
 
