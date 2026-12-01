@@ -439,13 +439,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         scheduler.shutdown(wait=False)
-        with contextlib.suppress(Exception):
-            await flush_school_counts(jobs_session_factory, settings)
         retention_purges.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await retention_purges
         await stop_admin_server(admin_server)
         await _finish_running_ticks(_SHUTDOWN_TICK_WAIT_SECONDS)
+        # After the ticks, whose school requests are counted as they answer.
+        try:
+            await flush_school_counts(jobs_session_factory, settings)
+        except Exception:
+            logger.exception("trends.school_flush_failed")
         # shutdown() blocks until the server thread's poll loop notices,
         # up to half a second; keep the event loop free while it does.
         await asyncio.to_thread(metrics.stop_metrics_server, metrics_server)

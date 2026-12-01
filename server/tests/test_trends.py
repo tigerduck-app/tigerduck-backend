@@ -36,7 +36,7 @@ DEC_1 = datetime(2026, 12, 1, 4, 0, tzinfo=UTC)
 
 async def _rows(engine) -> set[tuple]:
     async with build_session_factory(engine)() as s:
-        rows = (await s.execute(select(trends.DailyTrend))).scalars()
+        rows = (await s.execute(select(trends.DailyTrend).where(trends.DailyTrend.metric != trends.COUNTED))).scalars()
         return {(r.metric, r.day.isoformat(), r.key, r.value) for r in rows}
 
 
@@ -182,8 +182,14 @@ async def test_the_trend_counts_what_the_push_page_counts(db_session, pool, prep
 
 
 async def test_a_quiet_metric_keeps_its_saved_days(db_session, pool, prepared_engine, test_settings):
-    long_ago = datetime.now(UTC).astimezone(routes.TAIPEI).date() - timedelta(days=30)
+    yesterday = datetime.now(UTC).astimezone(routes.TAIPEI).date() - timedelta(days=1)
+    long_ago = yesterday - timedelta(days=30)
     await pool.execute("INSERT INTO daily_trends (metric, day, key, value) VALUES ('sync', $1, 'ok', 4)", long_ago)
+    # Counted every night since, with nothing to count.
+    await pool.execute(
+        "INSERT INTO daily_trends (metric, day, key, value) VALUES ('counted', $1, 'sync', 0)",
+        yesterday - timedelta(days=1),
+    )
 
     await trends.count_daily_trends(build_session_factory(prepared_engine), test_settings)
 
@@ -210,6 +216,8 @@ async def test_the_portal_reads_the_last_finished_days_with_gaps_as_zero(db_sess
         ("push", yesterday - timedelta(days=40), "accepted", 5),
         ("push", yesterday, "accepted", 7),
         ("school", yesterday, "moodle", 99.5),
+        ("counted", yesterday, "push", 2),
+        ("counted", yesterday, "school", 1),
     ):
         await pool.execute(
             "INSERT INTO daily_trends (metric, day, key, value) VALUES ($1, $2, $3, $4)", metric, day, key, value
@@ -226,6 +234,33 @@ async def test_the_portal_reads_the_last_finished_days_with_gaps_as_zero(db_sess
     assert school["days"] == [{"day": yesterday, "values": {"moodle": 99.5}}]
     assert (sync["since"], sync["days"]) == (None, [])
     assert isinstance(yesterday, date)
+
+
+async def test_the_portal_shows_no_day_the_night_has_not_counted(db_session, pool):
+    yesterday = datetime.now(UTC).astimezone(routes.TAIPEI).date() - timedelta(days=1)
+    for metric, day, key in (
+        ("push", yesterday - timedelta(days=3), "accepted"),
+        ("counted", yesterday - timedelta(days=1), "push"),
+    ):
+        await pool.execute("INSERT INTO daily_trends (metric, day, key, value) VALUES ($1, $2, $3, 1)", metric, day, key)
+
+    push = await routes.trend("push", 7, pool=pool)
+
+    assert push["days"][-1]["day"] == yesterday - timedelta(days=1)
+
+
+async def test_a_failing_metric_leaves_the_others_counted(db_session, prepared_engine, test_settings, monkeypatch):
+    monkeypatch.setitem(trends.METRICS, "push", "SELECT * FROM no_such_table")
+    factory = build_session_factory(prepared_engine)
+
+    with pytest.raises(Exception):
+        await trends.count_daily_trends(factory, test_settings, NOW)
+
+    async with factory() as s:
+        counted = set((await s.execute(
+            select(trends.DailyTrend.key).where(trends.DailyTrend.metric == trends.COUNTED)
+        )).scalars())
+    assert counted == {"sync", "school"}
 
 
 async def test_the_portal_takes_the_days_from_the_query_string(pool):

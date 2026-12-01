@@ -166,43 +166,66 @@ HAVING sum(ok) + sum(failed) > 0
 """
 
 METRICS = {"push": _PUSH_SQL, "sync": _SYNC_SQL, "school": _SCHOOL_SQL}
+# A row under this metric, keyed by a metric's name, holds the last day that
+# metric was counted through, so the portal never shows a day not yet counted.
+COUNTED = "counted"
 
 
 async def count_daily_trends(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings, now: datetime | None = None
 ) -> int:
-    """Counts each metric's days after its last counted day, and its last
-    `RECOUNT_DAYS` finished days again, to yesterday; the first night reaches
-    a year back, the raw rows' window. A metric quiet for longer keeps its
-    saved days, whose raw rows may be gone. Returns the rows written."""
+    """Counts each metric's days after the day it was last counted through,
+    and its last `RECOUNT_DAYS` finished days again, to yesterday; the first
+    night reaches a year back, the raw rows' window. A metric not counted for
+    longer keeps its saved days, whose raw rows may be gone. One metric that
+    fails leaves the others counted and is raised after them. Returns the
+    rows written."""
     at = now or datetime.now(timezone.utc)
     last = at.astimezone(TAIPEI).date() - timedelta(days=1)
     written = 0
-    # Each metric commits on its own, so one that fails leaves the others counted.
+    failed: Exception | None = None
     for metric, sql in METRICS.items():
-        async with session_scope(session_factory) as session:
-            # The first night reads a year of raw rows.
-            await lift_timeouts(session)
-            counted = await session.scalar(select(func.max(DailyTrend.day)).where(DailyTrend.metric == metric))
-            first = (
-                min(counted + timedelta(days=1), last - timedelta(days=RECOUNT_DAYS - 1))
-                if counted
-                else last - timedelta(days=BACKFILL_DAYS)
-            )
-            start = datetime.combine(first, time(), TAIPEI)
-            rows = (await session.execute(text(sql), {"first": first, "last": last, "start": start})).all()
-            await session.execute(
-                delete(DailyTrend).where(DailyTrend.metric == metric, DailyTrend.day.between(first, last))
-            )
-            if rows:
-                await session.execute(
-                    insert(DailyTrend).values(
-                        [{"metric": metric, "day": r.day, "key": r.key, "value": float(r.value)} for r in rows]
-                    )
-                )
-            written += len(rows)
+        try:
+            written += await _count_metric(session_factory, metric, sql, last)
+        except Exception as exc:
+            logger.exception("trends.metric_failed", metric=metric)
+            failed = failed or exc
     logger.info("trends.counted", rows=written, last=last.isoformat())
+    if failed is not None:
+        raise failed
     return written
+
+
+async def _count_metric(
+    session_factory: async_sessionmaker[AsyncSession], metric: str, sql: str, last: date
+) -> int:
+    async with session_scope(session_factory) as session:
+        # The first night reads a year of raw rows.
+        await lift_timeouts(session)
+        counted = await session.scalar(
+            select(DailyTrend.day).where(DailyTrend.metric == COUNTED, DailyTrend.key == metric)
+        )
+        first = (
+            min(counted + timedelta(days=1), last - timedelta(days=RECOUNT_DAYS - 1))
+            if counted
+            else last - timedelta(days=BACKFILL_DAYS)
+        )
+        start = datetime.combine(first, time(), TAIPEI)
+        rows = (await session.execute(text(sql), {"first": first, "last": last, "start": start})).all()
+        await session.execute(
+            delete(DailyTrend).where(DailyTrend.metric == metric, DailyTrend.day.between(first, last))
+        )
+        if rows:
+            await session.execute(
+                insert(DailyTrend).values(
+                    [{"metric": metric, "day": r.day, "key": r.key, "value": float(r.value)} for r in rows]
+                )
+            )
+        await session.execute(
+            delete(DailyTrend).where(DailyTrend.metric == COUNTED, DailyTrend.key == metric)
+        )
+        session.add(DailyTrend(metric=COUNTED, day=last, key=metric, value=len(rows)))
+    return len(rows)
 
 
 async def prune_school_checks(session_factory: async_sessionmaker[AsyncSession], settings: Settings) -> int:

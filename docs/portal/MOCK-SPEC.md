@@ -361,7 +361,9 @@ accounts, cloud sync). Each page ends with a phase 2 trend card.
   included. A request counts as failed when it cannot connect, times out or answers 429 or 5xx; a
   refusal of one account is the server answering. Sync has no partly series: a run that saved part
   of its data records success. `since` is null before the first night; the days are the
-  last finished Taipei days, a count's missing day 0 and a percentage's missing day absent.
+  last finished Taipei days the nightly count has reached (a `counted` row per metric), a count's
+  missing day 0 and a percentage's missing day absent. One metric that fails to count leaves the
+  others counted.
 
 ### 2.4 Students `/students`, phase 1 (Q6, Q40, Q44, Q63, Q68)
 

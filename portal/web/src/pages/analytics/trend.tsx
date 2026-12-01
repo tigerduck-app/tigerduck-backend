@@ -73,11 +73,11 @@ function Trend({
       }
     >
       <p className="-mt-2 text-[13px] text-ink-3">
-        Since {t?.since ? fullDate(t.since, true) : "…"}
+        {t && !t.since ? "No data yet" : `Since ${t?.since ? fullDate(t.since, true) : "…"}`}
       </p>
       {q.isError && <ErrorAlert onRetry={() => q.refetch()}>{errorText(q.error)}</ErrorAlert>}
       {t ? (
-        <ChartContainer config={config} className="aspect-auto h-[240px] w-full" role="img" aria-label={`${title}, ${t.days.length} days since ${t.days[0]?.day}`}>
+        <ChartContainer config={config} className="aspect-auto h-[240px] w-full" role="img" aria-label={t.days.length ? `${title}, ${t.days.length} days since ${t.days[0].day}` : `${title}, no data`}>
           {percent ? (
             <LineChart data={data} margin={{ left: 0, right: 8, top: 8 }}>
               {axis}

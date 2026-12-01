@@ -34,10 +34,18 @@ async def trend(
     # A query string's number is text, which a Literal of ints refuses.
     if days not in DAYS:
         raise HTTPException(422, f"days is one of {', '.join(map(str, DAYS))}")
-    last = datetime.now(UTC).astimezone(TAIPEI).date() - timedelta(days=1)
+    yesterday = datetime.now(UTC).astimezone(TAIPEI).date() - timedelta(days=1)
+    series = [{"key": key, "label": label} for key, label in SERIES[metric]]
     async with pool.acquire() as conn:
         if not await conn.fetchval("SELECT to_regclass('daily_trends') IS NOT NULL"):
-            return {"since": None, "series": [{"key": key, "label": label} for key, label in SERIES[metric]], "days": []}
+            return {"since": None, "series": series, "days": []}
+        # The day the nightly count reached, so a day not yet counted is not shown as 0.
+        counted = await conn.fetchval(
+            "SELECT max(day) FROM daily_trends WHERE metric = 'counted' AND key = $1", metric
+        )
+        if counted is None:
+            return {"since": None, "series": series, "days": []}
+        last = min(yesterday, counted)
         since = await conn.fetchval("SELECT min(day) FROM daily_trends WHERE metric = $1", metric)
         first = max(since, last - timedelta(days=days - 1)) if since else last
         rows = await conn.fetch(
@@ -51,7 +59,7 @@ async def trend(
     shown = [first + timedelta(days=i) for i in range((last - first).days + 1)] if since else []
     return {
         "since": since,
-        "series": [{"key": key, "label": label} for key, label in SERIES[metric]],
+        "series": series,
         "days": [
             {
                 "day": day,
