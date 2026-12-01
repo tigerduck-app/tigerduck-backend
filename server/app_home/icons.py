@@ -26,6 +26,9 @@ _VERSION = re.compile(r"\d{1,4}(\.\d{1,4}){0,3}(-[a-z]{1,16})?")
 # Versions a family keeps; a client that loops register with made-up versions
 # cannot grow the table past it.
 FAMILY_VERSIONS_MAX = 100
+# Namespace ("TDIC") of the per-family lock a new version's row is counted and
+# added under, in the two-int4 key form of server/auth/service.py's sign-in lock.
+_NEW_VERSION_LOCK = 0x54444943
 
 
 async def report_icons(
@@ -42,6 +45,7 @@ async def report_icons(
     if stored is not None and stored.icons == icons and stored.last_seen_at > now - SEEN_REFRESH:
         return
     if stored is None:
+        await session.execute(select(func.pg_advisory_xact_lock(_NEW_VERSION_LOCK, func.hashtext(family))))
         kept = await session.scalar(
             select(func.count()).select_from(AppVersionIcons).where(AppVersionIcons.family == family)
         )

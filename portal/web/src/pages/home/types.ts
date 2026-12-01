@@ -47,3 +47,6 @@ export type AppHome = {
   updated_at: string;
   updated_by: string;
 };
+
+/** The fields a save sends: the rule without what the server stamps. */
+export const bodyOf = ({ id: _id, updated_at: _at, updated_by: _by, ...body }: Greeting): GreetingBody => body;
