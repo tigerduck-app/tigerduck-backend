@@ -15,16 +15,23 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, or_, select
 
 from server.admin_audit import AdminAuditLog
-from server.auth.models import PUSH_JOB_PENDING_WHERE, DevicePushToken, PushJob, User, UserDevice
+from server.auth.models import (
+    PUSH_JOB_PENDING_WHERE,
+    DevicePushToken,
+    PushJob,
+    User,
+    UserDevice,
+)
 from server.bulletins.user_dispatch import CHANNEL as BULLETIN_CHANNEL
+from server.config import Settings
 from server.db import SessionDep
-from server.sync.models import UserBulletinSubscription
 from server.push.client_versions import schedules_reminders_locally
 from server.push.course_reminders import CHANNEL as COURSE_CHANNEL
 from server.push.dedupe import SCHEDULE_CHANNEL
-from server.push.pipeline import recipient_rules, start_cancel_reason, token_kind_for
+from server.push.pipeline import recipient_rules, send_cancel_reason, token_kind_for
 from server.push.reminders import CHANNEL as REMINDER_CHANNEL
 from server.security import AdminActor, require_shared_secret
+from server.sync.models import UserBulletinSubscription
 
 admin_router = APIRouter(
     prefix="/admin/students/{user_id}",
@@ -45,8 +52,9 @@ assert set(_JOBS) == set(Kind.__args__)
 # The kinds that show a notification, which the system's permission can block;
 # a Live Activity and a sync wake show none.
 _SHOWN = {"class_reminder", "assignment_reminder", "bulletin"}
-# Pending starts a device holds, a day of classes at most.
-_STARTS_LOOKED_AT = 50
+# Pending jobs looked at past the ones the pipeline would cancel: a day of
+# class starts at most.
+_JOBS_LOOKED_AT = 50
 
 
 class CheckBody(BaseModel):
@@ -61,12 +69,12 @@ def _check(id_: str, label: str, ok: bool, detail: str) -> dict:
 
 
 async def _next_job(
-    session, user_id: uuid.UUID, device_id: uuid.UUID, kind: str, *, school_tz: str, now: datetime
+    session, user_id: uuid.UUID, device_id: uuid.UUID, kind: str, *, settings: Settings, now: datetime
 ) -> tuple[datetime | None, str | None]:
     """When the earliest pending job of `kind` this device would get goes out,
     the later of its fire time and the time the pipeline put it off to; one
-    already due waits for the next round. For a Live Activity, the reason the
-    pipeline would cancel the earliest start when no start would go out."""
+    already due waits for the next round. When none would, the reason the
+    pipeline would cancel the earliest or leave this device out of it."""
     channel, scenario = _JOBS[kind]
     send_at = func.greatest(PushJob.fire_at, PushJob.available_at)
     query = (
@@ -92,16 +100,21 @@ async def _next_job(
     if kind == "sync_wake":
         # The device whose change filed the wake is not woken.
         query = query.where(PushJob.payload["source_device_id"].astext.is_distinct_from(str(device_id)))
-    if kind != "live_activity":
-        row = (await session.execute(query.limit(1))).first()
-        return (row[1] if row else None), None
     skipped = None
-    for job, at in (await session.execute(query.limit(_STARTS_LOOKED_AT))).all():
-        reason = await start_cancel_reason(session, job, school_tz=school_tz, now=now)
-        if reason is None:
-            return at, None
-        skipped = skipped or reason
-    return None, skipped
+    soonest = None
+    for job, at in (await session.execute(query.limit(_JOBS_LOOKED_AT))).all():
+        if soonest is not None and at >= soonest:
+            break
+        reason, held_until = await send_cancel_reason(
+            session, job, device_id=device_id, settings=settings, now=now
+        )
+        if reason is not None:
+            skipped = skipped or reason
+            continue
+        # A held start can go out after a later job.
+        when = max(at, held_until) if held_until else at
+        soonest = when if soonest is None else min(soonest, when)
+    return soonest, None if soonest else skipped
 
 
 @admin_router.post("/push-check")
@@ -158,13 +171,14 @@ async def push_check(
             select(func.count()).where(
                 UserBulletinSubscription.device_id == device.id,
                 UserBulletinSubscription.enabled.is_(True),
+                UserBulletinSubscription.deleted_at.is_(None),
             )
         )
         checks.append(_check("due", "Bulletin subscriptions", bool(subscribed), str(subscribed)))
     else:
         next_at, skipped = await _next_job(
             session, user_id, device.id, body.kind,
-            school_tz=request.app.state.settings.course_reminder_timezone, now=now,
+            settings=request.app.state.settings, now=now,
         )
         checks.append(
             _check(

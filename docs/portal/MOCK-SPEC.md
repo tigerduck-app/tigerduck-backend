@@ -551,7 +551,8 @@ dialog opened by `?crash=<id>` with the top frames, whether they are symbolicate
 the signature occurred in 30 days. "Since <date>" shows where the data starts.
 
 - `GET /crashes?page=&per_page=&sort=-at&platform=&app_version=&exception_type=&source=` →
-  `ListPage<CrashRow>` with `facets`.
+  `ListPage<CrashRow>` with `facets`. Each filter's values repeat (`platform=ios&platform=android`),
+  since an exception type can hold a comma.
 - `GET /crashes/summary` → `{ last_7d, devices_7d, previous_7d, top: [{ exception_type, top_frame,
   count }], starts_at }`.
 - `GET /crashes/{id}` → `CrashDetail` (`frames: [{ index, image, symbol, location }]`,
@@ -559,7 +560,8 @@ the signature occurred in 30 days. "Since <date>" shows where the data starts.
 - Upload from the apps: `POST /v4/crashes` with a session or `POST /v4/crashes/anonymous` with the
   anonymous registration's device secret, at most 20 reports a call, deduplicated by the device and
   a client report id (`docs/api-v4.md`). Never the exception message or reason string (Q60). A
-  report keeps the account it names only when its device signed into it. Its top frame is the
+  report keeps the account it names only when its device signed into it, and a signed-out upload
+  names none. Its top frame is the
   first in-app frame and its signature hashes the exception type and that frame.
 - Symbolication: Xcode Cloud uploads each build's dSYMs and the Android release workflow its R8
   `mapping.txt`, keyed by version and build; a worker symbolicates on arrival and again when a

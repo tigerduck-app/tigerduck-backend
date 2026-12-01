@@ -103,7 +103,7 @@ async def _register(client, device_id: str = "iphone-abc") -> None:
     assert registered.status_code == 200
 
 
-async def test_a_signed_out_device_uploads_with_its_secret(client):
+async def test_a_signed_out_device_uploads_with_its_secret_and_names_no_account(client):
     await _register(client)
     await do_login(client)
     phone = await _phone(client)
@@ -117,20 +117,6 @@ async def test_a_signed_out_device_uploads_with_its_secret(client):
 
     assert (wrong.status_code, unknown.status_code, right.status_code) == (403, 403, 204)
     assert wrong.json()["error"] == "device_secret_invalid"
-    [row] = await _stored(client)
-    assert (row.user_id, row.device_id) == (phone.user_id, phone.id)
-
-
-async def test_a_registration_made_after_the_sign_in_names_no_account(client):
-    await do_login(client)
-    phone = await _phone(client)
-    await _register(client)
-
-    sent = await client.post("/v4/crashes/anonymous", json={
-        "device_id": "iphone-abc", "device_secret": SECRET, "reports": [_report(user_id=str(phone.user_id))],
-    })
-
-    assert sent.status_code == 204
     [row] = await _stored(client)
     assert (row.user_id, row.device_id) == (None, None)
 
