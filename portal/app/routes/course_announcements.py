@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import JSONResponse
@@ -358,15 +359,18 @@ async def get_announcement(
         history = await _history(conn, announcement_id, [r["id"] for r in shown])
         deleted = await _deleted_by(conn, [r["deleted_change_id"] for r in shown])
         items = [_review_item(r, history.get(r["id"], []), deleted) for r in shown]
-        added = await conn.fetch(
-            # A rejected or superseded item naming the change shows no controls for it.
+        # A change shown with a pending item of this announcement takes its
+        # controls there; another announcement's pending item shows elsewhere,
+        # and a rejected or superseded one shows no controls for it.
+        listed = {r["course_change_id"] for r in shown if r["state"] == "pending"}
+        added = [c for c in await conn.fetch(
             _CHANGES + " AND c.source_announcement_id = $2 AND NOT EXISTS ("
             " SELECT 1 FROM course_announcement_items AS i WHERE i.course_change_id = c.id"
-            " AND i.state IN ('pending', 'applied', 'approved', 'edited'))"
+            " AND i.state IN ('applied', 'approved', 'edited'))"
             " ORDER BY c.start_date, c.id",
             a["term_code"],
             announcement_id,
-        )
+        ) if c["id"] not in listed]
         await audit(conn, request, "user.list", count=1)
     discussion = announcement_id.partition("-")[0]
     return JSONResponse(
@@ -433,12 +437,14 @@ async def approve_one(
     decision: str = "approved",
     *,
     shown: tuple[str, int] | None = None,
+    version: int | None = None,
     choosing: bool = False,
 ) -> JSONResponse | None:
     """Adds, replaces or removes the item's change as the Course changes page
     would, with its announcement as the source, and appends `decision`.
     `shown`, for an approval with the announcement: its id and the item's
     version the page showed; the item must also pass every hard check.
+    `version`, for an approval on its own: the version the page showed.
     `choosing`: the item's choice was made, so it may go. Returns the refusal,
     if any."""
     actor = request.state.actor
@@ -446,7 +452,8 @@ async def approve_one(
     item = await conn.fetchrow(APPROVING, item_id)
     if item is None or (shown and item["announcement_id"] != shown[0]):
         return _bad("item not found", 404)
-    if shown and item["version"] != shown[1]:
+    expected = shown[1] if shown else version
+    if expected is not None and item["version"] != expected:
         return _bad("the item changed since it was shown", 409)
     if shown and not hard_ok(json.loads(item["checks"]) if item["checks"] else None):
         return _bad("the item fails a hard check", 409)
@@ -484,11 +491,19 @@ async def approve_one(
 
 
 @router.post("/items/{item_id}/approve")
-async def approve_item(item_id: int, request: Request, pool=Depends(get_pool)) -> JSONResponse:
+async def approve_item(
+    item_id: int,
+    request: Request,
+    pool=Depends(get_pool),
+    body: Annotated[dict | None, Body()] = None,
+) -> JSONResponse:
     if not is_id(item_id):
         return _bad("item not found", 404)
+    version = (body or {}).get("version")
+    if version is not None and (type(version) is not int or version < 1):
+        return _bad("version must be the version shown", 422)
     async with pool.acquire() as conn, conn.transaction():
-        refused = await approve_one(conn, request, item_id)
+        refused = await approve_one(conn, request, item_id, version=version)
         if refused:
             return refused
         change_id = await conn.fetchval(
