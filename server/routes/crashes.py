@@ -45,6 +45,8 @@ ANONYMOUS_DAILY_MAX = 1000
 # Namespace ("TDCR") of the per-device upload lock, in the two-int4 key form of
 # the sign-in lock in server/auth/service.py.
 _UPLOAD_LOCK = 0x54444352
+# Its second key for the signed-out uploads' shared count, taken before a device's.
+_SIGNED_OUT_KEY = 0
 
 # One line of text: Postgres text cannot hold a NUL.
 Line = Annotated[str, StringConstraints(pattern=r"^[^\x00-\x1f\x7f]*$")]
@@ -150,6 +152,8 @@ async def _store(
     and `registered_at` a signed-out device's registration time."""
     now = datetime.now(UTC)
     kept_from = now - timedelta(days=CRASH_RETENTION_DAYS)
+    if registered_at is not None:
+        await session.execute(select(func.pg_advisory_xact_lock(_UPLOAD_LOCK, _SIGNED_OUT_KEY)))
     await session.execute(
         select(func.pg_advisory_xact_lock(_UPLOAD_LOCK, func.hashtext(client_device_id)))
     )
