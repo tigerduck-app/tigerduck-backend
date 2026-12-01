@@ -54,11 +54,18 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   Searching by student writes `logs.search_by_student` audit rows.
 - Rollback keeps the schema: stop the backend, run
   `docker compose run --rm --no-deps backend alembic stamp c7e5a1f3d9b2` on
-  4.10.0, check out 4.9.0 and run `./start.sh`. 4.9.0's portal leaves
+  4.10.0, check out 4.9.1 and run `./start.sh`. 4.9.1's portal leaves
   `tigerduck-monitoring` and tails containers again; the
-  `logs.search_by_student` rows stay in its audit log. 4.9.0 ignores the minimums
+  `logs.search_by_student` rows stay in its audit log. 4.9.1 ignores the minimums
   and stamps no version, so after rolling forward again the meter reads low
   until devices register again.
+
+## Upgrading to 4.9.1
+
+- **No migration.** The portal's Overview Students card offers 10m, 30m,
+  1h, 12h, 1d and 7d intervals, aligned to Taipei time, in place of 10m,
+  15m, 30m and 1h; narrow cards hide 7d, 12h and 30m in that order.
+- Rollback: check out 4.9.0 and run `./start.sh`.
 
 ## Upgrading to 4.9.0
 
