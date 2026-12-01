@@ -30,7 +30,7 @@ const KINDS: [weight: number, make: Make][] = [
   [6, (r, u, d) => ["info", "backend", "auth.refresh", [["user_id", u], ["device_id", d], ["rotated", "true"], ...(r() < 0.02 ? ([["reuse", "true"]] as [string, string][]) : [])]]],
   [5, (r) => ["info", "backend", "job.finished", [["name", ["bulletin_poll", "class_reminders", "moodle_sync_batch", "retention_sweep"][Math.floor(r() * 4)]], ["ms", String(200 + Math.floor(r() * 4000))]]]],
   [3, (r) => ["info", "backend", "llm.extract", [["announcement", String(48_000 + Math.floor(r() * 900))], ["items", String(Math.floor(r() * 3))], ["ms", String(1800 + Math.floor(r() * 3000))]]]],
-  [2, (r) => ["info", "portal", "admin.action", [["action", ["course_change.edit", "announcement.approve", "custom_push.send"][Math.floor(r() * 3)]], ["actor", "operator@example.com"]]]],
+  [2, (r) => ["info", "portal", "admin.action", [["action", ["course_change.update", "course_announcement.reject", "push.custom.send"][Math.floor(r() * 3)]], ["actor", "operator@example.com"]]]],
   [8, (r, _u, d) => ["debug", "backend", "cache.hit", [["key", ["timetable", "bulletins", "calendar"][Math.floor(r() * 3)]], ["device_id", d]]]],
 ];
 const TOTAL = KINDS.reduce((s, [w]) => s + w, 0);

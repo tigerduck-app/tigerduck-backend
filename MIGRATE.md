@@ -86,6 +86,10 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `crash_report_retention` (03:45 Taipei) keeps them a year.
 - **Migration `c7d2e9a4f1b3`** adds `crash_reports` (deleted with the account
   it names).
+- **The audit log** (`docs/portal/MOCK-SPEC.md` 2.10) is server-paged with
+  filters. A row names its target by kind and internal id and whether it
+  still exists, and no longer returns a student id or `detail`. Reading it
+  writes `audit.list` rows instead of `user.list`.
 - Rollback keeps the schema: stop the backend, run
   `docker compose run --rm --no-deps backend alembic stamp c7e5a1f3d9b2` on
   4.10.0, check out 4.9.1 and run `./start.sh`. 4.9.1's portal leaves

@@ -35,13 +35,15 @@ WHERE NOT EXISTS (
 )
 """
 
-# Lists are polled as well; one per actor and route per 10 min.
+# Lists are polled as well; one per actor, action and route per 10 min.
+# `user.list` lists students or devices, `audit.list` the audit log.
+LIST_ACTIONS = {"user.list", "audit.list"}
 _INSERT_LIST = """
 INSERT INTO admin_audit_log (actor, action, detail)
-SELECT $1::text, 'user.list', $2::jsonb
+SELECT $1::text, $4::text, $2::jsonb
 WHERE NOT EXISTS (
     SELECT 1 FROM admin_audit_log
-    WHERE actor = $1::text AND action = 'user.list'
+    WHERE actor = $1::text AND action = $4::text
       AND detail->>'route' = $3::text AND ts > now() - interval '10 minutes'
 )
 """
@@ -73,12 +75,12 @@ async def audit(
         key = f"{action}|{actor}|{user_id}"
         await _insert_once(conn, key, _INSERT_PER_ACCOUNT, actor, str(user_id), action)
         return
-    if action == "user.list":
+    if action in LIST_ACTIONS:
         # The path only: a search string stays in the query.
         route = request.url.path
-        key = f"user.list|{actor}|{route}"
+        key = f"{action}|{actor}|{route}"
         await _insert_once(
-            conn, key, _INSERT_LIST, actor, json.dumps({"route": route, **detail}), route
+            conn, key, _INSERT_LIST, actor, json.dumps({"route": route, **detail}), route, action
         )
         return
     await conn.execute(

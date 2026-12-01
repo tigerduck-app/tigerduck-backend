@@ -117,7 +117,8 @@ async def _read_page(conn, spec: ListSpec, query: ListQuery, sort: str) -> dict:
     # An out-of-range page answers the last one.
     page = min(max(1, query.page), max(1, math.ceil(total / per_page)))
     direction = "DESC" if sort.startswith("-") else "ASC"
-    order = f"{spec.sorts[sort.removeprefix('-')]} {direction} NULLS LAST, {spec.unique}"
+    ties = ", ".join(f"{c.strip()} {direction}" for c in spec.unique.split(","))
+    order = f"{spec.sorts[sort.removeprefix('-')]} {direction} NULLS LAST, {ties}"
     rows = await conn.fetch(
         f"SELECT * FROM ({spec.base_sql}) r WHERE {where} ORDER BY {order}"
         f" LIMIT {per_page} OFFSET {(page - 1) * per_page}",
