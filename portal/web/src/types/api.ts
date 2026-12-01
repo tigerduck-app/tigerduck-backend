@@ -396,30 +396,3 @@ export type LinkTestResult = {
   ok: boolean;
   detail: string;
 };
-
-// The Logs page's types, until the phase 2 Logs page replaces it.
-export type LogsTab = {
-  id: string;
-  label: string;
-  kind: "raw" | "filter";
-  container: string;
-  needles?: string[] | null;
-};
-
-export type LogLevel = "error" | "warning" | "info" | "debug";
-
-export type LogLine = {
-  /** Docker's receive time, to the millisecond. */
-  ts: string | null;
-  level: LogLevel | null;
-  logger: string;
-  event: string;
-  kv: [string, string][];
-  raw: string;
-};
-
-export type LogsPayload = {
-  ok: boolean;
-  lines: LogLine[];
-  detail?: string;
-};

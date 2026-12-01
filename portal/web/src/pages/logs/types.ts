@@ -13,11 +13,13 @@ export type LogQuery = {
   /** Matched against the ids lines already carry; a student search is audited without its text. */
   subject: { kind: "student" | "device"; text: string } | null;
   limit: number;
-  /** Live mode: only lines newer than this. */
+  /** Live mode: the newest line shown; the answer starts 30 seconds before it, for lines that reached Loki late. */
   after?: string;
 };
 
 export type LokiLine = {
+  /** The same line keeps its id across answers, so live mode drops the ones shown. */
+  id: string;
   /** Nanosecond Loki timestamps, cut to milliseconds here. */
   ts: string;
   level: LogLevel;
@@ -35,4 +37,5 @@ export type LogResult = {
   facets: { level: { value: string; count: number }[]; service: { value: string; count: number }[] };
 };
 
-export const SERVICES = ["backend", "worker", "scheduler", "push", "llm", "portal"] as const;
+/** Compose services (monitoring/alloy/config.alloy), until the counts load. */
+export const SERVICES = ["backend", "portal", "postgres", "grafana", "loki", "alloy", "prometheus"] as const;

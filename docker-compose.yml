@@ -13,7 +13,8 @@
 #                      backend, the portal and Grafana join it; postgres
 #                      stays off it.
 #   * tigerduck-monitoring — internal-only bridge for Prometheus, Loki and
-#                      what they collect from. Grafana joins it to query them.
+#                      what they collect from. Grafana joins it to query them,
+#                      and the portal to read Loki.
 #   * tigerduck-admin — internal-only bridge between the backend and the
 #                      portal for the backend's operator endpoints (:9001).
 #
@@ -114,9 +115,10 @@ services:
     # tigerduck-db so the status page can directly query postgres + export
     # can pg_dump; proxy-net so nginx-proxy-manager / cloudflared can
     # reach it in prod; tigerduck-admin for the backend's operator
-    # endpoints. The dev override swaps proxy-net for a host bridge so port
-    # 40010 publishes.
-    networks: [tigerduck-db, proxy-net, tigerduck-admin]
+    # endpoints; tigerduck-monitoring for Loki, which the Logs page reads.
+    # The dev override swaps proxy-net for a host bridge so port 40010
+    # publishes.
+    networks: [tigerduck-db, proxy-net, tigerduck-admin, tigerduck-monitoring]
     depends_on:
       postgres:
         condition: service_healthy
@@ -235,7 +237,7 @@ services:
 
   # Ships every container's logs in this project to Loki. Reads them over
   # the docker socket, which (even read-only) is root-equivalent on the
-  # host, the same trade the portal already makes for its log tabs.
+  # host, the same trade the portal already makes for its status page.
   alloy:
     image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
     container_name: tigerduck-alloy
