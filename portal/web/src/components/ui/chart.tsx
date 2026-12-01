@@ -78,9 +78,12 @@ function ChartContainer({
   )
 }
 
+// A key names a custom property inside a <style>, so only a plain identifier is written there.
+const STYLE_KEY = /^[A-Za-z0-9_-]+$/
+
 const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
   const colorConfig = Object.entries(config).filter(
-    ([, config]) => config.theme ?? config.color
+    ([key, config]) => STYLE_KEY.test(key) && (config.theme ?? config.color)
   )
 
   if (!colorConfig.length) {
