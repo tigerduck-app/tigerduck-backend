@@ -3,25 +3,37 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+import structlog
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.app_home.models import AppVersionIcons
 from server.auth.models.enums import APP_FAMILIES
 
+logger = structlog.get_logger(__name__)
+
 # How stale `last_seen_at` may grow before a report refreshes it.
 SEEN_REFRESH = timedelta(days=1)
+# The apps that switch icons (docs/portal/MOCK-SPEC.md 3.5); a Watch or a Mac
+# sharing the phone's version would report another list for it.
+ICON_PLATFORMS = frozenset({"ios", "ipados", "android"})
+# A release number with an optional flavor, as both apps send it.
+_VERSION = re.compile(r"\d{1,4}(\.\d{1,4}){0,3}(-[a-z]{1,16})?")
+# Versions a family keeps; a client that loops register with made-up versions
+# cannot grow the table past it.
+FAMILY_VERSIONS_MAX = 100
 
 
 async def report_icons(
     session: AsyncSession, platform: str, app_version: str | None, icons: list[str], now: datetime
 ) -> None:
     family = APP_FAMILIES.get(platform)
-    version = (app_version or "").strip()
-    if family is None or not version:
+    version = app_version or ""
+    if platform not in ICON_PLATFORMS or family is None or not _VERSION.fullmatch(version):
         return
     key = (AppVersionIcons.family == family, AppVersionIcons.app_version == version)
     stored = (await session.execute(select(AppVersionIcons.icons, AppVersionIcons.last_seen_at).where(*key))).first()
@@ -29,6 +41,13 @@ async def report_icons(
     # nothing changes, so a report like the stored one only reads.
     if stored is not None and stored.icons == icons and stored.last_seen_at > now - SEEN_REFRESH:
         return
+    if stored is None:
+        kept = await session.scalar(
+            select(func.count()).select_from(AppVersionIcons).where(AppVersionIcons.family == family)
+        )
+        if kept >= FAMILY_VERSIONS_MAX:
+            logger.warning("app_home.icon_versions_full", family=family)
+            return
     insert = pg_insert(AppVersionIcons).values(
         family=family, app_version=version, icons=icons, first_seen_at=now, last_seen_at=now
     )

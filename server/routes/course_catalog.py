@@ -17,6 +17,7 @@ from sqlalchemy import select
 from server.auth.dependencies import require_user
 from server.course_catalog.models import CourseCatalogSnapshot
 from server.db import SessionDep
+from server.http_cache import not_modified
 
 router = APIRouter(
     prefix="/course-catalog", tags=["course-catalog"], dependencies=[Depends(require_user)]
@@ -39,9 +40,7 @@ async def get_course_catalog(
     etag = await session.scalar(select(CourseCatalogSnapshot.etag).where(*key))
     if etag is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="course_catalog_not_found")
-    # Weak comparison, as for If-None-Match: a proxy that recompresses weakens the tag.
-    tags = {tag.strip().removeprefix("W/") for tag in (if_none_match or "").split(",")}
-    if etag.removeprefix("W/") in tags or "*" in tags:
+    if not_modified(if_none_match, etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=_headers(etag))
     # Read again with the body, so a refresh committed since cannot pair them wrongly.
     row = (
