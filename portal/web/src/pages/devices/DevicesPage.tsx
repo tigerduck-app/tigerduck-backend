@@ -225,7 +225,7 @@ function DeregisterButton({ selection, body, onDone }: { selection: Selection; b
         <AlertDialogHeader>
           <AlertDialogTitle>Deregister {plural(n)}?</AlertDialogTitle>
           <AlertDialogDescription>
-            Push tokens are invalidated.
+            Devices are signed out and their push tokens invalidated; apps with no account lose their registration.
           </AlertDialogDescription>
         </AlertDialogHeader>
         {mutation.isError && <ErrorAlert>{errorText(mutation.error)}</ErrorAlert>}

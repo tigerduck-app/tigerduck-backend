@@ -14,6 +14,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -385,3 +386,75 @@ async def test_devices_sort_both_ways(db_session, portal_pool, sort, field, expe
     page = await _devices(portal_pool, sort=sort)
 
     assert [r[field] for r in page["items"]][: len(expected)] == expected
+
+
+def _registration(device_id: str, platform: str, *, fcm: str | None = None, apns: str | None = None, **fields):
+    return DeviceRegistration(
+        device_id=device_id,
+        user_id=f"anon-{device_id}",
+        platform=platform,
+        pts_token_hex=fcm or "",
+        device_token_hex=apns,
+        bundle_id="",
+        attrs_type="",
+        apns_env="",
+        created_at=datetime.now(UTC) - timedelta(days=40),
+        updated_at=datetime.now(UTC) - timedelta(days=25),
+        **fields,
+    )
+
+
+# `_delivery_token` in server/routes/user_devices.py: Android's FCM token is pts_token_hex.
+async def test_an_android_app_that_never_signed_in_pushes_to_its_fcm_token(db_session, portal_pool):
+    await _people(db_session)
+    db_session.add_all([_registration("anon-android", "android", fcm="f" * 40), _registration("anon-mute", "android")])
+    await db_session.commit()
+
+    page = await _devices(portal_pool, filters={"account": ["none"]})
+
+    assert {r["client_device_id"]: r["push"] for r in page["items"]} == {
+        "anon-1": "on", "anon-android": "on", "anon-mute": "no_token",
+    }
+
+
+async def test_deregister_by_filter_leaves_other_and_linked_registrations(db_session, portal_pool):
+    p = await _people(db_session)
+    db_session.add_all([
+        _registration("anon-android", "android", fcm="f" * 40),
+        _registration("IPHONE-A", "apple", apns="cd" * 32, linked_user_id=p["a"].id),
+    ])
+    await db_session.commit()
+    match = {"filters": {"platform": ["ios", "ipados"]}}
+
+    await deregister_devices(DEREGISTER, pool=portal_pool, body={"match": match, "expect": 3})
+
+    left = await portal_pool.fetch("SELECT device_id, linked_user_id FROM device_registrations ORDER BY 1")
+    # The signed-in iPhone's own registration is unlinked by its sign-out, never deleted.
+    assert [(r["device_id"], r["linked_user_id"]) for r in left] == [("IPHONE-A", None), ("anon-android", None)]
+
+
+async def test_a_picked_id_never_deletes_a_linked_registration(db_session, portal_pool):
+    p = await _people(db_session)
+    db_session.add(_registration("IPHONE-A", "apple", apns="cd" * 32, linked_user_id=p["a"].id))
+    await db_session.commit()
+
+    result = await deregister_devices(DEREGISTER, pool=portal_pool, body={"device_ids": ["IPHONE-A"]})
+
+    assert result.body == b'{"deleted":0}'
+    assert await portal_pool.fetchval("SELECT linked_user_id FROM device_registrations WHERE device_id = 'IPHONE-A'") == p["a"].id
+
+
+async def test_a_device_never_seen_shows_when_it_registered(db_session, portal_pool):
+    p = await _people(db_session)
+    p["b_phone"].last_seen_at = None
+    await db_session.commit()
+
+    page = await _devices(portal_pool, q="iphone-b")
+
+    (row,) = page["items"]
+    assert row["last_seen_at"] == row["created_at"]
+
+
+def test_a_search_with_a_nul_character_is_refused():
+    with pytest.raises(ValidationError):
+        ListQuery(q="B1100\x000001")

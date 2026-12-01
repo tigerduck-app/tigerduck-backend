@@ -177,7 +177,8 @@ SELECT ud.id::text AS device_id, ud.client_device_id, u.id::text AS user_id,
                 WHERE t.device_id = ud.id AND t.token_kind = 'standard' AND t.status = 'active'
             ) THEN 'no_token'
             WHEN ud.server_push_enabled THEN 'on' ELSE 'off' END AS push,
-       ud.cloud_sync_enabled AS cloud_sync, ud.last_seen_at, ud.created_at,
+       ud.cloud_sync_enabled AS cloud_sync,
+       COALESCE(ud.last_seen_at, ud.created_at) AS last_seen_at, ud.created_at,
        'signed_in' AS account_filter
 FROM user_devices ud
 JOIN users u ON u.id = ud.user_id AND u.deleted_at IS NULL
@@ -189,7 +190,9 @@ SELECT r.device_id, r.device_id, NULL, NULL, NULL,
             WHEN r.device_class = 'mac' THEN 'macos'
             ELSE 'ios' END,
        '', NULL, NULL, NULL,
-       CASE WHEN COALESCE(r.device_token_hex, '') = '' THEN 'no_token'
+       -- `_delivery_token` in server/routes/user_devices.py: Android keeps its FCM token in pts_token_hex.
+       CASE WHEN COALESCE(CASE WHEN r.platform = 'android' THEN r.pts_token_hex
+                               ELSE r.device_token_hex END, '') = '' THEN 'no_token'
             WHEN r.server_push_enabled THEN 'on' ELSE 'off' END,
        NULL, r.updated_at, r.created_at, 'none'
 FROM device_registrations r

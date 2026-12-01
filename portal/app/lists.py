@@ -11,7 +11,7 @@ import math
 from dataclasses import dataclass
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DEFAULT_PER_PAGE = 50
 MAX_PER_PAGE = 200
@@ -25,6 +25,14 @@ class ListQuery(BaseModel):
     sort: str = ""
     filters: dict[str, list[str]] = Field(default_factory=dict)
     q: str = Field(default="", max_length=128)
+
+    @field_validator("q")
+    @classmethod
+    def _no_nul(cls, q: str) -> str:
+        # Postgres text cannot hold one; asyncpg would fail the query.
+        if "\x00" in q:
+            raise ValueError("q holds a NUL character")
+        return q
 
 
 @dataclass(frozen=True)
@@ -63,12 +71,6 @@ def _check(spec: ListSpec, query: ListQuery) -> str:
     if sort.removeprefix("-") not in spec.sorts:
         raise HTTPException(422, f"Unknown sort: {sort}")
     return sort
-
-
-async def count_matching(conn, spec: ListSpec, query: ListQuery) -> int:
-    _check(spec, query)
-    where, args = _where(spec, query)
-    return await conn.fetchval(f"SELECT count(*) FROM ({spec.base_sql}) r WHERE {where}", query.q.strip(), *args)
 
 
 async def matching_rows(conn, spec: ListSpec, query: ListQuery, columns: str) -> list:
