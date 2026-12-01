@@ -35,6 +35,7 @@ from .device import (
     VersionReportingDay,
 )
 from .intervention import (
+    OVERRIDABLE_SWITCHES,
     REASON_CODES,
     SWITCH_COLUMNS,
     AdminSyncOverride,
@@ -57,6 +58,7 @@ from .push import (
 __all__ = [
     "APPLE_HANDHELD_PLATFORMS",
     "AdminSyncOverride",
+    "OVERRIDABLE_SWITCHES",
     "REASON_CODES",
     "SWITCH_COLUMNS",
     "StudentIntervention",

@@ -443,6 +443,13 @@ async def test_the_merged_rows_keep_the_reminder_scan_quiet(
         due = datetime.now(UTC) + timedelta(hours=30)
         async with engine.begin() as conn:
             await _add_extension_column(conn)
+            # Today's scan reads overrides, which a later migration adds.
+            await conn.execute(
+                text(
+                    "CREATE TABLE admin_sync_overrides (device_id UUID, switch TEXT,"
+                    " value BOOLEAN, released_at TIMESTAMP WITH TIME ZONE)"
+                )
+            )
             user = await _user(conn)
             device = (
                 await conn.execute(
@@ -469,6 +476,8 @@ async def test_the_merged_rows_keep_the_reminder_scan_quiet(
             await _row(conn, user, 7001, 3, due=due)
         factory = build_session_factory(engine)
         assert await _reminded(factory, test_settings) == {1, 2, 3}
+        async with engine.begin() as conn:
+            await conn.execute(text("DROP TABLE admin_sync_overrides"))
 
         _alembic(migration_db_url, "upgrade", "head")
         assert await _reminded(factory, test_settings) == {3}

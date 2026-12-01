@@ -6,12 +6,11 @@ from datetime import UTC, datetime
 
 import structlog
 from fastapi import APIRouter, HTTPException, Request, status
-from sqlalchemy import exists, select, update
+from sqlalchemy import exists, select
 
 from server.auth.crypto import CredentialCipher, build_credential_aad
 from server.auth.dependencies import AnyAppVersionDep
 from server.auth.models import (
-    CredentialStatus,
     ExternalAccount,
     ExternalAccountCredential,
     UserDevice,
@@ -29,7 +28,7 @@ from server.auth.schemas import (
     UserOut,
 )
 from server.db import SessionDep
-from server.syncjobs.models import SyncJob, SyncJobStatus
+from server.syncjobs.credentials import revive_credentials
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 logger = structlog.get_logger(__name__)
@@ -210,27 +209,8 @@ async def update_credentials(
         credential.aad = encrypted.aad
         credential.rotated_at = now
 
-    was_invalid = account.credential_status != CredentialStatus.active.value
-    account.credential_status = CredentialStatus.active.value
     account.last_auth_success_at = now
-    account.last_auth_error = None
-
-    if was_invalid:
-        await session.execute(
-            update(SyncJob)
-            .where(
-                SyncJob.user_id == auth.user_id,
-                SyncJob.status == SyncJobStatus.disabled.value,
-            )
-            .values(
-                status=SyncJobStatus.pending.value,
-                run_after=now,
-                attempts=0,
-                locked_by=None,
-                locked_at=None,
-                last_error=None,
-            )
-        )
+    await revive_credentials(session, account)
     # The token is stored first, so a failed name write cannot cost it.
     await session.commit()
     await service.try_store_display_name(

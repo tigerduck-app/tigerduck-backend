@@ -71,3 +71,16 @@ async def ensure_sync_jobs(
             where=(SyncJob.status == SyncJobStatus.disabled.value),
         )
     )
+
+
+def request_run(job: SyncJob, now: datetime) -> None:
+    """Queues `job` to run now at high priority, as the app's run-now does:
+    a failed job starts its attempts over. The request's time is kept for
+    the app's cooldown."""
+    if job.status == SyncJobStatus.failed.value:
+        job.attempts = 0
+    job.status = SyncJobStatus.pending.value
+    job.priority = 1
+    job.run_after = now
+    # Reassign (not mutate) so SQLAlchemy detects the JSONB change.
+    job.cursor = {**(job.cursor or {}), "manual_requested_at": now.isoformat()}

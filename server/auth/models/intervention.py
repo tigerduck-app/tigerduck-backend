@@ -34,6 +34,11 @@ SWITCH_COLUMNS = {
     "bulletin_push": "bulletin_push_enabled",
 }
 
+# The switches the server acts on (`effective` in server/auth/switch_overrides.py),
+# the only ones an override can change. The others are read only by the
+# shared-data cleanup, which an override never counts in (Q56).
+OVERRIDABLE_SWITCHES = ("cloud_sync", "server_push", "bulletin_push")
+
 REASON_CODES = ("student_request", "support_case", "bug_investigation", "data_repair", "test")
 
 
@@ -44,13 +49,16 @@ def _among(column: str, values) -> str:
 class AdminSyncOverride(Base):
     """An operator's value for a device's switch. It holds until the app
     changes or reports that switch (`released_by` app_change or app_report),
-    the operator undoes it, or a later override replaces it."""
+    the operator undoes it, a later override replaces it, or the device
+    signs out."""
 
     __tablename__ = "admin_sync_overrides"
     __table_args__ = (
-        CheckConstraint(_among("switch", SWITCH_COLUMNS), name="chk_admin_sync_overrides_switch"),
         CheckConstraint(
-            _among("released_by", ("app_change", "app_report", "undo", "replaced")),
+            _among("switch", OVERRIDABLE_SWITCHES), name="chk_admin_sync_overrides_switch"
+        ),
+        CheckConstraint(
+            _among("released_by", ("app_change", "app_report", "undo", "replaced", "signed_out")),
             name="chk_admin_sync_overrides_released_by",
         ),
         CheckConstraint(
@@ -105,6 +113,7 @@ class StudentIntervention(Base):
         foreign_key_index("student_interventions", "device_id"),
         foreign_key_index("student_interventions", "override_id"),
         foreign_key_index("student_interventions", "undone_by"),
+        Index("uq_student_interventions_request", "request_id", unique=True),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -129,3 +138,6 @@ class StudentIntervention(Base):
     undone_by: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("student_interventions.id", ondelete="SET NULL"), nullable=True
     )
+    # The portal's id for one confirmed run, so a retried request answers
+    # the first run rather than repeating it.
+    request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
