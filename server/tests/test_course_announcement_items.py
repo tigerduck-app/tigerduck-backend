@@ -1832,6 +1832,28 @@ async def test_a_change_added_by_hand_and_deleted_stated_again_waits_on_a_choice
     assert await announcement_course.changes() == []
 
 
+async def test_a_change_added_by_hand_moved_then_deleted_is_matched_as_first_added(
+    announcement_course,
+):
+    key = await announcement_course.post()
+    change = await announcement_course.applied(key, date(2026, 11, 19))
+    await _by_hand_on_change(announcement_course, change, "edited")
+    async with announcement_course.factory() as session:
+        await session.execute(text(
+            "UPDATE course_changes SET start_date = '2026-11-16', end_date = '2026-11-16'"
+            " WHERE id = :id"
+        ), {"id": change})
+        await session.commit()
+    await _by_hand_on_change(announcement_course, change, "deleted")
+
+    await announcement_course.post(text="提醒：11/19（四）停課", edited=timedelta(hours=1))
+    await announcement_course.extract(CANCEL_19, auto_apply=True)
+
+    item = (await announcement_course.items())[-1]
+    assert (item.action, item.state, item.deleted_change_id) == ("add", "pending", change)
+    assert await announcement_course.changes() == []
+
+
 async def test_a_change_an_operator_deleted_is_not_what_another_day_states(
     announcement_course,
 ):

@@ -557,11 +557,14 @@ async def _hand_changes(
         )
         .order_by(CourseChangeHistory.id)
     )
-    for h in history:
-        if h.action == "edited":
-            edits[h.change_id] = (h.changed_by, h.changed_at)
-        else:
+    rows = history.all()
+    # A deleted change counts as each of the values it had before each write.
+    deleted = {h.change_id for h in rows if h.action == "deleted"}
+    for h in rows:
+        if h.change_id in deleted:
             deletions.append((h.before["course_no"], _kept_payload(h.before), h.change_id))
+        else:
+            edits[h.change_id] = (h.changed_by, h.changed_at)
     return edits, deletions
 
 
