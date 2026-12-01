@@ -274,27 +274,6 @@ async def user_stats(pool=Depends(get_pool)) -> dict:
     }
 
 
-# shortcut: the Status table filters in the browser, so the list is capped;
-# page it on the server once users outgrow this.
-_LIST_LIMIT = 5000
-
-_LIST_SQL = f"""
-SELECT id, student_id, display_name, created_at, platforms, last_active_at, cloud_sync,
-       account_state AS account
-FROM ({STUDENT_ROWS_SQL}) s
-ORDER BY last_active_at DESC NULLS LAST, created_at DESC
-LIMIT $1
-"""
-
-
-@router.get("")
-async def list_users(request: Request, pool=Depends(get_pool)) -> dict:
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(_LIST_SQL, _LIST_LIMIT)
-        await audit(conn, request, "user.list", count=len(rows))
-    return {"items": [dict(r) for r in rows], "limit": _LIST_LIMIT}
-
-
 _USER_SQL = f"""
 SELECT u.id, u.student_id, u.display_name, u.locale, u.created_at,
        {ACCOUNT_STATE} AS account, {_CLASS_REMINDERS_ON} AS class_reminders
