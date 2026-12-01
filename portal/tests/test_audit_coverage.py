@@ -20,6 +20,7 @@ READ_ONLY_WRITES = {
     ("backup.py", "stage_upload"),
     ("custom_push.py", "preview"),
     ("custom_push.py", "hold_audience"),
+    ("student.py", "preview_intervention"),
 }
 # Writes the backend's admin listener records in admin_audit_log itself, in
 # the change's transaction, with the operator `forward_to_backend` names in
@@ -31,6 +32,8 @@ BACKEND_AUDITED_WRITES = {
     ("links.py", "create_link"),
     ("links.py", "test_link"),
     ("links.py", "update_link"),
+    ("student.py", "intervene"),
+    ("student.py", "undo_intervention"),
     *(
         ("tls_pins.py", name)
         for name in (

@@ -493,8 +493,8 @@ Sessions.
   most 200 characters.
 - Opening the page writes an audit row `student.view` (target internal id, no search text), as each tab's read
   does, once per operator and account in 10 minutes.
-- Until the tables of migrations 5 to 7 land, the reads answer from what exists:
-  `account.failure`, `notifications`, `overrides` and `applies` are empty, and `attempts` lists
+- Until the tables of migrations 6 and 7 land, the reads answer from what exists:
+  `account.failure`, `notifications` and `applies` are empty, and `attempts` lists
   settled deliveries (`push_deliveries`). A job is `stuck` while running with a lock older than
   `sync_job_stale_lock_minutes` (10), `queued` when pending and due, `idle` otherwise. The timeline
   shows sign-ins (a session no rotation replaced), session ends other than rotations, sync runs,
@@ -502,6 +502,11 @@ Sessions.
 
 Behaviour the backend must keep:
 
+- `switches` are what the server acts on: an override's value while it holds, else the app's;
+  `overrides` marks the held ones. An override replaced by a later one is released as `replaced`.
+- A run sends the preview it showed back as `expect`. `resend_push` refuses Live Activity updates
+  and sync triggers. `reset_moodle_sign_in` refuses (409) when no Moodle token is stored, since
+  the next sync would fail at once; the student signs in again in the app instead.
 - Each intervention runs in one transaction that also writes the audit row and the
   `student_interventions` row. Preview and run compute before and after the same way; the run
   sends the preview's before values back and is refused (409) when they changed.

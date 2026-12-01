@@ -15,11 +15,15 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 
 from ..audit import audit
 from ..db import get_pool
+from ..operator_text import Reason
 from .moodle._push_queue import payload_of, queued, summary
+from .moodle.push import forward_to_backend, run_pipeline_now
 from .users import (
     ACCOUNT_STATE,
     CHANGES_SQL,
@@ -38,7 +42,7 @@ router = APIRouter(prefix="/api/students/{user_id}")
 
 VIEW = "student.view"
 PAGE = 40
-KINDS = ("sign_in", "sync", "push", "course_change", "session")
+KINDS = ("sign_in", "sync", "push", "course_change", "session", "intervention")
 SWITCHES = {
     "cloud_sync": "cloud_sync_enabled",
     "sync_courses": "sync_courses",
@@ -77,7 +81,14 @@ SELECT id, id::text AS device_id, client_device_id, platform, app_version, delet
            WHERE t.device_id = user_devices.id AND t.status = 'active'
              AND t.token_kind = 'standard'
            ORDER BY t.id DESC LIMIT 1
-       ) AS push_token
+       ) AS push_token,
+       (
+           SELECT json_object_agg(o.switch, json_build_object(
+               'value', o.value, 'at', o.created_at, 'by', o.created_by
+           ))
+           FROM admin_sync_overrides o
+           WHERE o.device_id = user_devices.id AND o.released_at IS NULL
+       ) AS overrides
 FROM user_devices
 WHERE user_id = $1 AND deleted_at IS NULL
 ORDER BY last_seen_at DESC NULLS LAST, created_at
@@ -134,6 +145,18 @@ UNION ALL
  FROM auth_sessions s
  WHERE s.user_id = $1 AND (s.revoked_at, 'e' || s.id) < ($2, $5) AND 'session' = ANY($3)
    AND s.revoked_reason NOT IN ('rotated', 'superseded')
+ ORDER BY 3 DESC, 2 DESC LIMIT $4)
+UNION ALL
+(SELECT 'intervention', 'i' || i.id, i.created_at, i.device_id::text,
+        jsonb_build_object('id', i.id, 'action', i.action, 'actor', i.actor,
+                           'reason_code', i.reason_code, 'reason', i.reason,
+                           'before', i.before, 'after', i.after,
+                           'undone', i.undone_by IS NOT NULL,
+                           'override', o.id IS NOT NULL, 'held', o.released_at IS NULL,
+                           'released_by', o.released_by)
+ FROM student_interventions i
+ LEFT JOIN admin_sync_overrides o ON o.id = i.override_id
+ WHERE i.user_id = $1 AND (i.created_at, 'i' || i.id) < ($2, $5) AND 'intervention' = ANY($3)
  ORDER BY 3 DESC, 2 DESC LIMIT $4)
 ORDER BY at DESC, id DESC
 LIMIT $4
@@ -204,6 +227,7 @@ async def _account(conn, request: Request, user_id: uuid.UUID) -> None:
 
 
 def _device(row) -> dict:
+    overrides = json.loads(row["overrides"]) if row["overrides"] else {}
     return {
         "device_id": row["device_id"],
         "client_device_id": row["client_device_id"],
@@ -216,8 +240,12 @@ def _device(row) -> dict:
         "notifications": None,
         "last_seen_at": row["last_seen_at"],
         "created_at": row["created_at"],
-        "switches": {key: row[column] for key, column in SWITCHES.items()},
-        "overrides": {},
+        # What the server acts on: an operator's override while it holds, else the app's value.
+        "switches": {
+            key: overrides[key]["value"] if key in overrides else row[column]
+            for key, column in SWITCHES.items()
+        },
+        "overrides": overrides,
     }
 
 
@@ -275,6 +303,36 @@ def _push_entry(d: dict) -> tuple[str, str | None, str, str]:
     return title, None, "bad", d["code"] or "Failed"
 
 
+def _undo_state(d: dict) -> str | None:
+    """Only a sync switch override has undo, and only while it holds (Q56)."""
+    if not d["override"]:
+        return None
+    if d["undone"]:
+        return "undone"
+    return "available" if d["held"] else "released"
+
+
+_UNDO_STATUS = {"released": "Released: the app reported", "undone": "Undone"}
+
+
+def _intervention_entry(d: dict) -> tuple[str, str | None, str, str, dict]:
+    before, after = d["before"], d["after"]
+    undo = _undo_state(d)
+    shown = {
+        "id": str(d["id"]),
+        "action": d["action"],
+        "actor": d["actor"],
+        "reason_code": d["reason_code"],
+        "reason": d["reason"],
+        "before": before.get("value", ""),
+        "after": after.get("value", ""),
+        "undo": undo,
+    }
+    if after.get("switch"):
+        shown["switch"] = after["switch"]
+    return before.get("title", d["action"]), before.get("target"), "ok", _UNDO_STATUS.get(undo, "Done"), shown
+
+
 def _sync_entry(d: dict) -> tuple[str, str | None, str, str]:
     title = f"Moodle sync: {d['job_type']}"
     if d["status"] == "succeeded":
@@ -303,6 +361,8 @@ def _entry(row) -> dict:
     elif kind == "session":
         title, tone, status = _SESSION_ENDS.get(d["reason"], ("Session ended", "off", "Ended"))
         detail = None
+    elif kind == "intervention":
+        title, detail, tone, status, extra["intervention"] = _intervention_entry(d)
     elif d.get("created"):
         title, detail, tone, status = "Account created", None, "ok", "Created"
     else:
@@ -347,7 +407,7 @@ async def timeline(
 # The page's cursor is the last entry's time and id, since entries can share a time.
 _CURSOR = "~"
 # The ids _TIMELINE_SQL gives its entries.
-_ENTRY_ID = re.compile(r"a|[rcse][0-9]+|p[0-9]+-[0-9]+")
+_ENTRY_ID = re.compile(r"a|[rcsei][0-9]+|p[0-9]+-[0-9]+")
 
 
 def _cursor(before: str | None) -> tuple[datetime, str]:
@@ -494,3 +554,45 @@ async def sessions(
         await _account(conn, request, user_id)
         rows = await conn.fetch(_SESSIONS_SQL, user_id)
     return {"sessions": [dict(r) for r in rows]}
+
+
+# Interventions run on the backend's admin listener
+# (server/routes/student_interventions.py), which uses the server's own push
+# pipeline, sync and sign-out code and writes the audit row in the same
+# transaction as the change.
+JsonBody = Annotated[dict, Body()]
+
+
+class InterventionRequest(BaseModel):
+    """The backend checks the rest; the student's history keeps the reason."""
+
+    model_config = ConfigDict(extra="allow")
+    reason: Reason
+
+
+def _admin_path(user_id: uuid.UUID, rest: str) -> str:
+    return f"/admin/students/{user_id}/{rest}"
+
+
+@router.post("/interventions/preview")
+async def preview_intervention(user_id: uuid.UUID, request: Request, body: JsonBody) -> JSONResponse:
+    return await forward_to_backend(request, "POST", _admin_path(user_id, "interventions/preview"), body)
+
+
+@router.post("/interventions")
+async def intervene(user_id: uuid.UUID, request: Request, body: InterventionRequest) -> JSONResponse:
+    sent = body.model_dump()
+    answer = await forward_to_backend(request, "POST", _admin_path(user_id, "interventions"), sent)
+    # The push goes now rather than at the next scheduled tick.
+    if answer.status_code == 200 and sent.get("action") in ("resend_push", "test_push"):
+        await run_pipeline_now(request, what=f"student {sent['action']}")
+    return answer
+
+
+@router.post("/interventions/{intervention_id}/undo")
+async def undo_intervention(
+    user_id: uuid.UUID, intervention_id: int, request: Request, body: InterventionRequest
+) -> JSONResponse:
+    return await forward_to_backend(
+        request, "POST", _admin_path(user_id, f"interventions/{intervention_id}/undo"), body.model_dump()
+    )

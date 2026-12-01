@@ -46,7 +46,7 @@ function Form({ studentId, request, onClose }: { studentId: string; request: Req
     mutationFn: () =>
       iv
         ? api(`/api/students/${studentId}/interventions/${iv.id}/undo`, { method: "POST", json: { reason_code: code, reason: reason.trim() } })
-        : api(`/api/students/${studentId}/interventions`, { method: "POST", json: { ...body, reason_code: code, reason: reason.trim() } }),
+        : api(`/api/students/${studentId}/interventions`, { method: "POST", json: { ...body, reason_code: code, reason: reason.trim(), expect: shown } }),
     onSuccess: async () => {
       toast.success(shown ? `${shown.title}: done` : "Done");
       onClose();

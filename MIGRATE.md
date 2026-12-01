@@ -52,6 +52,20 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   2.9) instead of tailing containers, so the portal joins
   `tigerduck-monitoring`; `./start.sh` recreates it on the new network.
   Searching by student writes `logs.search_by_student` audit rows.
+- **Student interventions** (`docs/portal/MOCK-SPEC.md` 2.7): the
+  Student page's actions run on the admin listener
+  (`server/routes/student_interventions.py`). Each previews its before and
+  after, runs only on the before values the operator saw (409 otherwise),
+  and writes a `student_interventions` row with the reason and an audit row
+  with only `reason_code`. A sync switch change is an override in
+  `admin_sync_overrides`, never the device's column. The server acts on it
+  (sync claims, reminders, sync triggers, bulletins, custom push targeting,
+  reauth pushes) until the app sends that switch again on register or
+  preferences, which releases it.
+- **Migration `8d4f1b6e2a90`** adds `admin_sync_overrides`,
+  `student_interventions` (both deleted with the account) and
+  `admin_audit_log.reason_code`. Audit rows were already kept 3 years
+  (`admin_audit_retention_days`).
 - Rollback keeps the schema: stop the backend, run
   `docker compose run --rm --no-deps backend alembic stamp c7e5a1f3d9b2` on
   4.10.0, check out 4.9.1 and run `./start.sh`. 4.9.1's portal leaves
@@ -59,6 +73,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `logs.search_by_student` rows stay in its audit log. 4.9.1 ignores the minimums
   and stamps no version, so after rolling forward again the meter reads low
   until devices register again.
+  4.9.1 ignores the overrides, so the app's own switches apply; an override
+  still held when 4.10.0 returns applies again until the app reports that
+  switch.
 
 ## Upgrading to 4.9.1
 
