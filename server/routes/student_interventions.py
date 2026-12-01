@@ -185,10 +185,10 @@ def _device_label(device: UserDevice) -> str:
     return f"{device.device_model or device.platform} {device.client_device_id[:6]}"
 
 
-async def _device(ctx: Context) -> UserDevice:
+async def _device(ctx: Context, *, lock: bool = False) -> UserDevice:
     if ctx.body.device_id is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "device_id is required")
-    device = await ctx.session.get(UserDevice, ctx.body.device_id)
+    device = await ctx.session.get(UserDevice, ctx.body.device_id, with_for_update=True if lock else None)
     if device is None or device.user_id != ctx.user.id or device.deleted_at is not None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "device_id is not this student's device"
@@ -214,7 +214,9 @@ async def _sync_switch(ctx: Context) -> Plan:
     body = ctx.body
     if body.switch is None or body.value is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "switch and value are required")
-    device = await _device(ctx)
+    # The device before its override, the order the app's own switch report
+    # takes them in (server/auth/switch_overrides.py apply_app_switches).
+    device = await _device(ctx, lock=True)
     app_value = getattr(device, SWITCH_COLUMNS[body.switch])
     held = await _held(ctx.session, device.id, body.switch)
     now_value, source = (held.value, "admin") if held else (app_value, "app")
@@ -707,6 +709,8 @@ async def undo(
     done = await session.get(StudentIntervention, intervention_id, with_for_update=True)
     if done is None or done.user_id != ctx.user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "intervention not found")
+    if done.device_id is not None:
+        await session.get(UserDevice, done.device_id, with_for_update=True)
     override = (
         await session.get(AdminSyncOverride, done.override_id, with_for_update=True)
         if done.override_id

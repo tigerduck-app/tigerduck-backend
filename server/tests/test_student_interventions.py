@@ -9,7 +9,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from server.admin_audit import AdminAuditLog, AdminPreview
 from server.auth.models import (
@@ -127,6 +127,31 @@ async def test_a_switch_override_holds_until_the_app_reports_it(admin_client):
 
     undone = await _undo(admin_client, user_id, entry["intervention"]["id"])
     assert undone.status_code == 409
+
+
+async def test_an_override_and_its_undo_lock_the_device_before_the_override(admin_client):
+    # The app's switch report locks them in this order; the other would deadlock with it.
+    user_id, phone = await _student(admin_client)
+    body = {"action": "sync_switch", "device_id": str(phone), "switch": "cloud_sync", "value": False}
+    locks: list[str] = []
+
+    def seen(conn, cursor, statement, *args):
+        if "FOR UPDATE" in statement:
+            locks.extend(t for t in ("user_devices", "admin_sync_overrides") if f"FROM {t}" in statement)
+
+    engine = admin_client.app.state.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        _, ran = await _run(admin_client, user_id, body)
+        assert ran.status_code == 200, ran.text
+        ran_locks, locks[:] = list(locks), []
+        undone = await _undo(admin_client, user_id, ran.json()["entry"]["intervention"]["id"])
+        assert undone.status_code == 200, undone.text
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+
+    assert ran_locks == ["user_devices", "admin_sync_overrides"] * 2
+    assert locks == ["user_devices", "admin_sync_overrides"]
 
 
 async def test_an_override_is_undone_while_it_holds(admin_client):
