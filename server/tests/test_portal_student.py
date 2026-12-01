@@ -359,12 +359,23 @@ async def test_the_records_show_on_the_student_page(pool, db_session):
         " '{\"kind\": \"reauth\"}'::jsonb, 'sent') RETURNING id",
         user.id,
     )
-    for at, code in ((NOW - timedelta(days=3), "old"), (NOW - timedelta(hours=2), "moodle_verification_failed"),
-                     (NOW - timedelta(hours=1), "moodle_unreachable")):
+    # Before the last sign-in; answered by a later session; routine; and two that count.
+    for at, stage, code in (
+        (NOW - timedelta(days=3), "login", "old"),
+        (NOW - timedelta(hours=3), "refresh", "session_revoked"),
+        (NOW - timedelta(hours=2), "login", "moodle_verification_failed"),
+        (NOW - timedelta(minutes=90), "refresh", "refresh_duplicate"),
+        (NOW - timedelta(hours=1), "login", "moodle_invalid_token"),
+    ):
         await pool.execute(
             "INSERT INTO auth_attempts (user_id, device_id, stage, code, at)"
-            " VALUES ($1, $2, 'login', $3, $4)", user.id, phone.id, code, at,
+            " VALUES ($1, $2, $3, $4, $5)", user.id, phone.id, stage, code, at,
         )
+    db_session.add(AuthSession(
+        user_id=user.id, device_id=phone.id, refresh_token_hash="r",
+        issued_at=NOW - timedelta(hours=2, minutes=30), expires_at=NOW + timedelta(days=30),
+    ))
+    await db_session.commit()
     await pool.execute(
         "INSERT INTO device_switch_changes (user_id, device_id, switch, value)"
         " VALUES ($1, $2, 'cloud_sync_enabled', false)", user.id, phone.id,
@@ -384,7 +395,7 @@ async def test_the_records_show_on_the_student_page(pool, db_session):
     queue = await routes.push_queue(user.id, _request(), pool=pool)
 
     failure = shown["account"]["failure"]
-    assert (failure["stage"], failure["code"], failure["count"]) == ("login", "moodle_unreachable", 2)
+    assert (failure["stage"], failure["code"], failure["count"]) == ("login", "moodle_invalid_token", 2)
     assert shown["devices"][0]["notifications"] == "denied"
     titled = {(e["kind"], e["title"], e["status"]) for e in entries}
     assert {

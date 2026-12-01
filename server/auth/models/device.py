@@ -21,8 +21,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from server.db import Base, foreign_key_index
+from server.db import Base, among, foreign_key_index
 from .enums import PushTokenStatus
+from .records import NOTIFICATION_PERMISSIONS
 
 # User and UserDevice reference each other, so a runtime import here
 # would be a cycle. Both references are annotations, and with
@@ -161,7 +162,7 @@ class UserDevice(Base):
             name="chk_device_platform",
         ),
         CheckConstraint(
-            "notification_permission IN ('allowed', 'denied', 'provisional')",
+            among("notification_permission", NOTIFICATION_PERMISSIONS),
             name="chk_user_devices_notification_permission",
         ),
     )

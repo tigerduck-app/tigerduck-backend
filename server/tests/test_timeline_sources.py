@@ -23,7 +23,8 @@ from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
 from server.auth.rate_limit import SlidingWindowLimiter
 from server.auth.refusals import refresh_code
 from server.auth.retention import prune_timeline_records
-from server.auth.schemas import NotificationPermission
+from server.auth.schemas import DevicePreferencesV3Request, NotificationPermission
+from server.auth.switch_overrides import APP_SWITCH_COLUMNS
 from server.db import build_session_factory
 from server.tests.test_user_devices_v3 import bearer, do_login, login_body
 
@@ -79,6 +80,29 @@ async def test_a_refused_refresh_and_moodle_token_are_recorded(client):
         (phone.id, "credentials", "moodle_invalid_token"),
         (phone.id, "refresh", "session_revoked"),
     ]
+
+
+async def test_an_outage_is_no_refusal(client):
+    login = await do_login(client)
+    client.app.state.moodle_verifier = StaticMoodleVerifier(
+        MoodleVerifyResult(ok=False, error="unreachable")
+    )
+
+    signed_in = await client.post("/v3/auth/login", json=login_body())
+    token = await client.patch(
+        "/v3/auth/credentials", headers=bearer(login), json={"moodle_token": "new"}
+    )
+
+    assert (signed_in.status_code, token.json()["updated"]) == (503, False)
+    assert await _rows(client, select(AuthAttempt.id)) == []
+
+
+def test_preferences_report_every_app_switch():
+    reported = {
+        name for name, field in DevicePreferencesV3Request.model_fields.items()
+        if field.annotation == bool | None
+    }
+    assert reported == set(APP_SWITCH_COLUMNS)
 
 
 def test_a_rotated_tokens_refusal_says_whether_it_was_reused():

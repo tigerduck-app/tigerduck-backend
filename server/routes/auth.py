@@ -70,7 +70,7 @@ async def login(
             client_ip=_client_ip(request),
         )
     except HTTPException as refused:
-        if refused.status_code != status.HTTP_429_TOO_MANY_REQUESTS:
+        if refusals.is_refusal(refused.status_code):
             await session.rollback()
             await refusals.record_login_refusal(
                 state.session_factory,
@@ -116,7 +116,7 @@ async def refresh(
     try:
         result = await service.refresh(session, settings, refresh_token=payload.refresh_token)
     except HTTPException as refused:
-        if settings.auth_refresh_hmac_key:
+        if settings.auth_refresh_hmac_key and refusals.is_refusal(refused.status_code):
             await session.rollback()
             await refusals.record_refresh_refusal(
                 request.app.state.session_factory,
@@ -180,13 +180,14 @@ async def update_credentials(
             user_id=str(auth.user_id),
             error=verify.error,
         )
-        await refusals.record_refusal(
-            request.app.state.session_factory,
-            "credentials",
-            f"moodle_{verify.error or 'rejected'}",
-            user_id=auth.user_id,
-            device_id=auth.device_id,
-        )
+        if verify.error != "unreachable":
+            await refusals.record_refusal(
+                request.app.state.session_factory,
+                "credentials",
+                f"moodle_{verify.error or 'rejected'}",
+                user_id=auth.user_id,
+                device_id=auth.device_id,
+            )
         return UpdateCredentialsResponse(updated=False)
 
     # Read again, locked: the account may have changed, or gone, while Moodle

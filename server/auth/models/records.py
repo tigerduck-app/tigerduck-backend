@@ -25,7 +25,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from server.db import Base, foreign_key_index
+from server.db import Base, among, foreign_key_index
 
 # Days each record is kept (R1, R20, R21, R3 in
 # _handoff/reviews/codex-portal-records-retention.md).
@@ -44,10 +44,6 @@ SYNC_APPLY_RESULTS = ("applied", "failed")
 NOTIFICATION_PERMISSIONS = ("allowed", "denied", "provisional")
 
 
-def _among(column: str, values) -> str:
-    return f"{column} IN ({', '.join(repr(v) for v in values)})"
-
-
 def _user_at(table: str) -> Index:
     return Index(f"idx_{table}_user", "user_id", text("at DESC"))
 
@@ -58,7 +54,7 @@ class AuthAttempt(Base):
 
     __tablename__ = "auth_attempts"
     __table_args__ = (
-        CheckConstraint(_among("stage", AUTH_STAGES), name="chk_auth_attempts_stage"),
+        CheckConstraint(among("stage", AUTH_STAGES), name="chk_auth_attempts_stage"),
         _user_at("auth_attempts"),
         Index("idx_auth_attempts_at", "at"),
         foreign_key_index("auth_attempts", "device_id"),
@@ -83,7 +79,7 @@ class PushAttempt(Base):
     __tablename__ = "push_attempts"
     __table_args__ = (
         CheckConstraint(
-            _among("result", ("accepted", "rejected")), name="chk_push_attempts_result"
+            among("result", ("accepted", "rejected")), name="chk_push_attempts_result"
         ),
         _user_at("push_attempts"),
         Index("idx_push_attempts_at", "at"),
@@ -137,7 +133,7 @@ class DeviceSyncApply(Base):
     __tablename__ = "device_sync_applies"
     __table_args__ = (
         CheckConstraint(
-            _among("result", SYNC_APPLY_RESULTS), name="chk_device_sync_applies_result"
+            among("result", SYNC_APPLY_RESULTS), name="chk_device_sync_applies_result"
         ),
         _user_at("device_sync_applies"),
         Index("idx_device_sync_applies_at", "at"),

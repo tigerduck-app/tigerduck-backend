@@ -200,11 +200,21 @@ _SWITCH_LABEL = {
     "sync_live_activity": "Live Activities",
 }
 
+# The refusals no later success of their stage answered: a sign-in, a session
+# issued by a sign-in or refresh, a Moodle token stored. A duplicate refresh
+# within the grace period is routine.
 _FAILURE_SQL = """
-SELECT stage, code, at, count(*) OVER () AS count
-FROM auth_attempts
-WHERE user_id = $1 AND at > COALESCE($2, '-infinity'::timestamptz)
-ORDER BY at DESC, id DESC
+SELECT a.stage, a.code, a.at, count(*) OVER () AS count
+FROM auth_attempts a
+WHERE a.user_id = $1 AND a.at > COALESCE($2, '-infinity'::timestamptz)
+  AND a.code <> 'refresh_duplicate'
+  AND NOT (a.stage = 'refresh' AND EXISTS (
+      SELECT 1 FROM auth_sessions s WHERE s.user_id = $1 AND s.issued_at > a.at))
+  AND NOT (a.stage = 'credentials' AND EXISTS (
+      SELECT 1 FROM external_accounts e
+      JOIN external_account_credentials c ON c.external_account_id = e.id
+      WHERE e.user_id = $1 AND COALESCE(c.rotated_at, c.created_at) > a.at))
+ORDER BY a.at DESC, a.id DESC
 LIMIT 1
 """
 

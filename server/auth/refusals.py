@@ -3,8 +3,10 @@ exists (`AuthAttempt`), which the portal's Student page shows. A refused
 request's session rolls back, so each is written in a session of its own; a
 failed write is logged and never replaces the refusal the app gets.
 
-A rate-limit refusal is not recorded: the limiter bounds the attempts it
-follows, which are, and nothing bounds the refusals themselves."""
+Only a 4xx refusal is recorded. A rate-limit refusal is not: the limiter
+bounds the attempts it follows, which are, and nothing bounds the refusals
+themselves. Nor is an outage, such as Moodle not answering, which is no
+fault of the account's."""
 
 from __future__ import annotations
 
@@ -27,6 +29,10 @@ logger = structlog.get_logger(__name__)
 Found = tuple[uuid.UUID, uuid.UUID | None, str] | None
 
 
+def is_refusal(status_code: int) -> bool:
+    return 400 <= status_code < 500 and status_code != 429
+
+
 async def _write(
     factory: async_sessionmaker[AsyncSession],
     stage: str,
@@ -38,8 +44,9 @@ async def _write(
             if found is not None:
                 user_id, device_id, code = found
                 session.add(AuthAttempt(user_id=user_id, device_id=device_id, stage=stage, code=code))
-    except SQLAlchemyError:
-        logger.exception("auth.refusal_not_recorded", stage=stage)
+    except SQLAlchemyError as error:
+        # Not `logger.exception`: the statement's parameters hold the student id.
+        logger.error("auth.refusal_not_recorded", stage=stage, error=type(error).__name__)
 
 
 async def record_refusal(

@@ -41,6 +41,11 @@ class Base(DeclarativeBase):
     """Declarative base for all ORM models."""
 
 
+def among(column: str, values: Iterable[str]) -> str:
+    """A CHECK constraint's `column IN (...)` over `values`."""
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
 def foreign_key_index(table: str, column: str) -> Index:
     """The index the foreign key on `table.column` finds its rows by when the
     row they refer to is deleted, which Postgres does not build by itself.
