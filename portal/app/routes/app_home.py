@@ -53,7 +53,7 @@ class GreetingBody(BaseModel):
     date_from: date | None
     date_to: date | None
     family: Literal["apple", "android"] | None
-    min_version: Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]+){0,2}$")] | None
+    min_version: Annotated[str, Field(max_length=32, pattern=r"^[0-9]+(\.[0-9]+){0,2}$")] | None
     weight: int = Field(ge=1, le=100)
     text_zh: TextZh
     text_en: TextEn
