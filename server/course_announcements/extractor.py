@@ -20,6 +20,7 @@ import structlog
 from sqlalchemy import exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from server.academic_calendar.periods import period_start
 from server.bulletins.jobs import claimable_bulletins
 from server.bulletins.llm.base import LLMError
 from server.bulletins.llm.openai_compat import OpenAICompatibleClient, llm_options
@@ -35,7 +36,6 @@ from server.course_announcements.models import (
     ItemState,
 )
 from server.db import session_scope
-from server.push.course_reminders import period_start
 
 logger = structlog.get_logger(__name__)
 

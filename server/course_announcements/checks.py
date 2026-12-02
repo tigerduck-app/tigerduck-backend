@@ -22,8 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.types import Date, SmallInteger, Text
 
 from server.academic_calendar.models import CourseChange, SemesterTerm
+from server.academic_calendar.periods import PERIOD_RANK
 from server.academic_calendar.terms import TermDates
-from server.push.course_reminders import PERIOD_RANK
 
 ROOM_MAX = 128
 # The fields of a change besides its days, which tell two changes of a day apart.
