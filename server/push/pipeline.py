@@ -605,6 +605,7 @@ async def _materialize(
         logger.info("push.device_gone", job_id=job.id, channel=job.channel)
         return False
     if job.channel == _RETIRED_CLASS_REMINDER_CHANNEL:
+        await _skip_pending_deliveries(session, job, "class_reminders_retired")
         _settle(
             job, status=PushJobStatus.cancelled, error="class_reminders_retired", now=now
         )
@@ -643,17 +644,7 @@ async def _materialize(
         # is pending, to its one device's one token, so nothing sent is
         # reported as cancelled; a deleted device row would leave the token
         # query above reaching the user's other devices.
-        await session.execute(
-            update(PushDelivery)
-            .where(
-                PushDelivery.push_job_id == job.id,
-                PushDelivery.status == PushDeliveryStatus.pending.value,
-            )
-            .values(
-                status=PushDeliveryStatus.skipped.value,
-                failure_code="stale_before_send",
-            )
-        )
+        await _skip_pending_deliveries(session, job, "stale_before_send")
         _settle(job, status=PushJobStatus.cancelled, error="stale_before_send", now=now)
         logger.info("push.session_reauth_stale", job_id=job.id)
         return False
@@ -951,6 +942,17 @@ async def _rechecked(
     # A savepoint, so a failed query leaves the job's transaction usable.
     async with session.begin_nested():
         return await recheck_class_start(session, job.payload or {}, tz=ZoneInfo(school_tz))
+
+
+async def _skip_pending_deliveries(session: AsyncSession, job: PushJob, reason: str) -> None:
+    await session.execute(
+        update(PushDelivery)
+        .where(
+            PushDelivery.push_job_id == job.id,
+            PushDelivery.status == PushDeliveryStatus.pending.value,
+        )
+        .values(status=PushDeliveryStatus.skipped.value, failure_code=reason)
+    )
 
 
 def _settle(job: PushJob, *, status: PushJobStatus, error: str, now: datetime) -> None:
