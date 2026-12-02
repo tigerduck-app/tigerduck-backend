@@ -407,7 +407,7 @@ tigerduck-backend/
 │   ├── sync/                    # v3 user sync: upload / changelog / serializers / retention / models
 │   ├── syncjobs/                # Server-side fetching: executor / credentials (Moodle token, invalidation) / moodle_client / assignments / provisioning
 │   ├── routes/                  # v3: auth / user_devices / sync / academics / overrides / settings_docs / bulletins_feed / bulletins_v3 / sync_jobs / schedule_v3 / live_activities_v3
-│   ├── push/                    # apns_client / fcm_client / router / pipeline (two-phase delivery) / reminders / course_reminders / class_starts / job_payloads
+│   ├── push/                    # apns_client / fcm_client / router / pipeline (two-phase delivery) / reminders / class_starts / job_payloads
 │   ├── scheduler/               # APScheduler runtime, dispatch, retention
 │   ├── bulletins/               # scraper / dedup / matcher / dispatcher (anonymous) / user_dispatch (logged-in) / taxonomy
 │   │   └── llm/                 # OpenAI-compatible client + prompt

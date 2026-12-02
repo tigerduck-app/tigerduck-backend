@@ -32,6 +32,25 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.11.0
+
+- **Class reminders are retired.** The server no longer files or sends the
+  class reminder push ("Class starting soon"); the class Live Activity
+  stays. Migration `5c1e8a2f7d3b` cancels the class reminders still queued
+  (`class_reminders_retired`) and skips their pending deliveries. It runs on
+  start, once the old containers have stopped, as `./start.sh` does, so no
+  old worker files new ones after it. Rolling back restores none of them.
+- Settings documents from apps that still send a `courses` section are
+  stored as before and not read.
+- `TIGERDUCK_COURSE_REMINDER_SCAN_INTERVAL_SECONDS`,
+  `TIGERDUCK_COURSE_REMINDER_WINDOW_HOURS` and
+  `TIGERDUCK_COURSE_REMINDER_DEFAULT_OFFSETS_MINUTES` are gone; a `.env`
+  that still sets them is ignored. `TIGERDUCK_COURSE_REMINDER_TIMEZONE`
+  stays, for the class Live Activity's day.
+- The portal's push check loses its Class reminder kind, and the user,
+  student and app version pages their Class reminders counts. Old `course`
+  rows keep their label.
+
 ## Upgrading to 4.10.0
 
 - **Minimum app versions** (`docs/portal/MOCK-SPEC.md` 2.2): App versions
