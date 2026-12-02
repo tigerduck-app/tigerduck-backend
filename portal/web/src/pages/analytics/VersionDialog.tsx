@@ -15,7 +15,6 @@ import type { FeatureKey } from "@/types/api";
 import type { AppFamily, VersionDetail } from "./types";
 
 const FEATURE_LABELS: [FeatureKey, string][] = [
-  ["class_reminders", "Class reminders"],
   ["bulletin_push", "Bulletin pushes"],
   ["live_activity", "Live Activities"],
   ["assignment_reminders", "Assignment reminders"],

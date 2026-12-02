@@ -17,7 +17,7 @@ import { PUSH_KIND_LABEL, type PushCheck, type PushKind, type StudentDevice } fr
 export function PushCheckDialog({ studentId, devices, open, onOpenChange }: { studentId: string; devices: StudentDevice[]; open: boolean; onOpenChange: (o: boolean) => void }) {
   const id = useId();
   const [device, setDevice] = useState(devices[0]?.device_id ?? "");
-  const [kind, setKind] = useState<PushKind>("class_reminder");
+  const [kind, setKind] = useState<PushKind>("assignment_reminder");
   const check = useMutation({
     mutationFn: () => api<PushCheck>(`/api/students/${studentId}/push-check`, { method: "POST", json: { device_id: device, kind } }),
   });
