@@ -789,7 +789,7 @@ wheels = [
 
 [[package]]
 name = "tigerduck-portal"
-version = "4.10.0"
+version = "4.11.0"
 source = { editable = "." }
 dependencies = [
     { name = "asyncpg" },
