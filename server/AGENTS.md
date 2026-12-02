@@ -109,10 +109,9 @@ server/
 │   │                          #   locally, and those that take a Time Sensitive one
 │   ├── submission_cancel.py   # on submission: cancel reminders, end Live Activity countdowns
 │   ├── sync_trigger.py        # the silent push asking devices to sync after a server write
-│   ├── notification_copy.py   # per-recipient copy: reauth, assignment and class
-│   │                          #   reminders
+│   ├── notification_copy.py   # per-recipient copy: reauth and assignment reminders,
+│   │                          #   an online class start's location
 │   ├── session_reauth.py      # asks a device left without a session to sign in again
-│   ├── course_reminders.py    # course reminder scan, and its check before sending
 │   ├── class_starts.py        # course changes applied to a class Live Activity start
 │   ├── custom_push_targeting.py   # who a custom push reaches: signed-in devices by the
 │   │                              #   pipeline's `deliverable`, anonymous ones for the
@@ -334,10 +333,11 @@ into the backend container via `docker-compose.yml`.
   cycle; its audit row keeps an HMAC of the student id under
   `TIGERDUCK_PORTAL_DEREGISTER_KEY`, never the id. Neither action takes a
   reason that names the student id it targets.
-- The `course` and `assignment` channels deliver to iPhone and iPad only
-  (`APPLE_HANDHELD_PLATFORMS`); Android posts its own class reminders.
-  The reminder scans file nothing for a user with no such device and
-  cancel what they filed. A device whose token is gone for now (APNs
+- The `assignment` channel delivers to iPhone and iPad only
+  (`APPLE_HANDHELD_PLATFORMS`). The reminder scan files nothing for a user
+  with no such device and cancels what it filed. The `course` channel's
+  class reminders are retired; its old rows stay until retention prunes
+  them. A device whose token is gone for now (APNs
   dropped it, the app has not registered a new one) keeps its filed
   reminders; only new ones wait for a token.
 - The assignment reminder scan files only for what the iPhone app lists in
@@ -392,18 +392,15 @@ into the backend container via `docker-compose.yml`.
   `due_wake` in the trigger's transaction and passes take an advisory lock,
   so a rerun never files a second. A due time more than an hour past gets
   none.
-- Class reminders and class Live Activity starts (`classPreparing`,
-  `inClass`) take the school's course changes (`academic_calendar/changes.py`)
-  per day and period: a change applies to the meeting that starts in one of
-  its periods. The scan applies them when it files a reminder, and the
-  pipeline again right before the first delivery: a cancelled class, or a
-  reminder's class moved since, is cancelled (`class_changed`), a start takes
-  the new room and times and waits for a later start, and a check that
-  cannot answer cancels the push (`unverified_before_send`). An assessment's
-  name begins a reminder's body, Chinese for a Chinese device locale
-  (`i18n.is_chinese`) and English otherwise, and an online class reads
-  `course_change_online` for its room in the device's language; both are
-  written per delivery in `_send_one` (`notification_copy`). A start sets
+- Class Live Activity starts (`classPreparing`, `inClass`) take the
+  school's course changes (`academic_calendar/changes.py`) per day and
+  period: a change applies to the meeting that starts in one of its
+  periods. The pipeline applies them right before the first delivery: a
+  cancelled class is cancelled (`class_changed`), a start takes the new room
+  and times and waits for a later start, and a check that cannot answer
+  cancels the push (`unverified_before_send`). An online class reads
+  `course_change_online` for its location in the device's language, written
+  per delivery in `_send_one` (`notification_copy`). A start sets
   `assessment` and, for a new room or an online class, `roomChanged`.
   Android paths read none of it; the app applies the feed itself.
 - The course change kinds are `cancelled`, `room`, `start`, `end`,
@@ -651,8 +648,8 @@ into the backend container via `docker-compose.yml`.
   lists; a hand-add sets `enrolled`. A roster records its arrival in
   `user_course_rosters`, and `/sync/full` asks for the current term's in
   `roster_requests` once that is `sync_roster_request_days` old. Every job
-  that reads a student's courses for class reminders, course changes or a
-  class table reads `enrolled` rows only.
+  that reads a student's courses for course changes or a class table reads
+  `enrolled` rows only.
 - An anonymous registration (`device_registrations`) belongs to the
   `device_secret` its app mints, since its `device_id` is shown in the
   apps' settings. The row keeps only the secret's SHA-256 hash

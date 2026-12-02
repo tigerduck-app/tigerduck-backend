@@ -20,15 +20,14 @@ from typing import Any, Literal
 
 
 # iOS stacks a push with every other one that carries the same `thread-id`.
-# Class and homework reminders get a stack each; everything else the server
-# sends — bulletins, operator pushes, account notices — shares one. School
-# mail, posted on the device, has a stack of its own. The Android app sorts
-# the same notifications into the same stacks.
-THREAD_COURSE = "course"
+# Homework reminders get a stack; everything else the server sends —
+# bulletins, operator pushes, account notices — shares one. School mail,
+# posted on the device, has a stack of its own. The Android app sorts the
+# same notifications into the same stacks.
 THREAD_ASSIGNMENT = "assignment"
 THREAD_OTHER = "other"
 
-_THREADS_BY_CHANNEL = {"course": THREAD_COURSE, "assignment": THREAD_ASSIGNMENT}
+_THREADS_BY_CHANNEL = {"assignment": THREAD_ASSIGNMENT}
 
 
 def thread_id_for(channel: str) -> str:

@@ -24,11 +24,11 @@ const KINDS: [weight: number, make: Make][] = [
   }],
   [16, (r, _u, d) => {
     const bad = r() < 0.03;
-    return [bad ? "warning" : "info", "backend", "push.send", [["kind", ["class_reminder", "assignment_reminder", "bulletin", "live_activity"][Math.floor(r() * 4)]], ["device_id", d], ["provider", r() < 0.75 ? "apns" : "fcm"], ["status", bad ? "rejected" : "accepted"], ...(bad ? ([["reason", "BadDeviceToken"]] as [string, string][]) : [])]];
+    return [bad ? "warning" : "info", "backend", "push.send", [["kind", ["assignment_reminder", "bulletin", "live_activity"][Math.floor(r() * 3)]], ["device_id", d], ["provider", r() < 0.75 ? "apns" : "fcm"], ["status", bad ? "rejected" : "accepted"], ...(bad ? ([["reason", "BadDeviceToken"]] as [string, string][]) : [])]];
   }],
   [6, (r) => ["warning", "backend", "moodle.request", [["host", "moodle.example.edu"], ["status", r() < 0.5 ? "503" : "429"], ["attempt", String(1 + Math.floor(r() * 3))]]]],
   [6, (r, u, d) => ["info", "backend", "auth.refresh", [["user_id", u], ["device_id", d], ["rotated", "true"], ...(r() < 0.02 ? ([["reuse", "true"]] as [string, string][]) : [])]]],
-  [5, (r) => ["info", "backend", "job.finished", [["name", ["bulletin_poll", "class_reminders", "moodle_sync_batch", "retention_sweep"][Math.floor(r() * 4)]], ["ms", String(200 + Math.floor(r() * 4000))]]]],
+  [5, (r) => ["info", "backend", "job.finished", [["name", ["bulletin_poll", "moodle_sync_batch", "retention_sweep"][Math.floor(r() * 3)]], ["ms", String(200 + Math.floor(r() * 4000))]]]],
   [3, (r) => ["info", "backend", "llm.extract", [["announcement", String(48_000 + Math.floor(r() * 900))], ["items", String(Math.floor(r() * 3))], ["ms", String(1800 + Math.floor(r() * 3000))]]]],
   [2, (r) => ["info", "portal", "admin.action", [["action", ["course_change.update", "course_announcement.reject", "push.custom.send"][Math.floor(r() * 3)]], ["actor", "operator@example.com"]]]],
   [8, (r, _u, d) => ["debug", "backend", "cache.hit", [["key", ["timetable", "bulletins", "calendar"][Math.floor(r() * 3)]], ["device_id", d]]]],

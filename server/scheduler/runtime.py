@@ -38,7 +38,6 @@ from server.links.checker import run_link_checks
 from server.metrics import instrument_scheduler
 from server.push.custom_push_dispatcher import dispatch_pending_custom_pushes
 from server.push.router import PushRouter
-from server.push.course_reminders import scan_course_reminders
 from server.push.pipeline import PushPipelineWorker, run_push_tick
 from server.push.retention import prune_terminal_push_jobs
 from server.push.reminders import scan_assignment_reminders, wake_at_due_times
@@ -335,9 +334,6 @@ def build_scheduler(
         async def assignment_due_wake() -> None:
             await wake_at_due_times(session_factory)
 
-        async def course_reminder_scan() -> None:
-            await scan_course_reminders(session_factory, settings)
-
         async def bulletin_user_dispatch() -> None:
             await dispatch_user_bulletins(session_factory, settings)
 
@@ -373,16 +369,6 @@ def build_scheduler(
                 coalesce=True,
                 misfire_grace_time=30,
             )
-        scheduler.add_job(
-            course_reminder_scan,
-            trigger=IntervalTrigger(
-                seconds=settings.course_reminder_scan_interval_seconds
-            ),
-            id="course_reminder_scan",
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=60,
-        )
         scheduler.add_job(
             bulletin_user_dispatch,
             trigger=IntervalTrigger(

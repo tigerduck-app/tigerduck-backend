@@ -155,7 +155,6 @@ function Student({ student: s }: { student: StudentDetail }) {
           )}
         </Tile>
         <Tile label="Devices">{s.devices.length}</Tile>
-        <Tile label="Class reminders">{s.class_reminders ? "On" : "Off"}</Tile>
         <Tile label="Joined">
           {fullDate(s.created_at)}
           {s.locale && <span className="block text-xs font-normal text-ink-2">{s.locale}</span>}

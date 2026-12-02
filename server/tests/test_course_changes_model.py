@@ -162,7 +162,7 @@ async def _class_days(db_session, first, last, excluded=(), periods=None, schedu
 
 
 async def test_class_days_follow_the_term_holidays_weekdays_and_periods(db_session) -> None:
-    """The one computation the portal, the feed and the class reminders share."""
+    """The one computation the portal and the feed share."""
     await _term(db_session)
     db_session.add(
         AcademicHoliday(

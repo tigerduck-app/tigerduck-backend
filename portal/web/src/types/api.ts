@@ -109,11 +109,8 @@ export type UserStats = {
   devices: {
     /** `app_build` is new: CFBundleVersion on Apple, versionCode on Android; null before apps send it. */
     versions: { platform: string; app_version: string; app_build: string | null; devices: number }[];
-    /** Users with a signed-in device: what `class_reminders` counts out of. */
-    users: number;
-    /** Devices with each switch on; `class_reminders`, a user setting, counts users. */
+    /** Devices with each switch on. */
     features: Record<
-      | "class_reminders"
       | "bulletin_push"
       | "live_activity"
       | "assignment_reminders"
@@ -177,7 +174,6 @@ export type UserDetail = {
   locale: string | null;
   created_at: string;
   account: AccountState | null;
-  class_reminders: boolean;
   devices: UserDevice[];
   term: string | null;
   week_start: string;

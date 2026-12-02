@@ -97,7 +97,6 @@ export type Student = {
   display_name: string;
   created_at: string;
   account: AccountState | null;
-  class_reminders: boolean;
 };
 
 export type Device = {
@@ -163,7 +162,6 @@ function buildStudents(): Student[] {
       display_name: pick(rand, [...SURNAMES]) + pick(rand, GIVEN),
       created_at: minutesAgo(60 * 24 * (2 + Math.round(rand() ** 1.5 * 420))),
       account,
-      class_reminders: rand() < 0.86,
     };
   });
 }

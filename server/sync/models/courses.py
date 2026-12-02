@@ -175,7 +175,7 @@ class UserCourseOverride(Base):
         JSONB, default=dict, server_default="{}"
     )
 
-    # One name for readers without a locale (the class reminder copy). The
+    # One name for readers without a locale. The
     # academics PUT and the initial upload still send a locale-less
     # `custom_name`, which feeds both 'zh' and 'en' with the a1b2c3d4e5f6
     # backfill convention (`merge.set_locale_less_name`). A cleared name

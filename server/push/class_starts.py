@@ -39,7 +39,7 @@ async def recheck_class_start(
     if slot is None:
         return payload, timedelta(0)
     day = datetime.strptime(slot["day"], "%Y%m%d").date()
-    # The term the apps show that day, as the class reminder scan reads it.
+    # The term the apps show that day.
     term = await current_term_code(session, datetime.combine(day, time(12), tzinfo=tz))
     if term is None:
         return payload, timedelta(0)

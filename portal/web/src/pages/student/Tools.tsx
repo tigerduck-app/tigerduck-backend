@@ -146,7 +146,7 @@ export function SyncTabView({ studentId, deviceName }: { studentId: string; devi
 
 export function PushQueueView({ studentId, deviceName }: { studentId: string; deviceName: (id: string) => string | null }) {
   const q = useTab<PushQueueTab>(studentId, "push-queue");
-  const kind = (k: string) => PUSH_KIND_LABEL[k as PushKind] ?? k;
+  const kind = (k: string) => (k === "course_reminder" ? "Class reminder" : PUSH_KIND_LABEL[k as PushKind] ?? k);
   return (
     <Loaded q={q}>
       {(p) => (

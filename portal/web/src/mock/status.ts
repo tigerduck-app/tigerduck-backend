@@ -9,7 +9,6 @@ import { allDevices, allStudents, VERSIONS } from "./people";
 import { daysAgo, seeded, type Route } from "./util";
 
 const FEATURE_SHARE: Record<FeatureKey, number> = {
-  class_reminders: 0.86,
   bulletin_push: 0.71,
   live_activity: 0.58,
   assignment_reminders: 0.64,
@@ -22,7 +21,6 @@ function stats(): UserStats {
   const today = todayIso();
   const students = allStudents();
   const signedIn = allDevices().filter((d) => d.user_uuid);
-  const withDevices = new Set(signedIn.map((d) => d.user_uuid)).size;
   const thisMonday = mondayOf(today);
   const weekly = [96, 142, 88, 61, 54, 47, 39, 52, 44, 37, 33, 41];
   const daily = Array.from({ length: 90 }, (_, i) => {
@@ -43,9 +41,8 @@ function stats(): UserStats {
     active: { last_7d: 1104, daily },
     devices: {
       versions: VERSIONS,
-      users: withDevices,
       features: Object.fromEntries(
-        Object.entries(FEATURE_SHARE).map(([k, share]) => [k, Math.round((k === "class_reminders" ? withDevices : signedIn.length) * share)]),
+        Object.entries(FEATURE_SHARE).map(([k, share]) => [k, Math.round(signedIn.length * share)]),
       ) as Record<FeatureKey, number>,
       daily: Array.from({ length: 20 }, (_, i) => ({ day: daysAgo(19 - i), devices: signedIn.length - (19 - i) * 6 - Math.round(rand() * 4) })),
     },

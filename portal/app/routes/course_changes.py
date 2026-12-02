@@ -43,8 +43,7 @@ _ROOM_MAX = 128
 # The largest id a bigint holds; asyncpg refuses a larger int.
 BIGINT_MAX = 2**63 - 1
 
-# The term's enrolled rows with a course number, as the class reminder scan reads
-# them, and each course's row (`term_courses`, server/academic_calendar/models.py).
+# The term's enrolled rows with a course number, and each course's row (`term_courses`, server/academic_calendar/models.py).
 _LATEST = """
 WITH taken AS (
     SELECT * FROM user_courses

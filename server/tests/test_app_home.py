@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import time
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from server.app_home.models import AppVersionIcons, HomeGreeting, HomeSettings
 from server.db import build_session_factory
@@ -81,6 +81,32 @@ async def test_register_stores_the_icons_a_version_ships(client):
         stored = (await s.execute(select(AppVersionIcons))).scalars().one()
     assert (stored.family, stored.app_version, stored.icons) == ("apple", "4.2.0", ["Classic"])
     assert stored.first_seen_at == seen.first_seen_at
+
+
+async def test_a_known_version_s_report_only_updates_its_row(client):
+    # An insert there could add back a version another report just retired.
+    login = await do_login(client)
+    writes: list[str] = []
+
+    def seen(conn, cursor, statement, *args):
+        if "app_version_icons" in statement and not statement.lstrip().upper().startswith("SELECT"):
+            writes.append(statement.split()[0].upper())
+
+    async def register(icons: list[str]):
+        answer = await client.post("/v3/devices/register", headers=bearer(login), json={
+            "client_device_id": "iphone-abc", "platform": "ios", "app_version": "4.2.0", "app_icons": icons,
+        })
+        assert answer.status_code == 200, answer.text
+
+    await register(["Classic"])
+    engine = client.app.state.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        await register(["Classic", "Night"])
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+
+    assert writes == ["UPDATE"]
 
 
 async def test_only_a_phone_app_s_release_number_stores_icons_and_a_family_keeps_its_latest_few(

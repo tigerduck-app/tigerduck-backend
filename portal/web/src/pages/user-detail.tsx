@@ -218,7 +218,7 @@ function UserContent({ user }: { user: UserDetail }) {
         ))}
       </div>
 
-      <DevicesPanel devices={devices} classReminders={user.class_reminders} />
+      <DevicesPanel devices={devices} />
 
       {user.term && (
         <Card
@@ -261,7 +261,7 @@ function tokenLabel(d: UserDevice): string {
   return t.provider.toUpperCase();
 }
 
-function DevicesPanel({ devices, classReminders }: { devices: UserDevice[]; classReminders: boolean }) {
+function DevicesPanel({ devices }: { devices: UserDevice[] }) {
   const columns: Column<UserDevice>[] = [
     {
       key: "device",
@@ -308,7 +308,6 @@ function DevicesPanel({ devices, classReminders }: { devices: UserDevice[]; clas
       hide: "phone",
       cell: (d) => (
         <div className="flex flex-wrap gap-1.5">
-          <Toggle on={classReminders} label="Class" title="Class reminders" />
           <Toggle on={d.bulletin_push_enabled} label="Bulletins" title="Bulletin pushes" />
           <Toggle on={d.sync_live_activity} label="Live Activity" title="Live Activities" />
           <Toggle on={d.cloud_sync_enabled} label="Sync" title="Cloud sync" />

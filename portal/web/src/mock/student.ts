@@ -113,7 +113,6 @@ function detail(id: string): StudentDetail | DeletedStudent {
     display_name: s.display_name,
     created_at: s.created_at,
     locale: hash(id) % 9 === 0 ? "en" : "zh-Hant",
-    class_reminders: s.class_reminders,
     account: { state: s.account, last_sign_in_at: devices.length ? minutesAgo(60 * 24 * 9) : null, failure: failureOf(s) },
     devices,
     deleted: null,
@@ -127,7 +126,6 @@ let nextEntry = 1;
 
 /** A Taipei wall-clock time `days` ago, as an ISO instant. */
 const taipeiAt = (days: number, hhmm: string) => new Date(`${addDays(todayIso(), -days)}T${hhmm}:00+08:00`).toISOString();
-const weekday = (days: number) => new Date(`${addDays(todayIso(), -days)}T12:00:00+08:00`).getUTCDay() || 7;
 const minus = (hhmm: string, minutes: number) => {
   const [h, m] = hhmm.split(":").map(Number);
   const t = h * 60 + m - minutes;
@@ -173,27 +171,6 @@ function generate(s: Student): TimelineEntry[] {
           tone: failed ? "bad" : "ok",
           status: failed ? "merge_conflict" : "Applied",
           device_id: target.device_id,
-        });
-      }
-    }
-    // Class reminders, 10 minutes before each meeting.
-    for (const [code, name, room, meetings] of COURSES) {
-      for (const [wd, start] of meetings) {
-        if (wd !== weekday(day)) continue;
-        const at = taipeiAt(day, minus(start, 10));
-        if (Date.parse(at) > now) continue;
-        const roll = rand();
-        const holiday = day === 12 && code === "MA1001302";
-        const off = demo && day === 1 && code === "CS1001301";
-        out.push({
-          at,
-          kind: "push",
-          title: `Class reminder: ${name}`,
-          detail: holiday ? "Skipped: holiday" : off ? "Skipped: class cancelled (course change)" : `${code} · ${room}`,
-          tone: holiday || off ? "off" : roll < 0.03 ? "bad" : "ok",
-          status: holiday || off ? "Skipped" : roll < 0.03 ? (phone.push_token === "fcm" ? "UNREGISTERED" : "BadDeviceToken") : "Accepted",
-          device_id: phone.device_id,
-          push_job_id: 900_000 + Math.floor(rand() * 90_000),
         });
       }
     }
@@ -307,7 +284,6 @@ function pushCheck(studentId: string, body: { device_id?: string; kind?: PushKin
   const d = devicesOf(studentId).find((x) => x.device_id === body.device_id) ?? fail(422, "device_id is not this student's device");
   const kind = body.kind ?? fail(422, "kind is required");
   const st = stateOf(d);
-  const next = kind === "class_reminder" ? nextClass() : null;
   const sw = CHECK_KIND_SWITCH[kind];
   const perm = notifications(d);
   const checks: PushCheck["checks"] = [
@@ -315,21 +291,19 @@ function pushCheck(studentId: string, body: { device_id?: string; kind?: PushKin
     { id: "token", label: "Push token", ok: !!d.push_token, detail: d.push_token ? `${d.push_token.toUpperCase()}${d.push_token === "apns" ? " · production" : ""}` : "None registered" },
     { id: "platform", label: "Platform", ok: kind !== "live_activity" || d.platform === "ios", detail: kind === "live_activity" && d.platform !== "ios" ? `${platformLabel(d.platform)} has no Live Activities` : platformLabel(d.platform) },
     { id: "server_push", label: "Server push switch", ok: st.switches.server_push, detail: st.switches.server_push ? "On" : "Off on the device" },
-    kind === "class_reminder"
-      ? { id: "class_reminders", label: "Class reminders", ok: s.class_reminders, detail: s.class_reminders ? "On" : "Off for this student" }
-      : sw
-        ? { id: sw, label: SWITCH_LABEL[sw], ok: st.switches[sw], detail: st.switches[sw] ? "On" : "Off on the device" }
-        : { id: "kind", label: PUSH_KIND_LABEL[kind], ok: true, detail: "No switch" },
+    sw
+      ? { id: sw, label: SWITCH_LABEL[sw], ok: st.switches[sw], detail: st.switches[sw] ? "On" : "Off on the device" }
+      : { id: "kind", label: PUSH_KIND_LABEL[kind], ok: true, detail: "No switch" },
     { id: "permission", label: "Notifications on the device", ok: perm !== "denied", detail: perm === null ? "Not reported by this app version" : perm === "denied" ? "Denied in system settings" : perm === "provisional" ? "Provisional: delivered quietly" : "Allowed" },
     {
       id: "due",
       label: "Something to send",
-      ok: kind !== "class_reminder" || !!next,
-      detail: kind === "class_reminder" ? (next ? `Next class ${next.label}` : "No class in the next 7 days") : kind === "bulletin" ? "Matches 2 subscriptions" : "Event-driven",
+      ok: true,
+      detail: kind === "bulletin" ? "Matches 2 subscriptions" : "Event-driven",
     },
   ];
   const blocked = checks.find((c) => !c.ok);
-  return { verdict: blocked ? "blocked" : "would_send", blocked_by: blocked ? `${blocked.label}: ${blocked.detail}` : null, checks, next_at: !blocked && next ? next.at : null };
+  return { verdict: blocked ? "blocked" : "would_send", blocked_by: blocked ? `${blocked.label}: ${blocked.detail}` : null, checks, next_at: null };
 }
 
 // ---------------------------------------------------------------- interventions
@@ -546,7 +520,7 @@ function pushQueue(studentId: string): PushQueueTab {
   return {
     queued: next
       ? [
-          { id: 1_200_301, kind: "class_reminder", title: `上課提醒 ${next.label}`, fire_at: next.at, recipients: devs.filter((d) => d.platform !== "watchos" && d.platform !== "wearos").map((d) => ({ device_id: d.device_id, token_ready: !!d.push_token })) },
+          { id: 1_200_301, kind: "live_activity", title: `課程即時動態 ${next.label}`, fire_at: next.at, recipients: devs.filter((d) => d.platform === "ios").map((d) => ({ device_id: d.device_id, token_ready: !!d.push_token })) },
           { id: 1_200_355, kind: "assignment_reminder", title: "作業提醒 資料結構 HW6", fire_at: minutesAgo(-60 * 26), recipients: devs.slice(0, 1).map((d) => ({ device_id: d.device_id, token_ready: !!d.push_token })) },
         ]
       : [],
@@ -556,7 +530,7 @@ function pushQueue(studentId: string): PushQueueTab {
       return {
         id: 3_400_000 - i,
         at: minutesAgo(60 * 6 * i + 12),
-        kind: i % 4 === 3 ? "assignment_reminder" : "class_reminder",
+        kind: i % 4 === 3 ? "assignment_reminder" : "live_activity",
         device_id: d?.device_id ?? "",
         provider: d?.push_token ?? "apns",
         result: (bad ? "rejected" : "accepted") as PushQueueTab["attempts"][number]["result"],

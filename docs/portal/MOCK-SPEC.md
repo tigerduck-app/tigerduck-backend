@@ -273,8 +273,7 @@ row. Then the adoption chart and, phase 2, the minimum versions.
   stored on `user_devices`. An F-Droid build ("4.1.0-fdroid") is its own version row under its
   minor. A build of `null` is "unknown" (Q15).
 - `GET /api/analytics/app-versions/{family}/{version}` (new; replaces today's per-platform detail)
-  → `VersionDetail`. Every share is out of the version's devices, so class reminders, a student's
-  setting, count the devices of students who have them on.
+  → `VersionDetail`. Every share is out of the version's devices.
 - `GET /api/analytics/app-versions/daily?family=&days=7|30|90` (new) → `{ family, since, days: [{
   day,
   minors: { "4.1": 812, ... } }] }`. "Active" is a sign-in, refresh or sync that Taipei day (Q66),
@@ -470,7 +469,7 @@ the student id Q19 names, because Q63 keeps student ids out of URLs.
 
 Heading (name and student id dotted until the eye toggle), "Check a push", an Actions menu (re-run
 sync, clear stuck jobs, reset Moodle sign-in, delete shared sync data); four tiles (school account
-with the last failure's count and code, devices, class reminders, joined and locale); the devices
+with the last failure's count and code, devices, joined and locale); the devices
 table (platform, model, app version and build, OS, push token, notification permission, switches
 with admin overrides marked, last seen, a row menu: change a sync switch, send a test push,
 deregister); then tabs in the URL (`?tab=`): Timeline (default), Timetable, Sync, Push queue,
@@ -535,8 +534,8 @@ Behaviour the backend must keep:
 - `delete_sync_data` is separate; its preview counts what it deletes (courses, colours, custom
   names, assignments, skipped dates, tombstones) live.
 - `end_session` revokes the refresh token; `deregister_device` is today's soft delete.
-- The push check's kinds are `class_reminder`, `assignment_reminder`, `bulletin`, `live_activity`
-  and `sync_wake`; no course change push exists (a change holds or rewrites class reminders). It
+- The push check's kinds are `assignment_reminder`, `bulletin`, `live_activity` and `sync_wake`;
+  no course change push exists (a change holds or rewrites a class Live Activity start). It
   evaluates `recipient_rules` (server/push/pipeline.py), which the pipeline applies to its token
   query, and adds the notification permission once migration 6 stores it.
 - The push check calls the push pipeline's own predicates in order (account, token, platform
@@ -801,12 +800,12 @@ The student page and the push check read it.
 
 ### 3.4 Home greeting (Q38, Q62), both apps, phase 2
 
-- iOS: a `GreetingProvider` replaces `AppClock.now().greetingText()` in `HomeTitleBar`. Fetch
-  `/v4/app-home` once per Taipei day (launch, or foreground when the stored copy is from an earlier
-  day) and keep the rules and `fetched_at` in Defaults. Evaluate on every render: a window past
-  midnight belongs to the day it began, whose weekday and dates are checked; draw by weight seeded
-  by the device id, that start day and the sorted ids of the matching rules, so the greeting holds
-  while the same rules match that day.
+- iOS: a `GreetingProvider` replaces `AppClock.now().greetingText()` in `HomeTitleBar`.
+  Revalidate `/v4/app-home` with the stored ETag at launch and on every return to the app (an
+  unchanged answer is a 304) and keep the rules and `fetched_at` in Defaults. Evaluate on every
+  render: a window past midnight belongs to the day it began, whose weekday and dates are checked;
+  draw by weight seeded by the device id, that start day and the sorted ids of the matching rules,
+  so the greeting holds while the same rules match that day.
 - zh-Hant, zh-Hans and yue locales show `text_zh`, English locales `text_en`, every other locale
   the built-in greeting. No rules, no match, 7 days without a fetch, or an older app: the built-in
   greeting.
@@ -817,10 +816,10 @@ The student page and the push check read it.
 ### 3.5 Default icon (Q37, Q61), both apps, phase 2
 
 - iOS: the Default choice (`Defaults[.appIcon] == nil`) now means the first name in `icon_order`
-  that `AppIcon` has, else the primary icon. Apply it once per changed order at the next launch,
-  through `AppIconSwitch` (which already guards the system alert), and store the order applied. Any
-  other choice is never touched. macOS (no icon switch, `tools/macos-excluded-sources.txt`) and
-  watchOS keep theirs.
+  that `AppIcon` has, else the primary icon. Apply it once per changed order at the next launch or
+  return, through `AppIconSwitch` (which already guards the system alert), and store the order
+  applied. Any other choice is never touched. macOS (no icon switch,
+  `tools/macos-excluded-sources.txt`) and watchOS keep theirs.
 - Register sends `app_icons`: `AppIcon.allCases.map(\.rawValue)`.
 - Android (Sam): `<activity-alias>` and `setComponentEnabledSetting(..., DONT_KILL_APP)`; the
   launcher may close the open window or drop pinned shortcuts (accepted, Q61). Once per changed

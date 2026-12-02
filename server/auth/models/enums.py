@@ -24,8 +24,8 @@ class UserDevicePlatform(StrEnum):
     web = "web"
 
 
-#: iPhone and iPad: the only platforms the backend sends assignment and
-#: class reminders to, and the only ones a credential reauth push is filed for.
+#: iPhone and iPad: the only platforms the backend sends assignment
+#: reminders to, and the only ones a credential reauth push is filed for.
 #: Listing what is included rather than what is not makes a platform added
 #: later fail closed. A tuple, so it serves a Python `in` check and a SQL
 #: `IN (...)` alike, in a stable order.
