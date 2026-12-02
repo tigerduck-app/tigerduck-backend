@@ -32,6 +32,30 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.11.0
+
+- **Class reminders are retired.** The server no longer files or sends the
+  class reminder push ("Class starting soon"); the class Live Activity
+  stays. Migration `5c1e8a2f7d3b` cancels the class reminders still queued
+  (`class_reminders_retired`) and skips their pending deliveries. It runs on
+  start, once the old containers have stopped, as `./start.sh` does, so no
+  old worker files new ones after it, and the pipeline cancels any job on
+  that channel it still finds.
+- Settings documents from apps that still send a `courses` section are
+  stored as before and not read.
+- `TIGERDUCK_COURSE_REMINDER_SCAN_INTERVAL_SECONDS`,
+  `TIGERDUCK_COURSE_REMINDER_WINDOW_HOURS` and
+  `TIGERDUCK_COURSE_REMINDER_DEFAULT_OFFSETS_MINUTES` are gone; a `.env`
+  that still sets them is ignored. `TIGERDUCK_COURSE_REMINDER_TIMEZONE`
+  stays, for the class Live Activity's day.
+- The portal's push check loses its Class reminder kind, and the user,
+  student and app version pages their Class reminders counts. Old `course`
+  rows keep their label.
+- Rollback: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic downgrade a3d8f2c6e1b7`,
+  then check out 4.10.0 and run `./start.sh`. The downgrade changes no row:
+  the class reminders it cancelled stay cancelled, and 4.10.0 files new ones.
+
 ## Upgrading to 4.10.0
 
 - **Minimum app versions** (`docs/portal/MOCK-SPEC.md` 2.2): App versions

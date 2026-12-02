@@ -80,19 +80,6 @@ LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso
 WHERE u.deleted_at IS NULL
 """
 
-# server/push/course_reminders.py `_course_prefs`: on unless the user's
-# notification document turns `courses.enabled` falsy.
-CLASS_REMINDERS_ON = """
-COALESCE(
-    n.document #> '{courses,enabled}' NOT IN ('false', 'null', '0', '""'), true
-)
-"""
-
-NOTIFICATION_DOC = """
-LEFT JOIN user_settings_documents n
-    ON n.user_id = u.id AND n.namespace = 'notification' AND n.deleted_at IS NULL
-"""
-
 _USERS_SQL = """
 SELECT count(*) AS total,
        count(*) FILTER (WHERE created_at > now() - interval '7 days') AS new_7d
@@ -159,8 +146,7 @@ GROUP BY 1, 2
 ORDER BY 1, 2
 """
 
-# Each device switch's devices over `ud`. Class reminders, a user's setting
-# read with NOTIFICATION_DOC joined, are counted by each caller.
+# Each device switch's devices over `ud`.
 DEVICE_FEATURE_COUNTS = f"""
     count(*) FILTER (WHERE {acting('bulletin_push', 'ud')}) AS bulletin_push,
     count(*) FILTER (WHERE ud.sync_live_activity) AS live_activity,
@@ -170,11 +156,8 @@ DEVICE_FEATURE_COUNTS = f"""
 """
 
 _FEATURES_SQL = f"""
-SELECT count(DISTINCT u.id) AS users,
-       count(DISTINCT u.id) FILTER (WHERE {CLASS_REMINDERS_ON}) AS class_reminders,
-       {DEVICE_FEATURE_COUNTS}
+SELECT {DEVICE_FEATURE_COUNTS}
 {ACCOUNT_DEVICES}
-{NOTIFICATION_DOC}
 WHERE ud.deleted_at IS NULL
 """
 
@@ -271,7 +254,6 @@ async def user_stats(pool=Depends(get_pool)) -> dict:
         "active": {"last_7d": active_7d, "daily": [dict(r) for r in daily_active]},
         "devices": {
             "versions": [dict(r) for r in versions],
-            "users": features.pop("users"),
             "features": features,
             "daily": [dict(r) for r in daily_devices],
         },
@@ -286,10 +268,9 @@ async def user_stats(pool=Depends(get_pool)) -> dict:
 
 _USER_SQL = f"""
 SELECT u.id, u.student_id, u.display_name, u.locale, u.created_at,
-       {ACCOUNT_STATE} AS account, {CLASS_REMINDERS_ON} AS class_reminders
+       {ACCOUNT_STATE} AS account
 FROM users u
 LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso'
-{NOTIFICATION_DOC}
 WHERE u.id = $1 AND u.deleted_at IS NULL
 """
 
@@ -310,7 +291,7 @@ ORDER BY ud.last_seen_at DESC NULLS LAST, ud.created_at
 """
 
 # The term the apps take as current (server/academic_calendar/terms.py), or
-# while none is published the semester server/push/course_reminders.py falls back on.
+# while none is published the earliest term, then the user's newest enrolled semester.
 TERM_SQL = f"""
 SELECT COALESCE(
     (SELECT code FROM semester_terms WHERE start_date <= {_TODAY}

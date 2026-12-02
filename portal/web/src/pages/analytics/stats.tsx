@@ -12,7 +12,6 @@ import { Card } from "@/pages/status/Card";
 import type { AccountState, UserStats } from "@/types/api";
 
 export const FEATURES: [keyof UserStats["devices"]["features"], string][] = [
-  ["class_reminders", "Class reminders"],
   ["bulletin_push", "Bulletin pushes"],
   ["live_activity", "Live Activities"],
   ["assignment_reminders", "Assignment reminders"],
@@ -69,11 +68,9 @@ export function Features({ devices }: { devices: UserStats["devices"] }) {
       <div className="flex flex-col gap-2.5">
         {FEATURES.map(([key, label]) => {
           const n = devices.features[key];
-          const perUser = key === "class_reminders";
-          const base = perUser ? devices.users : deviceTotal;
-          const pct = base ? Math.round((n / base) * 100) : 0;
+          const pct = deviceTotal ? Math.round((n / deviceTotal) * 100) : 0;
           return (
-            <div key={key} title={`${label}: ${num(n)} of ${num(base)} ${perUser ? "users" : "devices"}`} className="flex items-center gap-3">
+            <div key={key} title={`${label}: ${num(n)} of ${num(deviceTotal)} devices`} className="flex items-center gap-3">
               <span className="w-[150px] shrink-0 text-[13px] phone:w-[104px]">{label}</span>
               <div aria-hidden="true" className="h-2.5 flex-1 rounded-full bg-divider">
                 <div className="h-2.5 rounded-full bg-chart-1" style={{ width: `${pct}%` }} />

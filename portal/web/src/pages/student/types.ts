@@ -34,7 +34,6 @@ export type StudentDetail = {
   display_name: string;
   created_at: string;
   locale: string | null;
-  class_reminders: boolean;
   account: {
     state: AccountState | null;
     last_sign_in_at: string | null;
@@ -84,7 +83,7 @@ export type TimelineEntry = {
 
 export type TimelinePage = { entries: TimelineEntry[]; next_before: string | null };
 
-export type PushKind = "class_reminder" | "assignment_reminder" | "bulletin" | "live_activity" | "sync_wake";
+export type PushKind = "assignment_reminder" | "bulletin" | "live_activity" | "sync_wake";
 
 export type PushCheck = {
   verdict: "would_send" | "blocked";
@@ -172,7 +171,6 @@ export const SWITCH_LABEL: Record<SwitchKey, string> = {
 };
 
 export const PUSH_KIND_LABEL: Record<PushKind, string> = {
-  class_reminder: "Class reminder",
   assignment_reminder: "Assignment reminder",
   bulletin: "Bulletin",
   live_activity: "Live Activity",

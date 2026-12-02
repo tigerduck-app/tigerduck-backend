@@ -58,43 +58,36 @@ async def _check(admin_client, user_id, device_id, kind):
     return resp.json()
 
 
-@pytest.fixture
-def class_meets(monkeypatch):
-    """The reminder's class still meets, as the school's course changes say."""
-
-    async def unchanged(session, job, **_):
-        return job.payload, timedelta(0)
-
-    monkeypatch.setattr(pipeline, "_rechecked", unchanged)
+def _sync_wake(user_id, *, at: datetime, key: str) -> PushJob:
+    return PushJob(
+        user_id=user_id, dedupe_key=key, channel="system", scenario="sync_trigger",
+        fire_at=at, available_at=at, payload={"kind": "sync_trigger"},
+    )
 
 
-async def test_a_class_reminder_that_is_due_would_go_out(admin_client, class_meets):
+async def test_a_wake_that_is_due_would_go_out(admin_client):
     user_id, device_id = await _device(admin_client)
     async with admin_client.app.state.session_factory() as s:
-        s.add(PushJob(
-            user_id=user_id, dedupe_key="course:1:reminder_10m:x", channel="course",
-            scenario="reminder_10m", fire_at=NOW + timedelta(hours=1),
-            available_at=NOW + timedelta(hours=1), payload={"kind": "course_reminder"},
-        ))
+        s.add(_sync_wake(user_id, at=NOW + timedelta(hours=1), key="sync:x"))
         await s.commit()
 
-    result = await _check(admin_client, user_id, device_id, "class_reminder")
+    result = await _check(admin_client, user_id, device_id, "sync_wake")
 
     assert (result["verdict"], result["blocked_by"]) == ("would_send", None)
-    assert [c["id"] for c in result["checks"]] == ["device", "token", "platform", "notifications", "due"]
+    assert [c["id"] for c in result["checks"]] == ["device", "token", "cloud_sync", "due"]
     assert result["next_at"] is not None
     async with admin_client.app.state.session_factory() as s:
         audit = (await s.execute(select(AdminAuditLog))).scalars().one()
-    assert (audit.action, audit.target_device_id, audit.detail) == ("push.check", device_id, {"kind": "class_reminder"})
+    assert (audit.action, audit.target_device_id, audit.detail) == ("push.check", device_id, {"kind": "sync_wake"})
 
 
 async def test_the_first_failing_rule_is_named(admin_client):
     user_id, android = await _device(admin_client, platform="android")
 
-    result = await _check(admin_client, user_id, android, "class_reminder")
+    result = await _check(admin_client, user_id, android, "assignment_reminder")
 
     assert (result["verdict"], result["blocked_by"]) == ("blocked", "iPhone or iPad")
-    assert [c["ok"] for c in result["checks"]] == [True, True, False, True, False]
+    assert [c["id"] for c in result["checks"] if not c["ok"]][0] == "platform"
 
 
 async def test_an_operators_override_and_a_missing_token_block_as_the_pipeline_would(admin_client):
@@ -119,7 +112,7 @@ async def test_a_denied_notification_permission_blocks_what_shows_a_notification
         (await s.get(UserDevice, device_id)).notification_permission = "denied"
         await s.commit()
 
-    reminder = await _check(admin_client, user_id, device_id, "class_reminder")
+    reminder = await _check(admin_client, user_id, device_id, "assignment_reminder")
     wake = await _check(admin_client, user_id, device_id, "sync_wake")
 
     assert reminder["blocked_by"] == "Notifications allowed"
@@ -137,17 +130,13 @@ async def test_another_students_device_is_refused(admin_client):
     assert resp.status_code == 422
 
 
-async def test_a_due_job_waiting_for_its_round_counts(admin_client, class_meets):
+async def test_a_due_job_waiting_for_its_round_counts(admin_client):
     user_id, device_id = await _device(admin_client)
     async with admin_client.app.state.session_factory() as s:
-        s.add(PushJob(
-            user_id=user_id, dedupe_key="course:1:reminder_10m:due", channel="course",
-            scenario="reminder_10m", fire_at=NOW - timedelta(minutes=1),
-            available_at=NOW - timedelta(minutes=1), payload={"kind": "course_reminder"},
-        ))
+        s.add(_sync_wake(user_id, at=NOW - timedelta(minutes=1), key="sync:due"))
         await s.commit()
 
-    result = await _check(admin_client, user_id, device_id, "class_reminder")
+    result = await _check(admin_client, user_id, device_id, "sync_wake")
 
     assert result["verdict"] == "would_send"
 

@@ -199,7 +199,7 @@ async def resolve_signed_in_targets(
             )
         )
     if filt.course_code is not None:
-        # Its enrolled rows in the term, as the class reminder scan reads them.
+        # Its enrolled rows in the term.
         stmt = stmt.where(
             exists().where(
                 UserCourse.user_id == UserDevice.user_id,

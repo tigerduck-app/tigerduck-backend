@@ -16,9 +16,7 @@ from .users import (
     ACCOUNT_DEVICES,
     ANDROID_PLATFORMS,
     APPLE_PLATFORMS,
-    CLASS_REMINDERS_ON,
     DEVICE_FEATURE_COUNTS,
-    NOTIFICATION_DOC,
 )
 
 router = APIRouter(prefix="/api/analytics/app-versions")
@@ -51,12 +49,9 @@ SELECT ud.platform, {_BUILD} AS build, NULLIF(btrim(ud.os_version), '') AS os_ve
 WHERE ud.deleted_at IS NULL AND {FAMILY_SQL} = $1 AND {VERSION_SQL} = $2
 """
 
-# The dialog shows every share out of the version's devices, so class
-# reminders count the devices of users who have them on.
 _DETAIL_FEATURES_SQL = f"""
-SELECT count(*) FILTER (WHERE {CLASS_REMINDERS_ON}) AS class_reminders, {DEVICE_FEATURE_COUNTS}
+SELECT {DEVICE_FEATURE_COUNTS}
 {ACCOUNT_DEVICES}
-{NOTIFICATION_DOC}
 WHERE ud.deleted_at IS NULL AND {FAMILY_SQL} = $1 AND {VERSION_SQL} = $2
 """
 

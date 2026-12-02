@@ -123,7 +123,7 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q69). Open ite
 - **Q18.** Why no push:
   - Pushes that were created but skipped or cancelled show their reason on the timeline.
   - Pushes that were never created are not logged one by one. A "check" action instead takes a push
-    kind (for example a class reminder), evaluates on the spot whether this device would get it
+    kind (for example an assignment reminder), evaluates on the spot whether this device would get it
     now, and names the condition that blocks it.
 - **Q8, Q5.** Admin interventions on the student page:
   - change the student's sync switches recorded on the backend;

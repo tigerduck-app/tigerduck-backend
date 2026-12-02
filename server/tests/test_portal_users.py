@@ -241,7 +241,6 @@ async def test_devices_by_version_feature_share_and_daily_count(db_session, port
         {"platform": "ios", "app_version": "2.8.2", "devices": 1},
     ]
     assert devices["features"] == {
-        "class_reminders": 1,
         "bulletin_push": 1,
         "live_activity": 2,
         "assignment_reminders": 2,
@@ -386,7 +385,6 @@ async def test_user_page_shows_devices_week_pushes_and_last_upload(db_session, p
     assert page["student_id"] == "u1"
     assert page["locale"] == "en"
     assert page["account"] == "signed_in"
-    assert page["class_reminders"] is False
     devices = {d["id"]: d for d in page["devices"]}
     assert devices[phone.id]["push_token"] == {"provider": "apns", "environment": "production"}
     assert devices[phone.id]["bulletin_push_enabled"] is False
@@ -438,27 +436,6 @@ async def test_user_page_counts_every_push_while_listing_a_capped_number(
 
     assert len(page["pushes"]) == 1
     assert page["push_counts"] == {"sent": 1, "failed": 1, "cancelled": 1}
-
-
-async def test_class_reminders_count_users_not_their_devices(db_session, portal_pool):
-    on = await _user(db_session, "r1")
-    off = await _user(db_session, "r2")
-    db_session.add_all(
-        [
-            UserDevice(user_id=on.id, client_device_id="r1a", platform="ios"),
-            UserDevice(user_id=on.id, client_device_id="r1b", platform="ipados"),
-            UserDevice(user_id=off.id, client_device_id="r2a", platform="ios"),
-            UserSettingsDocument(
-                user_id=off.id, namespace="notification", document={"courses": {"enabled": False}}
-            ),
-        ]
-    )
-    await db_session.commit()
-
-    stats = await user_stats(pool=portal_pool)
-
-    assert stats["devices"]["features"]["class_reminders"] == 1
-    assert stats["devices"]["users"] == 2
 
 
 async def test_user_page_drops_schedule_entries_that_are_not_objects(db_session, portal_pool):

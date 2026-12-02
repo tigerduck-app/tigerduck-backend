@@ -328,7 +328,7 @@ function DataTabs({ device, events, courses }: { device: SyncDevice; events: Syn
               ? monthDay(`${h.start_date}T00:00:00Z`, true)
               : `${monthDay(`${h.start_date}T00:00:00Z`, true)} – ${monthDay(`${h.end_date}T00:00:00Z`, true)}`,
         },
-        { key: "reminders", label: "Class reminders", filterValue: (h) => (h.notify ? "On" : "Off"), cell: (h) => onOff(h.notify) },
+        { key: "reminders", label: "Live Activity", filterValue: (h) => (h.notify ? "On" : "Off"), cell: (h) => onOff(h.notify) },
         { key: "updated", label: "Updated", hide: "phone", sortValue: (h) => h.updated_at ?? "", className: "whitespace-nowrap text-[13px] text-ink-3", cell: (h) => ago(h.updated_at) },
       ] satisfies Column<NonNullable<SyncCoursesResponse["holiday_overrides"]>[number]>[],
     }),

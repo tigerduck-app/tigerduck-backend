@@ -27,9 +27,7 @@ from .moodle.push import forward_to_backend, run_pipeline_now
 from .users import (
     ACCOUNT_STATE,
     CHANGES_SQL,
-    CLASS_REMINDERS_ON,
     COURSES_SQL,
-    NOTIFICATION_DOC,
     PUSH_AT,
     PUSH_OUTCOME_ROWS,
     TERM_SQL,
@@ -53,10 +51,9 @@ STALE_LOCK = timedelta(minutes=10)
 
 _USER_SQL = f"""
 SELECT u.id::text, u.student_id, u.display_name, u.locale, u.created_at,
-       u.last_login_at, {ACCOUNT_STATE} AS account, {CLASS_REMINDERS_ON} AS class_reminders
+       u.last_login_at, {ACCOUNT_STATE} AS account
 FROM users u
 LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso'
-{NOTIFICATION_DOC}
 WHERE u.id = $1 AND u.deleted_at IS NULL
 """
 
@@ -342,7 +339,6 @@ async def student(
         "display_name": user["display_name"] or "",
         "created_at": user["created_at"],
         "locale": user["locale"],
-        "class_reminders": user["class_reminders"],
         "account": {
             "state": user["account"],
             "last_sign_in_at": user["last_login_at"],

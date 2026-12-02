@@ -726,6 +726,52 @@ async def test_a_device_push_whose_device_row_is_gone_reaches_no_other_device(
     assert (job.status, job.last_error) == ("cancelled", "device_gone")
 
 
+@pytest.mark.parametrize("retried", [False, True])
+async def test_a_class_reminder_an_older_worker_files_is_cancelled_unsent(
+    db_session, prepared_engine, test_settings, retried
+):
+    user, device, token = await _setup_user_device_token(db_session)
+    job = _job(
+        user,
+        dedupe_key="course:test",
+        channel="course",
+        scenario="course_reminder",
+        payload={"kind": "course_reminder", "title": "t", "body": "b"},
+    )
+    db_session.add(job)
+    await db_session.flush()
+    if retried:
+        db_session.add(
+            PushDelivery(
+                push_job_id=job.id,
+                user_id=user.id,
+                device_id=device.id,
+                push_token_id=token.id,
+                provider="apns",
+                token_kind="standard",
+                token_hash=token.token_hash,
+                scope_key=token.scope_key,
+                next_retry_at=datetime.now(UTC) - timedelta(seconds=1),
+            )
+        )
+    await db_session.commit()
+
+    apple = ScriptedSender()
+    await run_push_tick(_worker(prepared_engine, test_settings, apple=apple))
+
+    await db_session.refresh(job)
+    assert apple.requests == []
+    assert (job.status, job.last_error) == ("cancelled", "class_reminders_retired")
+    deliveries = (
+        await db_session.execute(
+            select(PushDelivery.status, PushDelivery.failure_code).where(
+                PushDelivery.push_job_id == job.id
+            )
+        )
+    ).all()
+    assert deliveries == ([("skipped", "class_reminders_retired")] if retried else [])
+
+
 async def test_no_active_tokens_fails_job(
     db_session, prepared_engine, test_settings
 ):

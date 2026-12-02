@@ -48,7 +48,6 @@ function versions(): VersionsResponse {
 }
 
 const FEATURE_SHARE: Record<FeatureKey, number> = {
-  class_reminders: 0.86,
   bulletin_push: 0.71,
   live_activity: 0.58,
   assignment_reminders: 0.64,
