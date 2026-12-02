@@ -327,8 +327,8 @@ this one wins.
   - the Watch, widgets and Wear OS are out of scope;
   - a crash belongs to the account signed in when it happened, or only to the device when that is
     unknown.
-- **Q61.** A change to the default icon list applies once, at the app's next launch. The effects
-  are accepted and documented:
+- **Q61.** A change to the default icon list applies once, at the app's next launch or return to
+  it. The effects are accepted and documented:
   - iOS shows a system alert;
   - Android may close the window that is open;
   - macOS does not support it.
@@ -337,8 +337,8 @@ this one wins.
   - Among matching rules one is drawn by weight, and it stays fixed for that time window that day.
   - Chinese-family locales show the zh-Hant text and English shows en; every other locale shows
     the app's built-in greeting.
-  - The app refreshes the rules once a day and falls back to the built-in greeting after 7 days
-    offline.
+  - The app revalidates the rules at launch and on every return to it (changed from once a day on
+    2026-12-02) and falls back to the built-in greeting after 7 days without a fetch.
 
 ### Charts and retention details
 

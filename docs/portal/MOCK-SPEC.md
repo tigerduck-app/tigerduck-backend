@@ -801,12 +801,12 @@ The student page and the push check read it.
 
 ### 3.4 Home greeting (Q38, Q62), both apps, phase 2
 
-- iOS: a `GreetingProvider` replaces `AppClock.now().greetingText()` in `HomeTitleBar`. Fetch
-  `/v4/app-home` once per Taipei day (launch, or foreground when the stored copy is from an earlier
-  day) and keep the rules and `fetched_at` in Defaults. Evaluate on every render: a window past
-  midnight belongs to the day it began, whose weekday and dates are checked; draw by weight seeded
-  by the device id, that start day and the sorted ids of the matching rules, so the greeting holds
-  while the same rules match that day.
+- iOS: a `GreetingProvider` replaces `AppClock.now().greetingText()` in `HomeTitleBar`.
+  Revalidate `/v4/app-home` with the stored ETag at launch and on every return to the app (an
+  unchanged answer is a 304) and keep the rules and `fetched_at` in Defaults. Evaluate on every
+  render: a window past midnight belongs to the day it began, whose weekday and dates are checked;
+  draw by weight seeded by the device id, that start day and the sorted ids of the matching rules,
+  so the greeting holds while the same rules match that day.
 - zh-Hant, zh-Hans and yue locales show `text_zh`, English locales `text_en`, every other locale
   the built-in greeting. No rules, no match, 7 days without a fetch, or an older app: the built-in
   greeting.
@@ -817,10 +817,10 @@ The student page and the push check read it.
 ### 3.5 Default icon (Q37, Q61), both apps, phase 2
 
 - iOS: the Default choice (`Defaults[.appIcon] == nil`) now means the first name in `icon_order`
-  that `AppIcon` has, else the primary icon. Apply it once per changed order at the next launch,
-  through `AppIconSwitch` (which already guards the system alert), and store the order applied. Any
-  other choice is never touched. macOS (no icon switch, `tools/macos-excluded-sources.txt`) and
-  watchOS keep theirs.
+  that `AppIcon` has, else the primary icon. Apply it once per changed order at the next launch or
+  return, through `AppIconSwitch` (which already guards the system alert), and store the order
+  applied. Any other choice is never touched. macOS (no icon switch,
+  `tools/macos-excluded-sources.txt`) and watchOS keep theirs.
 - Register sends `app_icons`: `AppIcon.allCases.map(\.rawValue)`.
 - Android (Sam): `<activity-alias>` and `setComponentEnabledSetting(..., DONT_KILL_APP)`; the
   launcher may close the open window or drop pinned shortcuts (accepted, Q61). Once per changed
