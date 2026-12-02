@@ -19,6 +19,7 @@ from server.auth.models import (
     UserDevice,
 )
 from server.auth.schemas import ScheduleScenario
+from server.push import pipeline
 from server.push.dedupe import activity_end_key
 from server.sync.models import UserBulletinSubscription
 

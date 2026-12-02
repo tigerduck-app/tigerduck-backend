@@ -22,17 +22,18 @@ _REASON = "class_reminders_retired"
 def upgrade() -> None:
     """A queued class reminder ends as the pipeline cancels a job, its pending
     deliveries skipped; one held by a stopped worker too, as recovery would
-    retry it. A second run changes nothing."""
+    retry it. A second run changes nothing. Jobs are locked before their
+    deliveries, in the pipeline's order."""
+    op.execute(
+        f"UPDATE push_jobs SET status = 'cancelled', last_error = '{_REASON}',"
+        " cancelled_at = now(), updated_at = now(), locked_by = NULL, locked_at = NULL"
+        " WHERE channel = 'course' AND status IN ('pending', 'processing')"
+    )
     op.execute(
         "UPDATE push_deliveries SET status = 'skipped',"
         f" failure_code = '{_REASON}', updated_at = now()"
         " WHERE status = 'pending'"
         " AND push_job_id IN (SELECT id FROM push_jobs WHERE channel = 'course')"
-    )
-    op.execute(
-        f"UPDATE push_jobs SET status = 'cancelled', last_error = '{_REASON}',"
-        " cancelled_at = now(), updated_at = now(), locked_by = NULL, locked_at = NULL"
-        " WHERE channel = 'course' AND status IN ('pending', 'processing')"
     )
 
 

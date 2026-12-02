@@ -726,6 +726,28 @@ async def test_a_device_push_whose_device_row_is_gone_reaches_no_other_device(
     assert (job.status, job.last_error) == ("cancelled", "device_gone")
 
 
+async def test_a_class_reminder_an_older_worker_files_is_cancelled_unsent(
+    db_session, prepared_engine, test_settings
+):
+    user, _, _ = await _setup_user_device_token(db_session)
+    job = _job(
+        user,
+        dedupe_key="course:test",
+        channel="course",
+        scenario="course_reminder",
+        payload={"kind": "course_reminder", "title": "t", "body": "b"},
+    )
+    db_session.add(job)
+    await db_session.commit()
+
+    apple = ScriptedSender()
+    await run_push_tick(_worker(prepared_engine, test_settings, apple=apple))
+
+    await db_session.refresh(job)
+    assert apple.requests == []
+    assert (job.status, job.last_error) == ("cancelled", "class_reminders_retired")
+
+
 async def test_no_active_tokens_fails_job(
     db_session, prepared_engine, test_settings
 ):

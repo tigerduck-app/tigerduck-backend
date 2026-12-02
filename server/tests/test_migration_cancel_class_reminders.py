@@ -81,6 +81,7 @@ async def test_upgrade_cancels_queued_class_reminders_only(migration_db_url: str
         )
 
         _alembic(migration_db_url, "downgrade", BEFORE)
+        assert await _state(engine) == after
         _alembic(migration_db_url, "upgrade", REVISION)
         assert await _state(engine) == after
     finally:

@@ -124,6 +124,9 @@ _CLASS_SCENARIOS = frozenset(
 # Channels whose every job is filed for one device: Live Activity starts and
 # ends, and the portal's custom pushes.
 _DEVICE_CHANNELS = frozenset({SCHEDULE_CHANNEL, "custom"})
+# Class reminders' channel, retired in 4.11.0; only a worker from before then
+# files a job on it.
+_RETIRED_CLASS_REMINDER_CHANNEL = "course"
 
 # A reminder due right after its countdown start went out, to a device whose
 # app has not registered the activity yet, waits once: the app registers within
@@ -600,6 +603,11 @@ async def _materialize(
             return True
         _settle(job, status=PushJobStatus.cancelled, error="device_gone", now=now)
         logger.info("push.device_gone", job_id=job.id, channel=job.channel)
+        return False
+    if job.channel == _RETIRED_CLASS_REMINDER_CHANNEL:
+        _settle(
+            job, status=PushJobStatus.cancelled, error="class_reminders_retired", now=now
+        )
         return False
     is_activity_job = job.channel == SCHEDULE_CHANNEL
     is_activity_end = is_activity_job and payload.get("kind") == "live_activity_end"
