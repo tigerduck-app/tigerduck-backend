@@ -171,7 +171,7 @@ services:
   # One-shot: creates or refreshes the read-only tigerduck_monitor role the
   # exporter and Grafana log in as, then exits. Runs on every `up`.
   monitor-role:
-    image: postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     container_name: tigerduck-monitor-role
     restart: "no"
     networks: [tigerduck-db]
