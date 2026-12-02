@@ -26,7 +26,6 @@ from server.bulletins.user_dispatch import CHANNEL as BULLETIN_CHANNEL
 from server.config import Settings
 from server.db import SessionDep
 from server.push.client_versions import schedules_reminders_locally
-from server.push.course_reminders import CHANNEL as COURSE_CHANNEL
 from server.push.dedupe import SCHEDULE_CHANNEL
 from server.push.pipeline import recipient_rules, send_cancel_reason, token_kind_for
 from server.push.reminders import CHANNEL as REMINDER_CHANNEL
@@ -39,10 +38,9 @@ admin_router = APIRouter(
     dependencies=[Depends(require_shared_secret)],
 )
 
-Kind = Literal["class_reminder", "assignment_reminder", "bulletin", "live_activity", "sync_wake"]
+Kind = Literal["assignment_reminder", "bulletin", "live_activity", "sync_wake"]
 # (channel, scenario) of the jobs of each kind; a None scenario is any.
 _JOBS: dict[str, tuple[str, str | None]] = {
-    "class_reminder": (COURSE_CHANNEL, None),
     "assignment_reminder": (REMINDER_CHANNEL, None),
     "bulletin": (BULLETIN_CHANNEL, None),
     "live_activity": (SCHEDULE_CHANNEL, None),
@@ -51,7 +49,7 @@ _JOBS: dict[str, tuple[str, str | None]] = {
 assert set(_JOBS) == set(Kind.__args__)
 # The kinds that show a notification, which the system's permission can block;
 # a Live Activity and a sync wake show none.
-_SHOWN = {"class_reminder", "assignment_reminder", "bulletin"}
+_SHOWN = {"assignment_reminder", "bulletin"}
 # Pending jobs looked at past the ones the pipeline would cancel: a day of
 # class starts at most.
 _JOBS_LOOKED_AT = 50

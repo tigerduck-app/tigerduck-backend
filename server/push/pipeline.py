@@ -77,8 +77,6 @@ from server.push.client_versions import (
     schedules_reminders_locally,
     takes_time_sensitive,
 )
-from server.push.course_reminders import CHANNEL as COURSE_CHANNEL
-from server.push.course_reminders import recheck_class_reminder
 from server.push.dedupe import SCHEDULE_CHANNEL, activity_end_key, schedule_key
 from server.push.dedupe import activity_id as _activity_id
 from server.push.fcm_client import is_dead_fcm_token
@@ -88,7 +86,6 @@ from server.push.notification_copy import (
     SESSION_REAUTH_REASON,
     build_assignment_reminder_payload,
     build_class_start_payload,
-    build_course_reminder_payload,
     build_reauth_payload,
     reminder_due_epoch,
 )
@@ -421,7 +418,6 @@ async def _process_job(
                 session,
                 job,
                 school_tz=worker.settings.course_reminder_timezone,
-                period_times=worker.settings.course_period_start_times,
                 countdown_window=timedelta(
                     seconds=worker.settings.push_countdown_dedupe_window_seconds
                 ),
@@ -498,13 +494,10 @@ def recipient_rules(channel: str, scenario: str | None, token_kind: str, now: da
             ),
         ),
     ]
-    if channel in (REMINDER_CHANNEL, COURSE_CHANNEL):
+    if channel == REMINDER_CHANNEL:
         # iPhone and iPad only, listed so a client added later fails closed.
-        # Android schedules assignment reminders and posts class reminders
-        # itself (spec 4.2), and its FcmService has no handler for the
-        # server's class reminders, so there a delivery is a high-priority
-        # message that shows nothing, which FCM demotes once enough of them
-        # do. macOS takes no notifications at all.
+        # Android schedules assignment reminders itself (spec 4.2). macOS
+        # takes no notifications at all.
         rules.append(
             RecipientRule(
                 "platform",
@@ -573,7 +566,6 @@ async def _materialize(
     job: PushJob,
     *,
     school_tz: str,
-    period_times: dict[str, str],
     countdown_window: timedelta,
     presend_grace: timedelta,
 ) -> bool:
@@ -717,9 +709,7 @@ async def _materialize(
         elif (
             job.scenario in _CLASS_SCENARIOS
             and not await _has_deliveries(session, job)
-            and await _held_by_course_changes(
-                session, job, school_tz=school_tz, period_times=period_times
-            )
+            and await _held_by_course_changes(session, job, school_tz=school_tz)
         ):
             return False
         elif not await _has_deliveries(session, job) and (
@@ -750,15 +740,6 @@ async def _materialize(
                 "push.activity_already_running", job_id=job.id, activity_id=activity_id
             )
             return False
-
-    if (
-        job.channel == COURSE_CHANNEL
-        and not await _has_deliveries(session, job)
-        and await _held_by_course_changes(
-            session, job, school_tz=school_tz, period_times=period_times
-        )
-    ):
-        return False
 
     is_sync_trigger = job.scenario == "sync_trigger"
     source_device_id: str | None = None
@@ -917,22 +898,18 @@ async def _held_by_course_changes(
     job: PushJob,
     *,
     school_tz: str,
-    period_times: dict[str, str],
 ) -> bool:
-    """Applies the school's course changes to a class reminder or class Live
-    Activity start right before its first delivery; True when that settled
-    the job or put it back.
+    """Applies the school's course changes to a class Live Activity start
+    right before its first delivery; True when that settled the job or put it
+    back.
 
-    Fails closed: a push whose class the check cannot confirm is cancelled
-    (`unverified_before_send`), and so is a reminder whose class was
-    cancelled or moved and a start whose class was cancelled
+    Fails closed: a start whose class the check cannot confirm is cancelled
+    (`unverified_before_send`), and so is one whose class was cancelled
     (`class_changed`). A start whose class begins later waits as long.
     """
     now = datetime.now(UTC)
     try:
-        payload, delay = await _rechecked(
-            session, job, school_tz=school_tz, period_times=period_times
-        )
+        payload, delay = await _rechecked(session, job, school_tz=school_tz)
     except Exception:
         logger.exception("push.course_changes_check_failed", job_id=job.id)
         _settle(
@@ -959,20 +936,13 @@ async def _held_by_course_changes(
 
 
 async def _rechecked(
-    session: AsyncSession, job: PushJob, *, school_tz: str, period_times: dict[str, str]
+    session: AsyncSession, job: PushJob, *, school_tz: str
 ) -> tuple[dict | None, timedelta]:
-    """A class reminder's or class start's payload with the school's course
-    changes applied, None when its class no longer meets, and how long a
-    start's class moved later."""
+    """A class start's payload with the school's course changes applied,
+    None when its class no longer meets, and how long its class moved later."""
     # A savepoint, so a failed query leaves the job's transaction usable.
     async with session.begin_nested():
-        tz = ZoneInfo(school_tz)
-        if job.channel == COURSE_CHANNEL:
-            payload = await recheck_class_reminder(
-                session, job.payload or {}, tz=tz, period_times=period_times
-            )
-            return payload, timedelta(0)
-        return await recheck_class_start(session, job.payload or {}, tz=tz)
+        return await recheck_class_start(session, job.payload or {}, tz=ZoneInfo(school_tz))
 
 
 def _settle(job: PushJob, *, status: PushJobStatus, error: str, now: datetime) -> None:
@@ -1070,8 +1040,7 @@ async def _classes_quiet(
 ) -> Literal["outside_term", "holiday"] | None:
     """Why classes do not meet for `user_id` on `day`, or None when they do.
 
-    The rule `course_reminders.scan_course_reminders` applies to the class
-    reminder alerts, and the apps' `isClassDay`.
+    The rule the apps' `isClassDay` applies.
 
     * `outside_term`: no published term runs on the day.
     * `holiday`: a holiday covers the day and the user has not opted in to
@@ -1183,23 +1152,18 @@ async def send_cancel_reason(
     when a moved class start holds it until. For the portal's push check,
     which does not ask Moodle."""
     school_tz = settings.course_reminder_timezone
-    class_job = job.channel == COURSE_CHANNEL
     if job.channel == SCHEDULE_CHANNEL and not (job.payload or {}).get("activity_id"):
         return "missing_activity_id", None
     if await _has_deliveries(session, job):
         return None, None
+    held_until = None
     if job.channel == SCHEDULE_CHANNEL and job.scenario in _CLASS_SCENARIOS:
         if quiet := await _classes_quiet(
             session, user_id=job.user_id, day=_class_day(job, school_tz)
         ):
             return quiet, None
-        class_job = True
-    held_until = None
-    if class_job:
         try:
-            payload, delay = await _rechecked(
-                session, job, school_tz=school_tz, period_times=settings.course_period_start_times
-            )
+            payload, delay = await _rechecked(session, job, school_tz=school_tz)
         except Exception:
             return "unverified_before_send", None
         if payload is None:
@@ -1449,7 +1413,7 @@ async def _send_one(
         payload = build_class_start_payload(
             payload, locale=device.locale if device is not None else None
         )
-    elif is_reauth or job.channel in (REMINDER_CHANNEL, COURSE_CHANNEL):
+    elif is_reauth or job.channel == REMINDER_CHANNEL:
         # Copy is resolved here, not at enqueue time: one job fans out to
         # every device on the account and they can be in different
         # languages, so the only place the right language is known is the
@@ -1472,8 +1436,6 @@ async def _send_one(
                 reason=payload.get("reason"),
                 locale=locale,
             )
-        elif job.channel == COURSE_CHANNEL:
-            payload = build_course_reminder_payload(payload, locale=locale)
         else:
             # A round sends to one device after another, so an earlier send
             # can outlast the due time: the round's `now` is too old here.

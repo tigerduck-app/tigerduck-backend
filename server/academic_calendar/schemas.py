@@ -37,7 +37,7 @@ class AcademicCalendarResponse(BaseModel):
     Sent whole rather than paginated or date-filtered. The entire school
     calendar is a few dozen rows, and a client that holds all of it can
     answer questions about next month offline — which matters because the
-    class reminder is scheduled days ahead, from an alarm that fires with no
+    apps plan a class's Live Activity days ahead and may decide with no
     network.
     """
 

@@ -164,7 +164,6 @@ def test_settings() -> Settings:
         sync_job_tick_seconds=99999,
         push_pipeline_tick_seconds=99999,
         assignment_reminder_scan_interval_seconds=99999,
-        course_reminder_scan_interval_seconds=99999,
         bulletin_user_dispatch_interval_seconds=99999,
         session_reauth_scan_interval_seconds=99999,
         tls_pin_watch_interval_seconds=0,

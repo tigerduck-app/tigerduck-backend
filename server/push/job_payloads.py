@@ -50,7 +50,6 @@ _DEFAULT_ACTIVITY_ATTRIBUTES_TYPE = "TigerDuckActivityAttributes"
 # channel → Android notification channel id (client must have registered).
 _ANDROID_CHANNELS = {
     "assignment": "assignments",
-    "course": "courses",
     "bulletin": "bulletins_sound",
     "system": "system",
     "custom": "bulletins_sound",

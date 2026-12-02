@@ -115,8 +115,8 @@ class AcademicHoliday(Base):
 
 
 class UserHolidayOverride(Base):
-    """A user's decision to keep receiving class reminders and class Live
-    Activities on one holiday."""
+    """A user's decision to keep receiving class Live Activities on one
+    holiday."""
 
     __tablename__ = "user_holiday_overrides"
 
@@ -248,7 +248,7 @@ class CourseChange(Base):
 
 # The weekdays a `user_courses.schedule_json` meets on, ISO 1-7, each with its
 # NTUST periods as text. The apps upload `{"<weekday>": [periods]}`; the list of
-# `{"day", "periods"}` entries the class reminder scan reads is accepted too.
+# older `{"day", "periods"}` entries is accepted too.
 COURSE_MEETINGS_SQL = """
 CREATE OR REPLACE FUNCTION course_meetings(schedule jsonb)
 RETURNS TABLE (weekday integer, periods text[])
@@ -277,7 +277,7 @@ $$
 # A change's class days by today's calendar: the days from first to last,
 # inside the term, not a holiday or an excluded weekday, on which the course
 # meets in every one of `wanted` (any period when NULL). One computation for
-# the portal, the apps' feed and the class reminders.
+# the portal and the apps' feed.
 COURSE_CLASS_DAYS_SQL = """
 CREATE OR REPLACE FUNCTION course_class_days(
     term text, schedule jsonb, first_day date, last_day date,

@@ -138,7 +138,7 @@ async def _notification_prefs(
     for doc in docs:
         section = (doc.document or {}).get("assignments") or {}
         # Absent means on; anything but a JSON boolean is malformed and counts
-        # as off, as for class reminders (#104).
+        # as off (#104).
         enabled = section.get("enabled", True) is True
         prefs[doc.user_id] = (enabled, _offsets_hours(section, default[1]))
     return prefs

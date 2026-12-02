@@ -25,15 +25,10 @@ clients do, and a 2.0.2 iPhone still runs AssignmentReminderScheduler.
 # scope -- proves the gate is not global
 # 9. a bulletin-channel job still reaches the Android device
 # 10. a bulletin-channel job still reaches the 2.0.2 iPhone
-#
-# class reminders -- Android schedules these locally as well
-# 11. a course reminder reaches the iPhone and not the Android device
-# 12. nor any platform but iPhone and iPad (a client added later fails closed)
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
@@ -48,11 +43,9 @@ from server.auth.models import (
 )
 from server.db import build_session_factory
 from server.push.apns_client import SendResult
-from server.push.course_reminders import CHANNEL as COURSE_CHANNEL
 from server.push.pipeline import PushPipelineWorker, run_push_tick
 from server.push.reminders import CHANNEL as REMINDER_CHANNEL
 from server.push.router import PushRouter
-from server.sync.models import UserCourse
 from server.tests.conftest import SubmissionStatusStub
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -236,10 +229,7 @@ async def test_only_a_reminder_to_an_app_with_the_entitlement_is_time_sensitive(
             },
         )
     )
-    # A class reminder and a bulletin to the same devices stay plain alerts.
-    db_session.add(
-        await _course_reminder(db_session, user, dedupe_key="course:test:time-sensitive")
-    )
+    # A bulletin to the same devices stays a plain alert.
     db_session.add(
         _job(
             user,
@@ -271,8 +261,6 @@ async def test_only_a_reminder_to_an_app_with_the_entitlement_is_time_sensitive(
     assert levels == {
         ("assignment", "tok-entitled"): "time-sensitive",
         ("assignment", "tok-released"): None,
-        ("course", "tok-entitled"): None,
-        ("course", "tok-released"): None,
         ("other", "tok-entitled"): None,
         ("other", "tok-released"): None,
     }
@@ -308,86 +296,3 @@ async def test_bulletin_channel_is_not_gated(
 
     delivered = await _delivered_device_ids(db_session)
     assert device.id in delivered, case
-
-
-async def _course_reminder(session, user, *, dedupe_key):
-    """A class reminder for a course the user has, today at period 1, which
-    the pipeline confirms before it sends."""
-    start = datetime.now(ZoneInfo("Asia/Taipei")).replace(hour=8, minute=10, second=0, microsecond=0)
-    course = UserCourse(
-        user_id=user.id,
-        semester="1141",
-        course_key="CS2006301",
-        course_no="CS2006301",
-        course_name="資料結構",
-        schedule_json=[{"day": start.isoweekday(), "periods": [1]}],
-    )
-    session.add(course)
-    await session.flush()
-    return _job(
-        user,
-        channel=COURSE_CHANNEL,
-        scenario="reminder_10m",
-        dedupe_key=dedupe_key,
-        payload={
-            "kind": "course_reminder",
-            "title": "上課提醒：資料結構",
-            "body": "10 分鐘後上課",
-            "user_course_id": course.id,
-            "start_epoch": int(start.timestamp()),
-        },
-    )
-
-
-async def test_course_reminder_skips_android(
-    db_session, prepared_engine, test_settings
-):
-    # Android posts its own class reminders (ClassPreparingNotificationScheduler)
-    # and FcmService drops the server's copy, so on Android this is a
-    # high-priority message that shows nothing -- the pattern FCM demotes.
-    user = User(student_id="b11203058")
-    db_session.add(user)
-    await db_session.flush()
-    android = await _device_with_token(
-        db_session, user, client_device_id="dev-android", platform="android"
-    )
-    iphone = await _device_with_token(
-        db_session, user, client_device_id="dev-iphone", platform="ios"
-    )
-    job = await _course_reminder(db_session, user, dedupe_key="course:test:11")
-    db_session.add(job)
-    await db_session.commit()
-
-    worker = _worker(prepared_engine, test_settings)
-    await run_push_tick(worker)
-
-    delivered = await _delivered_device_ids(db_session)
-    assert iphone.id in delivered
-    assert android.id not in delivered
-
-
-@pytest.mark.parametrize("platform", ["watchos", "windows", "wearos", "web"])
-async def test_course_reminder_reaches_only_iphone_and_ipad(
-    db_session, prepared_engine, test_settings, platform
-):
-    # The same fail-closed rule as assignment reminders: a client added
-    # later gets class reminders only once it is listed, not by default.
-    user = User(student_id="b11203058")
-    db_session.add(user)
-    await db_session.flush()
-    other = await _device_with_token(
-        db_session, user, client_device_id=f"dev-{platform}", platform=platform
-    )
-    iphone = await _device_with_token(
-        db_session, user, client_device_id="dev-iphone", platform="ios"
-    )
-    job = await _course_reminder(db_session, user, dedupe_key=f"course:test:12:{platform}")
-    db_session.add(job)
-    await db_session.commit()
-
-    worker = _worker(prepared_engine, test_settings)
-    await run_push_tick(worker)
-
-    delivered = await _delivered_device_ids(db_session)
-    assert iphone.id in delivered
-    assert other.id not in delivered

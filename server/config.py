@@ -290,19 +290,11 @@ class Settings(BaseSettings):
     # be born in the past).
     assignment_reminder_window_hours: int = 168
 
-    # --- Course reminders (Phase 4b) ---
-    course_reminder_scan_interval_seconds: int = 600
-    course_reminder_window_hours: int = 48
-    # Minutes before class start; used when the user has no `notification`
-    # settings document (or no `courses.reminder_offsets_minutes`).
-    course_reminder_default_offsets_minutes: list[float] = Field(
-        default_factory=lambda: [10.0]
-    )
+    # --- Classes ---
+    # The school's zone, for the class Live Activity's day and the terms.
     course_reminder_timezone: str = "Asia/Taipei"
-    # NTUST period number → local class start time (HH:MM). schedule_json
-    # periods are normalized via str() before lookup; unknown periods are
-    # ignored so a future timetable change degrades to "no reminder", not
-    # a crash.
+    # NTUST period number → local class start time (HH:MM), for the course
+    # announcement extractor.
     course_period_start_times: dict[str, str] = Field(
         default_factory=lambda: {
             "1": "08:10",

@@ -5,16 +5,13 @@ the current term's roster when none arrived for a week."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select, update
 
 from server.academic_calendar.models import SemesterTerm
-from server.auth.models import DevicePushToken, PushJob, UserDevice
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
 from server.db import build_session_factory
-from server.push.course_reminders import scan_course_reminders
 from server.sync.merge import to_clock
 from server.sync.models import UserCourse, UserCourseRoster
 
@@ -170,40 +167,6 @@ async def test_a_roster_drop_moves_the_revision_for_the_other_devices(client) ->
     await _roster(client, phone, ["A"])
 
     assert (await client.get("/v3/sync/revision", headers=phone)).json()["revision"] > before
-
-
-async def test_a_dropped_course_files_no_class_reminder_and_cancels_its_own(
-    client, test_settings
-) -> None:
-    phone = await _login(client)
-    factory = build_session_factory(client.app.state.engine)
-    async with factory() as session:
-        device = await session.scalar(select(UserDevice))
-        session.add(
-            DevicePushToken(
-                device_id=device.id, provider="apns", token_kind="standard",
-                token_hash="hash", token_value="tok",
-            )
-        )
-        await session.commit()
-    local = datetime.now(ZoneInfo("Asia/Taipei")) + timedelta(hours=26)
-    schedule = {str(local.isoweekday()): ["1"]}
-    settings = test_settings.model_copy(
-        update={"course_period_start_times": {"1": local.strftime("%H:%M")}}
-    )
-
-    async def reminders() -> dict[str, str]:
-        async with factory() as session:
-            jobs = await session.scalars(select(PushJob).where(PushJob.channel == "course"))
-            return {job.payload["course_key"]: job.status for job in jobs}
-
-    await _upload(client, phone, ["A", "B"], schedule=schedule)
-    assert await scan_course_reminders(factory, settings) == 2
-
-    await _roster(client, phone, ["A"], schedule=schedule)
-
-    assert await scan_course_reminders(factory, settings) == 0
-    assert await reminders() == {_key("A"): "pending", _key("B"): "cancelled"}
 
 
 # --- Other uploads leave enrollment alone -------------------------------------

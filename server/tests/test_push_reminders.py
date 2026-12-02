@@ -174,7 +174,7 @@ async def test_excluded_assignments_get_no_jobs(
 async def test_settings_take_only_a_boolean_switch_and_numeric_offsets(
     db_session, test_settings, section, expected
 ):
-    """The rule class reminders follow (#104): the string "false" does not
+    """The settings rule (#104): the string "false" does not
     turn reminders on, and a JSON true is not a 1-hour offset."""
     user = await _make_user(db_session)
     db_session.add(

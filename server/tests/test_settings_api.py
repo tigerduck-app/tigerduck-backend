@@ -248,3 +248,23 @@ async def test_both_snapshots_return_club_subscriptions(client) -> None:
             d["namespace"]: d["document"] for d in response.json()["settings_documents"]
         }
         assert documents == {"club_subscriptions": CLUB_SUBSCRIPTIONS}, path
+
+
+async def test_a_notification_document_from_an_app_with_class_reminders_is_kept(client) -> None:
+    # Android builds before their removal still send the class reminder section.
+    login = await do_login(client)
+    document = {
+        "assignments": {"enabled": True, "reminder_offsets_hours": [24, 2]},
+        "courses": {"enabled": True, "reminder_offsets_minutes": [10]},
+    }
+    path = "/v3/settings/notification"
+    put = await client.put(
+        path,
+        headers=bearer(login),
+        json={"schema_version": 1, "document": document, "base_revision": None},
+    )
+    assert put.status_code == 200, put.text
+    assert put.json()["document"] == document
+    v4 = await client.get("/v4/settings/notification", headers=bearer(login))
+    assert v4.status_code == 200, v4.text
+    assert v4.json()["document"] == document

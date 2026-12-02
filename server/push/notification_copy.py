@@ -14,7 +14,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.i18n import format_units, is_chinese, translate
+from server.i18n import format_units, translate
 
 REAUTH_SCENARIO = "reauth_required"
 
@@ -28,14 +28,10 @@ SESSION_REAUTH_REASON = "session"
 #: receives has them replaced by the finished `title` and `body`.
 REMINDER_COPY_INPUTS = ("assignment_title", "course_name")
 
-#: In a class reminder's or class Live Activity start's payload: the class is
-#: held online (`push/course_reminders.py`, `push/class_starts.py`), so the
-#: room reads `course_change_online` in the recipient's language.
+#: In a class Live Activity start's payload: the class is held online
+#: (`push/class_starts.py`), so the room reads `course_change_online` in the
+#: recipient's language.
 ONLINE = "online"
-
-#: What a class reminder's payload carries so its copy can be written per
-#: recipient: the course's name, an assessment's names and `ONLINE`.
-CLASS_REMINDER_COPY_INPUTS = ("course_name", "assessment_zh", "assessment_en", ONLINE)
 
 _ONLINE_KEY = "course_change_online"
 
@@ -55,9 +51,6 @@ _REMINDER_COURSE_TITLE_KEY = "notification_assignment_reminder_title"
 REMINDER_ON_TIME = timedelta(seconds=30)
 
 _TWO_DAYS_MINUTES = 48 * 60
-
-# The title Android gives the class reminders it posts itself.
-_CLASS_REMINDER_TITLE_KEY = "notification_class_preparing_title"
 
 # The bundles use Android/Apple positional placeholders (`%1$s`), and `%%`
 # for a literal percent sign.
@@ -240,35 +233,6 @@ def build_assignment_reminder_payload(
     }
     delivered["title"] = title
     delivered["body"] = body
-    return delivered
-
-
-def build_course_reminder_payload(
-    payload: dict[str, Any], *, locale: str | None
-) -> dict[str, Any]:
-    """The class reminder one recipient receives, in `locale`.
-
-    The body is the class's start time and room, written when the scan files
-    the job, which read the same in every language. An online class has
-    `course_change_online` in place of its room, and an assessment's name
-    comes first, Chinese for a Chinese locale and English for any other:
-    "期中考 · 09:10 · IB-101". A job filed before the title moved to send time
-    carries a Chinese title and goes out as filed; the scan files reminders
-    at most 48 hours ahead.
-    """
-    if "course_name" not in payload:
-        return payload
-    delivered = {
-        key: value for key, value in payload.items() if key not in CLASS_REMINDER_COPY_INPUTS
-    }
-    delivered["title"] = _render(
-        translate(_CLASS_REMINDER_TITLE_KEY, locale), str(payload["course_name"] or "")
-    )
-    assessment = payload.get("assessment_zh" if is_chinese(locale) else "assessment_en")
-    online = translate(_ONLINE_KEY, locale) if payload.get(ONLINE) else None
-    delivered["body"] = " · ".join(
-        str(part) for part in (assessment, payload.get("body"), online) if part
-    )
     return delivered
 
 
