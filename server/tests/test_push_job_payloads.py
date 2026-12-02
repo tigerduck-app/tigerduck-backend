@@ -65,7 +65,7 @@ def test_an_assignment_reminder_is_held_until_its_due_time_at_most(due_in, held_
 def test_only_an_assignment_reminder_is_held_to_a_due_time():
     request = build_apns_for_job(
         payload={**PAYLOAD, "due_epoch": int((NOW + timedelta(hours=2)).timestamp())},
-        channel="course",
+        channel="bulletin",
         token_value="tok-abc",
         bundle_id="org.ntust.app.TigerDuck",
         now=NOW,
@@ -76,7 +76,6 @@ def test_only_an_assignment_reminder_is_held_to_a_due_time():
 @pytest.mark.parametrize(
     ("channel", "thread"),
     [
-        ("course", "course"),
         ("assignment", "assignment"),
         ("bulletin", "other"),
         ("custom", "other"),
@@ -84,7 +83,7 @@ def test_only_an_assignment_reminder_is_held_to_a_due_time():
     ],
 )
 def test_alert_stacks_with_its_kind(channel, thread):
-    # Class and homework reminders stack apart; everything else shares one.
+    # Homework reminders stack apart; everything else shares one.
     request = build_apns_for_job(
         payload=PAYLOAD,
         channel=channel,
@@ -95,12 +94,11 @@ def test_alert_stacks_with_its_kind(channel, thread):
     assert request.message["aps"]["thread-id"] == thread
 
 
-@pytest.mark.parametrize("channel", ["course", "assignment"])
-def test_reminders_do_not_replace_one_another(channel):
+def test_reminders_do_not_replace_one_another():
     # A collapse id would make each reminder replace the one on screen.
     request = build_apns_for_job(
         payload=PAYLOAD,
-        channel=channel,
+        channel="assignment",
         token_value="tok-abc",
         bundle_id="org.ntust.app.TigerDuck",
         now=NOW,
@@ -169,7 +167,7 @@ def test_an_assignment_reminder_is_a_plain_alert_on_an_app_without_it():
     assert "interruption-level" not in request.message["aps"]
 
 
-@pytest.mark.parametrize("channel", ["course", "bulletin", "system", "custom"])
+@pytest.mark.parametrize("channel", ["bulletin", "system", "custom"])
 def test_only_assignment_reminders_are_time_sensitive(channel):
     request = build_apns_for_job(
         payload=PAYLOAD,

@@ -126,7 +126,6 @@ let nextEntry = 1;
 
 /** A Taipei wall-clock time `days` ago, as an ISO instant. */
 const taipeiAt = (days: number, hhmm: string) => new Date(`${addDays(todayIso(), -days)}T${hhmm}:00+08:00`).toISOString();
-const weekday = (days: number) => new Date(`${addDays(todayIso(), -days)}T12:00:00+08:00`).getUTCDay() || 7;
 const minus = (hhmm: string, minutes: number) => {
   const [h, m] = hhmm.split(":").map(Number);
   const t = h * 60 + m - minutes;
@@ -172,27 +171,6 @@ function generate(s: Student): TimelineEntry[] {
           tone: failed ? "bad" : "ok",
           status: failed ? "merge_conflict" : "Applied",
           device_id: target.device_id,
-        });
-      }
-    }
-    // Class reminders, 10 minutes before each meeting.
-    for (const [code, name, room, meetings] of COURSES) {
-      for (const [wd, start] of meetings) {
-        if (wd !== weekday(day)) continue;
-        const at = taipeiAt(day, minus(start, 10));
-        if (Date.parse(at) > now) continue;
-        const roll = rand();
-        const holiday = day === 12 && code === "MA1001302";
-        const off = demo && day === 1 && code === "CS1001301";
-        out.push({
-          at,
-          kind: "push",
-          title: `Class reminder: ${name}`,
-          detail: holiday ? "Skipped: holiday" : off ? "Skipped: class cancelled (course change)" : `${code} · ${room}`,
-          tone: holiday || off ? "off" : roll < 0.03 ? "bad" : "ok",
-          status: holiday || off ? "Skipped" : roll < 0.03 ? (phone.push_token === "fcm" ? "UNREGISTERED" : "BadDeviceToken") : "Accepted",
-          device_id: phone.device_id,
-          push_job_id: 900_000 + Math.floor(rand() * 90_000),
         });
       }
     }

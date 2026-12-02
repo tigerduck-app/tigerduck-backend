@@ -21,7 +21,7 @@ TigerDuck Backend 是 [TigerDuck](https://github.com/tigerduck-app/tigerduck-app
 - 🔐 **帳號與認證（v3）** — NTUST SSO 登入驗證、JWT access + refresh rotation（重送舊 token 不會登出裝置）、AES-256-GCM 憑證加密儲存、使用者裝置與 push token 管理
 - 🔄 **使用者資料同步（v3）** — 課表 / 作業 / 設定的多裝置同步：client 初始上傳 + per-user changelog 增量下行，伺服器端再定期代抓 Moodle 作業權威更新
 - 📣 **公告管線** — 抓取 NTUST 各處室公告 → 去重 → LLM 分類（canonical_org / content_tags / importance）→ 訂閱比對 → 推播（匿名裝置與登入使用者雙軌）
-- 📲 **推播服務** — 登入使用者走 `push_jobs` → `push_deliveries` 兩階段投遞（作業 / 課程提醒、公告、系統通知）；APNs Push-to-Start（iOS Live Activity）、FCM fan-out（Android）、bad-token 分類與清理
+- 📲 **推播服務** — 登入使用者走 `push_jobs` → `push_deliveries` 兩階段投遞（作業提醒、公告、系統通知）；APNs Push-to-Start（iOS Live Activity）、FCM fan-out（Android）、bad-token 分類與清理
 - ⏰ **排程同步** — server-side academic sync、推播 pipeline、提醒掃描、Live Activity token、retention 清理，全部走 APScheduler 單一 worker 在 FastAPI lifespan 內
 
 服務本身刻意做得「**容器化、可重起、無狀態**」：所有狀態都在 Postgres，重啟 backend 容器不會丟事件、scheduler 也會接著做。
@@ -58,9 +58,9 @@ TigerDuck Backend 是 [TigerDuck](https://github.com/tigerduck-app/tigerduck-app
 ### 📲 推播（`server/push/`）
 - **使用者推播 pipeline** — `push_jobs`（dedupe key 防重）→ materialize 成 per-token `push_deliveries` → APNs / FCM 投遞 → 聚合 `sent` / `partial_failed` / `failed`；round-based retry、stale lock 回收
 - **tick** — 每 5 秒一次，每次把所有到期的 job 清完。Live Activity 的 start / end 以 priority 10 排在其他 job（預設 100）前面
-- **提醒來源** — 作業提醒（提前時間取自 notification 設定文件，只送給開啟作業提醒同步的 iPhone / iPad；使用者忽略作業的課程不送）、課程提醒（從 schedule_json × NTUST 節次表計算上課時間，預設前 10 分鐘，只送給 iPhone / iPad；Android 自己排）；繳交 / 退選 / 課表變更會取消過期提醒
-- **學期起訖與校曆假日** — 課程提醒送給兩個 App 當天顯示的學期的課程：最近開學的已公布學期（`semester_terms`）；一個學期都沒公布時，照舊送給使用者最新同步的學期。課程提醒與課堂類 Live Activity（`classPreparing` / `inClass`）在沒有任何已公布學期上課的日子不送（從開學日到結業日，兩端都算，與兩個 App 相同），在校曆假日（`academic_holidays`）也不送，除非使用者對該假日開了「還要上課？」例外（`user_holiday_overrides`）。例外只放回假日，不會放回學期外的日子。Live Activity 由 App 提前排入，所以在**送出當下**才判斷：事後公布的學期或假日、事後切換的例外，都會作用在已排好的 job 上，被擋下的記為 `cancelled`、`last_error` 為 `outside_term` 或 `holiday`。作業類 Live Activity 兩者都不受影響
-- **課程異動** — 學校的停課與教室、上課、下課時間異動（`course_changes`，在 portal 輸入）依日期與節次套用到 iPhone / iPad 的課程提醒與課堂類 Live Activity：異動套用到從它某一節開始的那段課。掃描不為停課的那段課排提醒，依新的上課時間排定提醒，並把新教室寫進內文。第一次送出前 pipeline 再查一次：之後才停課或改時間的提醒、之後才停課的 Live Activity 記為 `cancelled`、`last_error` 為 `class_changed`；Live Activity 換上新的教室與時間，上課時間延後時等到同樣晚才送。查不到結果時取消，記為 `unverified_before_send`。Android 自己排，並自行套用異動 feed
+- **提醒來源** — 作業提醒（提前時間取自 notification 設定文件，只送給開啟作業提醒同步的 iPhone / iPad；使用者忽略作業的課程不送）；繳交 / 退選會取消過期提醒。上課提醒自 4.11.0 起移除，只留課堂類 Live Activity
+- **學期起訖與校曆假日** — 課堂類 Live Activity（`classPreparing` / `inClass`）在沒有任何已公布學期（`semester_terms`）上課的日子不送（從開學日到結業日，兩端都算，與兩個 App 相同），在校曆假日（`academic_holidays`）也不送，除非使用者對該假日開了「還要上課？」例外（`user_holiday_overrides`）。例外只放回假日，不會放回學期外的日子。Live Activity 由 App 提前排入，所以在**送出當下**才判斷：事後公布的學期或假日、事後切換的例外，都會作用在已排好的 job 上，被擋下的記為 `cancelled`、`last_error` 為 `outside_term` 或 `holiday`。作業類 Live Activity 兩者都不受影響
+- **課程異動** — 學校的停課與教室、上課、下課時間異動（`course_changes`，在 portal 輸入）依日期與節次套用到 iPhone / iPad 的課堂類 Live Activity：異動套用到從它某一節開始的那段課。第一次送出前 pipeline 再查一次：之後才停課的 Live Activity 記為 `cancelled`、`last_error` 為 `class_changed`；Live Activity 換上新的教室與時間，上課時間延後時等到同樣晚才送。查不到結果時取消，記為 `unverified_before_send`。Android 自己排，並自行套用異動 feed
 - **同一時刻只響一次**（預設關閉）— 設定 `push_countdown_dedupe_window_seconds`（300）後，作業的 `assignmentUrgent` Live Activity 啟動推播在作業提醒的發送時間前這麼多秒內送到某台 iPhone，且那台的 App 已註冊這個 Live Activity 時，這則提醒就不再送往那台：啟動推播的提示已經響過。提醒緊接在啟動推播之後、且發送前檢查的寬限時間還夠時，會等一次（一分鐘）讓 App 註冊；到時仍未註冊的 iPhone 照常收到提醒。所有裝置都略過的提醒記為 `cancelled`、`last_error` 為 `countdown_start_sent`；設為 `0` 即關閉
 - **文案在地化** — 作業提醒與 reauth 通知的文字在投遞時依每台裝置的語系，從 app-translation 產生
 - **作業提醒的時效** — 標題寫出剩餘時間（`作業提醒：還有 48 小時`）：延遲少於 30 秒或提前時間的六十分之一（取較長者）時寫提前的時間，否則寫實際剩下的時間，捨去到分鐘；到期時間過後就不再送出。送往 4.0.0 以上的 iPhone / iPad 時是時效性通知。到期時間一過，使用者的裝置每個到期時間收到一次 sync trigger（20 分鐘內沒有送過時在一分鐘內送出），讓 App 移除這則提醒；錯過超過一小時的到期時間不送，`assignment_due_wake_interval_seconds` 設為 `0` 即關閉
@@ -74,7 +74,7 @@ TigerDuck Backend 是 [TigerDuck](https://github.com/tigerduck-app/tigerduck-app
 
 ### ⏰ 排程
 - **單一 worker** — APScheduler 跑在 lifespan 裡，副本數固定 1；多副本會 double-send
-- **tick 設計** — 公告 scrape / process / dispatch（匿名 + 使用者層）、sync jobs、推播 pipeline、作業 / 課程提醒掃描、重新登入提醒掃描、retention 各自 interval trigger，互不阻塞；跨 worker 安全由 DB 鎖保證（advisory lock + `SKIP LOCKED`）
+- **tick 設計** — 公告 scrape / process / dispatch（匿名 + 使用者層）、sync jobs、推播 pipeline、作業提醒掃描、重新登入提醒掃描、retention 各自 interval trigger，互不阻塞；跨 worker 安全由 DB 鎖保證（advisory lock + `SKIP LOCKED`）
 
 ## 技術棧
 
