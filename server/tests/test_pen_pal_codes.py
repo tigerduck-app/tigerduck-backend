@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.routing import iter_route_contexts
@@ -14,6 +14,7 @@ from sqlalchemy import func, select, text, update
 
 from server.auth.models import User, UserDevice
 from server.db import build_session_factory
+from server.pen_pals import codes
 from server.pen_pals.codes import prune_pen_pal_codes
 from server.pen_pals.models import PenPalCode, PenPalPairing
 from server.tests.test_api_v4 import bearer, login
@@ -374,6 +375,26 @@ async def test_a_pairing_that_ended_is_still_read_as_paired_without_a_pen_pal(cl
     assert (seen["status"], seen["pen_pal"]) == ("paired", None)
     mine = await read(client, a, code)
     assert (mine["status"], mine["pen_pal"]) == ("paired", None)
+
+
+async def test_a_call_that_waited_for_the_code_reads_the_clock_after_the_wait(client) -> None:
+    a, _, _ = await three(client)
+    code = await issue(client, a)
+    calls = (
+        lambda session: codes._by_code(session, code["code"]),
+        lambda session: codes._own(session, uuid.UUID(a["x-user"]), uuid.UUID(code["id"])),
+    )
+
+    for call in calls:
+        async with db(client) as holder, db(client) as session:
+            await holder.execute(text("SELECT 1 FROM pen_pal_codes FOR UPDATE"))
+            waiting = asyncio.create_task(call(session))
+            await asyncio.sleep(0.3)
+            released = datetime.now(UTC)
+            await holder.rollback()
+            _, read = await waiting
+
+        assert read >= released
 
 
 async def test_crossed_requests_make_one_pairing(client) -> None:

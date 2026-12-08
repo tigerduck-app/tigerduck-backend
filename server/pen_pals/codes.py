@@ -86,25 +86,31 @@ def _answered(now: datetime):
     return PenPalCode.created_at > now - ANSWERED_FOR
 
 
-async def _by_code(session: AsyncSession, code: str, now: datetime) -> PenPalCode | None:
-    return (
-        await session.execute(
-            select(PenPalCode).where(PenPalCode.code_hash == _hash(code), _answered(now)).with_for_update()
-        )
-    ).scalar_one_or_none()
-
-
-async def _own(session: AsyncSession, owner: uuid.UUID, code_id: uuid.UUID, now: datetime) -> PenPalCode:
+async def _by_code(session: AsyncSession, code: str) -> tuple[PenPalCode | None, datetime]:
+    """The code's row, locked, and the time once the lock was had: a call that
+    waited for the row judges and extends a request by the time it got there."""
     row = (
         await session.execute(
             select(PenPalCode)
-            .where(PenPalCode.id == code_id, PenPalCode.owner_user_id == owner, _answered(now))
+            .where(PenPalCode.code_hash == _hash(code), _answered(datetime.now(UTC)))
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    return row, datetime.now(UTC)
+
+
+async def _own(session: AsyncSession, owner: uuid.UUID, code_id: uuid.UUID) -> tuple[PenPalCode, datetime]:
+    """The owner's code, as `_by_code` returns one."""
+    row = (
+        await session.execute(
+            select(PenPalCode)
+            .where(PenPalCode.id == code_id, PenPalCode.owner_user_id == owner, _answered(datetime.now(UTC)))
             .with_for_update()
         )
     ).scalar_one_or_none()
     if row is None:
         raise _not_found()
-    return row
+    return row, datetime.now(UTC)
 
 
 async def _student(session: AsyncSession, user_id: uuid.UUID) -> dict:
@@ -146,8 +152,7 @@ async def issue(session: AsyncSession, owner: uuid.UUID) -> dict:
 async def read_own(session: AsyncSession, owner: uuid.UUID, code_id: uuid.UUID) -> dict:
     """What became of the owner's code: `waiting`, `asked` with who asks,
     `paired` with the pen pal unless that pairing has ended, or `gone`."""
-    now = datetime.now(UTC)
-    row = await _own(session, owner, code_id, now)
+    row, now = await _own(session, owner, code_id)
     if row.state == "paired":
         return _body(row, "paired", pen_pal=await pairings.one(session, owner, row.pairing_id))
     if row.state == "waiting" and row.expires_at > now:
@@ -165,7 +170,7 @@ async def read_own(session: AsyncSession, owner: uuid.UUID, code_id: uuid.UUID) 
 async def take_back(session: AsyncSession, owner: uuid.UUID, code_id: uuid.UUID) -> None:
     """The owner takes the code back or refuses its request; a code that has
     paired stays as it is."""
-    row = await _own(session, owner, code_id, datetime.now(UTC))
+    row, _ = await _own(session, owner, code_id)
     if row.state in _LIVE:
         row.state = "spent"
 
@@ -176,8 +181,7 @@ async def accept(session: AsyncSession, owner: uuid.UUID, code_id: uuid.UUID) ->
     Returns the error code instead when the refusal has to be kept: a
     raised error would roll back the code it spent.
     """
-    now = datetime.now(UTC)
-    row = await _own(session, owner, code_id, now)
+    row, now = await _own(session, owner, code_id)
     if row.state == "paired":
         pen_pal = await pairings.one(session, owner, row.pairing_id)
         if pen_pal is None:
@@ -216,8 +220,7 @@ async def _outcome(session: AsyncSession, row: PenPalCode, requester: uuid.UUID,
 async def look(session: AsyncSession, user_id: uuid.UUID, code: str, limiter: SlidingWindowLimiter) -> dict:
     """Who a live code is from; for the student who asked with it, what
     became of the request, which also keeps the request standing."""
-    now = datetime.now(UTC)
-    row = await _by_code(session, code, now)
+    row, now = await _by_code(session, code)
     if row is not None and row.requester_user_id == user_id:
         return await _outcome(session, row, user_id, now)
     if row is not None and row.owner_user_id == user_id:
@@ -231,8 +234,7 @@ async def look(session: AsyncSession, user_id: uuid.UUID, code: str, limiter: Sl
 async def ask(session: AsyncSession, user_id: uuid.UUID, code: str, limiter: SlidingWindowLimiter) -> dict:
     """Asks the code's owner to pair. A retry is answered as the first call
     while the request stands or once it paired."""
-    now = datetime.now(UTC)
-    row = await _by_code(session, code, now)
+    row, now = await _by_code(session, code)
     if row is not None and row.requester_user_id == user_id:
         if row.state == "paired" or _stands(row, now):
             return _body(row, "asked")
@@ -257,7 +259,7 @@ async def ask(session: AsyncSession, user_id: uuid.UUID, code: str, limiter: Sli
 
 async def withdraw(session: AsyncSession, user_id: uuid.UUID, code: str) -> None:
     """The student who asked takes the request back, which spends the code."""
-    row = await _by_code(session, code, datetime.now(UTC))
+    row, _ = await _by_code(session, code)
     if row is not None and row.requester_user_id == user_id and row.state == "asked":
         row.state = "spent"
 
