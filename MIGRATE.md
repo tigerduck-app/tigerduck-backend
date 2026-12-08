@@ -68,13 +68,31 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   under `/v4/pen-pals` are new and no app calls them yet.
 - The nightly purges gain `pen_pal_code_retention` at 03:55, which deletes
   pairing codes a day after they expired.
+- Migration `e8b3f1a6d2c4` adds `pen_pal_endings` and a delete trigger on
+  `pen_pal_pairings`: however a pairing's row goes, an account's deletion
+  included, both students' `pen_pals` documents lose it. The portal copies
+  each ended pairing into `deletions.jsonl` as a line of its own kind, the
+  pairing's id and the time, every five minutes. The host backup stores it
+  with the account deletions, and `tigerduck-backup.sh` counts it among the
+  entries a later copy of the log must still hold; deploy the script with
+  this release. A restore from a backup ends the logged pairings again and
+  turns every switch of every pairing off; each student turns on again
+  what they share.
+- A restore by hand (`deploy/backup/README.md`) has two new steps: restart
+  the portal while the old database still runs, so the last minutes'
+  endings reach the log, and turn the switches off before the backend
+  starts. A host that lost its database has lost the endings of the minutes
+  before: those pairings come back, with every switch off.
 - Rollback keeps the schema: stop the backend, run
   `docker compose run --rm --no-deps backend alembic stamp 5c1e8a2f7d3b` on
-  4.12.0, check out 4.11.0 and run `./start.sh`. The two tables, any
+  4.12.0, check out 4.11.0 and run `./start.sh`. The three tables, any
   `pen_pals` documents and the setting's row, if one was stored, stay and
-  are ignored by 4.11.0. Running `alembic downgrade 5c1e8a2f7d3b` in place
-  of the stamp also drops both tables and deletes every `pen_pals` settings
-  document, so students lose their pen pals, nicknames and order.
+  are ignored by 4.11.0; the trigger stays too and still cleans a document
+  when 4.11.0's portal deletes an account. 4.11.0 logs
+  `account_deletions.bad_line` for each ended pairing in the log as it
+  starts and skips the line. Running `alembic downgrade 5c1e8a2f7d3b` in place
+  of the stamp also drops the three tables and the trigger and deletes every
+  `pen_pals` settings document, so students lose their pen pals, nicknames and order.
 
 ## Upgrading to 4.11.0
 
