@@ -21,7 +21,7 @@ from typing import Literal
 from sqlalchemy import Text, and_, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.auth.models import DevicePushToken, PushTokenKind, User, UserDevice
+from server.auth.models import AuthSession, DevicePushToken, PushTokenKind, User, UserDevice
 from server.auth.switch_overrides import effective
 from server.db import in_array
 from server.models import DeviceListMember, DevicePlatform, DeviceRegistration
@@ -149,10 +149,16 @@ def custom_push_job(target: SignedInTarget, request_id: str, payload: dict, now:
 
 
 async def resolve_signed_in_targets(
-    session: AsyncSession, filt: TargetFilter, now: datetime
+    session: AsyncSession,
+    filt: TargetFilter,
+    now: datetime,
+    *,
+    session_required: bool = False,
 ) -> list[SignedInTarget]:
     """The signed-in devices matching the filter that the push pipeline
-    sends a custom push to at `now`. Order: ascending device id."""
+    sends a custom push to at `now`; with `session_required`, as it sends a
+    push that carries a bulletin once the feeds need a session
+    (`recipient_rules`). Order: ascending device id."""
     classes = list(filt.target_classes)
     if not classes:
         return []
@@ -179,6 +185,8 @@ async def resolve_signed_in_targets(
         )
         .order_by(UserDevice.id)
     )
+    if session_required:
+        stmt = stmt.where(AuthSession.live_on(UserDevice.user_id, UserDevice.id, now))
     if filt.user_id is not None:
         # A student id matches as sign-in stores it, trimmed and upper-cased.
         stmt = stmt.join(User, User.id == UserDevice.user_id).where(

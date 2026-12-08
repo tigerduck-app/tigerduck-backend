@@ -53,11 +53,7 @@ async def retire_dead_devices(
     """
     now = now or datetime.now(UTC)
     since = now - _SILENT_FOR
-    live_session = exists().where(
-        AuthSession.device_id == UserDevice.id,
-        AuthSession.revoked_at.is_(None),
-        AuthSession.expires_at > now,
-    )
+    live_session = AuthSession.live_on(UserDevice.user_id, UserDevice.id, now)
     announced = exists().where(
         DeviceRegistration.device_id == UserDevice.client_device_id,
         DeviceRegistration.updated_at > since,

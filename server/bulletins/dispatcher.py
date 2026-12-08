@@ -31,6 +31,7 @@ from server.bulletins.models import (
 )
 from server.config import Settings
 from server.db import INSERT_CHUNK_ROWS, lift_timeouts
+from server.feed_access import read_feeds_require_session
 from server.models import DevicePlatform, DeviceRegistration
 from server.push.apns_client import SendResult
 from server.push.custom_push_targeting import (
@@ -165,7 +166,26 @@ async def _dispatch_one(
         if bulletin is None or bulletin.canonical_org is None:
             return (0, 0, 0, 0)
 
-        if bulletin.dispatch_filter_json:
+        swallowed = 0
+        if await read_feeds_require_session(session):
+            # These are the devices nobody is signed in on, and a bulletin
+            # now goes only to a session (`server/feed_access.py`): none is
+            # added, and one left pending from before is not sent.
+            device_ids = []
+            swallowed = (
+                await session.execute(
+                    update(BulletinDispatch)
+                    .where(
+                        BulletinDispatch.bulletin_id == bulletin_id,
+                        BulletinDispatch.status == BulletinDispatchStatus.pending.value,
+                    )
+                    .values(
+                        status=BulletinDispatchStatus.cancelled.value,
+                        last_error="feeds need a session",
+                    )
+                )
+            ).rowcount
+        elif bulletin.dispatch_filter_json:
             # Custom-push bulletins (`source='custom_push'`) skip the
             # per-device subscription matcher entirely — the operator
             # already picked the audience via TargetFilter at send time
@@ -216,7 +236,7 @@ async def _dispatch_one(
     # Step 2: send each pending dispatch and commit its outcome before the
     # next send, so a restart mid-fan-out resends to no device already
     # reached (#91).
-    counts = {"sent": 0, "failed": 0, "cancelled": 0, "retry": 0}
+    counts = {"sent": 0, "failed": 0, "cancelled": swallowed, "retry": 0}
     async with session_factory() as session:
         await lift_timeouts(session)
         pending_rows = (

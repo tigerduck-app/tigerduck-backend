@@ -38,6 +38,7 @@ CODES = {
     "subscription_not_found": "No such subscription.",
     "bulletin_not_found": "No such bulletin.",
     "term_not_found": "No such term.",
+    "too_many_courses": "The request lists more courses than one request may.",
     "course_catalog_not_found": "No course catalog for this term.",
     "clock_ahead": "The hlc is ahead of the server's clock.",
     "login_conflict_retry": "Another sign-in won a race; try again.",

@@ -52,6 +52,7 @@ V4_ROUTES = {
     ("PUT", "/v4/bulletin-subscriptions"),
     ("GET", "/v4/calendar/semesters"),
     ("GET", "/v4/calendar/course-changes"),
+    ("POST", "/v4/calendar/course-changes"),
     ("GET", "/v4/course-catalog/{semester}"),
 }
 
@@ -78,7 +79,7 @@ def bearer(login: dict) -> dict:
     return {"Authorization": f"Bearer {login['access_token']}"}
 
 
-async def test_v4_mounts_the_29_routes_of_the_contract(client) -> None:
+async def test_v4_mounts_the_routes_of_the_contract(client) -> None:
     mounted = {
         (method, context.path)
         for context in iter_route_contexts(client.app.routes)

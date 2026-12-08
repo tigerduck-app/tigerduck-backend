@@ -30,7 +30,7 @@ _CHANGES = text(
 WITH latest AS (
     SELECT semester, course_no, schedule_json FROM term_courses
     WHERE semester = ANY(:terms)
-      AND (CAST(:course_no AS text) IS NULL OR course_no = :course_no)
+      AND (CAST(:courses AS text[]) IS NULL OR course_no = ANY(:courses))
 )
 SELECT c.*, course_class_days(c.term_code, l.schedule_json, c.start_date,
                               c.end_date, c.excluded_weekdays, c.periods) AS class_days,
@@ -39,21 +39,27 @@ SELECT c.*, course_class_days(c.term_code, l.schedule_json, c.start_date,
 FROM course_changes c
 LEFT JOIN latest l ON l.semester = c.term_code AND l.course_no = c.course_no
 WHERE c.term_code = ANY(:terms)
-  AND (CAST(:course_no AS text) IS NULL OR c.course_no = :course_no)
+  AND (CAST(:courses AS text[]) IS NULL OR c.course_no = ANY(:courses))
 ORDER BY c.start_date, c.course_no, c.id
 """
 ).bindparams(
-    bindparam("terms", type_=ARRAY(String)), bindparam("course_no", type_=String)
+    bindparam("terms", type_=ARRAY(String)), bindparam("courses", type_=ARRAY(String))
 )
 
 
 async def load_course_changes(
-    session: AsyncSession, terms: Collection[str], *, course_no: str | None = None
+    session: AsyncSession,
+    terms: Collection[str],
+    *,
+    course_no: str | None = None,
+    courses: Collection[str] | None = None,
 ) -> Sequence[Row]:
     """The changes of `terms`, by first day; with `course_no`, that course's
-    alone. A change whose `class_days` are empty stays: a holiday a user put
-    back is a class day for that user."""
-    if not terms:
+    alone, and with `courses`, those courses'. A change whose `class_days`
+    are empty stays: a holiday a user put back is a class day for that user."""
+    if course_no is not None:
+        courses = [course_no]
+    if not terms or (courses is not None and not courses):
         return []
     if course_no is not None and not await session.scalar(
         # The send-time check asks once per push; most courses have no change,
@@ -67,7 +73,10 @@ async def load_course_changes(
     ):
         return []
     return (
-        await session.execute(_CHANGES, {"terms": list(terms), "course_no": course_no})
+        await session.execute(
+            _CHANGES,
+            {"terms": list(terms), "courses": None if courses is None else list(courses)},
+        )
     ).all()
 
 

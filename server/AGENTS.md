@@ -35,6 +35,8 @@ server/
 ├── models.py                  # DeviceRegistration, DeviceList, CustomPushDispatch
 ├── security.py                # shared-secret dependency (X-Push-Token) for the admin endpoints
 ├── system_settings.py         # operator-tunable settings read at runtime
+├── state_cache.py             # a value each worker reads again every 30 seconds
+├── feed_access.py             # feeds_require_session: which feeds need a session
 ├── admin_audit.py             # admin_audit_log (the portal writes it), the
 │                              #   previews a deregister or custom push runs on,
 │                              #   and their retention
@@ -83,7 +85,7 @@ server/
 │   ├── academics.py           # /v3/courses, /v3/assignments
 │   ├── overrides.py           # /v3/sync/{courses,assignments}/{id}/override
 │   ├── holiday_overrides.py   # /v3/sync/holiday-overrides
-│   ├── academic_calendar.py   # /v3/calendar/*: semesters, course-changes (ETag)
+│   ├── academic_calendar.py   # /v3/calendar/*: semesters, course-changes (GET whole term, POST by course)
 │   ├── course_catalog.py      # /v3/course-catalog/{semester}
 │   ├── links.py               # /links/{name} (public, unversioned) + admin router
 │   ├── custom_push.py         # /admin/custom-push: the portal's custom push
@@ -326,8 +328,10 @@ into the backend container via `docker-compose.yml`.
   (`TargetFilter.among`). The bulletin dispatcher sends a recorded push to
   the anonymous devices its audience holds, read from the preview its
   bulletin names (`dispatch_filter_json["audience"]`), so the bulletin row
-  the public feed reads holds no device id; the nightly prune keeps an
-  audience until that bulletin has gone out.
+  the bulletin feed reads holds no device id; the nightly prune keeps an
+  audience until that bulletin has gone out. Once the feeds need a session
+  (`feed_access.py`) a recorded push counts and reaches only devices with
+  a live session, and no anonymous one.
   A deregister's preview counts every table `ON DELETE CASCADE` reaches
   from `users` and fails when a count does, or when a cascade runs in a
   cycle; its audit row keeps an HMAC of the student id under
@@ -403,6 +407,18 @@ into the backend container via `docker-compose.yml`.
   per delivery in `_send_one` (`notification_copy`). A start sets
   `assessment` and, for a new room or an online class, `roomChanged`.
   Android paths read none of it; the app applies the feed itself.
+- Course changes and bulletins need a session once the system setting
+  `feeds_require_session` is on (`server/feed_access.py`, tigerduck-app
+  `docs/decisions/0033`). Their GETs take `feed_session`
+  (`auth/dependencies.py`): no `Authorization` is served as before while
+  the setting is off and 401 while it is on, and a header that is not a live
+  session is 401 in both. A session asks for course changes with
+  `POST /calendar/course-changes`, its courses in the body because the
+  request's address is logged; the GET then lists it nothing. A push that
+  carries a bulletin (`carries_bulletin` in `push/pipeline.py`: the bulletin
+  channel, or an operator's push recorded as one) then goes only to a device
+  with a live session, and the anonymous fan-out sends none. A new route
+  that serves school content takes `feed_session` or a Bearer dependency.
 - The course change kinds are `cancelled`, `room`, `start`, `end`,
   `assessment`, `online` and `note`. `note_zh` / `note_en` hold a note's
   text, an assessment's two names (both required) or an online or cancelled

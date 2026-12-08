@@ -32,6 +32,39 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.12.0
+
+- **Course changes and bulletins can be made to need a session.** Nothing
+  changes on upgrade: the `feeds_require_session` system setting is off, and
+  the apps released so far, which ask without a session, are served as
+  before. No migration.
+- New: `POST /v4/calendar/course-changes` (also on `/v3`), for a session
+  that names its courses in the body. `GET /calendar/course-changes` and the
+  three `GET /bulletins` routes answer `Vary: Authorization`.
+- Turn enforcement on only once the apps that send their session have been
+  in the stores two weeks and the minimum app versions were raised to them
+  (tigerduck-app `openspec/changes/signed-in-feeds`). In
+  `docker compose exec postgres psql -U tigerduck -d tigerduck`:
+
+  ```sql
+  INSERT INTO system_settings (key, value, updated_at)
+  VALUES ('feeds_require_session', '{"on": true}', now())
+  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
+  ```
+
+  Each worker reads it within 30 seconds, and a shared cache may serve a
+  copy from before for another five minutes. From then on the four GETs
+  answer 401 without a session, the course change GET lists nothing to a
+  session, and a push that carries a bulletin goes only to a device with a
+  live session; devices nobody is signed in on get none, and a bulletin
+  push left pending from before is dropped, not sent.
+- Turn it off again by storing `'{"on": false}'` the same way. That restores
+  the feeds for apps without a session; the minimum app versions are a
+  separate control. A bulletin published while it was on is not pushed
+  afterwards to the devices that were left out.
+- Rollback: check out 4.11.0 and run `./start.sh`. The setting's row, if
+  one was stored, is ignored by 4.11.0.
+
 ## Upgrading to 4.11.0
 
 - **Class reminders are retired.** The server no longer files or sends the

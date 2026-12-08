@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select, update
 
 from server.push.client_versions import version_below
-from server.auth import app_minimums
+from server import state_cache
 from server.auth.models import AppMinVersion, UserDevice
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
 
@@ -101,7 +101,7 @@ async def test_each_channel_has_its_own_minimum(client, db_session) -> None:
 async def test_a_minimum_set_or_cleared_reaches_the_gate_once_the_cache_expires(
     client, db_session, monkeypatch
 ) -> None:
-    monkeypatch.setattr(app_minimums, "CACHE_SECONDS", 0.0)
+    monkeypatch.setattr(state_cache, "CACHE_SECONDS", 0.0)
     headers = await _login(client, version="4.0.3", platform="android")
     assert (await client.get("/v4/sync/revision", headers=headers)).status_code == 200
 
