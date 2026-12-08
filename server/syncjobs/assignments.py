@@ -261,6 +261,9 @@ async def apply_fetched_assignments(
                 allow_from_at=item.allow_from_at,
                 moodle_url=item.moodle_url,
                 intro_html=item.intro_html,
+                moodle_read_at=now,
+                moodle_due_at=item.due_at,
+                moodle_cutoff_at=item.cutoff_at,
                 fetched_at=now,
                 last_seen_at=now,
             )
@@ -271,6 +274,9 @@ async def apply_fetched_assignments(
             await log(str(row.id), "upsert", {"fields": list(_PROVIDER_FIELDS)})
             continue
 
+        row.moodle_read_at = now
+        row.moodle_due_at = item.due_at
+        row.moodle_cutoff_at = item.cutoff_at
         row.extension_due_at = kept_extension(item, row.extension_due_at)
         item = with_extension(item, row.extension_due_at)
         if row.due_at and item.due_at and row.due_at > item.due_at:

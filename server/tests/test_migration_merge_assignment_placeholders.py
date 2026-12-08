@@ -194,7 +194,10 @@ async def _add_extension_column(conn: AsyncConnection) -> None:
         text(
             "ALTER TABLE user_assignments"
             " ADD COLUMN IF NOT EXISTS extension_due_at TIMESTAMP WITH TIME ZONE,"
-            " ADD COLUMN IF NOT EXISTS moodle_semester VARCHAR(16)"
+            " ADD COLUMN IF NOT EXISTS moodle_semester VARCHAR(16),"
+            " ADD COLUMN IF NOT EXISTS moodle_read_at TIMESTAMP WITH TIME ZONE,"
+            " ADD COLUMN IF NOT EXISTS moodle_due_at TIMESTAMP WITH TIME ZONE,"
+            " ADD COLUMN IF NOT EXISTS moodle_cutoff_at TIMESTAMP WITH TIME ZONE"
         )
     )
 
