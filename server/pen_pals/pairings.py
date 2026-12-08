@@ -43,7 +43,7 @@ async def shares(session: AsyncSession, user_id: uuid.UUID) -> bool:
     )
 
 
-def _of(user_id: uuid.UUID) -> sa.ColumnElement[bool]:
+def of(user_id: uuid.UUID) -> sa.ColumnElement[bool]:
     return sa.or_(PenPalPairing.low_user_id == user_id, PenPalPairing.high_user_id == user_id)
 
 
@@ -54,11 +54,11 @@ async def lock_students(session: AsyncSession, *user_ids: uuid.UUID) -> dict[uui
 
 
 async def own_ids(session: AsyncSession, user_id: uuid.UUID) -> set[str]:
-    return {str(i) for i in (await session.scalars(select(PenPalPairing.id).where(_of(user_id)))).all()}
+    return {str(i) for i in (await session.scalars(select(PenPalPairing.id).where(of(user_id)))).all()}
 
 
 async def count(session: AsyncSession, user_id: uuid.UUID) -> int:
-    return await session.scalar(select(func.count()).select_from(PenPalPairing).where(_of(user_id))) or 0
+    return await session.scalar(select(func.count()).select_from(PenPalPairing).where(of(user_id))) or 0
 
 
 def _pair(a: uuid.UUID, b: uuid.UUID) -> sa.ColumnElement[bool]:
@@ -90,7 +90,7 @@ async def pair(session: AsyncSession, a: uuid.UUID, b: uuid.UUID) -> PenPalPairi
     return pairing
 
 
-def _pen_pal(pairing: PenPalPairing, viewer: uuid.UUID, other: User) -> dict:
+def pen_pal(pairing: PenPalPairing, viewer: uuid.UUID, other: User) -> dict:
     return {
         "id": str(pairing.id),
         "student_id": other.student_id,
@@ -101,14 +101,9 @@ def _pen_pal(pairing: PenPalPairing, viewer: uuid.UUID, other: User) -> dict:
     }
 
 
-def _with_other(viewer: uuid.UUID) -> sa.Select[tuple[PenPalPairing, User]]:
+def with_other(viewer: uuid.UUID) -> sa.Select[tuple[PenPalPairing, User]]:
     other = sa.case((PenPalPairing.low_user_id == viewer, PenPalPairing.high_user_id), else_=PenPalPairing.low_user_id)
-    return select(PenPalPairing, User).join(User, User.id == other).where(_of(viewer))
-
-
-async def listed(session: AsyncSession, viewer: uuid.UUID) -> list[dict]:
-    rows = await session.execute(_with_other(viewer).order_by(PenPalPairing.paired_at, PenPalPairing.id))
-    return [_pen_pal(pairing, viewer, other) for pairing, other in rows.all()]
+    return select(PenPalPairing, User).join(User, User.id == other).where(of(viewer))
 
 
 async def one(session: AsyncSession, viewer: uuid.UUID, pairing_id: uuid.UUID | None) -> dict | None:
@@ -116,15 +111,15 @@ async def one(session: AsyncSession, viewer: uuid.UUID, pairing_id: uuid.UUID | 
     one of the viewer's."""
     if pairing_id is None:
         return None
-    row = (await session.execute(_with_other(viewer).where(PenPalPairing.id == pairing_id))).first()
-    return None if row is None else _pen_pal(row[0], viewer, row[1])
+    row = (await session.execute(with_other(viewer).where(PenPalPairing.id == pairing_id))).first()
+    return None if row is None else pen_pal(row[0], viewer, row[1])
 
 
 async def allow(session: AsyncSession, viewer: uuid.UUID, pairing_id: uuid.UUID, changes: dict[str, bool]) -> dict | None:
     """Sets the switches `changes` names among the viewer's own three."""
     pairing = (
         await session.execute(
-            select(PenPalPairing).where(PenPalPairing.id == pairing_id, _of(viewer)).with_for_update()
+            select(PenPalPairing).where(PenPalPairing.id == pairing_id, of(viewer)).with_for_update()
         )
     ).scalar_one_or_none()
     if pairing is None:
