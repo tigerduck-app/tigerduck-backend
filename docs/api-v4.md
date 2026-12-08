@@ -31,18 +31,23 @@ On every Bearer endpoint: 401 `missing_bearer_token`, `invalid_access_token` or 
 | 19 | PUT `/settings/{namespace}` | Bearer | `schema_version, document, base_revision\|null` | as 18 | 409 `{error:"settings_conflict", namespace, server}` | iOS |
 | 20 | POST `/schedule/sync` | Bearer | `events[{source_id, scenario, fire_at, snapshot}]` (≤200), replaces the device's list | `pending, replaced` | 400 `device_id_required` | iOS |
 | 21 | POST `/live-activities/register` | Bearer | `activity_id, source_id, update_token_hex, countdown_target, snapshot, bundle_id, environment?` | `token_id, end_job_id` | 400, 422 `activity_id_mismatch` | iOS |
-| 22 | GET `/bulletins/taxonomy` | none | | `orgs, tags, default_tags` | | iOS, Mac |
-| 23 | GET `/bulletins?limit&cursor&include_deleted` | none | | `items, next_cursor` | | iOS, Mac |
-| 24 | GET `/bulletins/{id}` | none | | detail | 404 (prose) | iOS, Mac |
+| 22 | GET `/bulletins/taxonomy` | feed session | | `orgs, tags, default_tags` | | iOS, Mac |
+| 23 | GET `/bulletins?limit&cursor&include_deleted` | feed session | | `items, next_cursor` | | iOS, Mac |
+| 24 | GET `/bulletins/{id}` | feed session | | detail | 404 (prose) | iOS, Mac |
 | 25 | GET `/bulletin-subscriptions` | Bearer | | `items[{id, name, orgs, tags, mode, enabled, revision}]` | 400 `device_id_required` | iOS |
 | 26 | PUT `/bulletin-subscriptions` | Bearer | `rules[{name, orgs, tags, mode, enabled}]` | `items`; every rule re-created with a new id | 400 | iOS |
 | 27 | GET `/calendar/semesters` | none, ETag | | terms, holidays | 304 | iOS, Mac |
-| 28 | GET `/calendar/course-changes?term&kinds` | none, ETag | | `term, changes` | 304, 404 `term_not_found` | iOS, Mac |
+| 28 | GET `/calendar/course-changes?term&kinds` | feed session, ETag | | `term, changes` | 304, 404 `term_not_found` | released apps |
+| 28a | POST `/calendar/course-changes` | Bearer | `term?, kinds, courses, version?` | `term, version, unchanged, changes` | 400 `too_many_courses`, 404 `term_not_found` | iOS, Mac |
 | 29 | GET `/course-catalog/{semester}?language` | Bearer, ETag, gzip | | snapshot | 304, 404 `course_catalog_not_found` | iOS, Mac |
 
 Unversioned and untouched: `/ping`, `/links/{name}`, `/.well-known/tigerduck/tls-pins.json`.
 
-**Course change kinds (28).** A change's `kind` is `cancelled`, `room`, `start`, `end` or `note`, and `assessment` or `online` for a client that lists the kind in `kinds`, comma-separated or repeated (`kinds=assessment,online`); a value the backend does not know is ignored. `note_zh` and `note_en` hold a note's text (no English falls back to the Chinese), an assessment's names, both always set (期中考 / Midterm exam), or an online or cancelled class's optional description (a recorded lecture is `cancelled` with 錄影授課 / Recorded lecture; released apps ignore a cancelled class's). A request that does not list a kind gets each change of it as a `note` with the same id and class days: an assessment's names as its texts, an online class's description or, without one, 線上 / Online (`course_change_online`). The other five kinds go out as they are. The ETag covers the listed kinds, so a client that starts listing one gets the whole term with a 200 even when it sends the ETag it stored before. Released apps list none ([ADR 0031](https://github.com/tigerduck-app/tigerduck-app/blob/dev/docs/decisions/0031-course-change-kinds-by-client.md)).
+**Feed session (22 to 24, 28).** These need a session once the `feeds_require_session` system setting is on (tigerduck-app `docs/decisions/0033`). While it is off, a request without `Authorization` is answered as before, for the apps released before they sent one; a request with one is checked as on any Bearer endpoint, so a bad token is 401 in both states. Both kinds of answer carry `Vary: Authorization`. While it is on, a request without `Authorization` gets 401 `missing_bearer_token`, and 28 lists no change to a session, which asks with 28a.
+
+**Course changes by course (28a).** A session names the term and lists course numbers in the body, where the request log does not see them, and gets those courses' changes in the shape of 28, `kinds` as a list. `term` left out means the current term, and the answer says which. At most 2000 course numbers, else 400 `too_many_courses`; a number the term has no change for adds nothing. `version` covers the term, the kinds, the listed courses and their changes: a request that names the version it holds is answered `unchanged: true` with no changes while it still stands. The answer is `Cache-Control: private, no-store`.
+
+**Course change kinds (28, 28a).** A change's `kind` is `cancelled`, `room`, `start`, `end` or `note`, and `assessment` or `online` for a client that lists the kind in `kinds`: on 28 comma-separated or repeated (`kinds=assessment,online`), on 28a one kind per list item; a value the backend does not know is ignored. `note_zh` and `note_en` hold a note's text (no English falls back to the Chinese), an assessment's names, both always set (期中考 / Midterm exam), or an online or cancelled class's optional description (a recorded lecture is `cancelled` with 錄影授課 / Recorded lecture; released apps ignore a cancelled class's). A request that does not list a kind gets each change of it as a `note` with the same id and class days: an assessment's names as its texts, an online class's description or, without one, 線上 / Online (`course_change_online`). The other five kinds go out as they are. The ETag covers the listed kinds, so a client that starts listing one gets the whole term with a 200 even when it sends the ETag it stored before. Released apps list none ([ADR 0031](https://github.com/tigerduck-app/tigerduck-app/blob/dev/docs/decisions/0031-course-change-kinds-by-client.md)).
 
 ## 2. The `/v4` contract
 
@@ -52,7 +57,7 @@ Protocol 2 is implied on `/v4`: the header is ignored, every write that takes a 
 
 | v3 | v4 | Change |
 |---|---|---|
-| 1–8, 14, 18, 19, 21–24, 27–29 | same path under `/v4` | envelope only |
+| 1–8, 14, 18, 19, 21–24, 27–29, 28a | same path under `/v4` | envelope only |
 | 20 schedule/sync | same | envelope only; the client skips unchanged lists |
 | 11 courses/upload | same | changed |
 | 16 `courses/{moodle_id}/override` | `courses/{course_key}/override` | renamed, changed |
@@ -116,7 +121,7 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 
 | Status | Codes |
 |---|---|
-| 400 | `device_id_required`, `moodle_token_required` |
+| 400 | `device_id_required`, `moodle_token_required`, `too_many_courses` |
 | 401 | `missing_bearer_token`, `invalid_access_token`, `session_revoked`, `session_user_mismatch`, `invalid_refresh_token`, `refresh_token_expired`, `moodle_verification_failed` |
 | 403 | `account_suspended`, `device_secret_invalid` |
 | 404 | `not_found`, `device_not_found`, `course_not_found`, `assignment_not_found`, `holiday_not_found`, `settings_document_not_found`, `subscription_not_found`, `bulletin_not_found`, `term_not_found`, `course_catalog_not_found` |
@@ -170,7 +175,7 @@ They are identical, and the backend does not track a device's API version. No v4
 ## 4. Decisions
 
 1. **Subscriptions.** Settled: one `client_id` PUT. Android moves to it on `/v4` and stores a `client_id` per rule.
-2. **Which routes `/v4` mounts.** Settled: the 29 above, which cover every route Android calls. Left out: the per-rule subscription routes, `initial-upload`, `academics.py`, `bulletin-states`, `GET /devices`, `/auth/logout`, `DELETE /schedule/{id}`, `GET /sync/holiday-overrides` and `/sync-jobs/run-now`.
+2. **Which routes `/v4` mounts.** Settled: those above, which cover every route Android calls. Left out: the per-rule subscription routes, `initial-upload`, `academics.py`, `bulletin-states`, `GET /devices`, `/auth/logout`, `DELETE /schedule/{id}`, `GET /sync/holiday-overrides` and `/sync-jobs/run-now`.
 3. **`sync_revision_expired` is 409**, so every 410 means "update the app" even when the body is unreadable.
 4. **No server-side schedule digest.** The client skip is enough, and a resend is already a no-op.
 5. **`course_key` in the override path.** Settled: Android builds the key already.

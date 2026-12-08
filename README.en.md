@@ -52,7 +52,7 @@ The service is deliberately **containerised, restart-safe, and stateless**: ever
 - **scraper** — Fetches HTML from NTUST bulletin index pages and extracts metadata. NTUST's servers may leave intermediates out of their TLS chain, so it verifies against certifi's roots plus the NTUST intermediates bundled in the repository, and fetches any other missing intermediate through AIA.
 - **dedup** — `content_hash` deduplication (same source + same hash is treated as a repost and marked `skipped`, no re-notification).
 - **LLM classification** — OpenAI-compatible client, pointed at an LLM server the operator runs. Returns `canonical_org` / `content_tags` / `importance` / `title_clean` / `summary` / `body_clean`.
-- **Subscription matching + dispatch (dual-track)** — Anonymous devices match `BulletinSubscription` rules through the existing `bulletin_dispatches` path; logged-in users match `user_bulletin_subscriptions` (rules belong to each device and sit outside TigerSync) through `bulletin_user_matches` + `push_jobs`, and only devices whose rules matched and that have not turned bulletin push off receive it. A physical device that logs in gets a `linked_user_id` marker so the anonymous path skips it — no double pushes.
+- **Subscription matching + dispatch (dual-track)** — Anonymous devices match `BulletinSubscription` rules through the existing `bulletin_dispatches` path; logged-in users match `user_bulletin_subscriptions` (rules belong to each device and sit outside TigerSync) through `bulletin_user_matches` + `push_jobs`, and only devices whose rules matched and that have not turned bulletin push off receive it. Once `feeds_require_session` is on, the anonymous path sends none and the logged-in path reaches only devices with a live session. A physical device that logs in gets a `linked_user_id` marker so the anonymous path skips it — no double pushes.
 - **State machine** — `pending` → `processed` / `skipped` / `failed`. `failed` rows return to `pending` for another tick as long as attempts < max.
 
 ### 📲 Push (`server/push/`)
@@ -68,7 +68,7 @@ The service is deliberately **containerised, restart-safe, and stateless**: ever
 - **Notification stacks** — iOS `thread-id` is `course`, `assignment` or `other`. Class and homework reminders carry no shared collapse id, so they stack instead of replacing one another
 - **APNs** — JWT auth, Push-to-Start, Live Activity update / end; the connection stays open between sends (TCP keepalive), and one send is capped at 15 seconds
 - **FCM** — Batched fan-out, automatic cleanup on `UNREGISTERED` / `SENDER_ID_MISMATCH`; sync triggers go at normal priority with a 12-hour TTL; each HTTP request is capped at 10 seconds
-- **Auth** — All v3 routes use `Authorization: Bearer <JWT>`; admin endpoints are served only on the internal admin port (`:9001`) and check `X-Push-Token`; bulletin reads are public
+- **Auth** — All v3 routes use `Authorization: Bearer <JWT>`; admin endpoints are served only on the internal admin port (`:9001`) and check `X-Push-Token`; bulletin reads are public until `feeds_require_session` is on
 
 The full push flow charts are in [`docs/push-notification-flows.drawio`](docs/push-notification-flows.drawio) (open with draw.io / diagrams.net).
 
@@ -315,9 +315,9 @@ All v3 routes use `Authorization: Bearer <JWT>` unless noted below.
 
 | Method | Path | Purpose | Auth |
 |---|---|---|---|
-| `GET` | `/v3/bulletins` | Bulletin list (cursor pagination) | none |
-| `GET` | `/v3/bulletins/{id}` | Bulletin detail | none |
-| `GET` | `/v3/bulletins/taxonomy` | org / tag label mapping | none |
+| `GET` | `/v3/bulletins` | Bulletin list (cursor pagination) | none; JWT once `feeds_require_session` is on |
+| `GET` | `/v3/bulletins/{id}` | Bulletin detail | none; JWT once `feeds_require_session` is on |
+| `GET` | `/v3/bulletins/taxonomy` | org / tag label mapping | none; JWT once `feeds_require_session` is on |
 | `GET` | `/v3/bulletin-subscriptions` | List this device's subscription rules | JWT |
 | `PUT` | `/v3/bulletin-subscriptions` | Bulk-put this device's subscription rules | JWT |
 | `POST` | `/v3/bulletin-subscriptions` | Create a subscription rule for this device | JWT |
@@ -331,7 +331,8 @@ All v3 routes use `Authorization: Bearer <JWT>` unless noted below.
 | Method | Path | Purpose | Auth |
 |---|---|---|---|
 | `GET` | `/v3/calendar/semesters` | Term dates and school holidays (ETag) | none |
-| `GET` | `/v3/calendar/course-changes?term=` | A term's course changes, whole (the current term by default), each with the class days the server resolved (ETag) | none |
+| `GET` | `/v3/calendar/course-changes?term=` | A term's course changes, whole (the current term by default), each with the class days the server resolved (ETag) | none; JWT once `feeds_require_session` is on, and then it lists no change |
+| `POST` | `/v3/calendar/course-changes` | The changes of the courses the body lists, with a version | JWT |
 | `GET` | `/v3/sync/holiday-overrides` | The user's holiday exceptions ("Still have class?") | JWT |
 | `PUT` | `/v3/sync/holiday-overrides/{holiday_id}` | Set whether one holiday still gets class notifications | JWT |
 

@@ -52,7 +52,7 @@ TigerDuck Backend 是 [TigerDuck](https://github.com/tigerduck-app/tigerduck-app
 - **scraper** — 從 NTUST 公告列表抓 HTML、解 metadata；NTUST 送的 TLS chain 常缺中繼憑證，所以用 certifi 的根憑證加上 repo 內附的 NTUST 中繼憑證驗證，其他缺的中繼憑證經 AIA 補上
 - **dedup** — `content_hash` 去重（同 source、同 hash 視為 repost，標 `skipped` 不重發推播）
 - **LLM 分類** — OpenAI-compatible API（指向營運者另外跑的 LLM server），輸出 `canonical_org` / `content_tags` / `importance` / `title_clean` / `summary` / `body_clean`
-- **訂閱比對 + dispatch（雙軌）** — 匿名裝置比對 `BulletinSubscription` 走既有 `bulletin_dispatches`；登入使用者比對 `user_bulletin_subscriptions`（規則屬於各裝置，不在 TigerSync 同步範圍）走 `bulletin_user_matches` + `push_jobs`，只推給規則命中、且沒關閉公告推播的裝置。同一實體裝置登入後標記 `linked_user_id`，匿名管道跳過避免重複推播
+- **訂閱比對 + dispatch（雙軌）** — 匿名裝置比對 `BulletinSubscription` 走既有 `bulletin_dispatches`；登入使用者比對 `user_bulletin_subscriptions`（規則屬於各裝置，不在 TigerSync 同步範圍）走 `bulletin_user_matches` + `push_jobs`，只推給規則命中、且沒關閉公告推播的裝置。`feeds_require_session` 開啟後，匿名管道不再推播，登入管道只推給有有效 session 的裝置。同一實體裝置登入後標記 `linked_user_id`，匿名管道跳過避免重複推播
 - **狀態機** — `pending` → `processed` / `skipped` / `failed`；`failed` 也會在 attempts 未滿前回到 `pending` 重試
 
 ### 📲 推播（`server/push/`）
@@ -68,7 +68,7 @@ TigerDuck Backend 是 [TigerDuck](https://github.com/tigerduck-app/tigerduck-app
 - **通知分組** — iOS 的 `thread-id` 分 `course` / `assignment` / `other` 三組。課程與作業提醒不帶共用的 collapse id，所以會疊在一起，不會互相取代
 - **APNs** — JWT 認證、Push-to-Start、Live Activity update / end；連線送完後保持開著（TCP keepalive），單次發送上限 15 秒
 - **FCM** — 批次 fan-out、`UNREGISTERED` / `SENDER_ID_MISMATCH` 自動清 token；sync trigger 用 normal priority、TTL 12 小時；每個 HTTP request 上限 10 秒
-- **認證** — 所有 v3 路由走 `Authorization: Bearer <JWT>`；管理端點只在內部的 admin port（`:9001`）上提供，並檢查 `X-Push-Token`；公告讀取開放
+- **認證** — 所有 v3 路由走 `Authorization: Bearer <JWT>`；管理端點只在內部的 admin port（`:9001`）上提供，並檢查 `X-Push-Token`；公告讀取在 `feeds_require_session` 開啟前開放
 
 推播的完整流程圖在 [`docs/push-notification-flows.drawio`](docs/push-notification-flows.drawio)（用 draw.io / diagrams.net 開啟）。
 
@@ -315,9 +315,9 @@ TIGERDUCK_LLM_MODEL=qwen3.5-9b
 
 | Method | Path | 用途 | 認證 |
 |---|---|---|---|
-| `GET` | `/v3/bulletins` | 公告列表（cursor 分頁） | 無 |
-| `GET` | `/v3/bulletins/{id}` | 公告詳情 | 無 |
-| `GET` | `/v3/bulletins/taxonomy` | org / tag 標籤對照 | 無 |
+| `GET` | `/v3/bulletins` | 公告列表（cursor 分頁） | 無；`feeds_require_session` 開啟後 JWT |
+| `GET` | `/v3/bulletins/{id}` | 公告詳情 | 無；`feeds_require_session` 開啟後 JWT |
+| `GET` | `/v3/bulletins/taxonomy` | org / tag 標籤對照 | 無；`feeds_require_session` 開啟後 JWT |
 | `GET` | `/v3/bulletin-subscriptions` | 此裝置的訂閱規則列表 | JWT |
 | `PUT` | `/v3/bulletin-subscriptions` | 批次覆寫此裝置的訂閱規則 | JWT |
 | `POST` | `/v3/bulletin-subscriptions` | 新增此裝置的訂閱規則 | JWT |
@@ -331,7 +331,8 @@ TIGERDUCK_LLM_MODEL=qwen3.5-9b
 | Method | Path | 用途 | 認證 |
 |---|---|---|---|
 | `GET` | `/v3/calendar/semesters` | 學期起訖與校曆假日（ETag） | 無 |
-| `GET` | `/v3/calendar/course-changes?term=` | 一個學期的全部課程異動（預設為目前學期），各附伺服器算出的上課日（ETag） | 無 |
+| `GET` | `/v3/calendar/course-changes?term=` | 一個學期的全部課程異動（預設為目前學期），各附伺服器算出的上課日（ETag） | 無；`feeds_require_session` 開啟後 JWT，且不再列出異動 |
+| `POST` | `/v3/calendar/course-changes` | body 列出課號，回傳這些課的異動與版本 | JWT |
 | `GET` | `/v3/sync/holiday-overrides` | 使用者的假日例外（「還要上課？」） | JWT |
 | `PUT` | `/v3/sync/holiday-overrides/{holiday_id}` | 設定某個假日是否照常送課程通知 | JWT |
 
