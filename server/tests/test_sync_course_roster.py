@@ -138,7 +138,7 @@ async def test_a_roster_leaves_hand_added_courses_and_other_terms(client) -> Non
     await _upload(client, phone, ["MINE"], force_keys=[_key("MINE")])
     await _add(client, phone, "HAND", now - timedelta(minutes=2))
     # A school course added by hand and taken back keeps its row beside a
-    # removal tombstone.
+    # removal tombstone; the roster then decides for it as for any school row.
     await _add(client, phone, "REMOVED", now - timedelta(minutes=2))
     response = await client.delete(
         f"/v3/sync/courses/{_key('REMOVED')}",
@@ -154,7 +154,7 @@ async def test_a_roster_leaves_hand_added_courses_and_other_terms(client) -> Non
         (TERM, "B"): "dropped",
         (TERM, "HAND"): "enrolled",
         (TERM, "MINE"): "enrolled",
-        (TERM, "REMOVED"): "enrolled",
+        (TERM, "REMOVED"): "dropped",
         (PAST, "OLD"): "enrolled",
     }
 

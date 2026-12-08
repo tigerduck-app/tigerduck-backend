@@ -322,7 +322,7 @@ async def upload_courses(
         upserted += 1
 
     # A roster leaves out the term's courses the student dropped or withdrew
-    # from. A course added by hand, or with a tombstone, stays, and a term
+    # from. A course added by hand, hidden or reset stays, and a term
     # the upload lists no school course of is no roster.
     hand_keys = {a.course_key for a in payload.adds} | set(payload.force_keys)
     rostered = roster_terms & {
@@ -337,9 +337,12 @@ async def upload_courses(
                 UserCourse.user_id == auth.user_id,
                 UserCourse.semester.in_(rostered),
                 UserCourse.course_key.not_in(payload_keys),
+                # A removal took back a hand-add and says nothing of the
+                # school's row beside it.
                 UserCourse.course_key.not_in(
                     select(UserCourseTombstone.course_key).where(
-                        UserCourseTombstone.user_id == auth.user_id
+                        UserCourseTombstone.user_id == auth.user_id,
+                        ~(UserCourseTombstone.user_added & ~UserCourseTombstone.deleted_by_reset),
                     )
                 ),
                 UserCourse.source == CourseSource.ntust_portal.value,

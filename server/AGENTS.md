@@ -689,7 +689,8 @@ into the backend container via `docker-compose.yml`.
   answer or a final transcript. For each such term it lists a school course
   of, the listed courses become `enrolled` and the term's other
   `ntust_portal` rows `dropped`, except a row with `added_at` or with a
-  tombstone. Any other listing keeps a row's `enrollment_status`, since
+  hide or reset tombstone. A removal tombstone took back a hand-add and
+  keeps nothing enrolled. Any other listing keeps a row's `enrollment_status`, since
   delete paths, adds and Android's Moodle fallback send partial or stale
   lists; a hand-add sets `enrolled`. A roster records its arrival in
   `user_course_rosters`, and `/sync/full` asks for the current term's in
