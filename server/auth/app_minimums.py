@@ -6,18 +6,13 @@ register and the other routes an app recovers through take
 
 from __future__ import annotations
 
-import time
-from dataclasses import dataclass
-
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.auth.models import AppMinVersion
 from server.push.client_versions import parse_app_version, version_below
-
-#: How long a worker serves the minimums it read before reading them again.
-CACHE_SECONDS = 30.0
+from server.state_cache import cached
 
 RETIRED = "app_version_retired"
 
@@ -26,30 +21,22 @@ RETIRED = "app_version_retired"
 MINIMUM_CHANNELS = {"apple": "apple", "android_play": "play", "android_fdroid": "fdroid"}
 
 
-@dataclass(frozen=True)
-class _Minimums:
-    by_channel: dict[str, tuple[int, ...]]
-    read_at: float
-
-
-async def minimums(session: AsyncSession, state: object) -> dict[str, tuple[int, ...]]:
-    """The channels' minimums, read again once `CACHE_SECONDS` have passed."""
-    cached: _Minimums | None = getattr(state, "app_minimums", None)
-    now = time.monotonic()
-    if cached is not None and now - cached.read_at < CACHE_SECONDS:
-        return cached.by_channel
+async def _read_minimums(session: AsyncSession) -> dict[str, tuple[int, ...]]:
     rows = await session.execute(
         select(AppMinVersion.channel, AppMinVersion.min_version).where(
             AppMinVersion.min_version.is_not(None)
         )
     )
-    by_channel = {
+    return {
         channel: parsed
         for channel, version in rows
         if (parsed := parse_app_version(version)) is not None
     }
-    state.app_minimums = _Minimums(by_channel, now)  # type: ignore[attr-defined]
-    return by_channel
+
+
+async def minimums(session: AsyncSession, state: object) -> dict[str, tuple[int, ...]]:
+    """The channels' minimums, through the workers' cache (`server/state_cache.py`)."""
+    return await cached(state, "app_minimums", lambda: _read_minimums(session))
 
 
 async def refuse_retired(
