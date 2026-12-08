@@ -224,8 +224,8 @@ async def query_course_changes(
     wanted = set(query.courses)
     rows = [
         row
-        for row in await load_course_changes(session, [code])
-        if row.class_days and row.course_no in wanted
+        for row in await load_course_changes(session, [code], courses=wanted)
+        if row.class_days
     ]
 
     digest = _digest(code, listed, rows)
