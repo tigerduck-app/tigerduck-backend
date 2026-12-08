@@ -1,0 +1,190 @@
+"""However a pen pal pairing ends, both students' documents lose it, and a
+restore from a backup can end it again."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import delete, select, text, update
+
+from portal.app import restore
+from server.auth.models import User
+from server.auth.deletions import logged_deletions
+from server.pen_pals.endings import LINE_KEY
+from server.pen_pals.models import PenPalEnding, PenPalPairing
+from server.tests.test_pen_pal_codes import db, pair, three
+from server.tests.test_pen_pal_pairings import PEN_PALS, document, listed, stored, write
+from server.tests.test_restore_safety import _backend, _pool
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+NONE = {"live_class_table": False, "clubs": False, "assignments": False}
+
+
+def ids(*students: dict) -> list[uuid.UUID]:
+    return sorted(uuid.UUID(s["x-user"]) for s in students)
+
+
+async def taken_out_of_the_database(client, pairing: str) -> None:
+    """Leaves the pairing the way a backup from before it was made does: its
+    row is gone, with no ending queued or cleaned up after."""
+    async with db(client) as session:
+        await session.execute(text("ALTER TABLE pen_pal_pairings DISABLE TRIGGER trg_pen_pal_pairing_ended"))
+        await session.execute(delete(PenPalPairing).where(PenPalPairing.id == uuid.UUID(pairing)))
+        await session.execute(text("ALTER TABLE pen_pal_pairings ENABLE TRIGGER trg_pen_pal_pairing_ended"))
+        await session.commit()
+
+
+async def put_back(client, one: dict, other: dict, pairing: str) -> None:
+    """Puts an ended pairing back under its id, as restoring a backup from
+    before the ending does."""
+    low, high = ids(one, other)
+    async with db(client) as session:
+        session.add(PenPalPairing(id=uuid.UUID(pairing), low_user_id=low, high_user_id=high))
+        await session.commit()
+
+
+def logged(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines() if line]
+
+
+async def test_deleting_an_account_takes_its_pairings_out_of_the_other_students_document(client) -> None:
+    a, b, c = await three(client)
+    gone, kept = await pair(client, a, b), await pair(client, a, c)
+    await write(client, a, document(gone, kept))
+
+    async with db(client) as session:
+        await session.execute(delete(User).where(User.id == uuid.UUID(b["x-user"])))
+        await session.commit()
+
+    mine = await stored(client, a)
+    assert (mine["document"], mine["revision"]) == (document(kept), 2)
+    changes = (await client.get("/v4/sync", headers=a, params={"since_revision": 0})).json()["changes"]
+    assert [c["entity_id"] for c in changes if c["entity_type"] == "settings_document"] == ["pen_pals"] * 2
+    assert [p["id"] for p in await listed(client, a)] == [kept]
+
+
+@pytest.mark.parametrize("shape", [{"pen_pals": [1], "order": {"ids": "x"}}, {"order": []}, {}])
+async def test_an_ending_leaves_a_document_of_another_shape_as_it_is(client, shape) -> None:
+    a, b, _ = await three(client)
+    pairing = await pair(client, a, b)
+    await write(client, a, shape)
+
+    ended = await client.delete(f"{PEN_PALS}/{pairing}", headers=b)
+
+    mine = await stored(client, a)
+    assert ended.status_code == 204
+    assert (mine["document"], mine["revision"]) == (shape, 1)
+
+
+async def test_two_pen_pals_deleted_at_once_leave_the_third_students_document_clean(client) -> None:
+    a, b, c = await three(client)
+    first, second = await pair(client, a, b), await pair(client, a, c)
+    await pair(client, b, c)
+    await write(client, a, document(first, second))
+
+    async with db(client) as session:
+        await session.execute(delete(User).where(User.id.in_(ids(b, c))))
+        await session.commit()
+
+    assert (await stored(client, a))["document"] == document()
+    assert await listed(client, a) == []
+
+
+async def test_an_ending_queues_one_line_naming_the_pairing(client) -> None:
+    a, b, _ = await three(client)
+    pairing = await pair(client, a, b)
+
+    await client.delete(f"{PEN_PALS}/{pairing}", headers=b)
+    await client.delete(f"{PEN_PALS}/{pairing}", headers=a)
+
+    async with db(client) as session:
+        queued = (await session.scalars(select(PenPalEnding.pairing_id))).all()
+    assert queued == [uuid.UUID(pairing)]
+
+
+async def test_the_backend_ends_the_logged_pairings_again_as_it_starts(
+    client, test_settings, monkeypatch, tmp_path
+) -> None:
+    a, b, c = await three(client)
+    ended = await pair(client, a, b)
+    await client.delete(f"{PEN_PALS}/{ended}", headers=a)
+    # The two paired again after the ending: an id of its own, which stays.
+    anew, other = await pair(client, a, b), await pair(client, a, c)
+    await put_back(client, b, c, ended_elsewhere := str(uuid.uuid4()))
+    await write(client, b, document(anew, ended_elsewhere))
+    log = tmp_path / "deletions.jsonl"
+    account = uuid.uuid4()
+    lines = [
+        {LINE_KEY: ended, "at": datetime.now(UTC).isoformat()},
+        {LINE_KEY: ended_elsewhere.upper()},
+        {LINE_KEY: 123},
+        {"user_id": str(account)},
+    ]
+    log.write_text("{\n" + "".join(json.dumps(line) + "\n" for line in lines))
+
+    async with _backend(test_settings, monkeypatch, log):
+        pass
+
+    assert {p["id"] for p in await listed(client, a)} == {anew, other}
+    assert [p["id"] for p in await listed(client, b)] == [anew]
+    assert (await stored(client, b))["document"] == document(anew)
+    assert logged_deletions(log) == {account}
+
+
+async def test_the_portal_copies_queued_endings_to_the_deletion_log_once_and_keeps_them_a_week(
+    client, test_settings, portal_deletions_log
+) -> None:
+    a, b, c = await three(client)
+    pairing, older = await pair(client, a, b), await pair(client, a, c)
+    await client.delete(f"{PEN_PALS}/{older}", headers=a)
+    async with db(client) as session:
+        await session.execute(update(PenPalEnding).values(ended_at=datetime.now(UTC) - timedelta(days=8)))
+        await session.commit()
+    await client.delete(f"{PEN_PALS}/{pairing}", headers=a)
+
+    async with _pool(test_settings) as pool, pool.acquire() as conn:
+        first = await restore.reconcile_endings(conn)
+        again = await restore.reconcile_endings(conn)
+        # A log put back from an older copy gets its newer lines again.
+        portal_deletions_log.write_text("")
+        after_a_put_back = await restore.reconcile_endings(conn)
+        queued = await conn.fetch("SELECT pairing_id FROM pen_pal_endings")
+
+    (line,) = logged(portal_deletions_log)
+    assert (first, again, after_a_put_back) == (2, 0, 1)
+    assert [str(row["pairing_id"]) for row in queued] == [pairing]
+    assert (set(line), line[LINE_KEY]) == ({LINE_KEY, "at"}, pairing)
+    assert datetime.fromisoformat(line["at"]) > datetime.now(UTC) - timedelta(minutes=1)
+    assert portal_deletions_log.stat().st_mode & 0o777 == 0o644
+    assert restore._logged() == (set(), None)
+
+
+async def test_a_restore_ends_the_logged_pairings_and_turns_every_switch_off(
+    client, test_settings, portal_deletions_log
+) -> None:
+    a, b, c = await three(client)
+    ended = await pair(client, a, b)
+    await client.delete(f"{PEN_PALS}/{ended}", headers=a)
+    async with _pool(test_settings) as pool, pool.acquire() as conn:
+        await restore.reconcile_endings(conn)
+    # The backup: from before the ending, and before the two paired again.
+    anew, kept = await pair(client, a, b), await pair(client, a, c)
+    await taken_out_of_the_database(client, anew)
+    await put_back(client, a, b, ended)
+    async with db(client) as session:
+        await session.execute(update(PenPalPairing).values(low_allows_clubs=True, high_allows_assignments=True))
+        await session.commit()
+    await write(client, a, document(ended, kept))
+
+    async with _pool(test_settings) as pool, pool.acquire() as conn, conn.transaction():
+        replayed = [await restore.replay_endings(conn), await restore.replay_endings(conn)]
+
+    (left,) = await listed(client, a)
+    assert replayed == [1, 0]
+    assert (left["id"], left["i_allow"], left["allows_me"]) == (kept, NONE, NONE)
+    assert (await stored(client, a))["document"] == document(kept)

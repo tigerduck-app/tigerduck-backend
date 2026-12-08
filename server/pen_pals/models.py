@@ -1,6 +1,6 @@
 """Pen pals: a pairing of two students, and the one-time codes that make one.
 
-Keep in sync with `d4a7e2b9c6f1_pen_pals.py`.
+Keep in sync with `d4a7e2b9c6f1_pen_pals.py` and `e8b3f1a6d2c4_pen_pal_endings.py`.
 """
 
 from __future__ import annotations
@@ -9,6 +9,8 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    DDL,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -16,6 +18,7 @@ from sqlalchemy import (
     Index,
     String,
     UniqueConstraint,
+    event,
     func,
     text,
 )
@@ -116,3 +119,76 @@ class PenPalCode(Base):
     requester_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # No foreign key: the row outlives a pairing that ends within its hour.
     pairing_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+
+class PenPalEnding(Base):
+    """An ended pairing, by its id alone, for the portal to copy into the
+    account deletion log, which a restore replays (`portal/app/restore.py`);
+    the portal deletes the row a week later."""
+
+    __tablename__ = "pen_pal_endings"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    pairing_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# However a pairing's row goes (a student's ending, an account's deletion, an
+# operator, a restore's replay), this takes its entry and its place in `order`
+# out of both students' `pen_pals` documents and queues the line for the log.
+PAIRING_ENDED_SQL = """
+CREATE OR REPLACE FUNCTION pen_pal_pairing_ended() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public AS $$
+DECLARE
+    student uuid;
+    stored record;
+    cleaned jsonb;
+    change bigint;
+BEGIN
+    INSERT INTO pen_pal_endings (pairing_id) VALUES (OLD.id);
+    FOREACH student IN ARRAY ARRAY[OLD.low_user_id, OLD.high_user_id] LOOP
+        -- An account that is being deleted takes its documents with it.
+        CONTINUE WHEN NOT EXISTS (SELECT 1 FROM users WHERE id = student);
+        -- The order every writer of a settings document takes: sync state, then the document.
+        INSERT INTO user_sync_state (user_id) VALUES (student) ON CONFLICT (user_id) DO NOTHING;
+        PERFORM 1 FROM user_sync_state WHERE user_id = student FOR UPDATE;
+        SELECT id, document, revision INTO stored FROM user_settings_documents
+        WHERE user_id = student AND namespace = 'pen_pals' AND deleted_at IS NULL
+        FOR UPDATE;
+        CONTINUE WHEN NOT FOUND;
+        cleaned := stored.document;
+        IF jsonb_typeof(cleaned -> 'pen_pals') = 'object' THEN
+            cleaned := jsonb_set(cleaned, '{pen_pals}', COALESCE(
+                (SELECT jsonb_object_agg(key, value) FROM jsonb_each(cleaned -> 'pen_pals')
+                 WHERE lower(key) <> OLD.id::text),
+                '{}'::jsonb));
+        END IF;
+        IF jsonb_typeof(cleaned #> '{order,ids}') = 'array' THEN
+            cleaned := jsonb_set(cleaned, '{order,ids}', COALESCE(
+                (SELECT jsonb_agg(item ORDER BY place)
+                 FROM jsonb_array_elements(cleaned #> '{order,ids}') WITH ORDINALITY AS listed(item, place)
+                 WHERE jsonb_typeof(item) <> 'string' OR lower(item #>> '{}') <> OLD.id::text),
+                '[]'::jsonb));
+        END IF;
+        CONTINUE WHEN cleaned = stored.document;
+        UPDATE user_settings_documents
+        SET document = cleaned, revision = stored.revision + 1, updated_by_device_id = NULL, updated_at = now()
+        WHERE id = stored.id;
+        INSERT INTO user_change_log (user_id, entity_type, entity_id, operation, payload)
+        VALUES (student, 'settings_document', 'pen_pals', 'upsert',
+                jsonb_build_object('revision', stored.revision + 1))
+        RETURNING revision INTO change;
+        UPDATE user_sync_state SET current_revision = change, updated_at = now() WHERE user_id = student;
+    END LOOP;
+    RETURN OLD;
+END $$
+"""
+PAIRING_ENDED_TRIGGER_SQL = (
+    "DROP TRIGGER IF EXISTS trg_pen_pal_pairing_ended ON pen_pal_pairings",
+    "CREATE TRIGGER trg_pen_pal_pairing_ended AFTER DELETE ON pen_pal_pairings"
+    " FOR EACH ROW EXECUTE FUNCTION pen_pal_pairing_ended()",
+)
+
+event.listen(Base.metadata, "after_create", DDL(PAIRING_ENDED_SQL))
+for _statement in PAIRING_ENDED_TRIGGER_SQL:
+    event.listen(Base.metadata, "after_create", DDL(_statement))

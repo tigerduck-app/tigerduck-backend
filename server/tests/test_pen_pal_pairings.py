@@ -7,9 +7,7 @@ import asyncio
 import uuid
 
 import pytest
-from sqlalchemy import delete
 
-from server.auth.models import User
 from server.pen_pals import pairings
 from server.tests.test_pen_pal_codes import db, pair, three
 
@@ -214,14 +212,3 @@ async def test_a_first_write_that_races_an_ending_keeps_no_entry(client) -> None
         await ending.commit()
 
     assert (await writing).json()["document"] == document()
-
-
-async def test_deleting_an_account_takes_its_pairings_with_it(client) -> None:
-    a, b, _ = await three(client)
-    await pair(client, a, b)
-
-    async with db(client) as session:
-        await session.execute(delete(User).where(User.id == uuid.UUID(a["x-user"])))
-        await session.commit()
-
-    assert await listed(client, b) == []
