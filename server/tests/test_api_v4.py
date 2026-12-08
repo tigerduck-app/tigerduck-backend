@@ -64,6 +64,9 @@ V4_ROUTES = {
     ("GET", "/v4/pen-pals"),
     ("PATCH", "/v4/pen-pals/{pairing_id}"),
     ("DELETE", "/v4/pen-pals/{pairing_id}"),
+    ("GET", "/v4/pen-pals/{pairing_id}/class-table"),
+    ("GET", "/v4/pen-pals/{pairing_id}/clubs"),
+    ("GET", "/v4/pen-pals/{pairing_id}/assignments"),
 }
 
 

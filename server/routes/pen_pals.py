@@ -1,17 +1,20 @@
 """`/v4/pen-pals`: pairing by a one-time code, the list, a student's own
-switches and ending a pairing (docs/api-v4.md)."""
+switches, ending a pairing and what a pen pal reads (docs/api-v4.md)."""
 
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
-from server.pen_pals import codes, pairings
+from server.http_cache import not_modified
+from server.pen_pals import codes, pairings, shared
 
 router = APIRouter(prefix="/pen-pals", tags=["pen-pals"])
 
@@ -83,9 +86,69 @@ async def take_code_back(code_id: uuid.UUID, auth: CurrentAuthDep, session: Sess
     await codes.take_back(session, auth.user_id, code_id)
 
 
+def _conditional(body: dict, if_none_match: str | None) -> Response:
+    """`body` with its version, under that version as its ETag."""
+    answered = shared.version(body)
+    headers = {"ETag": f'W/"{answered}"', "Cache-Control": "private, no-cache"}
+    if not_modified(if_none_match, headers["ETag"]):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    return JSONResponse({**body, "version": answered}, headers=headers)
+
+
 @router.get("")
-async def list_pen_pals(auth: CurrentAuthDep, session: SessionDep):
-    return {"pen_pals": await pairings.listed(session, auth.user_id)}
+async def list_pen_pals(
+    auth: CurrentAuthDep,
+    session: SessionDep,
+    if_none_match: Annotated[str | None, Header()] = None,
+):
+    await shared.one_view(session)
+    found = await shared.listed(session, auth.user_id, datetime.now(UTC))
+    return _conditional({"pen_pals": found}, if_none_match)
+
+
+async def _read(kind: str, pairing_id: uuid.UUID, viewer: uuid.UUID, session, if_none_match: str | None) -> Response:
+    await shared.one_view(session)
+    pairing = await shared.pairing_of(session, viewer, pairing_id)
+    if pairing is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "pen_pal_not_found")
+    owner = pairing.other(viewer)
+    refused = shared.refusal(pairing, viewer, await shared.sharing(session, {viewer, owner}), kind)
+    if refused is not None:
+        # Before the ETag: an old one never turns a refusal into a 304.
+        paused = refused == "paused"
+        raise HTTPException(status.HTTP_409_CONFLICT if paused else status.HTTP_403_FORBIDDEN, refused)
+    read = await shared.bodies(session, {kind: {owner}}, datetime.now(UTC))
+    return _conditional(read[kind][owner], if_none_match)
+
+
+@router.get("/{pairing_id}/class-table")
+async def read_class_table(
+    pairing_id: uuid.UUID,
+    auth: CurrentAuthDep,
+    session: SessionDep,
+    if_none_match: Annotated[str | None, Header()] = None,
+):
+    return await _read(shared.CLASS_TABLE, pairing_id, auth.user_id, session, if_none_match)
+
+
+@router.get("/{pairing_id}/clubs")
+async def read_clubs(
+    pairing_id: uuid.UUID,
+    auth: CurrentAuthDep,
+    session: SessionDep,
+    if_none_match: Annotated[str | None, Header()] = None,
+):
+    return await _read(shared.CLUBS, pairing_id, auth.user_id, session, if_none_match)
+
+
+@router.get("/{pairing_id}/assignments")
+async def read_assignments(
+    pairing_id: uuid.UUID,
+    auth: CurrentAuthDep,
+    session: SessionDep,
+    if_none_match: Annotated[str | None, Header()] = None,
+):
+    return await _read(shared.ASSIGNMENTS, pairing_id, auth.user_id, session, if_none_match)
 
 
 @router.patch("/{pairing_id}")

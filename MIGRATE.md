@@ -78,6 +78,14 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   this release. A restore from a backup ends the logged pairings again and
   turns every switch of every pairing off; each student turns on again
   what they share.
+- **Pen pals: what a pen pal reads.** Migration `a9d2c7e4b1f8` adds three
+  nullable columns to `user_assignments` for the backend's own Moodle read
+  of an assignment: when it last wrote the text, and the due date and cutoff
+  Moodle listed, without the student's extension. Existing rows stay
+  unmarked, so a pen pal reads an assignment only after the student's next
+  assignment sync on this release; nothing else reads the columns. Run again
+  after a rollback, the migration unmarks every row, since 4.11.0 rewrites
+  an assignment's text and dates without them.
 - A restore by hand (`deploy/backup/README.md`) has two new steps: stop
   the backend and restart the portal while the old database still runs, so
   every ending reaches the log, and turn the switches off before the backend
@@ -85,13 +93,14 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   before: those pairings come back, with every switch off.
 - Rollback keeps the schema: stop the backend, run
   `docker compose run --rm --no-deps backend alembic stamp 5c1e8a2f7d3b` on
-  4.12.0, check out 4.11.0 and run `./start.sh`. The three tables, any
+  4.12.0, check out 4.11.0 and run `./start.sh`. The three tables, the three
+  `user_assignments` columns, any
   `pen_pals` documents and the setting's row, if one was stored, stay and
   are ignored by 4.11.0; the trigger stays too and still cleans a document
   when 4.11.0's portal deletes an account. 4.11.0 logs
   `account_deletions.bad_line` for each ended pairing in the log as it
   starts and skips the line. Running `alembic downgrade 5c1e8a2f7d3b` in place
-  of the stamp also drops the three tables and the trigger and deletes every
+  of the stamp also drops the three tables, the trigger and the three columns and deletes every
   `pen_pals` settings document, so students lose their pen pals, nicknames and order.
 
 ## Upgrading to 4.11.0
