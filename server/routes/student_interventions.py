@@ -23,6 +23,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from server.academic_calendar.terms import SCHOOL_TZ
 from server.admin_audit import AdminAuditLog, AdminPreview
 from server.auth.models import (
     OVERRIDABLE_SWITCHES,
@@ -41,6 +42,8 @@ from server.auth.models import (
 )
 from server.auth.service import lock_accounts, lock_contest, revoke_contest
 from server.db import SessionDep, storable_text
+from server.pen_pals import pairings
+from server.pen_pals.models import PenPalPairing
 from server.push.dedupe import SCHEDULE_CHANNEL
 from server.push.job_payloads import build_custom_push_payload
 from server.push.custom_push_targeting import (
@@ -74,6 +77,7 @@ Action = Literal[
     "deregister_device",
     "reset_moodle_sign_in",
     "delete_sync_data",
+    "end_pen_pal",
 ]
 Switch = Literal["cloud_sync", "server_push", "bulletin_push"]
 ReasonCode = Literal["student_request", "support_case", "bug_investigation", "data_repair", "test"]
@@ -92,6 +96,7 @@ AUDIT_ACTION = {
     "deregister_device": "device.deregister",
     "reset_moodle_sign_in": "moodle.reset_sign_in",
     "delete_sync_data": "sync_data.delete",
+    "end_pen_pal": "pen_pal.end",
 }
 UNDO_AUDIT_ACTION = "sync_switch.undo"
 # The held preview a run takes (`AdminPreview`), and how long it holds.
@@ -117,6 +122,7 @@ class InterventionBody(BaseModel):
     push_job_id: int | None = Field(default=None, ge=1, le=BIGINT_MAX)
     switch: Switch | None = None
     value: bool | None = None
+    pairing_id: uuid.UUID | None = None
 
 
 def _reason(value: str) -> str:
@@ -504,6 +510,33 @@ async def _delete_sync_data(ctx: Context) -> Plan:
     )
 
 
+async def _end_pen_pal(ctx: Context) -> Plan:
+    """Names the pairing by its id and not the other student: the history
+    row outlives that student's account, and must not keep who they were
+    paired with."""
+    if ctx.body.pairing_id is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "pairing_id is required")
+    pairing = await ctx.session.get(PenPalPairing, ctx.body.pairing_id)
+    if pairing is None or ctx.user.id not in (pairing.low_user_id, pairing.high_user_id):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "pairing_id is not this student's pairing"
+        )
+
+    async def run() -> None:
+        # A student's own ending can land between the read above and here.
+        if not await pairings.end(ctx.session, pairing.id):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "This changed since the preview. Nothing was changed."
+            )
+
+    return Plan(
+        title="End pen pal pairing",
+        target=f"Pairing {pairing.id.hex[:8]}",
+        rows=[("Pairing", f"Paired {pairing.paired_at.astimezone(SCHOOL_TZ):%Y-%m-%d}", "Ended")],
+        run=run,
+    )
+
+
 PLANS: dict[str, Callable[[Context], Awaitable[Plan]]] = {
     "sync_switch": _sync_switch,
     "rerun_sync": _rerun_sync,
@@ -514,6 +547,7 @@ PLANS: dict[str, Callable[[Context], Awaitable[Plan]]] = {
     "deregister_device": _deregister_device,
     "reset_moodle_sign_in": _reset_moodle_sign_in,
     "delete_sync_data": _delete_sync_data,
+    "end_pen_pal": _end_pen_pal,
 }
 assert set(PLANS) == set(Action.__args__) == set(AUDIT_ACTION)
 
@@ -632,6 +666,25 @@ def _saw_the_same(expect: dict, plan: Plan) -> bool:
     shown = plan.shown()
     said = [r.get("before") for r in expect.get("rows") or []]
     return said == [r["before"] for r in shown["rows"]] and expect.get("removes") == shown["removes"]
+
+
+@admin_router.get("/pen-pals")
+async def pen_pals(user_id: uuid.UUID, session: SessionDep) -> dict:
+    """The student's pairings, oldest first: who with and since when. What
+    each allows and the nicknames are the students' own and are not here."""
+    await _student(session, user_id)
+    rows = await session.execute(pairings.with_other(user_id).order_by(PenPalPairing.paired_at, PenPalPairing.id))
+    return {
+        "pen_pals": [
+            {
+                "id": str(pairing.id),
+                "user_id": str(other.id),
+                "student_id": other.student_id,
+                "paired_at": pairing.paired_at,
+            }
+            for pairing, other in rows
+        ]
+    }
 
 
 @admin_router.post("/interventions/preview")
