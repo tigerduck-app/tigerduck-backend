@@ -1,14 +1,13 @@
-"""Public academic-calendar feed.
+"""The academic calendar and the course changes.
 
-GET-only and unauthenticated, like `/v3/bulletins`. The data is the school's
-own calendar — no user in it, nothing to scope — and every client needs it
-regardless of sign-in state: an app that has never been signed into still
-shows a class table from cache, and still has to know not to ring on a
-public holiday. Requiring a session would leave signed-out users, sync-off
-users and the whole F-Droid flavour with no way to get it.
+`/semesters` is public: terms and holidays are the school's published
+calendar, and an app that is not signed in still shows a class table from
+cache and has to know not to ring on a holiday.
 
-Replaces the `AppConstants.CurrentTerm` constant both apps hardcoded, which
-needed a store release every term and could not express a holiday at all.
+Course changes need a session (tigerduck-app docs/decisions/0033). A session
+asks with `POST /course-changes`, naming its courses in the body. The GET is
+what the apps released before that ask with, and answers them the whole term
+until `feeds_require_session` is on (`server/feed_access.py`).
 """
 
 from __future__ import annotations
@@ -27,12 +26,16 @@ from server.academic_calendar.models import AcademicHoliday, SemesterTerm
 from server.academic_calendar.schemas import (
     AcademicCalendarResponse,
     CourseChangeOut,
+    CourseChangesAnswer,
+    CourseChangesQuery,
     CourseChangesResponse,
     HolidayOut,
     SemesterOut,
 )
 from server.academic_calendar.terms import current_term_code
+from server.auth.dependencies import CurrentAuthDep, FeedSessionDep
 from server.db import SessionDep
+from server.feed_access import feeds_require_session
 from server.http_cache import not_modified
 
 logger = structlog.get_logger(__name__)
@@ -43,6 +46,12 @@ _TAIPEI = ZoneInfo("Asia/Taipei")
 # As the semesters feed: an operator edit reaches devices the same day, and a
 # launch-time fetch on every device is no thundering herd.
 _CACHE_CONTROL = "public, max-age=300"
+# An answer to a session is that caller's.
+_PRIVATE = "private, no-store"
+
+#: The most course numbers one request lists. It bounds a request's size, not
+#: who reads what: the school's course numbers are public.
+MAX_LISTED_COURSES = 2000
 
 
 @router.get("/semesters", response_model=AcademicCalendarResponse)
@@ -126,33 +135,18 @@ async def get_academic_calendar(
     return payload
 
 
-@router.get("/course-changes", response_model=CourseChangesResponse)
-async def get_course_changes(
-    request: Request,
-    response: Response,
-    session: SessionDep,
-    term: str | None = None,
-    kinds: Annotated[list[str] | None, Query()] = None,
-) -> CourseChangesResponse | Response:
-    """A term's course changes, the current term's (`current_term_code`)
-    when `term` is left out.
-
-    `kinds` lists, comma-separated, the kinds of `LISTED_KINDS` the client
-    reads; a change of a kind it leaves out goes out as a note (`as_note`),
-    and a value the backend does not know is ignored.
-
-    Always the whole term, so a client replaces its copy of the term on each
-    200. The ETag hashes the listed kinds and each change's id, edit time and
-    class days: a client that starts listing a kind, a delete, an edit and a
-    calendar edit that moves a change's class days each change it.
-    """
-    listed = {kind.strip() for value in kinds or () for kind in value.split(",")} & LISTED_KINDS
+async def _term_code(session: SessionDep, term: str | None) -> str:
+    """`term`, or the current term (`current_term_code`) when it is left out."""
     code = term or await current_term_code(session, datetime.now(UTC))
     if code is None or await session.get(SemesterTerm, code) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="term_not_found")
-    # A change left no class day has nothing for the apps to apply.
-    rows = [row for row in await load_course_changes(session, [code]) if row.class_days]
+    return code
 
+
+def _digest(code: str, listed: set[str], rows: list) -> "hashlib._Hash":
+    """Over the term, the listed kinds and each change's id, edit time and
+    class days: a client that starts listing a kind, a delete, an edit and a
+    calendar edit that moves a change's class days each change it."""
     digest = hashlib.sha256(code.encode())
     if listed:
         # Only then, so a client that lists none keeps the tag it stored.
@@ -160,17 +154,90 @@ async def get_course_changes(
     for row in rows:
         days = ",".join(day.isoformat() for day in row.class_days)
         digest.update(f"|{row.id}:{row.updated_at.isoformat()}:{days}".encode())
-    etag = f'W/"{digest.hexdigest()[:32]}"'
+    return digest
+
+
+@router.get("/course-changes", response_model=CourseChangesResponse)
+async def get_course_changes(
+    request: Request,
+    response: Response,
+    session: SessionDep,
+    auth: FeedSessionDep,
+    term: str | None = None,
+    kinds: Annotated[list[str] | None, Query()] = None,
+) -> CourseChangesResponse | Response:
+    """A term's course changes, whole, for the apps that ask without naming
+    their courses: every released one, with or without a session, until
+    `feeds_require_session` is on. Then a request without a session is
+    refused (`FeedSessionDep`) and a session is answered no change here, and
+    asks with the POST below.
+
+    `kinds` lists, comma-separated, the kinds of `LISTED_KINDS` the client
+    reads; a change of a kind it leaves out goes out as a note (`as_note`),
+    and a value the backend does not know is ignored.
+
+    A client replaces its copy of the term on each 200.
+    """
+    listed = {kind.strip() for value in kinds or () for kind in value.split(",")} & LISTED_KINDS
+    code = await _term_code(session, term)
+    if auth is not None and await feeds_require_session(session, request.app.state):
+        # `feed_session` let a request without a session through only while
+        # the setting was off, so only a session is asked here.
+        response.headers["Cache-Control"] = _PRIVATE
+        return CourseChangesResponse(term=code, changes=[])
+    # A change left no class day has nothing for the apps to apply.
+    rows = [row for row in await load_course_changes(session, [code]) if row.class_days]
+
+    etag = f'W/"{_digest(code, listed, rows).hexdigest()[:32]}"'
     if not_modified(request.headers.get("if-none-match"), etag):
         return Response(
             status_code=status.HTTP_304_NOT_MODIFIED,
-            headers={"ETag": etag, "Cache-Control": _CACHE_CONTROL},
+            headers={"ETag": etag, "Cache-Control": _CACHE_CONTROL, "Vary": "Authorization"},
         )
 
     response.headers["ETag"] = etag
     response.headers["Cache-Control"] = _CACHE_CONTROL
     return CourseChangesResponse(
         term=code, changes=[_change_out(row, listed) for row in rows]
+    )
+
+
+@router.post("/course-changes", response_model=CourseChangesAnswer)
+async def query_course_changes(
+    query: CourseChangesQuery,
+    response: Response,
+    session: SessionDep,
+    auth: CurrentAuthDep,
+) -> CourseChangesAnswer:
+    """The changes of the courses the caller lists, in `term`. A read: it
+    changes nothing and may be sent again.
+
+    HTTP has no "not modified" for a POST, so the body names the `version`
+    the client holds and the answer is `unchanged` when it still stands. The
+    version covers the term, the kinds, the listed courses and their changes,
+    so a longer list or another term is always answered in full.
+    """
+    if len(query.courses) > MAX_LISTED_COURSES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="too_many_courses")
+    listed = {kind.strip() for kind in query.kinds} & LISTED_KINDS
+    code = await _term_code(session, query.term)
+    wanted = set(query.courses)
+    rows = [
+        row
+        for row in await load_course_changes(session, [code])
+        if row.class_days and row.course_no in wanted
+    ]
+
+    digest = _digest(code, listed, rows)
+    digest.update(f"|courses={','.join(sorted(wanted))}".encode())
+    version = digest.hexdigest()[:32]
+    response.headers["Cache-Control"] = _PRIVATE
+    unchanged = query.version == version
+    return CourseChangesAnswer(
+        term=code,
+        version=version,
+        unchanged=unchanged,
+        changes=[] if unchanged else [_change_out(row, listed) for row in rows],
     )
 
 

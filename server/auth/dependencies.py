@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import BackgroundTasks, Depends, Header, HTTPException, Request, status
+from fastapi import BackgroundTasks, Depends, Header, HTTPException, Request, Response, status
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +32,7 @@ from server.auth.service import (
 )
 from server.auth.tokens import InvalidAccessToken, decode_access_token
 from server.db import SessionDep
+from server.feed_access import feeds_require_session
 
 
 @dataclass(frozen=True)
@@ -203,6 +204,32 @@ def _session_revoked() -> HTTPException:
     )
 
 
+async def feed_session(
+    request: Request,
+    response: Response,
+    session: SessionDep,
+    background_tasks: BackgroundTasks,
+    authorization: str | None = Header(default=None),
+) -> CurrentAuth | None:
+    """The caller's session on a feed that needs one once
+    `feeds_require_session` is on (server/feed_access.py), or None for a
+    request without `Authorization` while it is off. A header that is not a
+    live session is refused in both states, never served as no session."""
+    # A shared cache must not hand the public answer to a session, or back.
+    response.headers["Vary"] = "Authorization"
+    if authorization is None:
+        if await feeds_require_session(session, request.app.state):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="missing_bearer_token",
+                headers={"WWW-Authenticate": "Bearer", "Vary": "Authorization"},
+            )
+        return None
+    auth = await require_any_app_version(request, session, background_tasks, authorization)
+    return await require_user(request, session, auth)
+
+
 CurrentAuthDep = Annotated[CurrentAuth, Depends(require_user)]
 # For the routes an app recovers through: register, credentials, sign-out.
 AnyAppVersionDep = Annotated[CurrentAuth, Depends(require_any_app_version)]
+FeedSessionDep = Annotated[CurrentAuth | None, Depends(feed_session)]

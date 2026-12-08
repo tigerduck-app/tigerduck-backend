@@ -748,6 +748,7 @@ _V4_SHARED = {
     bulletins_feed_routes.get_bulletin,
     academic_calendar_routes.get_academic_calendar,
     academic_calendar_routes.get_course_changes,
+    academic_calendar_routes.query_course_changes,
     course_catalog_routes.get_course_catalog,
 }
 
