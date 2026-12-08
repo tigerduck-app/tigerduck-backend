@@ -97,13 +97,7 @@ def sessionless_devices(now: datetime) -> Select:
         .limit(1)
         .lateral()
     )
-    live = exists().where(
-        # The user's live sessions, through idx_auth_sessions_user_active.
-        AuthSession.user_id == UserDevice.user_id,
-        AuthSession.device_id == UserDevice.id,
-        AuthSession.revoked_at.is_(None),
-        AuthSession.expires_at > now,
-    )
+    live = AuthSession.live_on(UserDevice.user_id, UserDevice.id, now)
     pushable = exists().where(
         DevicePushToken.device_id == UserDevice.id,
         DevicePushToken.token_kind == PushTokenKind.standard.value,
