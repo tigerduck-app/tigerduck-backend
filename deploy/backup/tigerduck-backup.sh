@@ -489,9 +489,10 @@ read_deletions() {
         -c "test ! -e /deletions/${DELETIONS_FILE} || cat /deletions/${DELETIONS_FILE}"
 }
 
-# deletion_ids FILE [UNREAD]: the accounts the deletion log FILE names, one
-# user id a line as 32 lowercase hex digits; UNREAD gets every other line
-# that is not blank. A line names one when it is a JSON object whose user_id
+# deletion_ids FILE [UNREAD]: the accounts and the ended pen pal pairings the
+# deletion log FILE names, one id a line as 32 lowercase hex digits; UNREAD
+# gets every other line that is not blank. A line names one when it is a JSON
+# object whose user_id, or else pen_pal_pairing (server/pen_pals/endings.py),
 # is a uuid in a form the backend reads (uuid.UUID in
 # server/auth/deletions.py): urn: and uuid: dropped, braces at the ends
 # stripped, hyphens dropped, 32 hex digits left. A line a killed portal cut
@@ -503,7 +504,7 @@ deletion_ids() {
         if (defined $ARGV[1]) { open $unread, ">", $ARGV[1] or die "$ARGV[1]: $!\n"; }
         while (my $line = <$log>) {
             my $doc = eval { JSON::PP->new->decode($line) };
-            my $id = ref $doc eq "HASH" ? $doc->{user_id} : undef;
+            my $id = ref $doc eq "HASH" ? $doc->{user_id} // $doc->{pen_pal_pairing} : undef;
             my $hex = defined $id && !ref $id ? $id : "";
             $hex =~ s/urn:|uuid://g;
             $hex =~ s/\A[{}]+|[{}]+\z//g;
@@ -699,8 +700,8 @@ drill_snapshot() {
     rm -f "${WORK}/${DELETIONS_FILE}"
     # A line a killed portal cut off stays; the portal and the backend skip it.
     [ "${lines}" -eq 0 ] || [ "${deletions}" -gt 0 ] ||
-        die "the latest deletion log in $1 names no account in its ${lines} lines"
-    log "the latest deletion log in $1 names ${deletions} accounts, $((lines - deletions)) lines none"
+        die "the latest deletion log in $1 names no account or pairing in its ${lines} lines"
+    log "the latest deletion log in $1 names ${deletions} accounts and pairings, $((lines - deletions)) lines none"
 }
 
 # A maintainer prunes the off-site repository by hand each month
