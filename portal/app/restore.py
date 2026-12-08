@@ -295,7 +295,7 @@ async def reconcile_endings(conn) -> int:
     queued row stays a week, past several of the host's nightly copies of the
     log, so a log put back from one of them gets its newer lines again."""
     try:
-        rows = await conn.fetch("SELECT pairing_id, ended_at FROM pen_pal_endings ORDER BY id")
+        rows = await conn.fetch("SELECT id, pairing_id, ended_at FROM pen_pal_endings ORDER BY id")
     except asyncpg.UndefinedTableError:
         # A database from before pen pals has ended none.
         return 0
@@ -307,7 +307,12 @@ async def reconcile_endings(conn) -> int:
             [{ENDED_PAIRING: pairing, "at": at.isoformat()} for pairing, at in missing.items()],
             0o644,
         )
-    await conn.execute("DELETE FROM pen_pal_endings WHERE ended_at < now() - interval '7 days'")
+    # Only rows read above: one committed since is not in the log yet,
+    # however old the transaction that queued it.
+    await conn.execute(
+        "DELETE FROM pen_pal_endings WHERE id = ANY($1::bigint[]) AND ended_at < now() - interval '7 days'",
+        [r["id"] for r in rows],
+    )
     return len(missing)
 
 

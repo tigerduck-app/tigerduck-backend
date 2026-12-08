@@ -78,9 +78,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   this release. A restore from a backup ends the logged pairings again and
   turns every switch of every pairing off; each student turns on again
   what they share.
-- A restore by hand (`deploy/backup/README.md`) has two new steps: restart
-  the portal while the old database still runs, so the last minutes'
-  endings reach the log, and turn the switches off before the backend
+- A restore by hand (`deploy/backup/README.md`) has two new steps: stop
+  the backend and restart the portal while the old database still runs, so
+  every ending reaches the log, and turn the switches off before the backend
   starts. A host that lost its database has lost the endings of the minutes
   before: those pairings come back, with every switch off.
 - Rollback keeps the schema: stop the backend, run

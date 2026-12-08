@@ -264,10 +264,12 @@ gpg --decrypt tigerduck-<time>.dump.gpg |
         --no-owner --no-privileges --exit-on-error
 ```
 
-Over a live database, restart the portal before stopping the stack
-(`docker compose restart portal`): as it starts it moves the pen pal
-pairings ended since into the account deletion log, which the dropped
-database would take with it.
+Over a live database, stop the backend and then restart the portal before
+stopping the rest (`docker compose stop backend && docker compose restart
+portal`): with no student left to end a pairing, the portal moves the pen
+pal pairings ended so far into the account deletion log as it starts, which
+the dropped database would take with it. `docker compose logs --since 5m
+portal | grep "not reconciled"` prints nothing when it did.
 
 Before the backend starts, put the account deletion log back, so that it
 deletes again every account deleted after the backup and ends again every

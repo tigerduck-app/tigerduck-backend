@@ -164,6 +164,31 @@ async def test_the_portal_copies_queued_endings_to_the_deletion_log_once_and_kee
     assert restore._logged() == (set(), None)
 
 
+async def test_an_old_ending_queued_while_the_portal_copies_is_kept_for_the_next_round(
+    client, test_settings, portal_deletions_log
+) -> None:
+    a, b, _ = await three(client)
+    await client.delete(f"{PEN_PALS}/{await pair(client, a, b)}", headers=a)
+    late = uuid.uuid4()
+
+    class CommittedBetweenTheReadAndThePrune:
+        def __init__(self, conn, other) -> None:
+            self.fetch, self._execute, self._other = conn.fetch, conn.execute, other
+
+        async def execute(self, *args):
+            await self._other.execute(
+                "INSERT INTO pen_pal_endings (pairing_id, ended_at) VALUES ($1, now() - interval '8 days')", late
+            )
+            return await self._execute(*args)
+
+    async with _pool(test_settings) as pool, pool.acquire() as conn, pool.acquire() as other:
+        first = await restore.reconcile_endings(CommittedBetweenTheReadAndThePrune(conn, other))
+        second = await restore.reconcile_endings(conn)
+
+    assert (first, second) == (1, 1)
+    assert str(late) in {line[LINE_KEY] for line in logged(portal_deletions_log)}
+
+
 async def test_a_restore_ends_the_logged_pairings_and_turns_every_switch_off(
     client, test_settings, portal_deletions_log
 ) -> None:
