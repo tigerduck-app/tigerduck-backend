@@ -264,8 +264,16 @@ gpg --decrypt tigerduck-<time>.dump.gpg |
         --no-owner --no-privileges --exit-on-error
 ```
 
+Over a live database, stop the backend and then restart the portal before
+stopping the rest (`docker compose stop backend && docker compose restart
+portal`): with no student left to end a pairing, the portal moves the pen
+pal pairings ended so far into the account deletion log as it starts, which
+the dropped database would take with it. `docker compose logs --since 5m
+portal | grep "not reconciled"` prints nothing when it did.
+
 Before the backend starts, put the account deletion log back, so that it
-deletes again every account deleted after the backup. Take the newest
+deletes again every account deleted after the backup and ends again every
+pen pal pairing ended after it. Take the newest
 `deletions` snapshot of every repository, whichever dump you restored, since
 a run may have stored the log in one and failed the other, and keep every
 line the volume already holds: a deletion is never undone.
@@ -287,6 +295,12 @@ docker exec tigerduck-portal sh -c "test ! -e $f || cat $f" >> "$d/merged"
 sort -u "$d/merged" > "$d/sorted"
 docker exec -i tigerduck-portal sh -c "cat > $f.new && mv $f.new $f" < "$d/sorted"
 rm -r "$d"
+# A switch a student turned off after the backup would be on again: all off.
+docker exec <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 -c \
+    "DO \$\$ BEGIN IF to_regclass('pen_pal_pairings') IS NOT NULL THEN UPDATE pen_pal_pairings SET
+        low_allows_live_class_table = false, low_allows_clubs = false, low_allows_assignments = false,
+        high_allows_live_class_table = false, high_allows_clubs = false, high_allows_assignments = false;
+    END IF; END \$\$"
 ./start.sh
 docker compose restart backend      # it replays the log as it starts
 )

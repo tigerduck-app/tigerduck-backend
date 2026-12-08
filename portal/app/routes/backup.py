@@ -52,8 +52,11 @@ from ..restore import (
     known_revisions,
     live_objects,
     reapply,
+    RESTORE_LOCK,
     reconcile_deletions,
+    reconcile_endings,
     replay_deletions,
+    replay_endings,
     require_deletion_log,
     writers,
 )
@@ -72,7 +75,7 @@ PRE_RESTORE_DIR = Path("/var/lib/tigerduck-portal/pre-restore")
 PRE_RESTORE_KEEP = 5
 # One restore or staging at a time: two would race on the live database, the
 # staged slot and the pruning.
-_RESTORE_LOCK = asyncio.Lock()
+_RESTORE_LOCK = RESTORE_LOCK
 # Set while a restore runs, for `hold_requests_during_restore`.
 _RESTORING = asyncio.Event()
 # Restores that finished but whose "restored" line could not be journaled.
@@ -645,6 +648,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                 async with pool.acquire() as conn:
                     await _require_no_writers(conn)
                     await reconcile_deletions(conn)
+                    await reconcile_endings(conn)
                     carried = await audit_since(conn, exported_at)
                     extra = await _extra_objects(conn, stage)
                     if extra:
@@ -672,6 +676,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                         async with own_transaction(settings.database_url, _FOLLOW_UP_TIMEOUT_S) as conn:
                             rows = await reapply(conn, carried, exported_at)
                             removed = await replay_deletions(conn)
+                            ended = await replay_endings(conn)
                             await audit(
                                 conn, request, "backup.import",
                                 reason=body.reason,
@@ -682,6 +687,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                                 carried_audit_rows=rows,
                                 dropped=dropped,
                                 removed_accounts=len(removed),
+                                ended_pen_pal_pairings=ended,
                             )
                         break
                     except Exception as exc:

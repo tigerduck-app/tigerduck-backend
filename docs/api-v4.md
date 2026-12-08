@@ -119,6 +119,7 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 - `POST /pen-pals/codes/ask` with `{code}`: `asked`. The same 404 and 409 `own_code`; then 409 `already_pen_pals`, `sync_off`, `pen_pal_unavailable` or `pen_pal_limit`, which leave the code live. A retry answers `asked` while the request stands or once it paired, and `refused` after it ended.
 - `POST /pen-pals/codes/withdraw` with `{code}`: 204, whatever the code. The requester's request ends, and with it the code.
 - Looks and asks with codes that are not the caller's own code or request count together: 429 `too_many_pen_pal_codes` past 10 a student in a minute. The reads the two pairing screens repeat every 2 seconds are outside it. A code answers its two students for an hour after it was issued, so a read just after its 10 minutes still learns how it ended; then 404. A code whose owner or requester deleted their account is gone at once: 404 for the other.
+- A pairing also ends when either student's account is deleted, and the other's `pen_pals` document loses it the same way.
 - The code travels only in a body. Its `id` works for its owner alone.
 - `GET /pen-pals`: `{pen_pals: [...]}`, oldest pairing first.
 - `PATCH /pen-pals/{id}` with `{allow: {live_class_table?, clubs?, assignments?}}`: the pen pal. Sets the caller's own switches the body names and leaves the others; anything else in the body is 422. 404 `pen_pal_not_found` for an id that is not one of the caller's pairings.

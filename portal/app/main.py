@@ -18,6 +18,7 @@ Routing order matters:
 """
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
@@ -29,7 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from .access import build_verifier, require_access
 from .config import Settings
 from .db import close_pool, open_pool
-from .restore import journal_deletions
+from .restore import journal_deletions, journal_on_a_timer
 from .routes import (
     academic_calendar,
     app_home,
@@ -74,11 +75,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.access_verifier = build_verifier(app.state.settings)
     # Operator routes read/write postgres directly over tigerduck-db.
     await open_pool(app)
+    journal = None
     if app.state.pool is not None:
         await journal_deletions(app.state.pool)
+        journal = asyncio.create_task(journal_on_a_timer(app.state.pool))
     try:
         yield
     finally:
+        if journal is not None:
+            journal.cancel()
         await close_pool(app)
 
 

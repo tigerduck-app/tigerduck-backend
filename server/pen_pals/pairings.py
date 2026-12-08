@@ -13,8 +13,8 @@ from server.auth.models import User, UserDevice
 from server.auth.models.enums import UserStatus
 from server.auth.switch_overrides import effective
 from server.pen_pals.models import PenPalPairing
-from server.sync.changelog import append_change, lock_sync_state
-from server.sync.models import UserSettingsDocument, UserSyncState
+from server.sync.changelog import lock_sync_state
+from server.sync.models import UserSyncState
 
 MAX_PEN_PALS = 50
 #: The settings document of a student's nicknames, order and sections.
@@ -155,43 +155,10 @@ def kept(document: dict, ids: set[str]) -> dict:
 async def own_entries(session: AsyncSession, user_id: uuid.UUID, document: dict) -> dict:
     """What a write of the student's `pen_pals` document stores: nothing of a
     pairing that is not theirs, so a device that was offline cannot put an
-    ended one back. Takes the student's sync lock, as `end` does, before it
-    reads their pairings."""
+    ended one back. Takes the student's sync lock, as the pairing's delete
+    trigger does, before it reads their pairings."""
     await lock_sync_state(session, user_id)
     return kept(document, await own_ids(session, user_id))
-
-
-async def _forget(session: AsyncSession, user_id: uuid.UUID, state: UserSyncState) -> None:
-    """Takes ended pairings out of the student's `pen_pals` document."""
-    document = (
-        await session.execute(
-            select(UserSettingsDocument)
-            .where(
-                UserSettingsDocument.user_id == user_id,
-                UserSettingsDocument.namespace == NAMESPACE,
-                UserSettingsDocument.deleted_at.is_(None),
-            )
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
-    if document is None:
-        return
-    cleaned = kept(document.document, await own_ids(session, user_id))
-    if cleaned == document.document:
-        return
-    document.document = cleaned
-    document.revision += 1
-    document.updated_by_device_id = None
-    await session.flush()
-    await append_change(
-        session,
-        user_id=user_id,
-        entity_type="settings_document",
-        entity_id=NAMESPACE,
-        operation="upsert",
-        payload={"revision": document.revision},
-        locked_state=state,
-    )
 
 
 async def find(session: AsyncSession, pairing_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID] | None:
@@ -205,17 +172,10 @@ async def find(session: AsyncSession, pairing_id: uuid.UUID) -> tuple[uuid.UUID,
 
 
 async def end(session: AsyncSession, pairing_id: uuid.UUID) -> bool:
-    """Ends the pairing for both students: deletes its row and takes its
-    entry out of each one's `pen_pals` document. False when it had ended."""
-    students = await find(session, pairing_id)
-    if students is None:
-        return False
-    states = await lock_students(session, *students)
+    """Ends the pairing for both students by deleting its row; the row's
+    trigger (`PAIRING_ENDED_SQL`) takes its entry out of each one's
+    `pen_pals` document, under each one's sync lock. False when it had ended."""
     gone = await session.execute(
         delete(PenPalPairing).where(PenPalPairing.id == pairing_id).returning(PenPalPairing.id)
     )
-    if gone.first() is None:
-        return False
-    for user_id in students:
-        await _forget(session, user_id, states[user_id])
-    return True
+    return gone.first() is not None

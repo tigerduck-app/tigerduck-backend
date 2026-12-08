@@ -479,8 +479,32 @@ def test_a_deletion_log_that_names_no_account_fails_its_drill(tmp_path):
     result, _, log = _snapshot(tmp_path, "drill-restic", STUB_FAIL="garbled")
 
     assert result.returncode == 1
-    assert "the latest deletion log in r2 names no account in its 1 lines" in result.stderr
+    assert "the latest deletion log in r2 names no account or pairing in its 1 lines" in result.stderr
     assert _outcomes(log)["drill_snapshot_r2"] == FAILED
+
+
+def test_a_deletion_log_that_names_only_ended_pen_pal_pairings_passes_the_drill(tmp_path):
+    ended = f'{{"pen_pal_pairing": "{OTHER_ID}", "at": "2026-11-30T00:00:00+00:00"}}'
+    (tmp_path / "calls.log.deletions-r2").write_text(f"\n{ended}\n")
+
+    result, _, log = _snapshot(tmp_path, "drill-restic", host=R2_ONLY)
+
+    assert result.returncode == 0, result.stderr
+    assert "the latest deletion log in r2 names 1 accounts and pairings, 0 lines none" in result.stdout
+    assert _outcomes(log)["drill_snapshot_r2"] == OK
+
+
+def test_a_deletion_log_that_lost_an_ended_pen_pal_pairing_is_not_snapshotted(tmp_path):
+    ended = f'{{"pen_pal_pairing": "{OTHER_ID}", "at": "2026-11-30T00:00:00+00:00"}}'
+    (tmp_path / "calls.log.deletions-r2").write_text(f"\n{LOGGED_LINE}\n{ended}\n")
+    volume = tmp_path / "calls.log.deletions"
+    volume.mkdir()
+    (volume / "deletions.jsonl").write_text(f"\n{LOGGED_LINE}\n")
+
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_DELETIONS="given")
+
+    assert DELETIONS not in calls
+    assert _outcomes(log)["deletions_r2"] == FAILED
 
 
 def test_an_empty_deletion_log_snapshotted_passes_the_drill(tmp_path):
@@ -488,7 +512,7 @@ def test_an_empty_deletion_log_snapshotted_passes_the_drill(tmp_path):
     result, _, log = _snapshot(tmp_path, "drill-restic", host=R2_ONLY)
 
     assert result.returncode == 0, result.stderr
-    assert "the latest deletion log in r2 names 0 accounts, 0 lines none" in result.stdout
+    assert "the latest deletion log in r2 names 0 accounts and pairings, 0 lines none" in result.stdout
     assert _outcomes(log)["drill_snapshot_r2"] == OK
 
 
@@ -640,7 +664,7 @@ def test_a_line_a_killed_portal_cut_off_passes_the_drill(tmp_path):
     result, _, log = _snapshot(tmp_path, "drill-restic", STUB_FAIL="torn")
 
     assert result.returncode == 0, result.stderr
-    assert "the latest deletion log in r2 names 1 accounts, 1 lines none" in result.stdout
+    assert "the latest deletion log in r2 names 1 accounts and pairings, 1 lines none" in result.stdout
     assert _outcomes(log)["drill_snapshot_r2"] == OK
 
 

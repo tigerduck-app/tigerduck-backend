@@ -62,7 +62,8 @@ server/
 │                              #   prunes the sync log and finished runs
 ├── pen_pals/                  # pairings and their one-time codes: models, codes.py
 │                              #   (issue, look, ask, accept, the purge), pairings.py
-│                              #   (list, switches, ending, the settings document)
+│                              #   (list, switches, ending, the settings document),
+│                              #   endings.py (the endings a restore repeats)
 ├── links/                     # /links/{name} redirects: model, target checks,
 │                              #   rules and the scheduled link checker
 ├── course_announcements/      # first posts of Moodle course news forums: models,
@@ -267,7 +268,10 @@ into the backend container via `docker-compose.yml`.
   account lock: it locks a job, then needs the `users` row for its run, so
   a deregister can still deadlock with it. The deregister tries its
   transaction again on a deadlock (40P01), up to 3 times, and a purge
-  batch likewise, ending the night's run after the third.
+  batch likewise, ending the night's run after the third. Its cascade
+  through `pen_pal_pairings` also takes each pen pal's sync lock and
+  `pen_pals` document (the pairing's delete trigger), so it can deadlock
+  with that pen pal ending the pairing or accepting one with the account.
 - `dedupe_key` on a `push_job` is what makes client retries idempotent —
   the partial unique index only covers active statuses, so an ON CONFLICT
   must repeat that predicate or Postgres cannot match the index. Pass it as
@@ -413,12 +417,23 @@ into the backend container via `docker-compose.yml`.
   Android paths read none of it; the app applies the feed itself.
 - Pen pals (`server/pen_pals/`, tigerduck-app `openspec/changes/pen-pals`):
   a pairing is one row for both students, the lower id as `low`, and ending
-  it deletes the row. Every ending goes through `pairings.end`, which also
-  takes the pairing out of both students' `pen_pals` settings documents;
-  every write of that document (`settings_docs.py`, `sync/upload.py`) keeps
+  it deletes the row. The row's delete trigger (`PAIRING_ENDED_SQL` in
+  `pen_pals/models.py`, kept word for word in its migration) takes the
+  pairing out of both students' `pen_pals` settings documents, taking each
+  one's sync lock itself, and queues a row in `pen_pal_endings`, so an
+  account's deletion, an operator's SQL and a restore's replay end a pairing
+  the way `pairings.end` does. The portal copies the queue into the account
+  deletion log, as lines keyed `pen_pal_pairing` with the pairing's id and
+  no student's, every five minutes and when it starts, deregisters or
+  restores, and deletes a queued row after a week; a restore ends the logged pairings
+  again and turns every switch off (`replay_endings`,
+  `portal/app/restore.py`), and the backend ends them again as it starts
+  (`pen_pals/endings.py`). A pairing the two make later has an id of its
+  own, so a replay never ends it. Every write of that document (`settings_docs.py`, `sync/upload.py`) keeps
   only the writer's pairings (`pairings.kept`), so a device that was offline
-  cannot put an ended one back. Locks, in this order: the code's row, then
-  each student's sync lock in id order (`pairings.lock_students`); issuing a
+  cannot put an ended one back. Locks, in this order: the code's row or the
+  pairing's, then each student's sync lock in id order
+  (`pairings.lock_students`, the trigger), then the document; issuing a
   code takes an advisory lock of its own instead. A refusal that spends a
   code is returned as a response, not raised, or the rollback would undo it.
   No route takes a code in its path: request paths are logged.
