@@ -61,7 +61,8 @@ server/
 ├── syncjobs/                  # server-side academic sync executor; retention.py
 │                              #   prunes the sync log and finished runs
 ├── pen_pals/                  # pairings and their one-time codes: models, codes.py
-│                              #   (issue, look, ask, accept, the purge), pairings.py
+│                              #   (issue, look, ask, accept, the purge), pairings.py,
+│                              #   shared.py (what a pen pal reads)
 │                              #   (list, switches, ending, the settings document),
 │                              #   endings.py (the endings a restore repeats)
 ├── links/                     # /links/{name} redirects: model, target checks,
@@ -97,7 +98,8 @@ server/
 │   ├── bulletins_v3.py        # subscriptions + read-state
 │   ├── schedule_v3.py         # /v3/schedule/*
 │   ├── live_activities_v3.py  # /v3/live-activities/register
-│   ├── pen_pals.py            # /v4/pen-pals: pairing codes, the list, switches, ending
+│   ├── pen_pals.py            # /v4/pen-pals: pairing codes, the list, switches, ending,
+│   │                          #   the three reads
 │   └── settings_docs.py       # /v3/settings/*: the user's settings docs (revision CAS)
 ├── push/
 │   ├── pipeline.py            # push_jobs -> push_deliveries worker (THE send path)
@@ -437,6 +439,19 @@ into the backend container via `docker-compose.yml`.
   code takes an advisory lock of its own instead. A refusal that spends a
   code is returned as a response, not raised, or the rollback would undo it.
   No route takes a code in its path: request paths are logged.
+  What a pen pal reads (`pen_pals/shared.py`) is what an app uploaded or
+  Moodle returned, shown on another student's screen: add a field only to
+  `SharedAssignment` or the two fixed dicts there, pass a value only in a
+  strict form, and never serve a column an app can write as text. An
+  assignment's title and description are served only from a row the
+  backend's own Moodle read wrote (`moodle_read_at`), its times from
+  `moodle_due_at` and `moodle_cutoff_at`, since `due_at` holds the student's
+  extension. A course is hidden by a record of its key or of its term and
+  number (`shared.class_tables`): a first upload stores rows under any key
+  and beside any record. The list and the reads run in one REPEATABLE READ transaction
+  (`shared.one_view`), which first commits what the request did so far, so
+  call it before anything the route writes. Paused is read from the devices'
+  switches (`shared.sharing`), never from which rows exist.
 - Course changes and bulletins need a session once the system setting
   `feeds_require_session` is on (`server/feed_access.py`, tigerduck-app
   `docs/decisions/0033`). Their GETs take `feed_session`
