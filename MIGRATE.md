@@ -37,7 +37,7 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **Course changes and bulletins can be made to need a session.** Nothing
   changes on upgrade: the `feeds_require_session` system setting is off, and
   the apps released so far, which ask without a session, are served as
-  before. No migration.
+  before.
 - New: `POST /v4/calendar/course-changes` (also on `/v3`), for a session
   that names its courses in the body. `GET /calendar/course-changes` and the
   three `GET /bulletins` routes answer `Vary: Authorization`.
@@ -62,8 +62,19 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   the feeds for apps without a session; the minimum app versions are a
   separate control. A bulletin published while it was on is not pushed
   afterwards to the devices that were left out.
-- Rollback: check out 4.11.0 and run `./start.sh`. The setting's row, if
-  one was stored, is ignored by 4.11.0.
+- **Pen pals: pairing.** Migration `d4a7e2b9c6f1` adds `pen_pal_pairings`
+  and `pen_pal_codes` and admits the `pen_pals` settings namespace. It runs
+  as the backend starts and changes nothing for released apps: the routes
+  under `/v4/pen-pals` are new and no app calls them yet.
+- The nightly purges gain `pen_pal_code_retention` at 03:55, which deletes
+  pairing codes a day after they expired.
+- Rollback keeps the schema: stop the backend, run
+  `docker compose run --rm --no-deps backend alembic stamp 5c1e8a2f7d3b` on
+  4.12.0, check out 4.11.0 and run `./start.sh`. The two tables, any
+  `pen_pals` documents and the setting's row, if one was stored, stay and
+  are ignored by 4.11.0. Running `alembic downgrade 5c1e8a2f7d3b` in place
+  of the stamp also drops both tables and deletes every `pen_pals` settings
+  document, so students lose their pen pals, nicknames and order.
 
 ## Upgrading to 4.11.0
 
