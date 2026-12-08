@@ -11,6 +11,7 @@ faked here; server/tests/test_restore_safety.py runs their SQL.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -1121,3 +1122,25 @@ async def test_a_restore_needs_the_deletion_log(h: Harness) -> None:
 
     assert r.status_code == 503
     assert h.calls == []
+
+
+async def test_the_journal_timer_waits_out_a_restore_and_holds_its_lock_for_a_round(monkeypatch) -> None:
+    rounds: list[bool] = []
+
+    async def journal(pool) -> None:
+        rounds.append(restore_db.RESTORE_LOCK.locked())
+
+    monkeypatch.setattr(restore_db, "journal_deletions", journal)
+    monkeypatch.setattr(restore_db, "JOURNAL_EVERY_S", 0)
+
+    async with backup._RESTORE_LOCK:
+        timer = asyncio.create_task(restore_db.journal_on_a_timer(None))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        during_the_restore = list(rounds)
+    while not rounds:
+        await asyncio.sleep(0)
+    timer.cancel()
+
+    assert during_the_restore == []
+    assert all(rounds)

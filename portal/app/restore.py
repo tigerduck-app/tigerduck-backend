@@ -35,6 +35,9 @@ DELETIONS_LOG = Path("/var/lib/tigerduck/deletions/deletions.jsonl")
 # backend reads too (`server/pen_pals/endings.py`).
 ENDED_PAIRING = "pen_pal_pairing"
 JOURNAL_EVERY_S = 300
+# Held by a restore from its first writer check to its last write, and by the
+# timer's round, whose session the restore would count as a writer.
+RESTORE_LOCK = asyncio.Lock()
 # Docker's states for a container that runs no process.
 _STOPPED = {"absent", "created", "exited", "dead"}
 # A transaction's ts is its start: how long before a moment one that commits
@@ -356,4 +359,7 @@ async def journal_on_a_timer(pool) -> None:
     the backend, which cannot write the log."""
     while True:
         await asyncio.sleep(JOURNAL_EVERY_S)
-        await journal_deletions(pool)
+        # A restore journals by itself before it replaces the database.
+        if not RESTORE_LOCK.locked():
+            async with RESTORE_LOCK:
+                await journal_deletions(pool)

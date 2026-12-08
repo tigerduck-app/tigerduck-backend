@@ -52,6 +52,7 @@ from ..restore import (
     known_revisions,
     live_objects,
     reapply,
+    RESTORE_LOCK,
     reconcile_deletions,
     reconcile_endings,
     replay_deletions,
@@ -74,7 +75,7 @@ PRE_RESTORE_DIR = Path("/var/lib/tigerduck-portal/pre-restore")
 PRE_RESTORE_KEEP = 5
 # One restore or staging at a time: two would race on the live database, the
 # staged slot and the pruning.
-_RESTORE_LOCK = asyncio.Lock()
+_RESTORE_LOCK = RESTORE_LOCK
 # Set while a restore runs, for `hold_requests_during_restore`.
 _RESTORING = asyncio.Event()
 # Restores that finished but whose "restored" line could not be journaled.
