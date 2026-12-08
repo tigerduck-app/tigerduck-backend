@@ -30,6 +30,7 @@ from pydantic import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from server.pen_pals import pairings as pen_pals
 from server.push.submission_cancel import cancel_for_submitted
 from server.sync import membership
 from server.sync.changelog import append_change, lock_sync_state
@@ -463,7 +464,12 @@ async def process_initial_upload(
             user_id=user_id,
             namespace=item.namespace,
             schema_version=item.schema_version,
-            document=item.document,
+            # The account's sync lock is held since the top of the upload.
+            document=(
+                pen_pals.kept(item.document, await pen_pals.own_ids(session, user_id))
+                if item.namespace == pen_pals.NAMESPACE
+                else item.document
+            ),
             created_by_device_id=device_id,
             updated_by_device_id=device_id,
         )

@@ -54,6 +54,16 @@ V4_ROUTES = {
     ("GET", "/v4/calendar/course-changes"),
     ("POST", "/v4/calendar/course-changes"),
     ("GET", "/v4/course-catalog/{semester}"),
+    ("POST", "/v4/pen-pals/codes"),
+    ("POST", "/v4/pen-pals/codes/look"),
+    ("POST", "/v4/pen-pals/codes/ask"),
+    ("POST", "/v4/pen-pals/codes/withdraw"),
+    ("GET", "/v4/pen-pals/codes/{code_id}"),
+    ("POST", "/v4/pen-pals/codes/{code_id}/accept"),
+    ("DELETE", "/v4/pen-pals/codes/{code_id}"),
+    ("GET", "/v4/pen-pals"),
+    ("PATCH", "/v4/pen-pals/{pairing_id}"),
+    ("DELETE", "/v4/pen-pals/{pairing_id}"),
 }
 
 
