@@ -109,6 +109,22 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 
 **Register's `app_icons`.** `POST /devices/register` takes `app_icons: [String]`, the alternate icons the build ships by asset or alias name, at most 32 of `A-Z a-z 0-9 _ . -`. The server keeps them from `ios`, `ipados` and `android` for a release number such as `4.2.0` or `4.2.0-fdroid`, up to 100 versions an app family. The portal's default icon list chooses among them.
 
+**Pen pals**, all with a session and not on `/v3`. Two students pair through a one-time code: one shows it, the other asks with it, the first accepts. A pen pal is `{id, student_id, name, paired_at, allows_me, i_allow}`, the last two each `{live_class_table, clubs, assignments}`; `id` is the pairing's, the same for both students. A new pairing has `live_class_table` on and the other two off on both sides.
+
+- `POST /pen-pals/codes`: 201 `{id, code, link, expires_at}`. The code is 26 characters of `0-9 A-Z` without `I L O U`, the link `HTTPS://SHARE.TIGERDUCK.APP/PENPAL/<code>`. It lives 10 minutes, takes one request, and ends when its student asks for another; an earlier code nobody asked with is deleted then. 409 `sync_off` when no device of the caller has TigerSync and course sync both on, 409 `pen_pal_limit` at 50 pen pals.
+- `GET /pen-pals/codes/{id}`, for the code's owner: `{status, expires_at, student, pen_pal}`. `status` is `waiting`, `asked` (`student` is who asks, `{student_id, name}`), `paired` (`pen_pal` is the new pen pal, or null once that pairing has ended) or `gone`, after which the app offers a new code. A request is shown only from its requester's first read of its outcome.
+- `POST /pen-pals/codes/{id}/accept`: the pen pal. It checks, in this order: 404 `code_not_found` (not the caller's, or over 10 minutes old), 409 `request_gone` (nobody asked, or the request was withdrawn, lapsed or never read), 409 `already_pen_pals`, 409 `sync_off` (the caller's course sync), 409 `pen_pal_unavailable` (the other student's course sync or account), 409 `pen_pal_limit`. The last four end the code. A retry after it paired returns the same pen pal.
+- `DELETE /pen-pals/codes/{id}`: 204. Takes the code back, or refuses its request. Changes nothing once the code has paired.
+- `POST /pen-pals/codes/look` with `{code}`: the same shape as the owner's read. To a student holding a live code, `waiting` with `student` its owner. To the student who asked with it, `asked`, `paired` with `pen_pal` (null once that pairing has ended), or `refused` for every ending that is not a pairing; each such read keeps the request standing for 10 more seconds. 404 `code_not_found` for a code that is unknown, expired or already took someone else's request, alike. 409 `own_code`.
+- `POST /pen-pals/codes/ask` with `{code}`: `asked`. The same 404 and 409 `own_code`; then 409 `already_pen_pals`, `sync_off`, `pen_pal_unavailable` or `pen_pal_limit`, which leave the code live. A retry answers `asked` while the request stands or once it paired, and `refused` after it ended.
+- `POST /pen-pals/codes/withdraw` with `{code}`: 204, whatever the code. The requester's request ends, and with it the code.
+- Looks and asks with codes that are not the caller's own code or request count together: 429 `too_many_pen_pal_codes` past 10 a student in a minute. The reads the two pairing screens repeat every 2 seconds are outside it. A code answers its two students for an hour after it was issued, so a read just after its 10 minutes still learns how it ended; then 404. A code whose owner or requester deleted their account is gone at once: 404 for the other.
+- The code travels only in a body. Its `id` works for its owner alone.
+- `GET /pen-pals`: `{pen_pals: [...]}`, oldest pairing first.
+- `PATCH /pen-pals/{id}` with `{allow: {live_class_table?, clubs?, assignments?}}`: the pen pal. Sets the caller's own switches the body names and leaves the others; anything else in the body is 422. 404 `pen_pal_not_found` for an id that is not one of the caller's pairings.
+- `DELETE /pen-pals/{id}`: 204, also when it had ended or is not the caller's, which it then leaves alone. Ends the pairing for both students, deletes its row and takes its entry and its place in `order` out of both students' `pen_pals` settings documents, with a new revision for a document that held one.
+- The `pen_pals` settings document (rows 18 and 19) holds a student's nicknames, order and sections: `{pen_pals: {<pairing id>: {...}}, order: {ids: [...], at}, own: {...}}`. A `PUT` and a first upload store nothing of a pairing that is not the writer's, and the `PUT` answers with what was stored. A pairing id is matched whatever its case.
+
 ### Error envelope
 
 Every non-2xx JSON body on `/v4`, including unknown routes and 500s:
@@ -124,12 +140,12 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 | 400 | `device_id_required`, `moodle_token_required`, `too_many_courses` |
 | 401 | `missing_bearer_token`, `invalid_access_token`, `session_revoked`, `session_user_mismatch`, `invalid_refresh_token`, `refresh_token_expired`, `moodle_verification_failed` |
 | 403 | `account_suspended`, `device_secret_invalid` |
-| 404 | `not_found`, `device_not_found`, `course_not_found`, `assignment_not_found`, `holiday_not_found`, `settings_document_not_found`, `subscription_not_found`, `bulletin_not_found`, `term_not_found`, `course_catalog_not_found` |
+| 404 | `not_found`, `device_not_found`, `course_not_found`, `assignment_not_found`, `holiday_not_found`, `settings_document_not_found`, `subscription_not_found`, `bulletin_not_found`, `term_not_found`, `course_catalog_not_found`, `code_not_found`, `pen_pal_not_found` |
 | 405 | `method_not_allowed` (a route this method does not take) |
-| 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions) |
+| 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions), `sync_off`, `pen_pal_limit`, `pen_pal_unavailable`, `already_pen_pals`, `own_code`, `request_gone` |
 | 410 | `api_retired` (+`current_api`), `app_version_retired` |
 | 422 | `invalid_request` (+`fields[{type, loc, msg}]`), `hlc_required`, `add_not_in_courses`, `activity_id_mismatch`, `unknown_namespace` |
-| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts`, `too_many_sync_reports`, `too_many_crash_reports` |
+| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts`, `too_many_sync_reports`, `too_many_crash_reports`, `too_many_pen_pal_codes` |
 | 500 | `internal_error` |
 | 503 | `auth_not_configured`, `moodle_unreachable` |
 

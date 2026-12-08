@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.auth.dependencies import CurrentAuth, CurrentAuthDep
 from server.db import SessionDep
+from server.pen_pals import pairings as pen_pals
 from server.sync import serializers
 from server.sync.changelog import append_change
 from server.sync.models import SETTINGS_NAMESPACES, UserSettingsDocument
@@ -22,7 +23,7 @@ logger = structlog.get_logger(__name__)
 
 
 class SettingsPut(BaseModel):
-    schema_version: int = Field(default=1, ge=1)
+    schema_version: int = Field(default=1, ge=1, le=2**31 - 1)
     document: dict
     # null = "create this namespace"; an integer = optimistic update.
     base_revision: int | None = Field(default=None, ge=1)
@@ -105,6 +106,8 @@ async def put_document(
     session: SessionDep,
 ):
     _validate_namespace(namespace)
+    if namespace == pen_pals.NAMESPACE:
+        payload.document = await pen_pals.own_entries(session, auth.user_id, payload.document)
 
     if payload.base_revision is None:
         existing = await _get_document(session, auth, namespace)

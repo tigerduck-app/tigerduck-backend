@@ -60,6 +60,9 @@ server/
 ├── sync/                      # v3 sync models + changelog retention
 ├── syncjobs/                  # server-side academic sync executor; retention.py
 │                              #   prunes the sync log and finished runs
+├── pen_pals/                  # pairings and their one-time codes: models, codes.py
+│                              #   (issue, look, ask, accept, the purge), pairings.py
+│                              #   (list, switches, ending, the settings document)
 ├── links/                     # /links/{name} redirects: model, target checks,
 │                              #   rules and the scheduled link checker
 ├── course_announcements/      # first posts of Moodle course news forums: models,
@@ -93,6 +96,7 @@ server/
 │   ├── bulletins_v3.py        # subscriptions + read-state
 │   ├── schedule_v3.py         # /v3/schedule/*
 │   ├── live_activities_v3.py  # /v3/live-activities/register
+│   ├── pen_pals.py            # /v4/pen-pals: pairing codes, the list, switches, ending
 │   └── settings_docs.py       # /v3/settings/*: the user's settings docs (revision CAS)
 ├── push/
 │   ├── pipeline.py            # push_jobs -> push_deliveries worker (THE send path)
@@ -407,6 +411,17 @@ into the backend container via `docker-compose.yml`.
   per delivery in `_send_one` (`notification_copy`). A start sets
   `assessment` and, for a new room or an online class, `roomChanged`.
   Android paths read none of it; the app applies the feed itself.
+- Pen pals (`server/pen_pals/`, tigerduck-app `openspec/changes/pen-pals`):
+  a pairing is one row for both students, the lower id as `low`, and ending
+  it deletes the row. Every ending goes through `pairings.end`, which also
+  takes the pairing out of both students' `pen_pals` settings documents;
+  every write of that document (`settings_docs.py`, `sync/upload.py`) keeps
+  only the writer's pairings (`pairings.kept`), so a device that was offline
+  cannot put an ended one back. Locks, in this order: the code's row, then
+  each student's sync lock in id order (`pairings.lock_students`); issuing a
+  code takes an advisory lock of its own instead. A refusal that spends a
+  code is returned as a response, not raised, or the rollback would undo it.
+  No route takes a code in its path: request paths are logged.
 - Course changes and bulletins need a session once the system setting
   `feeds_require_session` is on (`server/feed_access.py`, tigerduck-app
   `docs/decisions/0033`). Their GETs take `feed_session`
