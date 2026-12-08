@@ -301,7 +301,8 @@ export type SyncCoursesResponse = {
     namespace: string;
     schema_version: number;
     revision: number;
-    document: Record<string, unknown>;
+    /** null for a document whose contents the portal does not show (pen_pals). */
+    document: Record<string, unknown> | null;
     updated_by_device_id: string | null;
     updated_at: string | null;
   }[];

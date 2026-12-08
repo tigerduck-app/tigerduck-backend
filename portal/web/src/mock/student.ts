@@ -9,6 +9,7 @@ import type {
   DeletedStudent,
   InterventionBody,
   InterventionPreview,
+  PenPal,
   PushCheck,
   PushKind,
   PushQueueTab,
@@ -308,6 +309,20 @@ function pushCheck(studentId: string, body: { device_id?: string; kind?: PushKin
 
 // ---------------------------------------------------------------- interventions
 
+const penPals = new Map<string, PenPal[]>();
+
+function penPalsOf(studentId: string): PenPal[] {
+  let list = penPals.get(studentId);
+  if (!list) {
+    list = allStudents()
+      .filter((s) => s.id !== studentId)
+      .slice(0, 2)
+      .map((s, i) => ({ id: `0000000${i}-0000-4000-8000-${s.id.slice(-12)}`, user_id: s.id, student_id: s.student_id, paired_at: minutesAgo(60 * 24 * (3 + i * 20)) }));
+    penPals.set(studentId, list);
+  }
+  return list;
+}
+
 const sessions = new Map<string, Session[]>();
 
 function sessionsOf(studentId: string): Session[] {
@@ -338,6 +353,7 @@ const ACTION_AUDIT: Record<InterventionBody["action"], string> = {
   deregister_device: "device.deregister",
   reset_moodle_sign_in: "moodle.reset_sign_in",
   delete_sync_data: "sync_data.delete",
+  end_pen_pal: "pen_pal.end",
 };
 
 function preview(studentId: string, b: InterventionBody): InterventionPreview {
@@ -370,6 +386,10 @@ function preview(studentId: string, b: InterventionBody): InterventionPreview {
       const ses = sessionsOf(studentId).find((x) => x.id === b.session_id) ?? fail(422, "session_id is not this student's session");
       const dev = ses.device_id ? deviceById(ses.device_id) : undefined;
       return { title: "End session", target: dev ? deviceLabel(dev) : ses.id, rows: [{ label: "Session", before: `Active, expires ${ses.expires_at.slice(0, 10)}`, after: "Ended; the app signs in again" }], removes: null, notifies: false };
+    }
+    case "end_pen_pal": {
+      const pal = penPalsOf(studentId).find((x) => x.id === b.pairing_id) ?? fail(422, "pairing_id is not this student's pairing");
+      return { title: "End pen pal pairing", target: `Pairing ${pal.id.replaceAll("-", "").slice(0, 8)}`, rows: [{ label: "Pairing", before: `Paired ${pal.paired_at.slice(0, 10)}`, after: "Ended" }], removes: null, notifies: false };
     }
     case "deregister_device":
       if (!d) fail(422, "device_id is required");
@@ -429,6 +449,7 @@ function intervene(studentId: string, b: InterventionBody) {
     st.overrides[b.switch!] = { value: b.value!, at: new Date().toISOString(), by: OPERATOR };
   }
   if (b.action === "end_session") sessions.set(studentId, sessionsOf(studentId).filter((x) => x.id !== b.session_id));
+  if (b.action === "end_pen_pal") penPals.set(studentId, penPalsOf(studentId).filter((x) => x.id !== b.pairing_id));
   if (b.action === "deregister_device" && d) removeDevices(new Set([d.device_id]));
   const entry: TimelineEntry = {
     ...intervention(new Date().toISOString(), OPERATOR, b.action, d ?? null, b.reason_code, b.reason.trim(), p.rows[0].before, p.rows[0].after, b.action === "sync_switch" ? "available" : null, p.title, b.switch),
@@ -587,6 +608,7 @@ export const studentRoutes: Route[] = [
   ["GET", at("/sync"), ([id]) => syncTab(id)],
   ["GET", at("/push-queue"), ([id]) => pushQueue(id)],
   ["GET", at("/sessions"), ([id]) => ({ sessions: sessionsOf(id) })],
+  ["GET", at("/pen-pals"), ([id]) => ({ pen_pals: penPalsOf(id) })],
   ["GET", new RegExp(`^/api/devices/${UUID}$`), ([id]) => anonymousDevice(id)],
   ["GET", new RegExp(`^/api/devices/${UUID}/timeline$`), ([id], _, url) => deviceTimeline(id, url)],
 ];

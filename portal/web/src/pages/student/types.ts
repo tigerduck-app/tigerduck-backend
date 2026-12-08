@@ -103,12 +103,14 @@ export type InterventionAction =
   | "end_session"
   | "deregister_device"
   | "reset_moodle_sign_in"
-  | "delete_sync_data";
+  | "delete_sync_data"
+  | "end_pen_pal";
 
 export type InterventionBody = {
   action: InterventionAction;
   device_id?: string;
   session_id?: string;
+  pairing_id?: string;
   push_job_id?: number;
   switch?: OverridableSwitch;
   value?: boolean;
@@ -136,6 +138,14 @@ export type Session = {
   expires_at: string;
   /** R15: a refresh token presented again after it rotated. */
   reuse_detected: boolean;
+};
+
+/** Another student this one paired with. What each allows and the nicknames are the students' own and never reach the portal. */
+export type PenPal = {
+  id: string;
+  user_id: string;
+  student_id: string;
+  paired_at: string;
 };
 
 export type SyncTab = {

@@ -473,7 +473,7 @@ with the last failure's count and code, devices, joined and locale); the devices
 table (platform, model, app version and build, OS, push token, notification permission, switches
 with admin overrides marked, last seen, a row menu: change a sync switch, send a test push,
 deregister); then tabs in the URL (`?tab=`): Timeline (default), Timetable, Sync, Push queue,
-Sessions.
+Sessions, Pen pals.
 
 | Method and path (all new) | Request | Response |
 | --- | --- | --- |
@@ -487,6 +487,7 @@ Sessions.
 | `GET /students/{id}/sync` | | `{ jobs, runs, applies, shared }` |
 | `GET /students/{id}/push-queue` | | `{ queued: [{ id, kind, title, fire_at, recipients: [{ device_id, token_ready }] }], attempts }` |
 | `GET /students/{id}/sessions` | | `{ sessions: [{ id, device_id, created_at, refreshed_at, expires_at, reuse_detected }] }` |
+| `GET /students/{id}/pen-pals` | | `{ pen_pals: [{ id, user_id, student_id, paired_at }] }`, oldest first, from the backend's admin listener |
 
 - `StudentDetail.account.failure`: `{ stage, code, at, count }` from R1, cleared by a successful
   sign-in. `StudentDevice.notifications`: `"allowed" | "denied" | "provisional" | null` (R18).
@@ -496,11 +497,11 @@ Sessions.
   push_job_id?, link? }`, `kind` one of `sign_in, sync, push, course_change, switch, session, crash,
   intervention`. `intervention` is `{ id, action, actor, reason_code, reason, before, after, undo,
   switch }`, `undo` one of `available | released | undone | null`.
-- `InterventionBody`: `{ action, device_id?, session_id?, push_job_id?, switch?, value? }`; undo
+- `InterventionBody`: `{ action, device_id?, session_id?, push_job_id?, switch?, value?, pairing_id? }`; undo
   takes `{ reason_code, reason }`. The preview is held as an `admin_previews` row for 15 minutes,
   and the run takes it once: a repeat answers with the first result, or 409 with another reason.
   `switch`: `cloud_sync, server_push, bulletin_push`. `action`: `sync_switch, rerun_sync, clear_stuck_jobs, resend_push,
-  test_push, end_session, deregister_device, reset_moodle_sign_in, delete_sync_data`. Reason codes:
+  test_push, end_session, deregister_device, reset_moodle_sign_in, delete_sync_data, end_pen_pal`. Reason codes:
   `student_request, support_case, bug_investigation, data_repair, test`. `reason` is one line, at
   most 200 characters.
 - Opening the page writes an audit row `student.view` (target internal id, no search text), as each tab's read
@@ -534,6 +535,13 @@ Behaviour the backend must keep:
 - `delete_sync_data` is separate; its preview counts what it deletes (courses, colours, custom
   names, assignments, skipped dates, tombstones) live.
 - `end_session` revokes the refresh token; `deregister_device` is today's soft delete.
+- `end_pen_pal` ends one pairing for both students, as either student's own ending does. Its
+  preview and history row name the pairing by its id and date, never the other student, whose
+  account may be deleted while the row stays; the dialog shows the other student's ID from the
+  list, which is not sent. The other student's page gets no row. A pairing its student ended
+  first answers 409. The Pen pals tab shows who each pairing is with; what
+  each student allows and their nicknames are never shown, and the sync inspection returns the
+  `pen_pals` settings document with `document: null`.
 - The push check's kinds are `assignment_reminder`, `bulletin`, `live_activity` and `sync_wake`;
   no course change push exists (a change holds or rewrites a class Live Activity start). It
   evaluates `recipient_rules` (server/push/pipeline.py), which the pipeline applies to its token
