@@ -14,10 +14,18 @@ from sqlalchemy import delete, func, select, text, update
 from server.academic_calendar.models import SemesterTerm
 from server.academic_calendar.terms import current_term_code
 from server.admin_audit import AdminAuditLog, AdminPreview
-from server.auth.models import DevicePushToken, PushDelivery, PushJob, User, UserDevice
+from server.auth.models import (
+    AuthSession,
+    DevicePushToken,
+    PushDelivery,
+    PushJob,
+    User,
+    UserDevice,
+)
 from server.bulletins.dispatcher import dispatch_pending_bulletins
 from server.bulletins.models import Bulletin, BulletinDispatch
 from server.db import build_session_factory
+from server.feed_access import KEY as FEEDS_REQUIRE_SESSION
 from server.models import CustomPushSend, DeviceRegistration
 from server.push.apns_client import RecordingSender
 from server.push.fcm_client import RecordingFcmSender
@@ -29,6 +37,7 @@ from server.push.job_payloads import (
 from server.push.pipeline import run_push_tick
 from server.push.router import PushRouter
 from server.sync.models.courses import UserCourse
+from server.system_settings import SystemSetting
 from server.tests.test_push_pipeline import _worker
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -267,6 +276,34 @@ async def test_the_preview_counts_the_anonymous_devices_only_a_recorded_push_rea
     assert record["matched"] == {"iphone": 3, "android": 1, "total": 4}
     assert record["anonymous"] == {"iphone": 2, "android": 1, "total": 3}
     assert popup["matched"] == {"iphone": 1, "android": 0, "total": 1}
+
+
+async def test_a_record_counts_and_queues_only_sessions_once_the_feeds_need_one(
+    admin_client, db_session
+):
+    phone = await _recipients(db_session)
+    await _device(db_session, "B2")
+    db_session.add(
+        AuthSession(
+            user_id=phone.user_id,
+            device_id=phone.id,
+            refresh_token_hash="hash",
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+    )
+    db_session.add(SystemSetting(key=FEEDS_REQUIRE_SESSION, value={"on": True}))
+    await db_session.commit()
+    classes = {"target_classes": ["iphone", "android"]}
+
+    record = await _preview(admin_client, keeps_record=True, **classes)
+    popup = await _preview(admin_client, keeps_record=False, **classes)
+    held = await _hold(admin_client, keeps_record=True, **classes)
+    sent = (await _send(admin_client, held["request_id"])).json()
+
+    assert record["matched"] == {"iphone": 1, "android": 0, "total": 1}
+    assert record["anonymous"]["total"] == 0
+    assert popup["matched"] == {"iphone": 2, "android": 0, "total": 2}
+    assert sent["queued"] == 1
 
 
 async def test_the_preview_counts_only_the_devices_the_pipeline_sends_to(

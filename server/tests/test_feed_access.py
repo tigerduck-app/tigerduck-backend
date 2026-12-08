@@ -5,20 +5,42 @@ names its courses, and bulletin pushes going only to a session."""
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 
 from server import state_cache
 from server.academic_calendar.models import SemesterTerm
+from server.auth.models import (
+    AuthSession,
+    DevicePushToken,
+    PushDelivery,
+    PushJob,
+    UserDevice,
+)
 from server.auth.tokens import decode_access_token, issue_access_token
+from server.bulletins.dispatcher import dispatch_pending_bulletins
+from server.bulletins.models import BulletinDispatch
 from server.db import build_session_factory
 from server.feed_access import KEY
+from server.push.apns_client import RecordingSender, SendResult
+from server.push.fcm_client import RecordingFcmSender
+from server.push.job_payloads import build_custom_push_payload
+from server.push.pipeline import carries_bulletin, recipient_rules, run_push_tick
+from server.push.router import PushRouter
 from server.routes.academic_calendar import MAX_LISTED_COURSES
 from server.system_settings import SystemSetting
 from server.tests.test_app_minimums import _login, _minimum
-from server.tests.test_bulletin_dispatcher import _bulletin
+from server.tests.test_bulletin_dispatcher import _bulletin, _subscribe_iphones
 from server.tests.test_course_changes_feed import _change, _seed, _term_1151
+from server.tests.test_push_pipeline import (
+    ScriptedSender,
+    _job,
+    _setup_user_device_token,
+    _worker,
+)
 from server.tests.test_settings_api import bearer, do_login
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -394,3 +416,279 @@ async def test_an_edit_changes_the_version(client) -> None:
     assert len(after["changes"]) == 2
 
 
+# Bulletin pushes
+
+
+async def test_a_push_that_carries_a_bulletin() -> None:
+    recorded = build_custom_push_payload(title="t", body="b", force_ring=False, bulletin_id=7)
+    popup = build_custom_push_payload(
+        title="t", body="b", force_ring=False, notification_id="request-1"
+    )
+
+    assert carries_bulletin("bulletin", {"title": "t"})
+    assert carries_bulletin("custom", recorded)
+    assert not carries_bulletin("custom", popup)
+    assert not carries_bulletin("reminder", None)
+
+
+async def _meets(session, device: UserDevice, rule) -> bool:
+    return bool(
+        await session.scalar(
+            select(
+                select(UserDevice.id)
+                .outerjoin(DevicePushToken, DevicePushToken.device_id == UserDevice.id)
+                .where(UserDevice.id == device.id, *rule.where)
+                .exists()
+            )
+        )
+    )
+
+
+def _live_session(user, device, **fields) -> AuthSession:
+    now = datetime.now(UTC)
+    return AuthSession(
+        **{
+            "user_id": user.id,
+            "device_id": device.id,
+            "refresh_token_hash": uuid.uuid4().hex,
+            "expires_at": now + timedelta(days=1),
+            **fields,
+        }
+    )
+
+
+RAN_OUT = {
+    "issued_at": datetime.now(UTC) - timedelta(days=2),
+    "expires_at": datetime.now(UTC) - timedelta(minutes=1),
+}
+
+
+async def test_the_session_rule_is_asked_only_when_required(db_session) -> None:
+    now = datetime.now(UTC)
+
+    usual = recipient_rules("bulletin", "bulletin_matched", "standard", now)
+    required = recipient_rules(
+        "bulletin", "bulletin_matched", "standard", now, session_required=True
+    )
+
+    assert "session" not in [rule.id for rule in usual]
+    assert [rule.id for rule in required][-1] == "session"
+
+
+@pytest.mark.parametrize(
+    ("session_fields", "met"),
+    [
+        ({}, True),
+        ({"revoked_at": datetime.now(UTC)}, False),
+        (RAN_OUT, False),
+        (None, False),
+    ],
+)
+async def test_only_a_device_with_a_live_session_meets_the_session_rule(
+    db_session, session_fields, met
+) -> None:
+    user, device, _ = await _setup_user_device_token(db_session)
+    if session_fields is not None:
+        db_session.add(_live_session(user, device, **session_fields))
+    await db_session.commit()
+    now = datetime.now(UTC)
+    (rule,) = [
+        rule
+        for rule in recipient_rules("bulletin", None, "standard", now, session_required=True)
+        if rule.id == "session"
+    ]
+
+    assert await _meets(db_session, device, rule) is met
+
+
+def _bulletin_job(user, **fields):
+    return _job(
+        user,
+        channel="bulletin",
+        scenario="bulletin_matched",
+        dedupe_key="bulletin:1",
+        payload={"kind": "bulletin", "title": "t", "body": "b", "bulletin_id": 1},
+        **fields,
+    )
+
+
+@pytest.mark.parametrize(
+    ("enforced", "session_fields", "sent", "ends"),
+    [
+        (False, None, 1, ("sent", None)),
+        (True, None, 0, ("cancelled", "no_session")),
+        (True, RAN_OUT, 0, ("cancelled", "no_session")),
+        (True, {}, 1, ("sent", None)),
+    ],
+)
+async def test_a_bulletin_job_reaches_a_device_without_a_session_only_before_enforcement(
+    db_session, prepared_engine, test_settings, enforced, session_fields, sent, ends
+) -> None:
+    user, device, _ = await _setup_user_device_token(db_session)
+    if session_fields is not None:
+        db_session.add(_live_session(user, device, **session_fields))
+    if enforced:
+        await _require_session(db_session)
+    db_session.add(_bulletin_job(user))
+    await db_session.commit()
+    apple = ScriptedSender([SendResult(success=True, status="200")])
+
+    await run_push_tick(_worker(prepared_engine, test_settings, apple=apple))
+
+    assert len(apple.requests) == sent
+    async with build_session_factory(prepared_engine)() as session:
+        job = (await session.execute(select(PushJob.status, PushJob.last_error))).one()
+    assert tuple(job) == ends
+
+
+async def test_an_operators_recorded_push_follows_the_session_rule(
+    db_session, prepared_engine, test_settings
+) -> None:
+    user, device, _ = await _setup_user_device_token(db_session)
+    await _require_session(db_session)
+    recorded = build_custom_push_payload(title="t", body="b", force_ring=False, bulletin_id=1)
+    popup = build_custom_push_payload(
+        title="t", body="b", force_ring=False, notification_id="request-1"
+    )
+    db_session.add_all(
+        [
+            _job(
+                user,
+                device_id=device.id,
+                channel="custom",
+                scenario="custom",
+                dedupe_key="custom:a",
+                payload=recorded,
+            ),
+            _job(
+                user,
+                device_id=device.id,
+                channel="custom",
+                scenario="custom",
+                dedupe_key="custom:b",
+                payload=popup,
+            ),
+        ]
+    )
+    await db_session.commit()
+    apple = ScriptedSender([SendResult(success=True, status="200")])
+
+    await run_push_tick(_worker(prepared_engine, test_settings, apple=apple))
+
+    # The operator's own text still goes out; the bulletin does not.
+    assert len(apple.requests) == 1
+
+
+@pytest.mark.parametrize(("enforced", "reached"), [(False, 2), (True, 0)])
+async def test_devices_nobody_is_signed_in_on_get_a_bulletin_only_before_enforcement(
+    db_session, prepared_engine, test_settings, enforced, reached
+) -> None:
+    await _subscribe_iphones(db_session, 2)
+    db_session.add(_bulletin("910001"))
+    if enforced:
+        await _require_session(db_session)
+    await db_session.commit()
+    apple = RecordingSender()
+
+    await dispatch_pending_bulletins(
+        build_session_factory(prepared_engine),
+        PushRouter(apple=apple, android=RecordingFcmSender()),
+        test_settings,
+    )
+
+    assert len(apple.requests) == reached
+
+
+@pytest.mark.parametrize(("enforced", "outcome"), [(False, ("sent", None)), (True, ("skipped", "no_session"))])
+async def test_a_delivery_left_pending_is_asked_for_a_session_again(
+    db_session, prepared_engine, test_settings, enforced, outcome
+) -> None:
+    user, device, token = await _setup_user_device_token(db_session)
+    job = _bulletin_job(user)
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(
+        PushDelivery(
+            push_job_id=job.id,
+            user_id=user.id,
+            device_id=device.id,
+            push_token_id=token.id,
+            provider="apns",
+            token_kind="standard",
+            token_hash=token.token_hash,
+            scope_key=token.scope_key,
+            next_retry_at=datetime.now(UTC) - timedelta(seconds=1),
+        )
+    )
+    if enforced:
+        await _require_session(db_session)
+    await db_session.commit()
+    apple = ScriptedSender([SendResult(success=True, status="200")])
+
+    await run_push_tick(_worker(prepared_engine, test_settings, apple=apple))
+
+    assert len(apple.requests) == (0 if enforced else 1)
+    async with build_session_factory(prepared_engine)() as session:
+        settled = (
+            await session.execute(select(PushDelivery.status, PushDelivery.failure_code))
+        ).one()
+    assert tuple(settled) == outcome
+
+
+async def test_a_dispatch_left_pending_is_not_sent_under_enforcement(
+    db_session, prepared_engine, test_settings
+) -> None:
+    await _subscribe_iphones(db_session, 1)
+    bulletin = _bulletin("910001")
+    db_session.add(bulletin)
+    await db_session.flush()
+    db_session.add(BulletinDispatch(bulletin_id=bulletin.id, device_id="ios-1", status="pending"))
+    await _require_session(db_session)
+    apple = RecordingSender()
+
+    await dispatch_pending_bulletins(
+        build_session_factory(prepared_engine),
+        PushRouter(apple=apple, android=RecordingFcmSender()),
+        test_settings,
+    )
+
+    assert apple.requests == []
+    async with build_session_factory(prepared_engine)() as session:
+        assert await session.scalar(select(BulletinDispatch.status)) == "cancelled"
+
+
+async def test_a_pending_delivery_that_carries_no_bulletin_is_sent_under_enforcement(
+    db_session, prepared_engine, test_settings
+) -> None:
+    user, device, token = await _setup_user_device_token(db_session)
+    job = _job(
+        user,
+        device_id=device.id,
+        channel="custom",
+        scenario="custom",
+        dedupe_key="custom:popup",
+        payload=build_custom_push_payload(
+            title="t", body="b", force_ring=False, notification_id="request-1"
+        ),
+    )
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(
+        PushDelivery(
+            push_job_id=job.id,
+            user_id=user.id,
+            device_id=device.id,
+            push_token_id=token.id,
+            provider="apns",
+            token_kind="standard",
+            token_hash=token.token_hash,
+            scope_key=token.scope_key,
+            next_retry_at=datetime.now(UTC) - timedelta(seconds=1),
+        )
+    )
+    await _require_session(db_session)
+    apple = ScriptedSender([SendResult(success=True, status="200")])
+
+    await run_push_tick(_worker(prepared_engine, test_settings, apple=apple))
+
+    assert len(apple.requests) == 1

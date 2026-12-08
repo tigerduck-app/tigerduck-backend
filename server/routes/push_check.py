@@ -27,7 +27,13 @@ from server.config import Settings
 from server.db import SessionDep
 from server.push.client_versions import schedules_reminders_locally
 from server.push.dedupe import SCHEDULE_CHANNEL
-from server.push.pipeline import recipient_rules, send_cancel_reason, token_kind_for
+from server.feed_access import read_feeds_require_session
+from server.push.pipeline import (
+    carries_bulletin,
+    recipient_rules,
+    send_cancel_reason,
+    token_kind_for,
+)
 from server.push.reminders import CHANNEL as REMINDER_CHANNEL
 from server.security import AdminActor, require_shared_secret
 from server.sync.models import UserBulletinSubscription
@@ -131,7 +137,10 @@ async def push_check(
     channel, scenario = _JOBS[body.kind]
     token_kind = token_kind_for(channel, None)
     checks = []
-    for rule in recipient_rules(channel, scenario, token_kind, now):
+    session_required = carries_bulletin(channel, None) and await read_feeds_require_session(session)
+    for rule in recipient_rules(
+        channel, scenario, token_kind, now, session_required=session_required
+    ):
         met = await session.scalar(
             select(
                 select(UserDevice.id)

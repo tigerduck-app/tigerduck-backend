@@ -56,6 +56,7 @@ from server.auth.models import (
     APPLE_HANDHELD_PLATFORMS,
     PUSH_JOB_DEDUPE_ACTIVE_WHERE,
     PUSH_JOB_PENDING_WHERE,
+    AuthSession,
     DevicePushToken,
     PushDelivery,
     PushDeliveryStatus,
@@ -71,6 +72,7 @@ from server.auth.schemas import ScheduleScenario
 from server.bulletins.user_dispatch import CHANNEL as BULLETIN_CHANNEL
 from server.config import Settings
 from server.db import lift_timeouts, session_scope
+from server.feed_access import read_feeds_require_session
 from server.push.apns_client import SendResult
 from server.push.class_starts import recheck_class_start
 from server.push.client_versions import (
@@ -473,10 +475,19 @@ def token_kind_for(channel: str, kind: str | None) -> str:
     return "live_activity_update" if kind == "live_activity_end" else "push_to_start"
 
 
-def recipient_rules(channel: str, scenario: str | None, token_kind: str, now: datetime) -> list[RecipientRule]:
+def recipient_rules(
+    channel: str,
+    scenario: str | None,
+    token_kind: str,
+    now: datetime,
+    *,
+    session_required: bool = False,
+) -> list[RecipientRule]:
     """What a device meets, in this order, to get a job of `channel` and
     `scenario`. `_materialize` applies every rule to its token query; the
-    push check names the first one a device fails."""
+    push check names the first one a device fails. `session_required` is for
+    a job that carries a bulletin while `feeds_require_session` is on
+    (`carries_bulletin`)."""
     rules = [
         # A Mac takes no background push.
         RecipientRule(
@@ -531,7 +542,22 @@ def recipient_rules(channel: str, scenario: str | None, token_kind: str, now: da
         rules.append(
             RecipientRule("bulletin_push", "Bulletin push on", (effective("bulletin_push").is_(True),))
         )
+    if session_required:
+        # A bulletin's title and text go only where its feed would answer.
+        rules.append(
+            RecipientRule(
+                "session",
+                "Signed in",
+                (AuthSession.live_on(UserDevice.user_id, UserDevice.id, now),),
+            )
+        )
     return rules
+
+
+def carries_bulletin(channel: str, payload: dict | None) -> bool:
+    """Whether a job's push shows a bulletin: one a device's rules matched,
+    or an operator's push recorded as one (`build_custom_push_payload`)."""
+    return channel == BULLETIN_CHANNEL or (payload or {}).get("bulletin_id") is not None
 
 
 def deliverable(token_kind: str, now: datetime) -> tuple[ColumnElement[bool], ...]:
@@ -613,6 +639,37 @@ async def _materialize(
     is_activity_job = job.channel == SCHEDULE_CHANNEL
     is_activity_end = is_activity_job and payload.get("kind") == "live_activity_end"
     target_token_kind = token_kind_for(job.channel, payload.get("kind"))
+    session_required = carries_bulletin(job.channel, payload) and await read_feeds_require_session(
+        session
+    )
+    if session_required:
+        # A delivery left pending by an earlier round, to a device signed out
+        # since or from before the feeds needed a session.
+        await session.execute(
+            update(PushDelivery)
+            .where(
+                PushDelivery.push_job_id == job.id,
+                PushDelivery.status == PushDeliveryStatus.pending.value,
+                ~AuthSession.live_on(PushDelivery.user_id, PushDelivery.device_id, now),
+            )
+            .values(status=PushDeliveryStatus.skipped.value, failure_code="no_session")
+        )
+        signed_in = select(UserDevice.id).where(
+            UserDevice.user_id == job.user_id,
+            AuthSession.live_on(UserDevice.user_id, UserDevice.id, now),
+        )
+        if job.device_id is not None:
+            signed_in = signed_in.where(UserDevice.id == job.device_id)
+        sent = select(PushDelivery.id).where(
+            PushDelivery.push_job_id == job.id,
+            PushDelivery.status == PushDeliveryStatus.sent.value,
+        )
+        if not await session.scalar(select(signed_in.exists() | sent.exists())):
+            # Nobody to tell: cancelled, where `no_active_tokens` would read
+            # in the portal as a delivery that failed.
+            _settle(job, status=PushJobStatus.cancelled, error="no_session", now=now)
+            logger.info("push.no_session", job_id=job.id)
+            return False
     token_query = (
         select(DevicePushToken, UserDevice)
         .join(UserDevice, UserDevice.id == DevicePushToken.device_id)
@@ -620,7 +677,13 @@ async def _materialize(
             UserDevice.user_id == job.user_id,
             *(
                 clause
-                for rule in recipient_rules(job.channel, job.scenario, target_token_kind, now)
+                for rule in recipient_rules(
+                    job.channel,
+                    job.scenario,
+                    target_token_kind,
+                    now,
+                    session_required=session_required,
+                )
                 for clause in rule.where
             ),
         )

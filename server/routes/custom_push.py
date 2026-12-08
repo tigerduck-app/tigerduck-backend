@@ -27,6 +27,7 @@ from server.admin_audit import AdminAuditLog, AdminPreview
 from server.auth.models import PushJob, User
 from server.bulletins.models import Bulletin
 from server.db import INSERT_CHUNK_ROWS, SessionDep
+from server.feed_access import read_feeds_require_session
 from server.models import CustomPushSend
 from server.push.custom_push_targeting import (
     TargetClass,
@@ -110,7 +111,8 @@ def _refuse_a_targeted_record(req: AudienceRequest) -> None:
 async def _audience(session: AsyncSession, req: AudienceRequest, now: datetime) -> dict:
     """The devices `req` reaches at `now`, with their counts per class: the
     signed-in ones by the push pipeline's rule, and for a recorded push the
-    anonymous ones the bulletin dispatcher sends to."""
+    anonymous ones the bulletin dispatcher sends to, which is none once the
+    feeds need a session."""
     term = await current_term_code(session, now)
     course = None
     if req.course_code is not None and term is not None:
@@ -127,8 +129,18 @@ async def _audience(session: AsyncSession, req: AudienceRequest, now: datetime) 
     )
     # A course nobody takes this term reaches nobody.
     missed = req.course_code is not None and course is None
-    signed = [] if missed else await resolve_signed_in_targets(session, filt, now)
-    anonymous = await resolve_target_device_ids(session, filt) if req.keeps_record else []
+    # A record is a bulletin, which goes only to a session once the feeds need one.
+    to_sessions = req.keeps_record and await read_feeds_require_session(session)
+    signed = (
+        []
+        if missed
+        else await resolve_signed_in_targets(session, filt, now, session_required=to_sessions)
+    )
+    anonymous = (
+        await resolve_target_device_ids(session, filt)
+        if req.keeps_record and not to_sessions
+        else []
+    )
     targeted = req.user_id is not None or req.device_id is not None
     anonymous_rows = await anonymous_classes(session, anonymous)
     classes = list(req.target_classes)
@@ -229,13 +241,19 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
     # The audience held, less the devices that stopped taking pushes since,
     # as the bulletin dispatcher sends to them.
     classes = TargetFilter(target_classes=audience["target_classes"])
+    to_sessions = audience["keeps_record"] and await read_feeds_require_session(session)
     devices = await resolve_signed_in_targets(
         session,
         replace(classes, among=[uuid.UUID(device_id) for device_id in audience["devices"]]),
         now,
+        session_required=to_sessions,
     )
-    anonymous = await resolve_target_device_ids(
-        session, replace(classes, among=audience["anonymous_devices"])
+    anonymous = (
+        []
+        if to_sessions
+        else await resolve_target_device_ids(
+            session, replace(classes, among=audience["anonymous_devices"])
+        )
     )
     matched = len(audience["devices"])
     queued = len(devices) + len(anonymous)
@@ -272,7 +290,7 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
                 "list_id": None,
                 "force_ring": req.force_ring,
                 # The dispatcher sends to the anonymous devices this audience
-                # holds (bulletins/dispatcher.py); the public feed reads this row.
+                # holds (bulletins/dispatcher.py); the bulletin feed reads this row.
                 "audience": request_id,
             },
         )

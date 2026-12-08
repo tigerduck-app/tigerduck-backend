@@ -19,9 +19,11 @@ from server.auth.models import (
     UserDevice,
 )
 from server.auth.schemas import ScheduleScenario
+from server.feed_access import KEY as FEEDS_REQUIRE_SESSION
 from server.push import pipeline
 from server.push.dedupe import activity_end_key
 from server.sync.models import UserBulletinSubscription
+from server.system_settings import SystemSetting
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -88,6 +90,19 @@ async def test_the_first_failing_rule_is_named(admin_client):
 
     assert (result["verdict"], result["blocked_by"]) == ("blocked", "iPhone or iPad")
     assert [c["id"] for c in result["checks"] if not c["ok"]][0] == "platform"
+
+
+async def test_a_bulletin_needs_a_session_once_the_feeds_do(admin_client):
+    user_id, device = await _device(admin_client)
+    before = await _check(admin_client, user_id, device, "bulletin")
+    async with admin_client.app.state.session_factory() as s:
+        s.add(SystemSetting(key=FEEDS_REQUIRE_SESSION, value={"on": True}))
+        await s.commit()
+
+    after = await _check(admin_client, user_id, device, "bulletin")
+
+    assert "session" not in [c["id"] for c in before["checks"]]
+    assert (after["verdict"], after["blocked_by"]) == ("blocked", "Signed in")
 
 
 async def test_an_operators_override_and_a_missing_token_block_as_the_pipeline_would(admin_client):
