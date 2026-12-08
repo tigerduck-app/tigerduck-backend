@@ -120,7 +120,7 @@ class UploadAssignmentOverride(BaseModel):
 
 class UploadSettingsDocument(BaseModel):
     namespace: Literal[SETTINGS_NAMESPACES]
-    schema_version: int = Field(default=1, ge=1)
+    schema_version: int = Field(default=1, ge=1, le=2**31 - 1)
     document: dict
 
 

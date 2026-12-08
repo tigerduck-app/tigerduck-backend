@@ -23,7 +23,7 @@ logger = structlog.get_logger(__name__)
 
 
 class SettingsPut(BaseModel):
-    schema_version: int = Field(default=1, ge=1)
+    schema_version: int = Field(default=1, ge=1, le=2**31 - 1)
     document: dict
     # null = "create this namespace"; an integer = optimistic update.
     base_revision: int | None = Field(default=None, ge=1)
