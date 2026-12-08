@@ -692,3 +692,38 @@ async def test_a_pending_delivery_that_carries_no_bulletin_is_sent_under_enforce
     await run_push_tick(_worker(prepared_engine, test_settings, apple=apple))
 
     assert len(apple.requests) == 1
+
+
+async def test_a_bulletin_job_whose_named_device_signed_out_is_cancelled(
+    db_session, prepared_engine, test_settings
+) -> None:
+    user, matched, _ = await _setup_user_device_token(db_session)
+    other = UserDevice(user_id=user.id, client_device_id="ios-other", platform="ios")
+    db_session.add(other)
+    await db_session.flush()
+    db_session.add(_live_session(user, other))
+    await _require_session(db_session)
+    db_session.add(
+        _job(
+            user,
+            channel="bulletin",
+            scenario="bulletin_matched",
+            dedupe_key="bulletin:1",
+            payload={
+                "kind": "bulletin",
+                "title": "t",
+                "body": "b",
+                "bulletin_id": 1,
+                "target_device_ids": [str(matched.id)],
+            },
+        )
+    )
+    await db_session.commit()
+    apple = ScriptedSender([SendResult(success=True, status="200")])
+
+    await run_push_tick(_worker(prepared_engine, test_settings, apple=apple))
+
+    assert apple.requests == []
+    async with build_session_factory(prepared_engine)() as session:
+        job = (await session.execute(select(PushJob.status, PushJob.last_error))).one()
+    assert tuple(job) == ("cancelled", "no_session")

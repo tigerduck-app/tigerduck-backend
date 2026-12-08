@@ -639,6 +639,11 @@ async def _materialize(
     is_activity_job = job.channel == SCHEDULE_CHANNEL
     is_activity_end = is_activity_job and payload.get("kind") == "live_activity_end"
     target_token_kind = token_kind_for(job.channel, payload.get("kind"))
+    # Subscriptions are per device, so a bulletin job names the devices whose
+    # own rules matched. A job written before that names none and goes to
+    # every device, as it always did.
+    named = payload.get("target_device_ids") if job.channel == BULLETIN_CHANNEL else None
+    target_devices = None if named is None else [uuid.UUID(d) for d in named]
     session_required = carries_bulletin(job.channel, payload) and await read_feeds_require_session(
         session
     )
@@ -660,6 +665,8 @@ async def _materialize(
         )
         if job.device_id is not None:
             signed_in = signed_in.where(UserDevice.id == job.device_id)
+        if target_devices is not None:
+            signed_in = signed_in.where(UserDevice.id.in_(target_devices))
         sent = select(PushDelivery.id).where(
             PushDelivery.push_job_id == job.id,
             PushDelivery.status == PushDeliveryStatus.sent.value,
@@ -823,15 +830,8 @@ async def _materialize(
 
     is_assignment_reminder = job.channel == REMINDER_CHANNEL
 
-    if job.channel == BULLETIN_CHANNEL:
-        # Subscriptions are per device, so the job names the devices whose
-        # own rules matched. A job written before that names none and goes
-        # to every device, as it always did.
-        target_device_ids = payload.get("target_device_ids")
-        if target_device_ids is not None:
-            token_query = token_query.where(
-                UserDevice.id.in_([uuid.UUID(d) for d in target_device_ids])
-            )
+    if target_devices is not None:
+        token_query = token_query.where(UserDevice.id.in_(target_devices))
 
     rows = (await session.execute(token_query)).all()
     if not rows:
