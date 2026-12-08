@@ -35,6 +35,7 @@ from server.course_announcements import models as _course_announcement_models  #
 from server.app_home import models as _app_home_models  # noqa: F401
 from server import retention_runs as _retention_run_models  # noqa: F401
 from server import trends as _trend_models  # noqa: F401
+from server.pen_pals import models as _pen_pal_models  # noqa: F401
 
 config = context.config
 
