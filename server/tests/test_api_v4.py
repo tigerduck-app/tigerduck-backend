@@ -57,6 +57,8 @@ V4_ROUTES = {
     ("POST", "/v4/pen-pals/codes"),
     ("POST", "/v4/pen-pals/codes/look"),
     ("POST", "/v4/pen-pals/codes/ask"),
+    ("POST", "/v4/pen-pals/codes/inviter"),
+    ("OPTIONS", "/v4/pen-pals/codes/inviter"),
     ("POST", "/v4/pen-pals/codes/withdraw"),
     ("GET", "/v4/pen-pals/codes/{code_id}"),
     ("POST", "/v4/pen-pals/codes/{code_id}/accept"),

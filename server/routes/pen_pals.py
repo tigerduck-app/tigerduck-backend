@@ -15,10 +15,13 @@ from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
 from server.http_cache import not_modified
 from server.pen_pals import codes, pairings, shared
+from server.routes.auth import _client_ip
 
 router = APIRouter(prefix="/pen-pals", tags=["pen-pals"])
 
 _NO_STORE = {"Cache-Control": "no-store"}
+#: The one page in a browser that may read an answer of these routes.
+_SHARE_PAGE = {"Access-Control-Allow-Origin": "https://share.tigerduck.app", "Vary": "Origin"}
 
 
 class CodeBody(BaseModel):
@@ -55,6 +58,32 @@ async def issue_code(auth: CurrentAuthDep, session: SessionDep, response: Respon
 @router.post("/codes/look")
 async def look_at_code(body: CodeBody, request: Request, auth: CurrentAuthDep, session: SessionDep):
     return await codes.look(session, auth.user_id, body.code, request.app.state.pen_pal_code_limiter)
+
+
+@router.options("/codes/inviter", include_in_schema=False)
+async def allow_the_share_page() -> Response:
+    return Response(
+        status_code=status.HTTP_204_NO_CONTENT,
+        headers={
+            **_SHARE_PAGE,
+            "Access-Control-Allow-Methods": "POST",
+            "Access-Control-Allow-Headers": "Content-Type",
+            "Access-Control-Max-Age": "600",
+        },
+    )
+
+
+@router.post("/codes/inviter")
+async def read_inviter(body: CodeBody, request: Request, session: SessionDep) -> JSONResponse:
+    """Without a session, for the page a pairing link opens in a browser."""
+    headers = {**_NO_STORE, **_SHARE_PAGE}
+    try:
+        found = await codes.inviter(
+            session, body.code, _client_ip(request), request.app.state.pen_pal_inviter_limiter
+        )
+    except HTTPException as refused:
+        raise HTTPException(refused.status_code, refused.detail, headers=headers) from None
+    return JSONResponse(found, headers=headers)
 
 
 @router.post("/codes/ask")

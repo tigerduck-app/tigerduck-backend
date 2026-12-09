@@ -36,6 +36,10 @@ RETENTION_DAYS = 1
 #: their own, so a code cannot be found by guessing.
 CODE_ATTEMPTS = 10
 CODE_ATTEMPT_WINDOW_SECONDS = 60
+#: Reads of a code's owner without a session, per caller's address. A campus
+#: shares few addresses, and a code cannot be guessed, so this bounds load.
+PUBLIC_READS = 60
+PUBLIC_READ_WINDOW_SECONDS = 60
 
 LINK = "HTTPS://SHARE.TIGERDUCK.APP/PENPAL/"
 # Crockford base32: 26 characters hold 130 bits, all in the QR alphanumeric set.
@@ -229,6 +233,21 @@ async def look(session: AsyncSession, user_id: uuid.UUID, code: str, limiter: Sl
     if row is None or row.state != "waiting" or row.expires_at <= now:
         raise _not_found()
     return _body(row, "waiting", student=await _student(session, row.owner_user_id))
+
+
+async def inviter(session: AsyncSession, code: str, address: str, limiter: SlidingWindowLimiter) -> dict:
+    """Who a live code is from, for the page its link opens in a browser:
+    asked without a session, changes nothing and takes no lock."""
+    if not limiter.allow(address):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too_many_pen_pal_codes")
+    limiter.record(address)
+    now = datetime.now(UTC)
+    row = (
+        await session.execute(select(PenPalCode).where(PenPalCode.code_hash == _hash(code), _answered(now)))
+    ).scalar_one_or_none()
+    if row is None or row.state != "waiting" or row.expires_at <= now:
+        raise _not_found()
+    return {"student": await _student(session, row.owner_user_id)}
 
 
 async def ask(session: AsyncSession, user_id: uuid.UUID, code: str, limiter: SlidingWindowLimiter) -> dict:

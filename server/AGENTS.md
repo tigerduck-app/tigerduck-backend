@@ -439,6 +439,11 @@ into the backend container via `docker-compose.yml`.
   code takes an advisory lock of its own instead. A refusal that spends a
   code is returned as a response, not raised, or the rollback would undo it.
   No route takes a code in its path: request paths are logged.
+  `POST /pen-pals/codes/inviter` is the one route here without a session:
+  the page a pairing link opens in a browser (tigerduck-app/web-share) asks
+  it who a live code is from. It answers the owner's name and student ID
+  and nothing else, takes no lock, is limited by the caller's address, and
+  is the only route that allows a browser origin.
   What a pen pal reads (`pen_pals/shared.py`) is what an app uploaded or
   Moodle returned, shown on another student's screen: add a field only to
   `SharedAssignment` or the two fixed dicts there, pass a value only in a
