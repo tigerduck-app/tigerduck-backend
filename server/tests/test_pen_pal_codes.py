@@ -25,6 +25,8 @@ CODES = "/v4/pen-pals/codes"
 LOOK = f"{CODES}/look"
 ASK = f"{CODES}/ask"
 WITHDRAW = f"{CODES}/withdraw"
+INVITER = f"{CODES}/inviter"
+SHARE_PAGE = "https://share.tigerduck.app"
 UNKNOWN = "0" * 26
 
 
@@ -499,6 +501,68 @@ async def test_two_students_asking_at_once_leave_one_request(client) -> None:
     answers = await asyncio.gather(post(client, ASK, b, code["code"]), post(client, ASK, c, code["code"]))
 
     assert sorted(answer.status_code for answer in answers) == [200, 404]
+
+
+async def test_the_share_page_reads_who_a_live_code_is_from_without_a_session(client) -> None:
+    a, _, _ = await three(client)
+    async with db(client) as session:
+        await session.execute(update(User).where(User.student_id == "B11234567").values(display_name="王小明"))
+        await session.commit()
+    code = await issue(client, a)
+
+    answer = await client.post(INVITER, json={"code": code["code"].lower()})
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"student": {"student_id": "B11234567", "name": "王小明"}}
+    assert answer.headers["access-control-allow-origin"] == SHARE_PAGE
+    assert answer.headers["cache-control"] == "no-store"
+    assert (await read(client, a, code))["status"] == "waiting"
+
+
+@pytest.mark.parametrize("how", ["unknown", "expired", "asked", "taken back"])
+async def test_the_share_page_is_told_nothing_of_a_code_that_cannot_be_used(client, how) -> None:
+    a, b, _ = await three(client)
+    code = await issue(client, a)
+    if how == "expired":
+        await age(client, expires_at=timedelta(minutes=11))
+    if how == "asked":
+        await ask_and_read(client, b, code["code"])
+    if how == "taken back":
+        await client.delete(f"{CODES}/{code['id']}", headers=a)
+
+    answer = await client.post(INVITER, json={"code": UNKNOWN if how == "unknown" else code["code"]})
+
+    assert (answer.status_code, answer.json()["error"]) == (404, "code_not_found")
+    assert answer.headers["access-control-allow-origin"] == SHARE_PAGE
+
+
+async def test_a_browser_is_let_to_ask_from_the_share_page_only(client) -> None:
+    asked = await client.options(
+        INVITER,
+        headers={
+            "Origin": SHARE_PAGE,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    looked = await client.options(LOOK, headers={"Origin": SHARE_PAGE, "Access-Control-Request-Method": "POST"})
+
+    assert asked.status_code == 204
+    assert asked.headers["access-control-allow-origin"] == SHARE_PAGE
+    assert asked.headers["access-control-allow-methods"] == "POST"
+    assert asked.headers["access-control-allow-headers"] == "Content-Type"
+    assert "access-control-allow-origin" not in looked.headers
+
+
+async def test_reads_from_one_address_are_limited_and_leave_a_students_own_tries(client) -> None:
+    _, b, _ = await three(client)
+
+    answers = [await client.post(INVITER, json={"code": f"{n:026d}"}) for n in range(codes.PUBLIC_READS + 1)]
+
+    assert [answer.status_code for answer in answers] == [404] * codes.PUBLIC_READS + [429]
+    assert answers[-1].json()["error"] == "too_many_pen_pal_codes"
+    assert answers[-1].headers["access-control-allow-origin"] == SHARE_PAGE
+    assert (await post(client, LOOK, b, UNKNOWN)).status_code == 404
 
 
 async def test_guessing_codes_is_limited_to_ten_a_minute(client) -> None:

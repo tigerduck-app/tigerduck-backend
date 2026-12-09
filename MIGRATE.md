@@ -86,6 +86,12 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   assignment sync on this release; nothing else reads the columns. Run again
   after a rollback, the migration unmarks every row, since 4.11.0 rewrites
   an assignment's text and dates without them.
+- New without a session: `POST /v4/pen-pals/codes/inviter` answers the name
+  and student ID of the owner of a pairing code that still waits, for the
+  page a pairing link opens in a browser (tigerduck-app/web-share). It is the
+  only route that names a browser origin, `https://share.tigerduck.app`; a
+  proxy in front must pass its `OPTIONS` and the `Access-Control-*` headers
+  through.
 - A restore by hand (`deploy/backup/README.md`) has two new steps: stop
   the backend and restart the portal while the old database still runs, so
   every ending reaches the log, and turn the switches off before the backend

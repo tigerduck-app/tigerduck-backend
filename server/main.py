@@ -674,10 +674,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sync_apply_limiter = SlidingWindowLimiter(
         max_attempts=APPLY_MAX_REPORTS, window_seconds=APPLY_WINDOW_SECONDS
     )
-    from server.pen_pals.codes import CODE_ATTEMPT_WINDOW_SECONDS, CODE_ATTEMPTS
+    from server.pen_pals.codes import (
+        CODE_ATTEMPT_WINDOW_SECONDS,
+        CODE_ATTEMPTS,
+        PUBLIC_READ_WINDOW_SECONDS,
+        PUBLIC_READS,
+    )
 
     app.state.pen_pal_code_limiter = SlidingWindowLimiter(
         max_attempts=CODE_ATTEMPTS, window_seconds=CODE_ATTEMPT_WINDOW_SECONDS
+    )
+    app.state.pen_pal_inviter_limiter = SlidingWindowLimiter(
+        max_attempts=PUBLIC_READS, window_seconds=PUBLIC_READ_WINDOW_SECONDS
     )
     from server.routes.crashes import UPLOAD_IP_MAX_CALLS, UPLOAD_MAX_CALLS, UPLOAD_WINDOW_SECONDS
 
