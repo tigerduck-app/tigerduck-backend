@@ -242,12 +242,20 @@ async def inviter(session: AsyncSession, code: str, address: str, limiter: Slidi
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too_many_pen_pal_codes")
     limiter.record(address)
     now = datetime.now(UTC)
-    row = (
-        await session.execute(select(PenPalCode).where(PenPalCode.code_hash == _hash(code), _answered(now)))
-    ).scalar_one_or_none()
-    if row is None or row.state != "waiting" or row.expires_at <= now:
+    owner = (
+        await session.execute(
+            select(User.student_id, User.display_name)
+            .join(PenPalCode, PenPalCode.owner_user_id == User.id)
+            .where(
+                PenPalCode.code_hash == _hash(code),
+                PenPalCode.state == "waiting",
+                PenPalCode.expires_at > now,
+            )
+        )
+    ).one_or_none()
+    if owner is None:
         raise _not_found()
-    return {"student": await _student(session, row.owner_user_id)}
+    return {"student": {"student_id": owner.student_id, "name": owner.display_name}}
 
 
 async def ask(session: AsyncSession, user_id: uuid.UUID, code: str, limiter: SlidingWindowLimiter) -> dict:
