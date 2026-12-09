@@ -20,9 +20,9 @@ depends_on: str | Sequence[str] | None = None
 # other than a rival that lost (`_rotate_again` in server/auth/service.py),
 # which nothing points to either. Walking each chain link by link instead ran
 # past two minutes on the 440,000 rows in production; this is one pass. A
-# rival that lost is left null, and so is a replaced session old enough for
-# the purge to take, which is then not rewritten just before it is deleted.
-# A second run fills only what is still null.
+# rival that lost is left null, and so is a replaced session the purge is
+# about to take (server/auth/retention.py), which is then not rewritten just
+# before it is deleted. A second run fills only what is still null.
 _FILL = """
 WITH marked AS (
     SELECT s.id, s.device_id, s.issued_at,
@@ -42,7 +42,12 @@ FROM began b
 WHERE s.id = b.id AND s.signed_in_at IS NULL AND b.signed_in_at IS NOT NULL
   AND s.revoked_reason IS DISTINCT FROM 'superseded'
   AND (s.revoked_reason IS DISTINCT FROM 'rotated'
-       OR s.revoked_at >= now() - interval '14 days')
+       OR s.revoked_at >= now() - interval '14 days'
+       OR EXISTS (
+           SELECT 1 FROM auth_sessions n
+           WHERE n.id = s.replaced_by_session_id
+             AND n.revoked_at IS NULL AND n.first_used_at IS NULL
+       ))
 """
 
 

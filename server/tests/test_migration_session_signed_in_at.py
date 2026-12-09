@@ -30,10 +30,13 @@ _SESSIONS = (
     ("lost", 2, 6, 5, "superseded", "rival a"),
     ("again", 2, 5, None, None, None),
     ("deviceless", None, 4, None, None, None),
+    ("unanswered", 3, 41, 31, "rotated", "waiting"),
+    ("waiting", 3, 31, None, None, None),
 )
 _FILLED = [
     ("again", "again"), ("deviceless", None), ("live", "origin"), ("lost", None), ("origin", None),
     ("resent", "resent"), ("rival a", "resent"), ("rival b", "resent"), ("second", "origin"),
+    ("unanswered", "unanswered"), ("waiting", "unanswered"),
 ]
 
 
@@ -44,7 +47,7 @@ async def test_upgrade_fills_the_sign_in_time_and_survives_a_rerun(migration_db_
     try:
         async with engine.begin() as conn:
             await conn.execute(text("INSERT INTO users (id, student_id) VALUES (:u, 'b1')"), {"u": user})
-            devices = {1: uuid.uuid4(), 2: uuid.uuid4(), None: None}
+            devices = {1: uuid.uuid4(), 2: uuid.uuid4(), 3: uuid.uuid4(), None: None}
             for n, device in devices.items():
                 if device is not None:
                     await conn.execute(
@@ -78,8 +81,9 @@ async def test_upgrade_fills_the_sign_in_time_and_survives_a_rerun(migration_db_
         _alembic(migration_db_url, "upgrade", REVISION)
         async with engine.connect() as conn:
             # The origin was replaced long enough ago for the purge to take it,
-            # the rival that lost never was a sign-in, and a second sign-in on
-            # a device starts its own chain.
+            # the rival that lost never was a sign-in, a second sign-in on a
+            # device starts its own chain, and a token whose successor was
+            # never used may still be rotated again.
             assert [tuple(r) for r in await conn.execute(text(_STARTS))] == _FILLED
 
         # Rolled back keeping the schema: the older release adds a session without the time.
