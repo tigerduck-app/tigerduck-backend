@@ -32,6 +32,15 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.13.0
+
+- **No migration.** `GET /v4/pen-pals` also answers `last_sharing_device`:
+  whether the calling device is the only one of the student's with TigerSync
+  and course sync both on. An app asks before one of those switches pauses
+  the student's pen pals only there. An app that does not know the field
+  ignores it.
+- Rollback: check out 4.12.0 and run `./start.sh`.
+
 ## Upgrading to 4.12.0
 
 - **Course changes and bulletins can be made to need a session.** Nothing
