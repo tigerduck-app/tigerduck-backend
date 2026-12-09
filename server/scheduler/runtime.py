@@ -253,6 +253,9 @@ def build_scheduler(
         max_instances=1,
         coalesce=True,
         misfire_grace_time=3600,
+        # And as the backend starts, so days a migration left to recount are
+        # back before the night.
+        next_run_time=datetime.now(UTC) + timedelta(minutes=1),
     )
     scheduler.add_job(
         flush_school_counts,

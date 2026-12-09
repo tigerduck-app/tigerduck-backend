@@ -38,6 +38,10 @@ def upgrade() -> None:
     # Nothing invalidated a token when its activity ended. One registered lately
     # may have its end push to come, up to a week ahead
     # (UPDATE_TOKEN_LONGEST_COUNTDOWN, server/routes/live_activities_v3.py).
+    # The push days saved so far count a job that found no token as failed.
+    # Without the mark of how far they are counted, the next count takes
+    # them all from the raw rows again (server/trends.py).
+    op.execute("DELETE FROM daily_trends WHERE metric = 'counted' AND key = 'push'")
     op.execute(
         "UPDATE device_push_tokens SET expires_at = now() + interval '8 days'"
         " WHERE token_kind = 'live_activity_update' AND expires_at IS NULL"

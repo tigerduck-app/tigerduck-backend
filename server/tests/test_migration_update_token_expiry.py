@@ -50,8 +50,20 @@ async def test_upgrade_gives_update_tokens_an_expiry_and_survives_a_rerun(migrat
                     {"d": phone, "kind": kind, "name": name},
                 )
 
+            await conn.execute(
+                text(
+                    "INSERT INTO daily_trends (metric, day, key, value) VALUES"
+                    " ('counted', '2026-12-09', 'push', 3), ('counted', '2026-12-09', 'sync', 3),"
+                    " ('push', '2026-12-09', 'failed', 2)"
+                )
+            )
+
         _alembic(migration_db_url, "upgrade", REVISION)
         async with engine.connect() as conn:
+            # The saved push days wait for a recount; the other metrics keep theirs.
+            assert (await conn.execute(text("SELECT metric, key FROM daily_trends ORDER BY 1, 2"))).all() == [
+                ("counted", "sync"), ("push", "failed"),
+            ]
             first = (await conn.execute(text(_EXPIRIES))).all()
             assert [(name, later) for name, later, _ in first] == [("activity", True), ("standard", None)]
             assert await conn.scalar(text(_VALID)) == 1
