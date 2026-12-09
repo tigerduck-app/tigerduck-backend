@@ -25,6 +25,7 @@ export const ACTION_LABEL: Record<string, string> = {
   "device.deregister": "Device deregistered",
   "moodle.reset_sign_in": "Moodle sign-in reset",
   "sync_data.delete": "Shared sync data deleted",
+  "pen_pal.end": "Pen pal pairing ended",
   "logs.search_by_student": "Logs searched by student",
   "course_change.create": "Course change added",
   "course_change.update": "Course change edited",

@@ -84,6 +84,18 @@ async def test_create_and_read_settings_document(client) -> None:
     assert read.json()["revision"] == 1
 
 
+async def test_a_schema_version_the_column_cannot_hold_is_refused(client) -> None:
+    login = await do_login(client)
+
+    refused = await client.put(
+        "/v3/settings/appearance",
+        headers=bearer(login),
+        json={"schema_version": 2**31, "document": {}, "base_revision": None},
+    )
+
+    assert refused.status_code == 422
+
+
 async def test_update_with_correct_base_revision(client) -> None:
     login = await do_login(client)
     await client.put(

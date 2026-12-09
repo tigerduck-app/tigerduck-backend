@@ -351,11 +351,14 @@ function DataTabs({ device, events, courses }: { device: SyncDevice; events: Syn
           label: "Namespace",
           sortValue: (d) => d.namespace,
           className: "font-mono text-[13px]",
-          cell: (d) => (
-            <button type="button" onClick={() => setDoc(d)} className="text-link hover:text-link-hover hover:underline">
-              {d.namespace}
-            </button>
-          ),
+          cell: (d) =>
+            d.document === null ? (
+              d.namespace
+            ) : (
+              <button type="button" onClick={() => setDoc(d)} className="text-link hover:text-link-hover hover:underline">
+                {d.namespace}
+              </button>
+            ),
         },
         { key: "rev", label: "Revision", align: "right", sortValue: (d) => d.revision, className: "font-mono text-[13px]", cell: (d) => d.revision },
         { key: "schema", label: "Schema", hide: "phone", className: "text-[13px] text-ink-3", cell: (d) => `v${d.schema_version}` },

@@ -9,6 +9,7 @@ holiday starts.
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Annotated
 
 from pydantic import BaseModel, Field
 
@@ -84,4 +85,28 @@ class CourseChangesResponse(BaseModel):
     """A term's changes, whole: one missing from a later answer was deleted."""
 
     term: str
+    changes: list[CourseChangeOut]
+
+
+class CourseChangesQuery(BaseModel):
+    """What a session asks course changes for. The courses travel here, in
+    the body, because the request's address is logged."""
+
+    #: The term the client built `courses` for; the current one when left out.
+    term: str | None = Field(default=None, max_length=16)
+    kinds: list[Annotated[str, Field(max_length=32)]] = Field(default=[], max_length=16)
+    #: How many may be listed is the route's to refuse, by its own code.
+    courses: list[Annotated[str, Field(max_length=64)]]
+    #: The `version` of the answer the client holds for this term, these
+    #: kinds and these courses.
+    version: str | None = Field(default=None, max_length=64)
+
+
+class CourseChangesAnswer(BaseModel):
+    """The listed courses' changes in `term`, whole, or `unchanged` with no
+    changes when the client's `version` still stands."""
+
+    term: str
+    version: str
+    unchanged: bool
     changes: list[CourseChangeOut]

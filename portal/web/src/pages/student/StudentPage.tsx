@@ -22,7 +22,7 @@ import { deviceName, when } from "./format";
 import { InterventionDialog, type Request } from "./Intervene";
 import { PushCheckDialog } from "./PushCheck";
 import { Timeline } from "./Timeline";
-import { PushQueueView, SessionsView, SyncTabView, TimetableTab } from "./Tools";
+import { PenPalsView, PushQueueView, SessionsView, SyncTabView, TimetableTab } from "./Tools";
 import { SWITCH_LABEL, type DeletedStudent, type StudentDetail, type StudentDevice, type SwitchKey } from "./types";
 
 const TABS = [
@@ -31,6 +31,7 @@ const TABS = [
   ["sync", "Sync"],
   ["push", "Push queue"],
   ["sessions", "Sessions"],
+  ["pen-pals", "Pen pals"],
 ] as const;
 
 export function StudentPage() {
@@ -190,6 +191,9 @@ function Student({ student: s }: { student: StudentDetail }) {
         </TabsContent>
         <TabsContent value="sessions" className="mt-0">
           <SessionsView studentId={s.id} deviceName={nameOf} onEnd={(x) => run({ action: "end_session", session_id: x.id })} />
+        </TabsContent>
+        <TabsContent value="pen-pals" className="mt-0">
+          <PenPalsView studentId={s.id} onEnd={(x) => setRequest({ mode: "run", body: { action: "end_pen_pal", pairing_id: x.id }, penPal: x.student_id })} />
         </TabsContent>
       </Tabs>
 

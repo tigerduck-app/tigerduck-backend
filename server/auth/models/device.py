@@ -257,6 +257,17 @@ class AuthSession(Base):
         ),
     )
 
+    @classmethod
+    def live_on(cls, user_id, device_id, now: datetime) -> sa.Exists:
+        """Whether that user's device holds a session neither revoked nor
+        run out at `now`, through idx_auth_sessions_user_active."""
+        return sa.exists().where(
+            cls.user_id == user_id,
+            cls.device_id == device_id,
+            cls.revoked_at.is_(None),
+            cls.expires_at > now,
+        )
+
 
 class DeviceActiveDay(Base):
     """A Taipei day the backend saw a device on (server/auth/activity.py),

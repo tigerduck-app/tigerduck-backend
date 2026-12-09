@@ -11,6 +11,7 @@ faked here; server/tests/test_restore_safety.py runs their SQL.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -91,6 +92,7 @@ class Harness:
 
     def __init__(self, monkeypatch, tmp_path: Path) -> None:
         self.calls: list[str] = []
+        self.endings: list[tuple[str, bool]] = []
         self.pg_dump_ok = True
         self.pg_restore_ok = True
         # How many reapplies fail before one succeeds; a restore tries twice.
@@ -152,6 +154,14 @@ class Harness:
             self.calls.append("replay deletions")
             return ["6f1c1a52-6f43-4a39-9d8e-6a0f3bd3a7a1"]
 
+        async def reconcile_endings(conn):
+            self.endings.append(("reconcile", "pg_restore" in self.calls))
+            return 0
+
+        async def replay_endings(conn):
+            self.endings.append(("replay", "pg_restore" in self.calls))
+            return 2
+
         async def audit(conn, request, action, **detail):
             self.calls.append(f"audit:{action}")
             self.audit_detail = detail
@@ -169,6 +179,8 @@ class Harness:
         monkeypatch.setattr(backup, "audit_since", audit_since)
         monkeypatch.setattr(backup, "reapply", reapply)
         monkeypatch.setattr(backup, "replay_deletions", replay_deletions)
+        monkeypatch.setattr(backup, "reconcile_endings", reconcile_endings)
+        monkeypatch.setattr(backup, "replay_endings", replay_endings)
         monkeypatch.setattr(backup, "audit", audit)
         monkeypatch.setattr(backup, "own_transaction", own_transaction)
         monkeypatch.setattr(backup, "_FINISHED", set())
@@ -307,6 +319,9 @@ async def test_restore_dumps_first_then_restores_reapplies_and_audits_once(
         "replay deletions", "audit:backup.import",
     ]
     assert h.audit_detail["removed_accounts"] == 1
+    # Pen pal endings: queued ones read before the restore, logged ones ended again after it.
+    assert h.endings == [("reconcile", False), ("replay", True)]
+    assert h.audit_detail["ended_pen_pal_pairings"] == 2
     assert h.audit_detail["reason"] == "Roll back the bad deploy"
     assert h.audit_detail["carried_audit_rows"] == 1
     saved = h.dir / r.json()["pre_restore_dump"]
@@ -1107,3 +1122,25 @@ async def test_a_restore_needs_the_deletion_log(h: Harness) -> None:
 
     assert r.status_code == 503
     assert h.calls == []
+
+
+async def test_the_journal_timer_waits_out_a_restore_and_holds_its_lock_for_a_round(monkeypatch) -> None:
+    rounds: list[bool] = []
+
+    async def journal(pool) -> None:
+        rounds.append(restore_db.RESTORE_LOCK.locked())
+
+    monkeypatch.setattr(restore_db, "journal_deletions", journal)
+    monkeypatch.setattr(restore_db, "JOURNAL_EVERY_S", 0)
+
+    async with backup._RESTORE_LOCK:
+        timer = asyncio.create_task(restore_db.journal_on_a_timer(None))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        during_the_restore = list(rounds)
+    while not rounds:
+        await asyncio.sleep(0)
+    timer.cancel()
+
+    assert during_the_restore == []
+    assert all(rounds)

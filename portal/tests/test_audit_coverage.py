@@ -52,7 +52,7 @@ PERSONAL_READS = {
     ("review_inbox.py", "inbox"),
     *(
         ("student.py", name)
-        for name in ("student", "timeline", "timetable", "sync", "push_queue", "sessions")
+        for name in ("student", "timeline", "timetable", "sync", "push_queue", "sessions", "pen_pals")
     ),
     ("device_lists.py", "list_members"),
     ("devices.py", "list_devices"),

@@ -31,6 +31,7 @@ from server import __version__, api_v4, metrics
 from server.admin_audit import AdminAuditLog
 from server.auth.crypto import CredentialCipher, CredentialCipherError
 from server.auth.deletions import replay_account_deletions
+from server.pen_pals.endings import replay_pen_pal_endings
 from server.auth.moodle import HttpMoodleVerifier
 from server.auth.rate_limit import SlidingWindowLimiter
 from server.config import Settings, get_settings, require_readable_files
@@ -56,6 +57,7 @@ from server.routes import bulletins_feed as bulletins_feed_routes
 from server.routes import course_catalog as course_catalog_routes
 from server.routes import app_home as app_home_routes
 from server.routes import crashes as crashes_routes
+from server.routes import pen_pals as pen_pals_routes
 from server.routes import custom_push as custom_push_routes
 from server.routes import student_interventions as student_interventions_routes
 from server.routes import push_check as push_check_routes
@@ -348,6 +350,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     jobs_engine = build_engine(settings)
     jobs_session_factory = build_session_factory(jobs_engine)
     await replay_account_deletions(jobs_session_factory, settings)
+    await replay_pen_pal_endings(jobs_session_factory, settings)
     async with session_scope(session_factory) as seed_session:
         await ensure_default_policies(seed_session)
     app.state.tls_pin_signer = load_signer(settings.tls_pin_signing_key_path)
@@ -671,6 +674,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sync_apply_limiter = SlidingWindowLimiter(
         max_attempts=APPLY_MAX_REPORTS, window_seconds=APPLY_WINDOW_SECONDS
     )
+    from server.pen_pals.codes import (
+        CODE_ATTEMPT_WINDOW_SECONDS,
+        CODE_ATTEMPTS,
+        PUBLIC_READ_WINDOW_SECONDS,
+        PUBLIC_READS,
+    )
+
+    app.state.pen_pal_code_limiter = SlidingWindowLimiter(
+        max_attempts=CODE_ATTEMPTS, window_seconds=CODE_ATTEMPT_WINDOW_SECONDS
+    )
+    app.state.pen_pal_inviter_limiter = SlidingWindowLimiter(
+        max_attempts=PUBLIC_READS, window_seconds=PUBLIC_READ_WINDOW_SECONDS
+    )
     from server.routes.crashes import UPLOAD_IP_MAX_CALLS, UPLOAD_MAX_CALLS, UPLOAD_WINDOW_SECONDS
 
     app.state.crash_upload_limiter = SlidingWindowLimiter(
@@ -748,6 +764,7 @@ _V4_SHARED = {
     bulletins_feed_routes.get_bulletin,
     academic_calendar_routes.get_academic_calendar,
     academic_calendar_routes.get_course_changes,
+    academic_calendar_routes.query_course_changes,
     course_catalog_routes.get_course_catalog,
 }
 
@@ -774,6 +791,7 @@ def _mount_api_v4(app: FastAPI, prefix: str) -> None:
         (sync_applies.router, ""),
         (crashes_routes.router, ""),
         (app_home_routes.router, ""),
+        (pen_pals_routes.router, ""),
         (overrides_routes.v4_router, "/sync"),
         (_shared(settings_docs_routes.router), ""),
         (_shared(academic_calendar_routes.router), ""),

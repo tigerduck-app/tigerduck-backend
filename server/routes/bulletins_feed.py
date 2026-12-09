@@ -1,8 +1,9 @@
-"""Public bulletin feed (read-only) for the v3 app.
+"""The bulletin feed (read-only).
 
-GET-only: taxonomy, paginated list, and detail. Open (no auth) — anyone
-with the app should see public bulletins; the iOS/Android clients treat
-`/bulletins`, `/bulletins/taxonomy`, `/bulletins/{id}` as public GETs.
+GET-only: taxonomy, paginated list, and detail. They need a session once
+`feeds_require_session` is on (`server/feed_access.py`, tigerduck-app
+docs/decisions/0033); until then a request without one is served, for the
+apps released before they sent it.
 
 Subscription rules and read/starred/hidden state live in the separate
 `/bulletin-subscriptions` and `/bulletin-states` routers (JWT-scoped).
@@ -14,7 +15,7 @@ base URL moved to /v3 but these read endpoints had not been ported.
 from __future__ import annotations
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, or_, select
 
 from server.bulletins.models import PUBLIC_BULLETIN, Bulletin
@@ -33,11 +34,14 @@ from server.bulletins.taxonomy import (
     CanonicalOrg,
     ContentTag,
 )
+from server.auth.dependencies import feed_session
 from server.db import SessionDep
 
 logger = structlog.get_logger(__name__)
 
-router = APIRouter(prefix="/bulletins", tags=["bulletins"])
+router = APIRouter(
+    prefix="/bulletins", tags=["bulletins"], dependencies=[Depends(feed_session)]
+)
 
 
 @router.get("/taxonomy", response_model=TaxonomyResponse)

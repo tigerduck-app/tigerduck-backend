@@ -15,7 +15,9 @@ import { Card } from "@/pages/status/Card";
 import { termLabel } from "@/pages/status/format";
 import { when } from "./format";
 import { Timetable, type Week } from "./Timetable";
-import { PUSH_KIND_LABEL, type PushKind, type PushQueueTab, type Session, type SyncTab } from "./types";
+import { Private } from "@/components/list-table";
+import { useReveal } from "@/lib/reveal";
+import { PUSH_KIND_LABEL, type PenPal, type PushKind, type PushQueueTab, type Session, type SyncTab } from "./types";
 
 function useTab<T>(studentId: string, path: string) {
   return useQuery({ queryKey: ["student", studentId, path], queryFn: () => api<T>(`/api/students/${studentId}/${path}`) });
@@ -205,6 +207,32 @@ export function SessionsView({ studentId, deviceName, onEnd }: { studentId: stri
                 "Normal"
               ),
               <Button variant="line" size="sm" onClick={() => onEnd(s)}>
+                End
+              </Button>,
+            ])}
+          />
+        </Card>
+      )}
+    </Loaded>
+  );
+}
+
+export function PenPalsView({ studentId, onEnd }: { studentId: string; onEnd: (p: PenPal) => void }) {
+  const q = useTab<{ pen_pals: PenPal[] }>(studentId, "pen-pals");
+  const shown = useReveal();
+  return (
+    <Loaded q={q}>
+      {(d) => (
+        <Card title="Pen pals">
+          <Grid
+            label="Pen pals"
+            head={["Student", "Paired", ""]}
+            rows={d.pen_pals.map((p) => [
+              <Link to={`/students/${p.user_id}`} className="font-mono text-link hover:underline">
+                <Private value={p.student_id} shown={shown} />
+              </Link>,
+              time(p.paired_at),
+              <Button variant="line" size="sm" onClick={() => onEnd(p)}>
                 End
               </Button>,
             ])}

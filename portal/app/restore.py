@@ -8,6 +8,7 @@ suite can run this SQL on the real schema (server/tests/test_restore_safety.py).
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -30,6 +31,13 @@ MIGRATIONS_DIR = Path("/backend-migrations")
 BACKEND_CONTAINER = "tigerduck-internal"
 # A volume the backend mounts read-only at the same path (docker-compose.yml).
 DELETIONS_LOG = Path("/var/lib/tigerduck/deletions/deletions.jsonl")
+# The key of a line of that log that names an ended pen pal pairing, which the
+# backend reads too (`server/pen_pals/endings.py`).
+ENDED_PAIRING = "pen_pal_pairing"
+JOURNAL_EVERY_S = 300
+# Held by a restore from its first writer check to its last write, and by the
+# timer's round, whose session the restore would count as a writer.
+RESTORE_LOCK = asyncio.Lock()
 # Docker's states for a container that runs no process.
 _STOPPED = {"absent", "created", "exited", "dead"}
 # A transaction's ts is its start: how long before a moment one that commits
@@ -265,12 +273,74 @@ async def reconcile_deletions(conn) -> int:
     return len(missing)
 
 
+def _ended_pairings() -> set[uuid.UUID]:
+    """The pen pal pairings the deletion log names as ended."""
+    try:
+        lines = DELETIONS_LOG.read_text().splitlines()
+    except FileNotFoundError:
+        return set()
+    ended = set()
+    for line in lines:
+        try:
+            ended.add(uuid.UUID(str(json.loads(line)[ENDED_PAIRING])))
+        except (ValueError, TypeError, KeyError):
+            # An account's line, or one blank, cut off or edited by hand.
+            continue
+    return ended
+
+
+async def reconcile_endings(conn) -> int:
+    """Copies the ended pen pal pairings the backend queued into the deletion
+    log, so a restore can end them again; returns how many lines it wrote. A
+    queued row stays a week, past several of the host's nightly copies of the
+    log, so a log put back from one of them gets its newer lines again."""
+    try:
+        rows = await conn.fetch("SELECT id, pairing_id, ended_at FROM pen_pal_endings ORDER BY id")
+    except asyncpg.UndefinedTableError:
+        # A database from before pen pals has ended none.
+        return 0
+    logged = _ended_pairings()
+    missing = {r["pairing_id"]: r["ended_at"] for r in rows if r["pairing_id"] not in logged}
+    if missing:
+        append_lines(
+            DELETIONS_LOG,
+            [{ENDED_PAIRING: pairing, "at": at.isoformat()} for pairing, at in missing.items()],
+            0o644,
+        )
+    # Only rows read above: one committed since is not in the log yet,
+    # however old the transaction that queued it.
+    await conn.execute(
+        "DELETE FROM pen_pal_endings WHERE id = ANY($1::bigint[]) AND ended_at < now() - interval '7 days'",
+        [r["id"] for r in rows],
+    )
+    return len(missing)
+
+
+async def replay_endings(conn) -> int:
+    """After a restore, in the caller's transaction: ends every logged pairing
+    the backup still holds and turns every switch of the rest off, since one
+    turned off after the backup would be on again. Returns how many it ended."""
+    if await conn.fetchval("SELECT to_regclass('pen_pal_pairings')") is None:
+        return 0
+    # The row's trigger cleans both students' pen_pals documents.
+    done = await conn.execute(
+        "DELETE FROM pen_pal_pairings WHERE id = ANY($1::uuid[])", list(_ended_pairings())
+    )
+    await conn.execute(
+        """UPDATE pen_pal_pairings SET
+               low_allows_live_class_table = false, low_allows_clubs = false, low_allows_assignments = false,
+               high_allows_live_class_table = false, high_allows_clubs = false, high_allows_assignments = false"""
+    )
+    return int(done.rsplit(" ", 1)[-1])
+
+
 async def journal_deletions(pool) -> None:
-    """`reconcile_deletions`, logging a failure: the next portal start,
-    deregister or restore tries again."""
+    """`reconcile_deletions` and `reconcile_endings`, logging a failure: the
+    next round, deregister or restore tries again."""
     try:
         async with pool.acquire() as conn:
             await reconcile_deletions(conn)
+            await reconcile_endings(conn)
     except Exception:
         logger.exception("account deletion log not reconciled")
 
@@ -287,3 +357,14 @@ async def replay_deletions(conn) -> list[str]:
     for row in present:
         await _delete_account(conn, row["id"])
     return sorted(str(row["id"]) for row in present)
+
+
+async def journal_on_a_timer(pool) -> None:
+    """`journal_deletions` every few minutes: a student ends a pairing through
+    the backend, which cannot write the log."""
+    while True:
+        await asyncio.sleep(JOURNAL_EVERY_S)
+        # A restore journals by itself before it replaces the database.
+        if not RESTORE_LOCK.locked():
+            async with RESTORE_LOCK:
+                await journal_deletions(pool)

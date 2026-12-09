@@ -35,6 +35,8 @@ server/
 ├── models.py                  # DeviceRegistration, DeviceList, CustomPushDispatch
 ├── security.py                # shared-secret dependency (X-Push-Token) for the admin endpoints
 ├── system_settings.py         # operator-tunable settings read at runtime
+├── state_cache.py             # a value each worker reads again every 30 seconds
+├── feed_access.py             # feeds_require_session: which feeds need a session
 ├── admin_audit.py             # admin_audit_log (the portal writes it), the
 │                              #   previews a deregister or custom push runs on,
 │                              #   and their retention
@@ -58,6 +60,11 @@ server/
 ├── sync/                      # v3 sync models + changelog retention
 ├── syncjobs/                  # server-side academic sync executor; retention.py
 │                              #   prunes the sync log and finished runs
+├── pen_pals/                  # pairings and their one-time codes: models, codes.py
+│                              #   (issue, look, ask, accept, the purge), pairings.py,
+│                              #   shared.py (what a pen pal reads)
+│                              #   (list, switches, ending, the settings document),
+│                              #   endings.py (the endings a restore repeats)
 ├── links/                     # /links/{name} redirects: model, target checks,
 │                              #   rules and the scheduled link checker
 ├── course_announcements/      # first posts of Moodle course news forums: models,
@@ -83,7 +90,7 @@ server/
 │   ├── academics.py           # /v3/courses, /v3/assignments
 │   ├── overrides.py           # /v3/sync/{courses,assignments}/{id}/override
 │   ├── holiday_overrides.py   # /v3/sync/holiday-overrides
-│   ├── academic_calendar.py   # /v3/calendar/*: semesters, course-changes (ETag)
+│   ├── academic_calendar.py   # /v3/calendar/*: semesters, course-changes (GET whole term, POST by course)
 │   ├── course_catalog.py      # /v3/course-catalog/{semester}
 │   ├── links.py               # /links/{name} (public, unversioned) + admin router
 │   ├── custom_push.py         # /admin/custom-push: the portal's custom push
@@ -91,6 +98,8 @@ server/
 │   ├── bulletins_v3.py        # subscriptions + read-state
 │   ├── schedule_v3.py         # /v3/schedule/*
 │   ├── live_activities_v3.py  # /v3/live-activities/register
+│   ├── pen_pals.py            # /v4/pen-pals: pairing codes, the list, switches, ending,
+│   │                          #   the three reads
 │   └── settings_docs.py       # /v3/settings/*: the user's settings docs (revision CAS)
 ├── push/
 │   ├── pipeline.py            # push_jobs -> push_deliveries worker (THE send path)
@@ -261,7 +270,10 @@ into the backend container via `docker-compose.yml`.
   account lock: it locks a job, then needs the `users` row for its run, so
   a deregister can still deadlock with it. The deregister tries its
   transaction again on a deadlock (40P01), up to 3 times, and a purge
-  batch likewise, ending the night's run after the third.
+  batch likewise, ending the night's run after the third. Its cascade
+  through `pen_pal_pairings` also takes each pen pal's sync lock and
+  `pen_pals` document (the pairing's delete trigger), so it can deadlock
+  with that pen pal ending the pairing or accepting one with the account.
 - `dedupe_key` on a `push_job` is what makes client retries idempotent —
   the partial unique index only covers active statuses, so an ON CONFLICT
   must repeat that predicate or Postgres cannot match the index. Pass it as
@@ -326,8 +338,10 @@ into the backend container via `docker-compose.yml`.
   (`TargetFilter.among`). The bulletin dispatcher sends a recorded push to
   the anonymous devices its audience holds, read from the preview its
   bulletin names (`dispatch_filter_json["audience"]`), so the bulletin row
-  the public feed reads holds no device id; the nightly prune keeps an
-  audience until that bulletin has gone out.
+  the bulletin feed reads holds no device id; the nightly prune keeps an
+  audience until that bulletin has gone out. Once the feeds need a session
+  (`feed_access.py`) a recorded push counts and reaches only devices with
+  a live session, and no anonymous one.
   A deregister's preview counts every table `ON DELETE CASCADE` reaches
   from `users` and fails when a count does, or when a cascade runs in a
   cycle; its audit row keeps an HMAC of the student id under
@@ -403,6 +417,67 @@ into the backend container via `docker-compose.yml`.
   per delivery in `_send_one` (`notification_copy`). A start sets
   `assessment` and, for a new room or an online class, `roomChanged`.
   Android paths read none of it; the app applies the feed itself.
+- Pen pals (`server/pen_pals/`, tigerduck-app `openspec/changes/pen-pals`):
+  a pairing is one row for both students, the lower id as `low`, and ending
+  it deletes the row. The row's delete trigger (`PAIRING_ENDED_SQL` in
+  `pen_pals/models.py`, kept word for word in its migration) takes the
+  pairing out of both students' `pen_pals` settings documents, taking each
+  one's sync lock itself, and queues a row in `pen_pal_endings`, so an
+  account's deletion, an operator's SQL and a restore's replay end a pairing
+  the way `pairings.end` does. The portal copies the queue into the account
+  deletion log, as lines keyed `pen_pal_pairing` with the pairing's id and
+  no student's, every five minutes and when it starts, deregisters or
+  restores, and deletes a queued row after a week; a restore ends the logged pairings
+  again and turns every switch off (`replay_endings`,
+  `portal/app/restore.py`), and the backend ends them again as it starts
+  (`pen_pals/endings.py`). A pairing the two make later has an id of its
+  own, so a replay never ends it. Every write of that document (`settings_docs.py`, `sync/upload.py`) keeps
+  only the writer's pairings (`pairings.kept`), so a device that was offline
+  cannot put an ended one back. Locks, in this order: the code's row or the
+  pairing's, then each student's sync lock in id order
+  (`pairings.lock_students`, the trigger), then the document; issuing a
+  code takes an advisory lock of its own instead. A refusal that spends a
+  code is returned as a response, not raised, or the rollback would undo it.
+  No route takes a code in its path: request paths are logged.
+  `POST /pen-pals/codes/inviter` is the one route here without a session:
+  the page a pairing link opens in a browser (tigerduck-app/web-share) asks
+  it who a live code is from. It answers the owner's name and student ID
+  and nothing else, takes no lock, is limited by the caller's address, and
+  is the only route that allows a browser origin.
+  What a pen pal reads (`pen_pals/shared.py`) is what an app uploaded or
+  Moodle returned, shown on another student's screen: add a field only to
+  `SharedAssignment` or the two fixed dicts there, pass a value only in a
+  strict form, and never serve a column an app can write as text. An
+  assignment's title and description are served only from a row the
+  backend's own Moodle read wrote (`moodle_read_at`), its times from
+  `moodle_due_at` and `moodle_cutoff_at`, since `due_at` holds the student's
+  extension. A course is hidden by a record of its key or of its term and
+  number (`shared.class_tables`): a first upload stores rows under any key
+  and beside any record. The list and the reads run in one REPEATABLE READ transaction
+  (`shared.one_view`), which first commits what the request did so far, so
+  call it before anything the route writes. Paused is read from the devices'
+  switches (`shared.sharing`), never from which rows exist.
+  An operator sees a student's pairings, without switches or nicknames
+  (`GET /admin/students/{id}/pen-pals`), and ends one as the `end_pen_pal`
+  intervention (`routes/student_interventions.py`), whose history row names
+  the pairing's id and never the other student. It takes the account
+  lock of the student it was asked about before the pairing's row, and can
+  deadlock with the other student's account deletion as a student's own
+  ending can; the operator runs it again. The portal's sync
+  inspection returns the `pen_pals` document without its contents
+  (`WITHHELD_SETTINGS` in `portal/app/routes/moodle/inspection.py`).
+- Course changes and bulletins need a session once the system setting
+  `feeds_require_session` is on (`server/feed_access.py`, tigerduck-app
+  `docs/decisions/0033`). Their GETs take `feed_session`
+  (`auth/dependencies.py`): no `Authorization` is served as before while
+  the setting is off and 401 while it is on, and a header that is not a live
+  session is 401 in both. A session asks for course changes with
+  `POST /calendar/course-changes`, its courses in the body because the
+  request's address is logged; the GET then lists it nothing. A push that
+  carries a bulletin (`carries_bulletin` in `push/pipeline.py`: the bulletin
+  channel, or an operator's push recorded as one) then goes only to a device
+  with a live session, and the anonymous fan-out sends none. A new route
+  that serves school content takes `feed_session` or a Bearer dependency.
 - The course change kinds are `cancelled`, `room`, `start`, `end`,
   `assessment`, `online` and `note`. `note_zh` / `note_en` hold a note's
   text, an assessment's two names (both required) or an online or cancelled
@@ -643,7 +718,8 @@ into the backend container via `docker-compose.yml`.
   answer or a final transcript. For each such term it lists a school course
   of, the listed courses become `enrolled` and the term's other
   `ntust_portal` rows `dropped`, except a row with `added_at` or with a
-  tombstone. Any other listing keeps a row's `enrollment_status`, since
+  hide or reset tombstone. A removal tombstone took back a hand-add and
+  keeps nothing enrolled. Any other listing keeps a row's `enrollment_status`, since
   delete paths, adds and Android's Moodle fallback send partial or stale
   lists; a hand-add sets `enrolled`. A roster records its arrival in
   `user_course_rosters`, and `/sync/full` asks for the current term's in

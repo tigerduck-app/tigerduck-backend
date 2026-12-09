@@ -48,4 +48,5 @@ SETTINGS_NAMESPACES = (
     "watch",
     "wearos",
     "club_subscriptions",
+    "pen_pals",
 )

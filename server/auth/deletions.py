@@ -19,6 +19,7 @@ from server.auth.models import User
 from server.auth.service import lock_accounts
 from server.config import Settings
 from server.db import in_array, lift_timeouts
+from server.pen_pals.endings import ended_pairing
 
 logger = structlog.get_logger(__name__)
 
@@ -31,6 +32,8 @@ def logged_deletions(path: Path) -> set[uuid.UUID]:
     deleted = set()
     for number, line in enumerate(lines, start=1):
         if not line.strip():
+            continue
+        if ended_pairing(line) is not None:
             continue
         try:
             deleted.add(uuid.UUID(json.loads(line)["user_id"]))

@@ -31,18 +31,23 @@ On every Bearer endpoint: 401 `missing_bearer_token`, `invalid_access_token` or 
 | 19 | PUT `/settings/{namespace}` | Bearer | `schema_version, document, base_revision\|null` | as 18 | 409 `{error:"settings_conflict", namespace, server}` | iOS |
 | 20 | POST `/schedule/sync` | Bearer | `events[{source_id, scenario, fire_at, snapshot}]` (≤200), replaces the device's list | `pending, replaced` | 400 `device_id_required` | iOS |
 | 21 | POST `/live-activities/register` | Bearer | `activity_id, source_id, update_token_hex, countdown_target, snapshot, bundle_id, environment?` | `token_id, end_job_id` | 400, 422 `activity_id_mismatch` | iOS |
-| 22 | GET `/bulletins/taxonomy` | none | | `orgs, tags, default_tags` | | iOS, Mac |
-| 23 | GET `/bulletins?limit&cursor&include_deleted` | none | | `items, next_cursor` | | iOS, Mac |
-| 24 | GET `/bulletins/{id}` | none | | detail | 404 (prose) | iOS, Mac |
+| 22 | GET `/bulletins/taxonomy` | feed session | | `orgs, tags, default_tags` | | iOS, Mac |
+| 23 | GET `/bulletins?limit&cursor&include_deleted` | feed session | | `items, next_cursor` | | iOS, Mac |
+| 24 | GET `/bulletins/{id}` | feed session | | detail | 404 (prose) | iOS, Mac |
 | 25 | GET `/bulletin-subscriptions` | Bearer | | `items[{id, name, orgs, tags, mode, enabled, revision}]` | 400 `device_id_required` | iOS |
 | 26 | PUT `/bulletin-subscriptions` | Bearer | `rules[{name, orgs, tags, mode, enabled}]` | `items`; every rule re-created with a new id | 400 | iOS |
 | 27 | GET `/calendar/semesters` | none, ETag | | terms, holidays | 304 | iOS, Mac |
-| 28 | GET `/calendar/course-changes?term&kinds` | none, ETag | | `term, changes` | 304, 404 `term_not_found` | iOS, Mac |
+| 28 | GET `/calendar/course-changes?term&kinds` | feed session, ETag | | `term, changes` | 304, 404 `term_not_found` | released apps |
+| 28a | POST `/calendar/course-changes` | Bearer | `term?, kinds, courses, version?` | `term, version, unchanged, changes` | 400 `too_many_courses`, 404 `term_not_found` | iOS, Mac |
 | 29 | GET `/course-catalog/{semester}?language` | Bearer, ETag, gzip | | snapshot | 304, 404 `course_catalog_not_found` | iOS, Mac |
 
 Unversioned and untouched: `/ping`, `/links/{name}`, `/.well-known/tigerduck/tls-pins.json`.
 
-**Course change kinds (28).** A change's `kind` is `cancelled`, `room`, `start`, `end` or `note`, and `assessment` or `online` for a client that lists the kind in `kinds`, comma-separated or repeated (`kinds=assessment,online`); a value the backend does not know is ignored. `note_zh` and `note_en` hold a note's text (no English falls back to the Chinese), an assessment's names, both always set (期中考 / Midterm exam), or an online or cancelled class's optional description (a recorded lecture is `cancelled` with 錄影授課 / Recorded lecture; released apps ignore a cancelled class's). A request that does not list a kind gets each change of it as a `note` with the same id and class days: an assessment's names as its texts, an online class's description or, without one, 線上 / Online (`course_change_online`). The other five kinds go out as they are. The ETag covers the listed kinds, so a client that starts listing one gets the whole term with a 200 even when it sends the ETag it stored before. Released apps list none ([ADR 0031](https://github.com/tigerduck-app/tigerduck-app/blob/dev/docs/decisions/0031-course-change-kinds-by-client.md)).
+**Feed session (22 to 24, 28).** These need a session once the `feeds_require_session` system setting is on (tigerduck-app `docs/decisions/0033`). While it is off, a request without `Authorization` is answered as before, for the apps released before they sent one; a request with one is checked as on any Bearer endpoint, so a bad token is 401 in both states. Both kinds of answer carry `Vary: Authorization`. While it is on, a request without `Authorization` gets 401 `missing_bearer_token`, and 28 lists no change to a session, which asks with 28a.
+
+**Course changes by course (28a).** A session names the term and lists course numbers in the body, where the request log does not see them, and gets those courses' changes in the shape of 28, `kinds` as a list. `term` left out means the current term, and the answer says which. At most 2000 course numbers, else 400 `too_many_courses`; a number the term has no change for adds nothing. `version` covers the term, the kinds, the listed courses and their changes: a request that names the version it holds is answered `unchanged: true` with no changes while it still stands. The answer is `Cache-Control: private, no-store`.
+
+**Course change kinds (28, 28a).** A change's `kind` is `cancelled`, `room`, `start`, `end` or `note`, and `assessment` or `online` for a client that lists the kind in `kinds`: on 28 comma-separated or repeated (`kinds=assessment,online`), on 28a one kind per list item; a value the backend does not know is ignored. `note_zh` and `note_en` hold a note's text (no English falls back to the Chinese), an assessment's names, both always set (期中考 / Midterm exam), or an online or cancelled class's optional description (a recorded lecture is `cancelled` with 錄影授課 / Recorded lecture; released apps ignore a cancelled class's). A request that does not list a kind gets each change of it as a `note` with the same id and class days: an assessment's names as its texts, an online class's description or, without one, 線上 / Online (`course_change_online`). The other five kinds go out as they are. The ETag covers the listed kinds, so a client that starts listing one gets the whole term with a 200 even when it sends the ETag it stored before. Released apps list none ([ADR 0031](https://github.com/tigerduck-app/tigerduck-app/blob/dev/docs/decisions/0031-course-change-kinds-by-client.md)).
 
 ## 2. The `/v4` contract
 
@@ -52,7 +57,7 @@ Protocol 2 is implied on `/v4`: the header is ignored, every write that takes a 
 
 | v3 | v4 | Change |
 |---|---|---|
-| 1–8, 14, 18, 19, 21–24, 27–29 | same path under `/v4` | envelope only |
+| 1–8, 14, 18, 19, 21–24, 27–29, 28a | same path under `/v4` | envelope only |
 | 20 schedule/sync | same | envelope only; the client skips unchanged lists |
 | 11 courses/upload | same | changed |
 | 16 `courses/{moodle_id}/override` | `courses/{course_key}/override` | renamed, changed |
@@ -104,6 +109,28 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 
 **Register's `app_icons`.** `POST /devices/register` takes `app_icons: [String]`, the alternate icons the build ships by asset or alias name, at most 32 of `A-Z a-z 0-9 _ . -`. The server keeps them from `ios`, `ipados` and `android` for a release number such as `4.2.0` or `4.2.0-fdroid`, up to 100 versions an app family. The portal's default icon list chooses among them.
 
+**Pen pals**, all with a session and not on `/v3`. Two students pair through a one-time code: one shows it, the other asks with it, the first accepts. A pen pal is `{id, student_id, name, paired_at, allows_me, i_allow}`, the last two each `{live_class_table, clubs, assignments}`; `id` is the pairing's, the same for both students. A new pairing has `live_class_table` on and the other two off on both sides.
+
+- `POST /pen-pals/codes`: 201 `{id, code, link, expires_at}`. The code is 26 characters of `0-9 A-Z` without `I L O U`, the link `HTTPS://SHARE.TIGERDUCK.APP/PENPAL/<code>`. It lives 10 minutes, takes one request, and ends when its student asks for another; an earlier code nobody asked with is deleted then. 409 `sync_off` when no device of the caller has TigerSync and course sync both on, 409 `pen_pal_limit` at 50 pen pals.
+- `GET /pen-pals/codes/{id}`, for the code's owner: `{status, expires_at, student, pen_pal}`. `status` is `waiting`, `asked` (`student` is who asks, `{student_id, name}`), `paired` (`pen_pal` is the new pen pal, or null once that pairing has ended) or `gone`, after which the app offers a new code. A request is shown only from its requester's first read of its outcome.
+- `POST /pen-pals/codes/{id}/accept`: the pen pal. It checks, in this order: 404 `code_not_found` (not the caller's, or over 10 minutes old), 409 `request_gone` (nobody asked, or the request was withdrawn, lapsed or never read), 409 `already_pen_pals`, 409 `sync_off` (the caller's course sync), 409 `pen_pal_unavailable` (the other student's course sync or account), 409 `pen_pal_limit`. The last four end the code. A retry after it paired returns the same pen pal.
+- `DELETE /pen-pals/codes/{id}`: 204. Takes the code back, or refuses its request. Changes nothing once the code has paired.
+- `POST /pen-pals/codes/look` with `{code}`: the same shape as the owner's read. To a student holding a live code, `waiting` with `student` its owner. To the student who asked with it, `asked`, `paired` with `pen_pal` (null once that pairing has ended), or `refused` for every ending that is not a pairing; each such read keeps the request standing for 10 more seconds. 404 `code_not_found` for a code that is unknown, expired or already took someone else's request, alike. 409 `own_code`.
+- `POST /pen-pals/codes/inviter` with `{code}`, without a session: `{student: {student_id, name}}`, the owner of a live code, for the page the link opens in a browser. It changes nothing. 404 `code_not_found` as `look` answers it; 429 `too_many_pen_pal_codes` past 60 a minute from one address. Those three answers, and its `OPTIONS`, allow the origin `https://share.tigerduck.app` and no other; a 422 or a 500 names no origin, so a browser reads it as a failed request.
+- `POST /pen-pals/codes/ask` with `{code}`: `asked`. The same 404 and 409 `own_code`; then 409 `already_pen_pals`, `sync_off`, `pen_pal_unavailable` or `pen_pal_limit`, which leave the code live. A retry answers `asked` while the request stands or once it paired, and `refused` after it ended.
+- `POST /pen-pals/codes/withdraw` with `{code}`: 204, whatever the code. The requester's request ends, and with it the code.
+- Looks and asks with codes that are not the caller's own code or request count together: 429 `too_many_pen_pal_codes` past 10 a student in a minute. The reads the two pairing screens repeat every 2 seconds are outside it. A code answers its two students for an hour after it was issued, so a read just after its 10 minutes still learns how it ended; then 404. A code whose owner or requester deleted their account is gone at once: 404 for the other.
+- A pairing also ends when either student's account is deleted, and the other's `pen_pals` document loses it the same way.
+- The code travels only in a body. Its `id` works for its owner alone.
+- `GET /pen-pals`: `{pen_pals: [...], version}`, oldest pairing first, with an ETag (`private, no-cache`) and 304 to it. Each pen pal is `{id, student_id, name, paired_at, allows_me, i_allow, paused, paused_by, versions}`. A pairing is `paused` while either student's account is not active or none of their devices has TigerSync and course sync both on; `paused_by` is then `me`, `them` or `both`, else null. `versions` is `{class_table, clubs, assignments}`: the `version` the read of that name would answer this caller with now, or `"0"` for one it would refuse. An app reads the list and then each read whose version differs from the one it last applied.
+- `GET /pen-pals/{id}/class-table`, `/clubs` and `/assignments`: what the other student of the pairing shares, each with `version`, an ETag of that version and 304 to it. Checked in this order, before the ETag: 404 `pen_pal_not_found` (not one of the caller's pairings), 409 `paused`, 403 `class_table_frozen` (the other's `live_class_table` is off; the class table and the assignments, which name its courses), 403 `not_allowed` (the other's `clubs` or `assignments` is off). The list and each read see one state of the database.
+  - Class table: `{terms: [{semester, courses: [{course_no, color}]}]}`, the courses the student is enrolled in or added by hand and has not hidden. A course whose hiding the backend holds is left out under whatever key it is stored again, and so is a removed hand-add stored again as one. Only a term the academic calendar lists, a course number of at most 12 of `A-Z 0-9` and a colour `#RRGGBB` (else null) are served; no name, time or room.
+  - Clubs: `{clubs: [{id, color}]}`, the clubs marked `subscribed` in the student's `club_subscriptions` document, under whole-number ids. As the apps read that document, a subscription or a colour without its time (`subscribed_at`, `color_at`) is not one.
+  - Assignments: `{assignments: [{id, semester, course_no, title, due_at, cutoff_at, description, done}]}`, of the courses on that class table. `id` is Moodle's. The title, the description and the two times are the ones the backend's own Moodle read stored, the times without the student's extension, and an assignment only an app has uploaded is not listed until that read has seen it. `description` is the text of Moodle's description, without images or link addresses. `done` is a submission on Moodle or the student's own mark. Not listed: an assignment the student ignored or archived, or of a course whose assignments they ignore. The list is empty while none of the student's devices syncs assignments. No grade, grading status, note or Moodle link is served.
+- `PATCH /pen-pals/{id}` with `{allow: {live_class_table?, clubs?, assignments?}}`: the pen pal. Sets the caller's own switches the body names and leaves the others; anything else in the body is 422. 404 `pen_pal_not_found` for an id that is not one of the caller's pairings.
+- `DELETE /pen-pals/{id}`: 204, also when it had ended or is not the caller's, which it then leaves alone. Ends the pairing for both students, deletes its row and takes its entry and its place in `order` out of both students' `pen_pals` settings documents, with a new revision for a document that held one.
+- The `pen_pals` settings document (rows 18 and 19) holds a student's nicknames, order and sections: `{pen_pals: {<pairing id>: {...}}, order: {ids: [...], at}, own: {...}}`. A `PUT` and a first upload store nothing of a pairing that is not the writer's, and the `PUT` answers with what was stored. A pairing id is matched whatever its case.
+
 ### Error envelope
 
 Every non-2xx JSON body on `/v4`, including unknown routes and 500s:
@@ -116,15 +143,15 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 
 | Status | Codes |
 |---|---|
-| 400 | `device_id_required`, `moodle_token_required` |
+| 400 | `device_id_required`, `moodle_token_required`, `too_many_courses` |
 | 401 | `missing_bearer_token`, `invalid_access_token`, `session_revoked`, `session_user_mismatch`, `invalid_refresh_token`, `refresh_token_expired`, `moodle_verification_failed` |
-| 403 | `account_suspended`, `device_secret_invalid` |
-| 404 | `not_found`, `device_not_found`, `course_not_found`, `assignment_not_found`, `holiday_not_found`, `settings_document_not_found`, `subscription_not_found`, `bulletin_not_found`, `term_not_found`, `course_catalog_not_found` |
+| 403 | `account_suspended`, `device_secret_invalid`, `class_table_frozen`, `not_allowed` |
+| 404 | `not_found`, `device_not_found`, `course_not_found`, `assignment_not_found`, `holiday_not_found`, `settings_document_not_found`, `subscription_not_found`, `bulletin_not_found`, `term_not_found`, `course_catalog_not_found`, `code_not_found`, `pen_pal_not_found` |
 | 405 | `method_not_allowed` (a route this method does not take) |
-| 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions) |
+| 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions), `sync_off`, `pen_pal_limit`, `pen_pal_unavailable`, `already_pen_pals`, `own_code`, `request_gone`, `paused` |
 | 410 | `api_retired` (+`current_api`), `app_version_retired` |
 | 422 | `invalid_request` (+`fields[{type, loc, msg}]`), `hlc_required`, `add_not_in_courses`, `activity_id_mismatch`, `unknown_namespace` |
-| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts`, `too_many_sync_reports`, `too_many_crash_reports` |
+| 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts`, `too_many_sync_reports`, `too_many_crash_reports`, `too_many_pen_pal_codes` |
 | 500 | `internal_error` |
 | 503 | `auth_not_configured`, `moodle_unreachable` |
 
@@ -170,7 +197,7 @@ They are identical, and the backend does not track a device's API version. No v4
 ## 4. Decisions
 
 1. **Subscriptions.** Settled: one `client_id` PUT. Android moves to it on `/v4` and stores a `client_id` per rule.
-2. **Which routes `/v4` mounts.** Settled: the 29 above, which cover every route Android calls. Left out: the per-rule subscription routes, `initial-upload`, `academics.py`, `bulletin-states`, `GET /devices`, `/auth/logout`, `DELETE /schedule/{id}`, `GET /sync/holiday-overrides` and `/sync-jobs/run-now`.
+2. **Which routes `/v4` mounts.** Settled: those above, which cover every route Android calls. Left out: the per-rule subscription routes, `initial-upload`, `academics.py`, `bulletin-states`, `GET /devices`, `/auth/logout`, `DELETE /schedule/{id}`, `GET /sync/holiday-overrides` and `/sync-jobs/run-now`.
 3. **`sync_revision_expired` is 409**, so every 410 means "update the app" even when the body is unreadable.
 4. **No server-side schedule digest.** The client skip is enough, and a resend is already a no-op.
 5. **`course_key` in the override path.** Settled: Android builds the key already.
