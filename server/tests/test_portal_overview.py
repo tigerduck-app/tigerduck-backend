@@ -439,6 +439,20 @@ async def test_backend_is_bad_while_a_due_push_waits(pool, db_session) -> None:
     assert (light["state"], light["value"], light["as_of"]) == ("bad", "0 / 12", None)
 
 
+@pytest.mark.parametrize(("claimed", "state"), [(9, "ok"), (11, "bad")])
+async def test_backend_is_bad_while_a_claimed_push_stays_unsent(pool, db_session, claimed, state) -> None:
+    await _ran(pool, timedelta(hours=1))
+    job = await _job(db_session)
+    db_session.add(PushJob(
+        user_id=job.user_id, channel="system", scenario="s", payload={}, dedupe_key="claimed",
+        status="processing", fire_at=NOW - timedelta(hours=1), available_at=NOW - timedelta(hours=1),
+        locked_by="w", locked_at=NOW - timedelta(minutes=claimed),
+    ))
+    await db_session.commit()
+    light = await _light(pool, routes._backend)
+    assert (light["state"], light["detail"]) == (state, "1 push due for 11 min" if state == "bad" else None)
+
+
 _SETTINGS = PortalSettings.model_construct(sync_job_device_active_days=90, sync_job_device_push_days=14)
 _REQUEST = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=_SETTINGS)))
 
