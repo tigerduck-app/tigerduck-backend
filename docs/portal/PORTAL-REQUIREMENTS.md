@@ -71,13 +71,14 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q69). Open ite
   with no version (Q15) uses the same path once Sam agrees.
 - **Q30, Q33.** Storage budget: 100 GB on the server, 500 GB off-site for backups only, R2 within
   its free tier (10 GB) only.
-  - On the server, history is kept 1 year: push jobs and deliveries, sync runs, the sync detail log,
-    the new event records, course announcements, items and changes, retired devices, invalidated
-    push tokens, device active days.
+  - On the server, history is kept 1 year: push jobs and deliveries, sync runs,
+    the new event records, course announcements, items and changes, retired devices,
+    device active days.
   - Daily aggregates (R11, R12, R24) are kept forever; the admin audit log 3 years.
   - Prometheus and Loki keep 1 year.
   - Exceptions: sessions 7 days past expiry (refresh tokens live 90 days at most); `user_change_log`
-    30 days (it serves incremental sync, not history).
+    30 days (it serves incremental sync, not history); the sync detail log 90 days; push tokens
+    30 days after they expire or are invalidated.
   - Estimate: about 35 GB after a year, about 50 GB with 1.5x user growth.
 - **Q33, Q46.** Backups are both incremental and full, with different tools and formats so that
   either survives the other failing:

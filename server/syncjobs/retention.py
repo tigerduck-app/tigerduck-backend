@@ -1,4 +1,5 @@
-"""Prune the sync history: `sync_log_entries` and finished `sync_runs`.
+"""Prune the sync history: `sync_log_entries`, then finished `sync_runs`,
+each past its own window.
 
 Only the operator reads them: the portal's Moodle pages, the Moodle sync
 dashboard and sql-exporter. The change feed the apps poll is
@@ -23,9 +24,12 @@ async def prune_sync_history(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
 ) -> int:
-    cutoff = datetime.now(UTC) - timedelta(days=settings.sync_history_retention_days)
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(days=settings.sync_history_retention_days)
     entries, stopped_early = await delete_in_batches(
-        session_factory, SyncLogEntry, SyncLogEntry.ts < cutoff
+        session_factory,
+        SyncLogEntry,
+        SyncLogEntry.ts < now - timedelta(days=settings.sync_log_retention_days),
     )
     runs = 0
     if not stopped_early:
@@ -40,5 +44,6 @@ async def prune_sync_history(
         stopped_early=stopped_early,
         cutoff=cutoff.isoformat(),
         retention_days=settings.sync_history_retention_days,
+        log_retention_days=settings.sync_log_retention_days,
     )
     return entries + runs
