@@ -98,14 +98,7 @@ async def load_credential(
     if credential is None:
         raise CredentialInvalid("credential_missing")
     try:
-        blob = cipher.decrypt(
-            EncryptedBlob(
-                key_id=credential.encryption_key_id,
-                nonce=credential.nonce,
-                ciphertext=credential.ciphertext,
-                aad=credential.aad,
-            )
-        )
+        blob = _decrypted(cipher, credential)
     except CredentialCipherError as exc:
         logger.error(
             "syncjobs.credentials.decrypt_failed",
@@ -113,6 +106,30 @@ async def load_credential(
         )
         raise CredentialInvalid("decrypt_failed") from exc
     return account, credential, blob
+
+
+def _decrypted(cipher: CredentialCipher, credential: ExternalAccountCredential) -> dict:
+    return cipher.decrypt(
+        EncryptedBlob(
+            key_id=credential.encryption_key_id,
+            nonce=credential.nonce,
+            ciphertext=credential.ciphertext,
+            aad=credential.aad,
+        )
+    )
+
+
+def credential_holds(
+    cipher: CredentialCipher, credential: ExternalAccountCredential, tokens: dict
+) -> bool:
+    """Whether the stored credential is these tokens under the active key."""
+    if credential.encryption_key_id != cipher.active_key_id:
+        return False
+    try:
+        cache = _decrypted(cipher, credential).get("token_cache") or {}
+    except CredentialCipherError:
+        return False
+    return all(cache.get(name) == value for name, value in tokens.items())
 
 
 async def load_moodle_token(

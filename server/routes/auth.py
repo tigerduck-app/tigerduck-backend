@@ -8,12 +8,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy import exists, select
 
-from server.auth.crypto import (
-    CredentialCipher,
-    CredentialCipherError,
-    EncryptedBlob,
-    build_credential_aad,
-)
+from server.auth.crypto import CredentialCipher, build_credential_aad
 from server.auth.dependencies import AnyAppVersionDep
 from server.auth.models import (
     ExternalAccount,
@@ -33,7 +28,7 @@ from server.auth.schemas import (
     UserOut,
 )
 from server.db import SessionDep
-from server.syncjobs.credentials import revive_credentials
+from server.syncjobs.credentials import credential_holds, revive_credentials
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 logger = structlog.get_logger(__name__)
@@ -221,7 +216,7 @@ async def update_credentials(
     }
     # An app sends its token on every return to the foreground, most often
     # the one already stored.
-    if credential is None or not _holds(cipher, credential, tokens):
+    if credential is None or not credential_holds(cipher, credential, tokens):
         encrypted = cipher.encrypt(
             {"token_cache": {**tokens, "obtained_at": now.isoformat()}},
             build_credential_aad(account.id, account.provider),
@@ -250,27 +245,6 @@ async def update_credentials(
         request.app.state.session_factory, auth.user_id, verify.fullname
     )
     return UpdateCredentialsResponse(updated=True)
-
-
-def _holds(
-    cipher: CredentialCipher, credential: ExternalAccountCredential, tokens: dict
-) -> bool:
-    """Whether the stored credential is these tokens under the active key."""
-    if credential.encryption_key_id != cipher.active_key_id:
-        return False
-    try:
-        stored = cipher.decrypt(
-            EncryptedBlob(
-                key_id=credential.encryption_key_id,
-                nonce=credential.nonce,
-                ciphertext=credential.ciphertext,
-                aad=credential.aad,
-            )
-        )
-    except CredentialCipherError:
-        return False
-    cache = stored.get("token_cache") or {}
-    return all(cache.get(name) == value for name, value in tokens.items())
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
