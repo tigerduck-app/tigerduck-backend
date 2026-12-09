@@ -103,15 +103,22 @@ LEFT JOIN joined j ON j.week = w
 ORDER BY w
 """
 
+# The days each account was active, as `a`. A device another student signs
+# in on is deleted with its days, so the student it left counts by the
+# sessions kept of them (server/auth/retention.py).
 _ACTIVE_DAYS = """
-FROM device_active_days a
-JOIN user_devices d ON d.id = a.device_id
-JOIN users u ON u.id = d.user_id AND u.deleted_at IS NULL
+FROM (
+    SELECT s.day, d.user_id
+    FROM device_active_days s JOIN user_devices d ON d.id = s.device_id
+    UNION
+    SELECT (issued_at AT TIME ZONE 'Asia/Taipei')::date, user_id FROM auth_sessions
+) AS a
+JOIN users u ON u.id = a.user_id AND u.deleted_at IS NULL
 """
 
 _DAILY_ACTIVE_SQL = f"""
 WITH active AS (
-    SELECT a.day, count(DISTINCT d.user_id) AS users
+    SELECT a.day, count(DISTINCT a.user_id) AS users
     {_ACTIVE_DAYS}
     WHERE a.day >= {_TODAY} - 89
     GROUP BY 1
@@ -123,7 +130,7 @@ ORDER BY d
 """
 
 _ACTIVE_7D_SQL = f"""
-SELECT count(DISTINCT d.user_id) {_ACTIVE_DAYS}
+SELECT count(DISTINCT a.user_id) {_ACTIVE_DAYS}
 WHERE a.day >= {_TODAY} - 6
 """
 
