@@ -53,7 +53,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `external_account_credentials.last_used_at` are no longer read or written,
   and the `custom_push_dispatch` job is gone. The columns and the
   `custom_push_dispatches` table stay until the next release.
-- Portal: the Users page counts active users from `device_active_days`.
+- Portal: the Users page counts active users from `device_active_days` and
+  the sessions kept, not from sessions alone.
 - **Postgres restarts once.** It now starts with
   `shared_preload_libraries=pg_stat_statements`, so `./start.sh` recreates
   its container; `monitor-role` creates the extension in a schema of its

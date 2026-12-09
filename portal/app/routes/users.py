@@ -2,8 +2,8 @@
 
 Read from the v3 tables, as `devices.py` does. Days and weeks are Taipei
 ones, the school's. Daily activity is the days a user's devices were seen
-(`device_active_days`, server/auth/activity.py): a sign-in, a token renewal
-or a sync marks the day.
+(`device_active_days`, server/auth/activity.py), where a sign-in, a token
+renewal or a sync marks the day, and the days of the sessions kept of them.
 """
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ _ACTIVE_DAYS = """
 FROM (
     SELECT s.day, d.user_id
     FROM device_active_days s JOIN user_devices d ON d.id = s.device_id
-    UNION
+    UNION ALL
     SELECT (issued_at AT TIME ZONE 'Asia/Taipei')::date, user_id FROM auth_sessions
 ) AS a
 JOIN users u ON u.id = a.user_id AND u.deleted_at IS NULL
