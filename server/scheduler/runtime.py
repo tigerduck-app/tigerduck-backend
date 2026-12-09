@@ -36,7 +36,6 @@ from server.course_announcements.retention import clear_announcement_text
 from server.course_catalog.refresh import refresh_course_catalog
 from server.links.checker import run_link_checks
 from server.metrics import instrument_scheduler
-from server.push.custom_push_dispatcher import dispatch_pending_custom_pushes
 from server.push.router import PushRouter
 from server.push.pipeline import PushPipelineWorker, run_push_tick
 from server.push.retention import prune_terminal_push_jobs
@@ -198,9 +197,6 @@ def build_scheduler(
     async def bulletin_dispatch() -> None:
         await bulletin_jobs.dispatch_job(session_factory, router, settings)
 
-    async def custom_push_dispatch() -> None:
-        await dispatch_pending_custom_pushes(session_factory, router, settings)
-
     async def device_retirement() -> None:
         await retire_dead_devices(session_factory)
 
@@ -224,14 +220,6 @@ def build_scheduler(
         bulletin_dispatch,
         trigger=IntervalTrigger(seconds=settings.bulletin_dispatch_interval_seconds),
         id="bulletin_dispatch",
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=30,
-    )
-    scheduler.add_job(
-        custom_push_dispatch,
-        trigger=IntervalTrigger(seconds=settings.bulletin_dispatch_interval_seconds),
-        id="custom_push_dispatch",
         max_instances=1,
         coalesce=True,
         misfire_grace_time=30,

@@ -180,6 +180,9 @@ class CustomPushDispatch(Base):
 
     Record-keeping pushes do NOT use this table — they live in `bulletins`
     with `source='custom_push'` and `dispatch_filter_json` set.
+
+    Nothing writes or sends these rows any more; the table goes in the
+    release after 4.15.0.
     """
 
     __tablename__ = "custom_push_dispatches"

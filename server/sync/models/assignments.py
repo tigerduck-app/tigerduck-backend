@@ -20,7 +20,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from server.db import Base, foreign_key_index
 from .enums import AssignmentLocalStatus
@@ -85,7 +85,6 @@ class UserAssignment(Base):
         String(64), nullable=True
     )
     provider_grade: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    raw_payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
