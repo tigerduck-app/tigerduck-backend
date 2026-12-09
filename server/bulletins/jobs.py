@@ -404,9 +404,9 @@ async def _mark_failed(
 
 
 # Serializes the periodic dispatch tick against the immediate kick fired
-# from `POST /custom-push` (record path). Single-process backend, so a
-# module-level Lock is sufficient — see custom_push_dispatcher for the
-# same pattern and rationale.
+# from `POST /custom-push` (record path): without it both could select the
+# same pending rows and send twice. The backend is one process, so a
+# module-level Lock is enough.
 _dispatch_job_lock = asyncio.Lock()
 
 

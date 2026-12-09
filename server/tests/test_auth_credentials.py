@@ -332,3 +332,38 @@ async def test_a_rejected_refresh_stores_no_name(client, error) -> None:
     assert response.json()["updated"] is False
     name, _ = await _stored_name_and_row_version(client)
     assert name == "Test Student"
+
+
+async def test_a_refresh_with_the_stored_token_leaves_the_credential_alone(client) -> None:
+    login = await _login(client)
+    headers = {"Authorization": f"Bearer {login['access_token']}"}
+    factory = build_session_factory(client.app.state.engine)
+
+    async def stored() -> tuple:
+        async with factory() as session:
+            row = (await session.execute(select(ExternalAccountCredential))).scalar_one()
+            return row.nonce, row.ciphertext, row.rotated_at
+
+    before = await stored()
+    await _mark_account_invalid_with_disabled_jobs(client)
+    same = await client.patch(
+        "/v3/auth/credentials", headers=headers, json={"moodle_token": LOGIN_BODY["moodle_token"]}
+    )
+
+    # Verified again, so the account and its jobs come back as with a new token.
+    assert same.json()["updated"] is True
+    assert await stored() == before
+    async with factory() as session:
+        assert (await session.execute(select(ExternalAccount))).scalar_one().credential_status == "active"
+
+    private = await client.patch(
+        "/v3/auth/credentials", headers=headers,
+        json={"moodle_token": LOGIN_BODY["moodle_token"], "moodle_private_token": "private"},
+    )
+    assert private.json()["updated"] is True
+    with_private = await stored()
+    assert with_private[0] != before[0]
+
+    other = await client.patch("/v3/auth/credentials", headers=headers, json={"moodle_token": "tok-2"})
+    assert other.json()["updated"] is True
+    assert (await stored())[0] != with_private[0]

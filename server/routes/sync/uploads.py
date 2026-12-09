@@ -266,6 +266,31 @@ async def upload_courses(
         source = (
             CourseSource.user_added if course_key in added_by_hand else CourseSource.ntust_portal
         ).value
+        stored = UserCourse.__table__.c
+        # What an upload may change in a course the student already has.
+        content = {
+            "course_name": c.course_name,
+            "course_name_en": c.course_name_en,
+            "moodle_id": moodle_id,
+            "credits": c.credits,
+            "classroom": c.classroom,
+            "instructors": c.instructors,
+            "schedule_json": c.schedule_json,
+            "classroom_map": c.classroom_map,
+            "source": (
+                CourseSource.user_added.value
+                if course_key in back_by_hand
+                else CourseSource.ntust_portal.value
+                if course_key in listed_by_school
+                else stored.source
+            ),
+            "added_at": added_at.get(course_key, stored.added_at),
+            "enrollment_status": (
+                EnrollmentStatus.enrolled.value
+                if course_key in enrol
+                else stored.enrollment_status
+            ),
+        }
         stmt = (
             pg_insert(UserCourse)
             .values(
@@ -290,32 +315,14 @@ async def upload_courses(
             .on_conflict_do_update(
                 index_elements=["user_id", "semester", "course_key"],
                 set_={
-                    "course_name": c.course_name,
-                    "course_name_en": c.course_name_en,
-                    "moodle_id": moodle_id,
-                    "credits": c.credits,
-                    "classroom": c.classroom,
-                    "instructors": c.instructors,
-                    "schedule_json": c.schedule_json,
-                    "classroom_map": c.classroom_map,
+                    **content,
                     "last_seen_at": now,
                     "updated_at": now,
-                    "version": UserCourse.__table__.c.version + 1,
+                    "version": stored.version + 1,
                     "updated_by_device_id": auth.device_id,
-                    "source": (
-                        CourseSource.user_added.value
-                        if course_key in back_by_hand
-                        else CourseSource.ntust_portal.value
-                        if course_key in listed_by_school
-                        else UserCourse.__table__.c.source
-                    ),
-                    "added_at": added_at.get(course_key, UserCourse.__table__.c.added_at),
-                    "enrollment_status": (
-                        EnrollmentStatus.enrolled.value
-                        if course_key in enrol
-                        else UserCourse.__table__.c.enrollment_status
-                    ),
                 },
+                # An app uploads its whole timetable each time, most often unchanged.
+                where=or_(*(stored[name].is_distinct_from(value) for name, value in content.items())),
             )
         )
         await session.execute(stmt)

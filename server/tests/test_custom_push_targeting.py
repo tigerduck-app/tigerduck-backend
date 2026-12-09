@@ -1,5 +1,4 @@
-"""Resolution logic shared by /custom-push/preview, /custom-push send,
-and the custom-push dispatcher."""
+"""Resolution logic shared by /custom-push/preview and /custom-push send."""
 
 import pytest
 from sqlalchemy import func, insert, literal, select

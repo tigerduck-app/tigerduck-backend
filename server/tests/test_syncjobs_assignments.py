@@ -103,6 +103,9 @@ async def test_unchanged_assignment_writes_no_changelog(db_session):
         db_session, user_id=user.id, fetched=[_fa(1)], now=NOW
     )
     await db_session.commit()
+    first_written = await db_session.scalar(
+        select(UserAssignment.updated_at).where(UserAssignment.user_id == user.id)
+    )
 
     later = NOW + timedelta(hours=8)
     stats = await apply_fetched_assignments(
@@ -118,8 +121,8 @@ async def test_unchanged_assignment_writes_no_changelog(db_session):
             select(UserAssignment).where(UserAssignment.user_id == user.id)
         )
     ).scalar_one()
-    assert row.last_seen_at == later  # metadata still refreshed
-    assert row.fetched_at == later
+    assert (row.last_seen_at, row.fetched_at, row.moodle_read_at) == (NOW, NOW, NOW)
+    assert row.updated_at == first_written
 
 
 async def test_changed_field_updates_and_logs_field_names(db_session):
@@ -149,6 +152,8 @@ async def test_changed_field_updates_and_logs_field_names(db_session):
     ).scalar_one()
     assert row.title == "HW1-renamed"
     assert row.due_at == new_due
+    assert (row.fetched_at, row.last_seen_at) == (NOW + timedelta(hours=8),) * 2
+    assert row.moodle_read_at == NOW
 
 
 async def test_absent_assignment_soft_deleted_then_resurrected(db_session):
