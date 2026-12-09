@@ -213,6 +213,7 @@ Where the numbers come from:
 - **sql-exporter**: app counts taken with SQL every 30 seconds (devices online, the push queue, sync jobs, …) so they have a history. The queries are in `monitoring/sql-exporter/collectors/`.
 - **Backend `:9000/metrics`** (`server/metrics.py`): HTTP, scheduler, DB pool, and APNs / FCM / LLM timings. The port is bound to the backend's address on the internal `tigerduck-monitoring` network only (`TIGERDUCK_METRICS_HOST`), so nothing on `proxy-net` reaches it, and the public `:40000` never answers `/metrics`.
 - **Grafana's SQL datasource**: table panels read the database directly as the read-only `tigerduck_monitor` role, which the one-shot `monitor-role` service creates or refreshes on every `./start.sh`. The role has its own password (`TIGERDUCK_MONITOR_DB_PASSWORD`, which `./start.sh` generates into `.env` when missing) and a 30-second statement timeout, so a heavy query can't hold locks a migration is waiting for.
+- **pg_stat_statements**: Postgres starts with the library loaded and `monitor-role` creates the extension in the `stats` schema; the Postgres dashboard lists the statements by total time. The numbers add up until `pg_stat_statements_reset()`; a clean restart keeps them.
 - **Alloy → Loki**: every container's output, read through the docker socket.
 
 Charts drawn from Prometheus start on the day monitoring is first deployed; SQL panels show whatever is in the tables.

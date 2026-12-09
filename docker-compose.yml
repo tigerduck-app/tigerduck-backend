@@ -37,6 +37,12 @@ services:
     container_name: tigerduck-db
     restart: unless-stopped
     networks: [tigerduck-db]
+    # pg_stat_statements counts every statement only when loaded at start;
+    # monitor-role.sh creates its extension, and the Postgres dashboard reads it.
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
+    # A stop waits for the shutdown checkpoint; compose kills after 10 seconds
+    # by default, which leaves crash recovery to the next start.
+    stop_grace_period: 2m
     environment:
       POSTGRES_USER: tigerduck
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
