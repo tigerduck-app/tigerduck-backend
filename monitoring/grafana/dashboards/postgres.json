@@ -1155,7 +1155,7 @@
     {
       "type": "table",
       "title": "Statements by total time",
-      "description": "From pg_stat_statements, counted since the server last started or the statistics were reset. Values in a statement are replaced by placeholders. Not affected by the time range.",
+      "description": "From pg_stat_statements, counted since the statistics were last reset (stats_reset in stats.pg_stat_statements_info); a clean restart keeps them. Values in a statement are replaced by placeholders. Not affected by the time range.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "tigerduck-db"

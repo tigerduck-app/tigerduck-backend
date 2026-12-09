@@ -1106,7 +1106,7 @@ WHERE d.datname = current_database()
 ORDER BY s.total_exec_time DESC
 LIMIT 50
 """)], units={"total": "s", "mean": "ms"},
-    desc="From pg_stat_statements, counted since the server last started or the statistics were reset. Values in a statement are replaced by placeholders. Not affected by the time range."), 24, 12)
+    desc="From pg_stat_statements, counted since the statistics were last reset (stats_reset in stats.pg_stat_statements_info); a clean restart keeps them. Values in a statement are replaced by placeholders. Not affected by the time range."), 24, 12)
 dashboards["postgres"] = dashboard(
     "tigerduck-postgres", "Postgres", "Server health for tigerduck-db: connections, transactions, locks and sizes.",
     L.panels, "now-6h")
