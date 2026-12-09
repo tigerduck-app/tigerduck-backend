@@ -323,7 +323,7 @@ function allPairings(): Pairing[] {
       const students = [s.id, other.id].sort() as [string, string];
       if (other.id === s.id || made.has(students.join())) continue;
       const id = `${String(made.size).padStart(8, "0")}-0000-4000-8000-000000000000`;
-      made.set(students.join(), { id, students, paired_at: minutesAgo(60 * 24 * (3 + made.size * 20)) });
+      made.set(students.join(), { id, students, paired_at: minutesAgo(60 * 24 * (3 + (made.size % 12) * 20)) });
     }
   });
   return (pairings = [...made.values()]);
