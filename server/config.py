@@ -80,9 +80,9 @@ class Settings(BaseSettings):
     # the day's count stays in active_users_daily.
     user_activity_retention_days: int = 365
     # Days a soft-deleted user_devices row is kept past its deleted_at, and a
-    # push token that is no longer active past its last update.
+    # push token past the last update that left it inactive or past its expiry.
     retired_device_retention_days: int = 365
-    push_token_retention_days: int = 365
+    push_token_retention_days: int = 30
     # A token sent again this soon after it was replaced is taken for a late
     # duplicate of the request that replaced it. That changes only how the
     # send is recorded, in the logs and reuse_detected_at, never whether it

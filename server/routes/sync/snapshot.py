@@ -249,7 +249,6 @@ async def _read_full_snapshot(session, user_id, device_id, *, speaks_clock=False
         "sync.full_snapshot",
         user_id=str(user_id),
         course_count=len(courses),
-        course_nos=sorted(c.course_no or "" for c in courses),
         course_semesters=sorted(set(c.semester for c in courses)),
     )
 

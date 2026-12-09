@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import structlog
 from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -98,6 +98,14 @@ async def _retire_finished_end_job(
         await session.flush()
 
 
+# An update token is good for its activity only, and the end push needs it at
+# the countdown's end. iOS ends an activity within half a day of its start, so
+# a countdown further ahead than this gets no expiry instead of one that
+# could fall before its end push.
+UPDATE_TOKEN_KEPT_AFTER_END = timedelta(days=1)
+UPDATE_TOKEN_LONGEST_COUNTDOWN = timedelta(days=7)
+
+
 @router.post("/register", response_model=LiveActivityRegisterV3Response)
 async def register_live_activity(
     payload: LiveActivityRegisterV3Request,
@@ -123,6 +131,12 @@ async def register_live_activity(
 
     token_hash = hashlib.sha256(payload.update_token_hex.encode()).hexdigest()
     now = datetime.now(UTC)
+    ends = max(payload.countdown_target, now)
+    expires_at = (
+        ends + UPDATE_TOKEN_KEPT_AFTER_END
+        if ends <= now + UPDATE_TOKEN_LONGEST_COUNTDOWN
+        else None
+    )
 
     # Invalidate any prior active token for this activity on this device.
     old_tokens = (
@@ -144,21 +158,30 @@ async def register_live_activity(
             old.status = PushTokenStatus.invalidated.value
 
     # Upsert the new token.
+    new_token = pg_insert(DevicePushToken).values(
+        device_id=auth.device_id,
+        provider="apns",
+        token_kind="live_activity_update",
+        token_hash=token_hash,
+        token_value=payload.update_token_hex,
+        bundle_id=payload.bundle_id,
+        topic=f"{payload.bundle_id}.push-type.liveactivity",
+        environment=payload.environment,
+        scope_key=payload.activity_id,
+        expires_at=expires_at,
+        status=PushTokenStatus.active.value,
+    )
+    # A registration that arrives late, its countdown over, moves no end job,
+    # so it shortens no expiry either.
+    never_sooner = case(
+        (
+            DevicePushToken.expires_at.is_(None) | new_token.excluded.expires_at.is_(None),
+            None,
+        ),
+        else_=func.greatest(DevicePushToken.expires_at, new_token.excluded.expires_at),
+    )
     stmt = (
-        pg_insert(DevicePushToken)
-        .values(
-            device_id=auth.device_id,
-            provider="apns",
-            token_kind="live_activity_update",
-            token_hash=token_hash,
-            token_value=payload.update_token_hex,
-            bundle_id=payload.bundle_id,
-            topic=f"{payload.bundle_id}.push-type.liveactivity",
-            environment=payload.environment,
-            scope_key=payload.activity_id,
-            status=PushTokenStatus.active.value,
-        )
-        .on_conflict_do_update(
+        new_token.on_conflict_do_update(
             index_elements=["provider", "token_kind", "token_hash", "scope_key"],
             # ux_push_token_active is a PARTIAL unique index (WHERE
             # status='active'); the predicate must be repeated here or
@@ -167,6 +190,7 @@ async def register_live_activity(
             set_={
                 "device_id": auth.device_id,
                 "token_value": payload.update_token_hex,
+                "expires_at": never_sooner,
                 "status": PushTokenStatus.active.value,
                 "updated_at": now,
             },

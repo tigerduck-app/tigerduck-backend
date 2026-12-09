@@ -103,7 +103,9 @@ def _age(span: timedelta) -> str:
 # The outcomes the Push page counts, so the light and the page agree.
 _PUSH_SQL = f"""
 {PUSH_OUTCOMES}
-SELECT count(*) FILTER (WHERE status = 'sent') AS accepted, count(*) AS finished, max(at) AS newest
+SELECT count(*) FILTER (WHERE status = 'sent') AS accepted, count(*) AS finished, max(at) AS newest,
+       (SELECT count(*) FROM push_jobs
+        WHERE status = 'failed' AND last_error = 'no_active_tokens' AND updated_at >= $1) AS no_token
 FROM outcomes
 WHERE at >= $1
 """
@@ -120,11 +122,16 @@ GROUP BY h.at ORDER BY h.at
 
 async def _push(conn, now: datetime) -> dict:
     """Pushes Apple or Google accepted over the last 24 hours, of those sent
-    or failed, as the Push page counts them; pending and skipped ones were
-    never offered."""
+    or failed, as the Push page counts them; pending and skipped ones, and
+    jobs that found no token to send to, were never offered. The detail
+    still says how many jobs found none."""
     row = await conn.fetchrow(_PUSH_SQL, now - PUSH_WINDOW)
+    no_token = f"{row['no_token']:,} without a token" if row["no_token"] else None
     if not row["finished"]:
-        return _no_data("push", "Push deliveries in the last 24 h")
+        if no_token is None:
+            return _no_data("push", "Push deliveries in the last 24 h")
+        # Every job of the day found nobody to send to.
+        return _measured("push", "bad", None, now, value="None sent", detail=no_token)
     share = row["accepted"] / row["finished"]
     # Rounded down, so an amber 98.99% never reads 99.0%.
     permille = row["accepted"] * 1000 // row["finished"]
@@ -136,7 +143,7 @@ async def _push(conn, now: datetime) -> dict:
         row["newest"],
         now,
         value=f"{permille / 10:.1f}%",
-        detail=f"{row['accepted']:,} of {row['finished']:,} accepted",
+        detail=", ".join(filter(None, [f"{row['accepted']:,} of {row['finished']:,} accepted", no_token])),
         history=[{"at": r["at"], "value": r["value"]} for r in hourly],
     )
 
