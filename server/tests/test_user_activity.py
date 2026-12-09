@@ -65,6 +65,21 @@ async def test_a_signed_in_request_marks_its_account_once_per_bucket(client, mon
     assert len(writes) == 1
 
 
+async def test_a_request_sent_in_the_background_marks_nobody(client) -> None:
+    tokens = await do_login(client)
+    for state in ("background", " Background "):
+        response = await client.get(
+            "/v3/sync/revision", headers={**_bearer(tokens), "TigerDuck-App-State": state}
+        )
+        assert response.status_code == 200, response.text
+    assert await _rows(client, UserActivityBucket.family) == []
+    response = await client.get(
+        "/v3/sync/revision", headers={**_bearer(tokens), "TigerDuck-App-State": "active"}
+    )
+    assert response.status_code == 200, response.text
+    assert await _rows(client, UserActivityBucket.family) == [("apple",)]
+
+
 async def test_a_late_request_from_an_earlier_bucket_keeps_the_current_one() -> None:
     recorded = activity._RecordedActivity()
     pair = (uuid.uuid4(), None)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from collections.abc import Mapping
 from typing import Any
 
 import structlog
@@ -48,6 +49,16 @@ APP_VERSION = func.nullif(func.btrim(UserDevice.app_version), "")
 
 #: The device's app family (APP_FAMILIES), or `other`.
 APP_FAMILY = case(APP_FAMILIES, value=UserDevice.platform, else_="other")
+
+
+#: The apps send `background` here with a request made while the student is
+#: not using the app (a background refresh, a widget, a push extension). A
+#: request without the header comes from a release older than it.
+APP_STATE_HEADER = "TigerDuck-App-State"
+
+
+def sent_in_background(headers: Mapping[str, str]) -> bool:
+    return headers.get(APP_STATE_HEADER, "").strip().lower() == "background"
 
 
 def app_channel() -> ColumnElement[str]:

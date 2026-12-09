@@ -131,6 +131,8 @@ Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscript
 - `DELETE /pen-pals/{id}`: 204, also when it had ended or is not the caller's, which it then leaves alone. Ends the pairing for both students, deletes its row and takes its entry and its place in `order` out of both students' `pen_pals` settings documents, with a new revision for a document that held one.
 - The `pen_pals` settings document (rows 18 and 19) holds a student's nicknames, order and sections: `{pen_pals: {<pairing id>: {...}}, order: {ids: [...], at}, own: {...}}`. A `PUT` and a first upload store nothing of a pairing that is not the writer's, and the `PUT` answers with what was stored. A pairing id is matched whatever its case.
 
+**`TigerDuck-App-State` request header**, on any route with a session, `/v3` included. An app sends `background` with a request it makes while the student is not using it: a background refresh, a widget, a Watch complication, a notification extension. The backend leaves that request out of the accounts it counts as active (`user_activity_5m`) and changes nothing else about it. Any other value, or no header, counts as active, as every release before the header does. A new header of ours takes the `TigerDuck-` prefix, not `X-` (RFC 6648).
+
 ### Error envelope
 
 Every non-2xx JSON body on `/v4`, including unknown routes and 500s:

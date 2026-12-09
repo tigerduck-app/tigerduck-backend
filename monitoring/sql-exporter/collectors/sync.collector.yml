@@ -16,7 +16,9 @@ metrics:
   # Only jobs the worker would claim: its policy enabled and inside its
   # active window, its user with a device syncing (server/syncjobs/executor.py).
   # A switched-off or out-of-season type, or a user with sync off everywhere,
-  # keeps pending jobs that aren't late, just parked.
+  # keeps pending jobs that aren't late, just parked. The 90 and 14 days are
+  # the defaults of sync_job_device_active_days and sync_job_device_push_days,
+  # which a query here cannot read: change them together.
   - metric_name: tigerduck_sync_jobs_overdue
     type: gauge
     help: Claimable pending jobs more than 10 minutes past their run_after.
@@ -30,8 +32,18 @@ metrics:
           AND p.enabled
           AND (p.active_from IS NULL OR p.active_from <= now())
           AND (p.active_until IS NULL OR p.active_until > now())
+          AND NOT EXISTS (SELECT 1 FROM sync_jobs r
+                          WHERE r.user_id = j.user_id AND r.status = 'running')
           AND EXISTS (SELECT 1 FROM user_devices d WHERE d.user_id = j.user_id
-                      AND d.deleted_at IS NULL AND d.cloud_sync_enabled)
+                      AND d.deleted_at IS NULL
+                      AND coalesce((SELECT o.value FROM admin_sync_overrides o
+                                    WHERE o.device_id = d.id AND o.switch = 'cloud_sync'
+                                      AND o.released_at IS NULL), d.cloud_sync_enabled)
+                      AND (d.last_seen_at > now() - interval '90 days'
+                           OR EXISTS (SELECT 1 FROM device_push_tokens t
+                                      WHERE t.device_id = d.id AND t.token_kind = 'standard'
+                                        AND t.status = 'active'
+                                        AND t.last_success_at > now() - interval '14 days')))
       GROUP BY 1
 
   # How long the longest-running job of each type has been locked, with no
