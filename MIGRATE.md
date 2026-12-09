@@ -32,6 +32,39 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.15.0
+
+- One migration, `d2b7f4a9c6e1`, runs on start: `auth_sessions` gets
+  `signed_in_at`, filled for the sessions the purge will keep. Safe to run
+  again.
+- **Replaced sessions go sooner.** A rotated or superseded session is deleted
+  14 days after it was replaced, once its successor is used, revoked or gone
+  (`TIGERDUCK_AUTH_REPLACED_SESSION_RETENTION_DAYS`, at least 1). The first
+  purge, as the backend starts, deletes most of the table in batches of
+  5,000, and the next night's goes on if it stops early; take a backup
+  first. The file does not shrink by itself; the space is reused.
+- A replaced token sent again after that gets 401 `invalid_refresh_token`,
+  not `session_revoked`, and is logged as `auth.refresh.unknown_token`.
+- No row is rewritten without a change: the Moodle assignment job stamps an
+  assignment only with a change, `PATCH /auth/credentials` keeps the stored
+  credential when the token is the one it holds, and a course upload leaves
+  an unchanged course's `version` and `updated_at`.
+- `user_courses.raw_payload`, `user_assignments.raw_payload` and
+  `external_account_credentials.last_used_at` are no longer read or written,
+  and the `custom_push_dispatch` job is gone. The columns and the
+  `custom_push_dispatches` table stay until the next release.
+- Portal: the Users page counts active users from `device_active_days`.
+- **Postgres restarts once.** It now starts with
+  `shared_preload_libraries=pg_stat_statements`, so `./start.sh` recreates
+  its container; `monitor-role` creates the extension in a schema of its
+  own, `stats`, and the Postgres dashboard lists the statements by total
+  time. Backups taken before and after restore either way.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  c4e8b1a6d3f7`, check out 4.14.0 and run `./start.sh`. Postgres restarts
+  without the library, and the extension stays unused. 4.14.0 ignores the
+  new column; the sessions the purge deleted come back only from the backup,
+  and none of them could still be used.
+
 ## Upgrading to 4.14.0
 
 - One migration, `c4e8b1a6d3f7`, runs on start. It builds a partial index on
