@@ -388,8 +388,8 @@ async def upload_courses(
         device_id=str(auth.device_id) if auth.device_id else None,
         upserted=upserted,
         dropped=len(dropped_keys),
-        new_keys=sorted(new_keys) if new_keys else [],
-        uploaded_keys=sorted(uploaded_keys),
+        new=len(new_keys),
+        uploaded=len(uploaded_keys),
     )
     if new_keys:
         new_rows = (await session.execute(

@@ -132,7 +132,8 @@ SELECT day, key, count(*) AS value FROM (
     UNION ALL
     SELECT {_TAIPEI_DAY.format(col="j.updated_at")},
            CASE WHEN j.status = 'cancelled' THEN 'cancelled'
-                WHEN j.last_error = 'all_tokens_skipped' THEN 'skipped' ELSE 'failed' END
+                WHEN j.last_error IN ('all_tokens_skipped', 'no_active_tokens') THEN 'skipped'
+                ELSE 'failed' END
     FROM push_jobs j
     WHERE j.updated_at >= :start AND (j.status = 'cancelled'
        OR (j.status = 'failed' AND NOT EXISTS (

@@ -255,6 +255,13 @@ class AuthSession(Base):
             "replaced_by_session_id",
             postgresql_where=sa.text("replaced_by_session_id IS NOT NULL"),
         ),
+        # The reuse count the exporter and Grafana take every 30 seconds
+        # (monitoring/sql-exporter/collectors/devices.collector.yml).
+        Index(
+            "idx_auth_sessions_reuse_detected",
+            "reuse_detected_at",
+            postgresql_where=sa.text("reuse_detected_at IS NOT NULL"),
+        ),
     )
 
     @classmethod

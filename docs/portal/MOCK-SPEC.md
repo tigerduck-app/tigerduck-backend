@@ -234,7 +234,8 @@ Grafana panel.
 - Phase 1 lights with data today: push (sent against sent plus failed over 24 h, labelled
   accepted by Apple or Google, never delivered, from the outcomes the Push page counts:
   deliveries, failed jobs with no sent or refused delivery other than those whose deliveries were
-  all skipped, and bulletin dispatches), reviews, backup (the snapshot job in `ops.backup_status`
+  all skipped or that found no token to send to, which the detail counts apart, and bulletin
+  dispatches), reviews, backup (the snapshot job in `ops.backup_status`
   until `backup_runs` exists; see 6.3) and TLS (measured at the oldest of the hosts' last
   successful checks, so a host failing its checks for a day turns it stale, as does a host no
   check has reached yet, unless the light is bad). Backend and jobs, Moodle queue and school

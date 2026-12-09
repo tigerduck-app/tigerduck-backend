@@ -17,7 +17,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, time, timedelta
 
 import structlog
-from sqlalchemy import exists, func, or_, text
+from sqlalchemy import and_, exists, func, or_, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
@@ -135,8 +135,15 @@ async def prune_device_history(
         (
             DevicePushToken,
             [
-                DevicePushToken.status != PushTokenStatus.active.value,
-                DevicePushToken.updated_at < tokens,
+                or_(
+                    and_(
+                        DevicePushToken.status != PushTokenStatus.active.value,
+                        DevicePushToken.updated_at < tokens,
+                    ),
+                    # A Live Activity's update token, which nothing invalidates
+                    # when the activity ends by itself.
+                    DevicePushToken.expires_at < tokens,
+                )
             ],
         ),
         (UserDevice, [UserDevice.deleted_at < devices]),

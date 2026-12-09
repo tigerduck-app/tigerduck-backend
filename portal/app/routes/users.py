@@ -188,9 +188,10 @@ GROUP BY 1
 # each part reads only the last 8 days by the time its index holds; a delivery
 # is updated when it is sent. A job that found no device, or ran out of
 # attempts with a delivery still pending, fails with no sent or failed
-# delivery; one whose deliveries were all skipped offered nothing
-# (`all_tokens_skipped`, server/push/pipeline.py). Anonymous devices take
-# bulletins without a job.
+# delivery. One whose deliveries were all skipped (`all_tokens_skipped`), or
+# that found no token to send to (`no_active_tokens`, server/push/pipeline.py),
+# offered nothing and is not counted. Anonymous devices take bulletins
+# without a job.
 PUSH_OUTCOMES = """
 WITH outcomes AS (
     SELECT j.channel, pd.status, COALESCE(pd.sent_at, pd.updated_at) AS at
@@ -200,7 +201,7 @@ WITH outcomes AS (
     SELECT j.channel, j.status, j.updated_at
     FROM push_jobs j
     WHERE j.status = 'failed' AND j.updated_at > now() - interval '8 days'
-      AND j.last_error IS DISTINCT FROM 'all_tokens_skipped' AND NOT EXISTS (
+      AND COALESCE(j.last_error, '') NOT IN ('all_tokens_skipped', 'no_active_tokens') AND NOT EXISTS (
         SELECT 1 FROM push_deliveries pd
         WHERE pd.push_job_id = j.id AND pd.status IN ('sent', 'failed')
     )

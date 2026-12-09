@@ -116,9 +116,9 @@ async def test_push_counts_what_the_push_page_counts(pool, db_session) -> None:
     for status in ("pending", "skipped"):
         await _deliveries(pool, job, status, 5, now - timedelta(minutes=5))
     await _deliveries(pool, job, "failed", 5, now - timedelta(hours=25))
-    # A job that found no device, or ran out of attempts with a delivery still
-    # pending, fails with nothing sent or refused; one whose deliveries were
-    # all skipped fails having offered nothing.
+    # A job that ran out of attempts with a delivery still pending fails with
+    # nothing sent or refused; one that found no token, or whose deliveries
+    # were all skipped, fails having offered nothing.
     no_device, stuck, all_skipped = (
         PushJob(user_id=job.user_id, dedupe_key=key, channel="system", scenario="s",
                 fire_at=now, payload={}, status="failed", last_error=error,
@@ -134,11 +134,24 @@ async def test_push_counts_what_the_push_page_counts(pool, db_session) -> None:
     await _deliveries(pool, stuck, "pending", 1, now - timedelta(minutes=5))
     await _deliveries(pool, all_skipped, "skipped", 2, now - timedelta(minutes=5))
     light = await _light(pool, routes._push, now)
-    assert light["detail"] == "3 of 5 accepted"
+    assert light["detail"] == "3 of 4 accepted, 1 without a token"
     history = light["history"]
     assert len(history) == 24
     assert history[-1]["at"] == hour
     assert [p["value"] for p in history[-3:]] == [3, 0, 0]
+
+
+async def test_push_is_bad_when_every_job_found_no_token(pool, db_session) -> None:
+    now = datetime.now(UTC)
+    job = await _job(db_session)
+    db_session.add(
+        PushJob(user_id=job.user_id, dedupe_key="none", channel="system", scenario="s", fire_at=now,
+                payload={}, status="failed", last_error="no_active_tokens",
+                updated_at=now - timedelta(minutes=5))
+    )
+    await db_session.commit()
+    light = await _light(pool, routes._push, now)
+    assert (light["state"], light["value"], light["detail"]) == ("bad", "None sent", "1 without a token")
 
 
 async def test_push_without_deliveries_has_no_data_and_goes_stale(pool, db_session) -> None:

@@ -127,6 +127,8 @@ async def test_register_live_activity_token_upserts(client) -> None:
             by_status["active"].token_hash
             == hashlib.sha256(b"c" * 128).hexdigest()
         )
+        # Nothing invalidates the token when the activity ends by itself.
+        assert by_status["active"].expires_at == second_target + timedelta(days=1)
 
         # The "end" push job is deduped per activity: the second register
         # moves fire_at instead of queueing a second job.
@@ -140,6 +142,32 @@ async def test_register_live_activity_token_upserts(client) -> None:
         assert len(jobs) == 1
         assert jobs[0].fire_at == second_target
         assert jobs[0].payload["kind"] == "live_activity_end"
+
+
+async def test_an_update_token_outlives_its_end_push(client) -> None:
+    login = await _login(client)
+    now = datetime.now(timezone.utc)
+
+    async def expiry_after_registering(target: datetime) -> datetime | None:
+        response = await client.post(
+            "/v3/live-activities/register", headers=_bearer(login), json=_register_body(target, "b" * 128)
+        )
+        assert response.status_code == 200, response.text
+        async with build_session_factory(client.app.state.engine)() as s:
+            return await s.scalar(
+                select(DevicePushToken.expires_at).where(
+                    DevicePushToken.token_kind == "live_activity_update",
+                    DevicePushToken.status == "active",
+                )
+            )
+
+    later = now + timedelta(hours=2)
+    assert await expiry_after_registering(now + timedelta(minutes=15)) is not None
+    assert await expiry_after_registering(later) == later + timedelta(days=1)
+    # Arriving late, its countdown over: the end job stays at `later`.
+    assert await expiry_after_registering(now - timedelta(minutes=5)) == later + timedelta(days=1)
+    # Further ahead than an activity lasts: the end job still fires then.
+    assert await expiry_after_registering(now + timedelta(days=9)) is None
 
 
 async def test_re_registering_moves_an_older_end_job_to_the_front(client) -> None:
