@@ -20,6 +20,7 @@ _VALID = (
     "SELECT count(*) FROM pg_index JOIN pg_class ON oid = indexrelid"
     " WHERE indisvalid AND relname = 'idx_auth_sessions_reuse_detected'"
 )
+_TRENDS = "SELECT key, value::int FROM daily_trends WHERE metric = 'push' ORDER BY key"
 _EXPIRIES = (
     "SELECT token_hash, expires_at > now() + interval '7 days 23 hours', expires_at"
     " FROM device_push_tokens ORDER BY token_hash"
@@ -50,20 +51,33 @@ async def test_upgrade_gives_update_tokens_an_expiry_and_survives_a_rerun(migrat
                     {"d": phone, "kind": kind, "name": name},
                 )
 
+            # 2026-12-08 in Taipei: two jobs without a token, one with every
+            # token skipped, one refused; the day after is not counted yet.
+            await conn.execute(
+                text(
+                    "INSERT INTO push_jobs (user_id, dedupe_key, channel, scenario, fire_at, payload,"
+                    " status, last_error, updated_at)"
+                    " SELECT :u, e || n, 'schedule', 's', now(), '{}', 'failed', e, at::timestamptz"
+                    " FROM (VALUES ('no_active_tokens', 1, '2026-12-08 03:00+00'),"
+                    " ('no_active_tokens', 2, '2026-12-08 04:00+00'),"
+                    " ('all_tokens_skipped', 3, '2026-12-08 05:00+00'),"
+                    " ('refused', 4, '2026-12-08 06:00+00'),"
+                    " ('no_active_tokens', 5, '2026-12-10 03:00+00')) AS v(e, n, at)"
+                ),
+                {"u": user},
+            )
             await conn.execute(
                 text(
                     "INSERT INTO daily_trends (metric, day, key, value) VALUES"
-                    " ('counted', '2026-12-09', 'push', 3), ('counted', '2026-12-09', 'sync', 3),"
-                    " ('push', '2026-12-09', 'failed', 2)"
+                    " ('counted', '2026-12-09', 'push', 3), ('push', '2026-12-08', 'accepted', 9),"
+                    " ('push', '2026-12-08', 'failed', 5), ('push', '2026-12-08', 'skipped', 1)"
                 )
             )
 
         _alembic(migration_db_url, "upgrade", REVISION)
         async with engine.connect() as conn:
-            # The saved push days wait for a recount; the other metrics keep theirs.
-            assert (await conn.execute(text("SELECT metric, key FROM daily_trends ORDER BY 1, 2"))).all() == [
-                ("counted", "sync"), ("push", "failed"),
-            ]
+            trends = (await conn.execute(text(_TRENDS))).all()
+            assert trends == [("accepted", 9), ("failed", 3), ("skipped", 3)]
             first = (await conn.execute(text(_EXPIRIES))).all()
             assert [(name, later) for name, later, _ in first] == [("activity", True), ("standard", None)]
             assert await conn.scalar(text(_VALID)) == 1
@@ -86,6 +100,7 @@ async def test_upgrade_gives_update_tokens_an_expiry_and_survives_a_rerun(migrat
         _alembic(migration_db_url, "upgrade", REVISION)
         async with engine.connect() as conn:
             assert (await conn.execute(text(_EXPIRIES))).all() == first
+            assert (await conn.execute(text(_TRENDS))).all() == trends
             assert await conn.scalar(text(_VALID)) == 1
     finally:
         await engine.dispose()
