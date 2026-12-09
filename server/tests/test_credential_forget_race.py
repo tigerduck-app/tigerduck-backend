@@ -278,7 +278,9 @@ async def test_a_sign_out_from_a_deregistered_device_and_a_sign_in_do_not_deadlo
     await db_session.execute(update(UserDevice).values(deleted_at=func.now()))
     await db_session.commit()
     reached, release = _hold_logins_before_the_device(monkeypatch)
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=test_settings)))
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(settings=test_settings)), headers={}
+    )
 
     async def sign_out(session) -> None:
         auth = await require_any_app_version(

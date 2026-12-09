@@ -187,8 +187,9 @@ async def test_the_trend_counts_what_the_push_page_counts(db_session, pool, prep
         PUSH_OUTCOMES + "SELECT status, count(*) AS n FROM outcomes GROUP BY status"
     )}
     counted = {key: value for metric, _, key, value in await _rows(prepared_engine) if metric == "push"}
-    assert (counted["accepted"], counted["failed"]) == (page["sent"], page["failed"]) == (3, 3)
-    assert counted["skipped"] == 1
+    assert (counted["accepted"], counted["failed"]) == (page["sent"], page["failed"]) == (3, 2)
+    # Neither offered anything: the one with no token and the one all skipped.
+    assert counted["skipped"] == 2
 
 
 async def test_a_quiet_metric_keeps_its_saved_days(db_session, pool, prepared_engine, test_settings):

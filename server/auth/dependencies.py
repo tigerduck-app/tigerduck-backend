@@ -21,7 +21,12 @@ from fastapi import BackgroundTasks, Depends, Header, HTTPException, Request, Re
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.auth.activity import APP_VERSION, app_channel, note_signed_in_request
+from server.auth.activity import (
+    APP_VERSION,
+    app_channel,
+    note_signed_in_request,
+    sent_in_background,
+)
 from server.auth.app_minimums import refuse_retired
 from server.auth.models import AuthSession, UserDevice
 from server.auth.service import (
@@ -95,9 +100,10 @@ async def require_any_app_version(
     channel = app_version = None
     if device_id:
         channel, app_version = await _bring_back(session, user_id, device_id)
-    note_signed_in_request(
-        background_tasks, request.app.state, user_id, device_id, datetime.now(UTC)
-    )
+    if not sent_in_background(request.headers):
+        note_signed_in_request(
+            background_tasks, request.app.state, user_id, device_id, datetime.now(UTC)
+        )
     return CurrentAuth(
         user_id=user_id,
         session_id=claims.session_id,

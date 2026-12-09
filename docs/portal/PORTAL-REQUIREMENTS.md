@@ -71,13 +71,14 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q69). Open ite
   with no version (Q15) uses the same path once Sam agrees.
 - **Q30, Q33.** Storage budget: 100 GB on the server, 500 GB off-site for backups only, R2 within
   its free tier (10 GB) only.
-  - On the server, history is kept 1 year: push jobs and deliveries, sync runs, the sync detail log,
-    the new event records, course announcements, items and changes, retired devices, invalidated
-    push tokens, device active days.
+  - On the server, history is kept 1 year: push jobs and deliveries, sync runs,
+    the new event records, course announcements, items and changes, retired devices,
+    device active days.
   - Daily aggregates (R11, R12, R24) are kept forever; the admin audit log 3 years.
   - Prometheus and Loki keep 1 year.
   - Exceptions: sessions 7 days past expiry (refresh tokens live 90 days at most); `user_change_log`
-    30 days (it serves incremental sync, not history).
+    30 days (it serves incremental sync, not history); the sync detail log 90 days; push tokens
+    30 days after they expire or are invalidated.
   - Estimate: about 35 GB after a year, about 50 GB with 1.5x user growth.
 - **Q33, Q46.** Backups are both incremental and full, with different tools and formats so that
   either survives the other failing:
@@ -240,9 +241,9 @@ this one wins.
   - the new shell, with every existing page placed in a group;
   - server-side paging for the device and user lists;
   - the review inbox (Q7, Q22-Q24, Q43, Q44);
-  - an Overview with only the lights whose data exists today: pending reviews, TLS pin expiry,
-    backup status, and the push rate. Every other light shows "no data" until its record (G7, G9,
-    R10, R24) lands.
+  - an Overview with the lights whose data exists today: pending reviews, TLS pin expiry,
+    backup status, the push rate and, from the records later releases added, backend jobs, the
+    sync queue and the school servers. A light shows "no data" while its record is empty.
 
   Every light has written green, amber and red thresholds and a stale or unknown state. The push
   rate is labelled as accepted by Apple or Google, not as delivered. The student page and the

@@ -179,8 +179,8 @@ phones the Students card is 380 px tall.
 - Push, two cells: accepted share and counts, with the 24-hour sparkline beside them.
 - Backend and jobs, Sync queue (Moodle), School servers, Last backup, TLS pin expiry: one cell each,
   the value and only the detail the state needs (Backend and jobs shows none while all is well).
-  Titles never truncate: they stay short enough for a 1280 px window, and the measured time drops
-  below a title only where both do not fit.
+  Titles never truncate: the measured time stays top right, and a title wraps under itself where
+  both do not fit on a line.
 
 Each card links to the page that fixes it. A light's dot always comes with its state word for screen
 readers. A light with no data shows "No data", nothing more; which record it waits for (`needs`)
@@ -190,14 +190,14 @@ Grafana panel.
 - `GET /api/overview` (new) → `{ generated_at, lights: Light[], reviews: ReviewStats }`, where
   `Light = { key, state, value, detail, as_of, stale_after_s, needs, last_state, error, history }`.
   - `key`: `backend | moodle_queue | push | school | reviews | backup | tls`.
-  - `state`: `ok | warn | bad | no_data | stale | unknown`. `no_data` names the missing record in
-    `needs` (G9, G7, R24, R10). `stale` means the newest measurement is older than
+  - `state`: `ok | warn | bad | no_data | stale | unknown`. `no_data` names the missing record or
+    the empty table in `needs` (R10, `retention_runs`, `sync_jobs`, `school_checks_15m`). `stale` means the newest measurement is older than
     `stale_after_s`, and `last_state` is what it said then; a light whose numbers are bad now
     stays `bad`, since a stopped backup job is both. `unknown` means the check itself failed,
     with `error`.
   - `history`: `[{ at, value }]`, oldest first, or null: push accepted per hour over 24 h. The
     others have none.
-  - `ReviewStats = { pending, oldest_pending_at, reviewed_30d, approved_30d, rejected_30d }`.
+  - `ReviewStats = { pending, oldest_pending_at, changed_at, reviewed_30d, approved_30d, rejected_30d }`.
     `pending` counts the undecided items, as the inbox's sidebar count does, and
     `oldest_pending_at` is the oldest of them.
     `reviewed_30d` counts announcements with an approval or a rejection in the last 30 days;
@@ -218,7 +218,9 @@ Grafana panel.
   `family=apple|android` narrows `active`. 422 for another interval.
 - Activity record (new, migration 10): `user_activity_5m (bucket timestamptz, family text, user_id
   uuid)`, PK (`bucket`, `family`, `user_id`), one row per account, app family and 5-minute bucket
-  with a signed-in request. Every interval is `count(distinct user_id)` over
+  with a signed-in request, other than the requests an app marks `TigerDuck-App-State:
+  background` (sent while the student is not using it; a release older than the header sends
+  none and counts as before). Every interval is `count(distinct user_id)` over
   `date_bin` of those buckets, which a sum of per-bucket counts could not give. Written on the
   signed-in request path: the first request of an account in a bucket inserts with `ON CONFLICT
   DO NOTHING`, and each worker keeps the current bucket's (`family`, `user_id`) pairs in memory
@@ -234,11 +236,17 @@ Grafana panel.
 - Phase 1 lights with data today: push (sent against sent plus failed over 24 h, labelled
   accepted by Apple or Google, never delivered, from the outcomes the Push page counts:
   deliveries, failed jobs with no sent or refused delivery other than those whose deliveries were
-  all skipped, and bulletin dispatches), reviews, backup (the snapshot job in `ops.backup_status`
+  all skipped or that found no token to send to, which the detail counts apart, and bulletin
+  dispatches), reviews, backup (the snapshot job in `ops.backup_status`
   until `backup_runs` exists; see 6.3) and TLS (measured at the oldest of the hosts' last
   successful checks, so a host failing its checks for a day turns it stale, as does a host no
-  check has reached yet, unless the light is bad). Backend and jobs, Moodle queue and school
-  servers answer `no_data` until G9, G7 and R24.
+  check has reached yet, unless the light is bad). Backend and jobs reads the last run of each
+  nightly purge in `retention_runs`, by the list the scheduler runs (a job without a run counts
+  as missed), and the due pushes still pending; the sync queue reads the jobs the worker would
+  claim (`has_syncing_device`), as the exporter counts them; school servers reads
+  `school_checks_15m`, leaving a server with under 20 requests in the day out of the daily share but not out of the last hour's check.
+  These three and reviews are counted at the request, so reviews shows when its inbox last
+  changed and backend and jobs when a job last ran.
 - The mock's "Today / All records / Degraded" switch (`?variant=`) exists only in mock mode, to show
   each state. The real endpoint takes no parameter.
 
@@ -246,11 +254,11 @@ Thresholds, evaluated by the backend and written here, not on the page:
 
 | Light | Green | Amber | Red | Stale after |
 | --- | --- | --- | --- | --- |
-| Backend and jobs | every container up; every job on time | a job late (over 2x its interval) or failed once | a container down, or a job failed 3 runs in a row | 10 min |
-| Moodle sync queue | oldest pending under 10 min; under 1% failing | 10-60 min, or 1-5% failing | over 60 min, over 5% failing, or paused | 10 min |
+| Backend and jobs | every nightly job ran within 26 h; no due push waiting 5 min | a job's last run over 26 h ago | a job's last run over 50 h ago, or a due push waiting over 5 min, or a claimed one unsent over 10 min | counted at the request |
+| Moodle sync queue | no claimable job over 10 min past its time | the oldest 10-60 min past | over 60 min, paused, or a job locked over 30 min | counted at the request |
 | Push, last 24 h | 99% or more accepted | 97-99% | under 97% | 30 min |
-| School servers | each 98%+ in the last hour, p95 under 3 s | any 90-98%, or p95 3-10 s | any under 90%, or none succeeded for 15 min | 30 min |
-| Announcements to review | nothing waiting over 24 h | oldest 1-3 d, or over 20 waiting | oldest over 3 d | 10 min |
+| School servers | each answered 97%+ of 24 h's requests | any 90-97% | any under 90%, or one answering under half of the last hour's 10 or more | 30 min |
+| Announcements to review | nothing waiting over 24 h | oldest 1-3 d, or over 20 waiting | oldest over 3 d | counted at the request |
 | Last backup | success within 8 h 30 min (daily backup: 26 h) | 8 h 30 min-16 h 30 min, or the last run failed (daily: 26-50 h) | over 16 h 30 min, or the last two runs failed (daily: over 50 h) | 9 h (daily: 26 h) |
 | TLS pin expiry | every pin set valid over 60 d | a set expires in 30-60 d | under 30 d, or a host's chain matches no pin | 1 d |
 

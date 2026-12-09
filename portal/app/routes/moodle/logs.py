@@ -50,16 +50,18 @@ async def sync_logs(
             return {"entries": [], "latest_id": after_id}
         await audit(conn, request, "user.view", user_id=user["id"])
 
+        # The first poll shows the newest entries; a later one follows on
+        # from the last it saw.
         rows = await conn.fetch(
             "SELECT e.id, e.ts, e.level, e.source, e.message, e.detail, "
             "d.client_device_id AS device_label, d.platform "
             "FROM sync_log_entries e "
             "LEFT JOIN user_devices d ON d.id = e.device_id "
             "WHERE e.user_id = $1 AND e.id > $2 "
-            "ORDER BY e.id ASC LIMIT $3",
+            f"ORDER BY e.id {'ASC' if after_id else 'DESC'} LIMIT $3",
             user["id"], after_id, limit,
         )
 
-    entries = [dict(r) for r in rows]
+    entries = sorted((dict(r) for r in rows), key=lambda e: e["id"])
     latest_id = entries[-1]["id"] if entries else after_id
     return {"entries": entries, "latest_id": latest_id}

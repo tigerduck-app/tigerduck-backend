@@ -32,6 +32,43 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.14.0
+
+- One migration, `c4e8b1a6d3f7`, runs on start. It builds a partial index on
+  `auth_sessions.reuse_detected_at` concurrently, gives every Live Activity
+  update token without an expiry one of 8 days from the upgrade, and moves
+  the saved push trend days' `no_active_tokens` failures from failed to
+  skipped. All three are safe to run again.
+- **Shorter retention, applied by the purges that run as the backend starts
+  and then nightly.** Take a backup first.
+  - Push tokens: an inactive or expired token is deleted after 30 days, not
+    365 (`TIGERDUCK_PUSH_TOKEN_RETENTION_DAYS`).
+  - The sync detail log (`sync_log_entries`) is kept 90 days
+    (`TIGERDUCK_SYNC_LOG_RETENTION_DAYS`, at least 1); sync runs keep 365
+    (`TIGERDUCK_SYNC_HISTORY_RETENTION_DAYS`). The first purge deletes the
+    entries between 90 and 365 days old in batches of 5,000, and the runs'
+    purge waits for the next one if it stops early.
+- A Live Activity update token now expires a day after its activity's end,
+  or never when the end is more than 7 days ahead.
+- Sync logs carry counts, not course numbers. `GET /sync/full` writes no log
+  row.
+- New request header `TigerDuck-App-State: background`
+  (`docs/api-v4.md`): a signed-in request that carries it is left out of the
+  active-student count. A request without it counts as before.
+- Portal: the Overview's backend, sync queue and school lights read real
+  data, and the push light and trends count a job with no active token as
+  skipped. The portal reads `TIGERDUCK_SYNC_JOB_DEVICE_ACTIVE_DAYS` and
+  `TIGERDUCK_SYNC_JOB_DEVICE_PUSH_DAYS` from the same environment as the
+  backend. The live sync log opens on the newest lines.
+- Monitoring: `tigerduck_sync_jobs_overdue` now counts by the worker's own
+  rule, so it drops for jobs the worker would not run. Run
+  `docker compose restart sql-exporter` after `./start.sh`; it reads its
+  collectors only at start.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  a9d2c7e4b1f8`, check out 4.13.0 and run `./start.sh`. The index and the
+  token expiries stay and 4.13.0 ignores them; rows the purges deleted come
+  back only from the backup.
+
 ## Upgrading to 4.13.0
 
 - **No migration.** `GET /v4/pen-pals` also answers `last_sharing_device`:

@@ -47,7 +47,10 @@ async def _devices(session, *labels: str, deleted_at: dict | None = None) -> dic
     return devices
 
 
-def _token(device: UserDevice, name: str, *, status: str, updated_at: datetime) -> DevicePushToken:
+def _token(
+    device: UserDevice, name: str, *, status: str, updated_at: datetime,
+    expires_at: datetime | None = None,
+) -> DevicePushToken:
     return DevicePushToken(
         device_id=device.id,
         provider="apns",
@@ -56,6 +59,7 @@ def _token(device: UserDevice, name: str, *, status: str, updated_at: datetime) 
         token_value=name,
         status=status,
         updated_at=updated_at,
+        expires_at=expires_at,
     )
 
 
@@ -89,15 +93,18 @@ async def test_version_reports_go_a_year_after_their_day(db_session, prepared_en
     assert sorted(days) == [today - timedelta(days=365), today]
 
 
-async def test_tokens_no_longer_active_go_a_year_after_their_last_update(
+async def test_tokens_no_longer_active_or_long_expired_go_after_their_retention(
     db_session, prepared_engine
 ) -> None:
     phone = (await _devices(db_session, "phone"))["phone"]
+    gone, kept = NOW - timedelta(days=31), NOW - timedelta(days=29)
     tokens = [
-        _token(phone, "invalidated long ago", status="invalidated", updated_at=GONE),
-        _token(phone, "invalidated lately", status="invalidated", updated_at=KEPT),
-        _token(phone, "expired long ago", status="expired", updated_at=GONE),
-        _token(phone, "active, untouched", status="active", updated_at=GONE),
+        _token(phone, "invalidated long ago", status="invalidated", updated_at=gone),
+        _token(phone, "invalidated lately", status="invalidated", updated_at=kept),
+        _token(phone, "expired long ago", status="expired", updated_at=gone),
+        _token(phone, "active, untouched", status="active", updated_at=gone),
+        _token(phone, "active, expired long ago", status="active", updated_at=kept, expires_at=gone),
+        _token(phone, "active, expired lately", status="active", updated_at=gone, expires_at=kept),
     ]
     db_session.add_all(tokens)
     await db_session.flush()
@@ -115,7 +122,7 @@ async def test_tokens_no_longer_active_go_a_year_after_their_last_update(
     await prune_device_history(build_session_factory(prepared_engine), Settings())
 
     left = (await db_session.execute(select(DevicePushToken.token_hash))).scalars().all()
-    assert sorted(left) == ["active, untouched", "invalidated lately"]
+    assert sorted(left) == ["active, expired lately", "active, untouched", "invalidated lately"]
     delivery = await db_session.scalar(
         select(PushDelivery).execution_options(populate_existing=True)
     )
