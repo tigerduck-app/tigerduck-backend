@@ -21,15 +21,31 @@ MAX_PEN_PALS = 50
 NAMESPACE = "pen_pals"
 
 
-def course_sync_on(user_id: sa.ColumnElement[uuid.UUID] | uuid.UUID) -> sa.Exists:
-    """A device of the student that is not deleted and has TigerSync and its
-    course sync both on."""
-    return sa.exists().where(
+def _course_syncing(user_id: sa.ColumnElement[uuid.UUID] | uuid.UUID) -> tuple[sa.ColumnElement[bool], ...]:
+    """What makes a device one of the student's that is not deleted and has
+    TigerSync and its course sync both on."""
+    return (
         UserDevice.user_id == user_id,
         UserDevice.deleted_at.is_(None),
         effective("cloud_sync"),
         UserDevice.sync_courses.is_(True),
     )
+
+
+def course_sync_on(user_id: sa.ColumnElement[uuid.UUID] | uuid.UUID) -> sa.Exists:
+    """A device of the student that is not deleted and has TigerSync and its
+    course sync both on."""
+    return sa.exists().where(*_course_syncing(user_id))
+
+
+async def last_sharing_device(session: AsyncSession, user_id: uuid.UUID, device_id: uuid.UUID | None) -> bool | None:
+    """Whether `device_id` alone keeps the student's pen pals from pausing, so
+    that turning TigerSync or course sync off there pauses them. None for a
+    session that names no device."""
+    if device_id is None:
+        return None
+    sharing = await session.scalars(select(UserDevice.id).where(*_course_syncing(user_id)).limit(2))
+    return sharing.all() == [device_id]
 
 
 async def shares(session: AsyncSession, user_id: uuid.UUID) -> bool:
