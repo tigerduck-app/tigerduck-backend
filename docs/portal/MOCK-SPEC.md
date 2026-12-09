@@ -218,7 +218,9 @@ Grafana panel.
   `family=apple|android` narrows `active`. 422 for another interval.
 - Activity record (new, migration 10): `user_activity_5m (bucket timestamptz, family text, user_id
   uuid)`, PK (`bucket`, `family`, `user_id`), one row per account, app family and 5-minute bucket
-  with a signed-in request. Every interval is `count(distinct user_id)` over
+  with a signed-in request, other than the requests an app marks `TigerDuck-App-State:
+  background` (sent while the student is not using it; a release older than the header sends
+  none and counts as before). Every interval is `count(distinct user_id)` over
   `date_bin` of those buckets, which a sum of per-bucket counts could not give. Written on the
   signed-in request path: the first request of an account in a bucket inserts with `ON CONFLICT
   DO NOTHING`, and each worker keeps the current bucket's (`family`, `user_id`) pairs in memory
