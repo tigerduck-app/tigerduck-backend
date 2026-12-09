@@ -28,6 +28,12 @@
 # ops.backup_parts, where it logs each part of a run for the portal.
 # They live outside Alembic's schema, so autogenerate never proposes dropping
 # them.
+#
+# And the pg_stat_statements extension, in a schema of its own, stats. In
+# public its views would read to the portal's restore as views the dump
+# lacks, to be dropped; in ops, a dump from before the extension could not be
+# restored, since its DROP SCHEMA ops would find the extension inside. The
+# server loads the library at start (docker-compose.yml); pg_monitor reads it.
 set -eu
 
 : "${MONITOR_DB_PASSWORD:?TIGERDUCK_MONITOR_DB_PASSWORD is not set in .env. ./start.sh generates one; or add it yourself: python -c 'import secrets; print(secrets.token_urlsafe(32))'}"
@@ -45,6 +51,8 @@ ALTER ROLE tigerduck_monitor SET default_transaction_read_only = on;
 ALTER ROLE tigerduck_monitor SET statement_timeout = '30s';
 ALTER ROLE tigerduck_monitor SET lock_timeout = '5s';
 GRANT pg_monitor, pg_read_all_data TO tigerduck_monitor;
+CREATE SCHEMA IF NOT EXISTS stats;
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements SCHEMA stats;
 CREATE SCHEMA IF NOT EXISTS ops;
 CREATE TABLE IF NOT EXISTS ops.backup_status (
     kind text PRIMARY KEY,

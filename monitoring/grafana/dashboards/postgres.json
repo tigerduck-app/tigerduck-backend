@@ -1138,6 +1138,92 @@
         "w": 8,
         "h": 8
       }
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "Statements",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "Statements by total time",
+      "description": "From pg_stat_statements, counted since the server last started or the statistics were reset. Values in a statement are replaced by placeholders. Not affected by the time range.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "tigerduck-db"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "tigerduck-db"
+          },
+          "rawSql": "SELECT left(regexp_replace(s.query, '\\s+', ' ', 'g'), 200) AS \"statement\",\n       s.calls AS \"calls\",\n       round(s.total_exec_time::numeric / 1000, 1) AS \"total\",\n       round(s.mean_exec_time::numeric, 2) AS \"mean\",\n       s.rows AS \"rows\"\nFROM stats.pg_stat_statements s\nJOIN pg_database d ON d.oid = s.dbid\nWHERE d.datname = current_database()\nORDER BY s.total_exec_time DESC\nLIMIT 50",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true,
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "total"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "mean"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "id": 21,
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 24,
+        "h": 12
+      }
     }
   ]
 }

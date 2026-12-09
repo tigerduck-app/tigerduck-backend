@@ -1093,6 +1093,20 @@ L.add(bargauge("Largest tables", PROM, [prom(
 L.add(bargauge("Dead rows", PROM, [prom(
     f"topk(10, pg_stat_user_tables_n_dead_tup{{{DB}}} > 0)", "{{relname}}", instant=True)], "short",
     desc="Rows waiting for vacuum. A table that keeps growing here isn't being vacuumed often enough. Empty is good."), 8, 8)
+L.row("Statements")
+L.add(table("Statements by total time", PG, [sql("""
+SELECT left(regexp_replace(s.query, '\\s+', ' ', 'g'), 200) AS "statement",
+       s.calls AS "calls",
+       round(s.total_exec_time::numeric / 1000, 1) AS "total",
+       round(s.mean_exec_time::numeric, 2) AS "mean",
+       s.rows AS "rows"
+FROM stats.pg_stat_statements s
+JOIN pg_database d ON d.oid = s.dbid
+WHERE d.datname = current_database()
+ORDER BY s.total_exec_time DESC
+LIMIT 50
+""")], units={"total": "s", "mean": "ms"},
+    desc="From pg_stat_statements, counted since the server last started or the statistics were reset. Values in a statement are replaced by placeholders. Not affected by the time range."), 24, 12)
 dashboards["postgres"] = dashboard(
     "tigerduck-postgres", "Postgres", "Server health for tigerduck-db: connections, transactions, locks and sizes.",
     L.panels, "now-6h")

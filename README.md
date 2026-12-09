@@ -213,6 +213,7 @@ Dashboard 都在 **TigerDuck** 資料夾，每張右上角的 TigerDuck 選單�
 - **sql-exporter**：每 30 秒用 SQL 取一次 app 層的數字（線上裝置、推播佇列、同步工作⋯），讓它們有歷史。查詢都在 `monitoring/sql-exporter/collectors/`。
 - **Backend `:9000/metrics`**（`server/metrics.py`）：HTTP、排程、DB pool、APNs / FCM / LLM 耗時。這個 port 只綁在 backend 於內部 `tigerduck-monitoring` 網路上的位址（`TIGERDUCK_METRICS_HOST`），`proxy-net` 上的東西都連不到；對外的 `:40000` 永遠不回應 `/metrics`。
 - **Grafana 的 SQL datasource**：表格類 panel 直接讀資料庫，用唯讀的 `tigerduck_monitor` role；這個 role 由一次性的 `monitor-role` service 在每次 `./start.sh` 時建立或更新。它有自己的密碼（`TIGERDUCK_MONITOR_DB_PASSWORD`，沒設的話 `./start.sh` 會產生一組寫進 `.env`），並有 30 秒的 statement timeout，重的查詢不會卡住 migration 要等的 lock。
+- **pg_stat_statements**：Postgres 啟動時載入這個函式庫，`monitor-role` 在 `stats` schema 建立 extension；Postgres dashboard 依總耗時列出各個 statement。Postgres 重啟後數字重新累計。
 - **Alloy → Loki**：透過 docker socket 收每個 container 的輸出。
 
 從 Prometheus 畫的圖從第一次部署監控那天開始累積；SQL panel 則是資料表裡有什麼就顯示什麼。
