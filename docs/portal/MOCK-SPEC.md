@@ -254,7 +254,7 @@ Thresholds, evaluated by the backend and written here, not on the page:
 
 | Light | Green | Amber | Red | Stale after |
 | --- | --- | --- | --- | --- |
-| Backend and jobs | every nightly job ran within 26 h; no due push waiting 5 min | a job's last run over 26 h ago | a job's last run over 50 h ago, or a due push waiting over 5 min | counted at the request |
+| Backend and jobs | every nightly job ran within 26 h; no due push waiting 5 min | a job's last run over 26 h ago | a job's last run over 50 h ago, or a due push waiting over 5 min, or a claimed one unsent over 10 min | counted at the request |
 | Moodle sync queue | no claimable job over 10 min past its time | the oldest 10-60 min past | over 60 min, paused, or a job locked over 30 min | counted at the request |
 | Push, last 24 h | 99% or more accepted | 97-99% | under 97% | 30 min |
 | School servers | each answered 97%+ of 24 h's requests | any 90-97% | any under 90%, or one answering under half of the last hour's 10 or more | 30 min |

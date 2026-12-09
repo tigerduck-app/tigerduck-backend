@@ -71,6 +71,9 @@ NIGHTLY_JOBS = (
 JOB_LATE_AFTER, JOB_MISSED_AFTER = timedelta(hours=26), timedelta(hours=50)
 # The push pipeline claims a due job within seconds (push_pipeline_tick).
 PUSH_STUCK_AFTER = timedelta(minutes=5)
+# It takes back a claim older than push_job_stale_lock_minutes, 5 by default,
+# so one twice that old has no worker recovering it.
+PUSH_CLAIM_STUCK_AFTER = timedelta(minutes=10)
 
 QUEUE_OVERDUE_AFTER = timedelta(minutes=10)
 QUEUE_BAD_AGE = timedelta(hours=1)
@@ -232,17 +235,20 @@ WHERE rule_key = ANY($1::text[]) GROUP BY rule_key
 """
 
 _PUSH_DUE_SQL = """
-SELECT count(*) AS due, min(greatest(fire_at, available_at)) AS oldest FROM push_jobs
-WHERE status = 'pending' AND fire_at <= $1 AND available_at <= $1
+SELECT count(*) AS due,
+       min(CASE status WHEN 'pending' THEN greatest(fire_at, available_at) ELSE locked_at END) AS oldest
+FROM push_jobs
+WHERE (status = 'pending' AND fire_at <= $1 AND available_at <= $1)
+   OR (status = 'processing' AND locked_at <= $2)
 """
 
 
 async def _backend(conn, now: datetime) -> dict:
     """The nightly jobs that record their runs (server/retention_runs.py),
     each expected within a day, and the push pipeline, which leaves no due
-    job waiting."""
+    job waiting and no claimed one unsent."""
     ran = {r["rule_key"]: r["ran_at"] for r in await conn.fetch(_JOBS_SQL, list(NIGHTLY_JOBS))}
-    stuck = await conn.fetchrow(_PUSH_DUE_SQL, now - PUSH_STUCK_AFTER)
+    stuck = await conn.fetchrow(_PUSH_DUE_SQL, now - PUSH_STUCK_AFTER, now - PUSH_CLAIM_STUCK_AFTER)
     if not ran and not stuck["due"]:
         return _no_data("backend", "retention_runs")
     # A job without a run has waited longest.
