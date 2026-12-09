@@ -28,34 +28,32 @@ const light = (key: LightKey, l: Partial<Light>): Light => ({
   ...l,
 });
 
-const noData = (key: LightKey, needs: string) => light(key, { state: "no_data", as_of: null, needs });
-
 const TODAY = [
-  noData("backend", "G9, job results"),
-  noData("moodle_queue", "G7, queue health"),
+  light("backend", { value: "12 / 12", as_of: minutesAgo(310) }),
+  light("moodle_queue", { value: "On time", detail: "3 running" }),
   light("push", { value: "99.6%", detail: "8,521 of 8,555 accepted", stale_after_s: 1800, history: PUSH }),
-  noData("school", "R24, server probes"),
-  light("reviews", { state: "warn", value: "7", detail: "Oldest waiting 2 d" }),
+  light("school", { value: "99.3%", detail: "Bulletins, the lowest of 3", as_of: minutesAgo(9), stale_after_s: 1800 }),
+  light("reviews", { state: "warn", value: "7", detail: "Oldest waiting 2 d", as_of: minutesAgo(240) }),
   light("backup", { value: "6 h ago", detail: "Daily R2 backup, 412 MB", as_of: minutesAgo(362), stale_after_s: 26 * 3600 }),
   light("tls", { state: "warn", value: "41 d", detail: "First pin set expires Jan 10", stale_after_s: 86400 }),
 ];
 
 const LATER = [
-  light("backend", { value: "14 / 14" }),
-  light("moodle_queue", { state: "warn", value: "18 min", detail: "Oldest pending · 312 queued · 0.4% failing" }),
+  light("backend", { value: "12 / 12", as_of: minutesAgo(310) }),
+  light("moodle_queue", { state: "warn", value: "18 min", detail: "Oldest overdue, 312 waiting, 3 running" }),
   TODAY[2],
-  light("school", { state: "bad", value: "86%", detail: "Moodle succeeded in the last hour · p95 4.2 s", stale_after_s: 1800 }),
+  light("school", { state: "bad", value: "86.0%", detail: "Moodle failing in the last hour", stale_after_s: 1800 }),
   TODAY[4],
   light("backup", { value: "1 h ago", detail: "14:30 run · restic and R2 · verified Sunday", as_of: minutesAgo(64), stale_after_s: 9 * 3600 }),
   TODAY[6],
 ];
 
 const DEGRADED = [
-  light("backend", { state: "bad", value: "13 / 14", detail: "announcement-classify failed 3 runs in a row" }),
-  light("moodle_queue", { state: "stale", value: "4 min", detail: "Oldest pending", as_of: minutesAgo(52), last_state: "ok" }),
+  light("backend", { state: "bad", value: "11 / 12", detail: "push_job_retention has not run for 2 d", as_of: minutesAgo(310) }),
+  light("moodle_queue", { state: "bad", value: "Paused", detail: "Until Dec 10, 18:00" }),
   light("push", { state: "stale", value: "99.4%", detail: "8,102 of 8,151 accepted", as_of: minutesAgo(190), stale_after_s: 1800, last_state: "ok", history: PUSH.slice(0, 21) }),
-  light("school", { state: "unknown", as_of: null, error: "Probe timed out after 10 s" }),
-  light("reviews", { state: "bad", value: "26", detail: "Oldest waiting 4 d" }),
+  light("school", { state: "unknown", as_of: null, error: "QueryCanceledError" }),
+  light("reviews", { state: "bad", value: "26", detail: "Oldest waiting 4 d", as_of: minutesAgo(26 * 60) }),
   light("backup", { state: "bad", value: "Failed", detail: "06:30 and 14:30 runs stopped at upload to R2", as_of: minutesAgo(64), stale_after_s: 9 * 3600 }),
   light("tls", { state: "bad", value: "12 d", detail: "First pin set expires Dec 12", stale_after_s: 86400 }),
 ];

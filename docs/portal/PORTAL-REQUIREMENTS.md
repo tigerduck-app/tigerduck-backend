@@ -240,9 +240,9 @@ this one wins.
   - the new shell, with every existing page placed in a group;
   - server-side paging for the device and user lists;
   - the review inbox (Q7, Q22-Q24, Q43, Q44);
-  - an Overview with only the lights whose data exists today: pending reviews, TLS pin expiry,
-    backup status, and the push rate. Every other light shows "no data" until its record (G7, G9,
-    R10, R24) lands.
+  - an Overview with the lights whose data exists today: pending reviews, TLS pin expiry,
+    backup status, the push rate and, from the records later releases added, backend jobs, the
+    sync queue and the school servers. A light shows "no data" while its record is empty.
 
   Every light has written green, amber and red thresholds and a stale or unknown state. The push
   rate is labelled as accepted by Apple or Google, not as delivered. The student page and the

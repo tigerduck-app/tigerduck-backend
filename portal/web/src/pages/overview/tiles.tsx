@@ -13,8 +13,8 @@ const VALUE = "text-[26px] leading-[1.2] font-semibold tracking-[-0.01em] tabula
 const STRETCHED =
   "after:absolute after:inset-0 after:rounded-[14px] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-link";
 
-function Frame({ light: l, timed = true, className, children }: { light: Light; timed?: boolean; className?: string; children: React.ReactNode }) {
-  const when = timed && whenOf(l);
+function Frame({ light: l, className, children }: { light: Light; className?: string; children: React.ReactNode }) {
+  const when = whenOf(l);
   return (
     <article
       className={cn(
@@ -23,15 +23,15 @@ function Frame({ light: l, timed = true, className, children }: { light: Light; 
         className,
       )}
     >
-      <header className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-        <StateDot state={l.state} />
-        <h2 className="flex-1 text-[13px] font-medium whitespace-nowrap text-ink-2">
+      <header className="flex items-baseline gap-x-2">
+        <StateDot state={l.state} className="mt-[5px] self-start" />
+        <h2 className="min-w-0 flex-1 text-[13px] font-medium text-ink-2">
           <Link to={LIGHTS[l.key].to} className={STRETCHED}>
             {LIGHTS[l.key].title}
           </Link>
         </h2>
         {when && (
-          <time dateTime={l.as_of!} className="shrink-0 text-xs text-ink-3">
+          <time dateTime={l.as_of!} className="shrink-0 text-xs whitespace-nowrap text-ink-3">
             {when}
           </time>
         )}
@@ -63,7 +63,7 @@ export function ReviewTile({ light, stats }: { light: Light; stats: ReviewStats 
   const waiting = stats.pending > 0;
   const decided = stats.approved_30d + stats.rejected_30d;
   return (
-    <Frame light={light} timed={false} className={cn(waiting && "border-dot-warn/60 bg-badge-warning hover:bg-badge-warning")}>
+    <Frame light={light} className={cn(waiting && "border-dot-warn/60 bg-badge-warning hover:bg-badge-warning")}>
       <p className={cn(VALUE, waiting ? "text-badge-warning-fg" : "text-ink")}>{num(stats.pending)}</p>
       <div className={cn("text-[13px]", waiting ? "text-badge-warning-fg" : "text-ink-2")}>
         <p>
