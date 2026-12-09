@@ -483,6 +483,11 @@ def _custom_names(raw: str | dict | None) -> dict | None:
     return {locale: name for locale, name in names.items() if name} if names else names
 
 
+# Settings documents an operator is shown without their contents: `pen_pals`
+# holds a student's nicknames for other students.
+WITHHELD_SETTINGS = ("pen_pals",)
+
+
 @router.get("/sync-courses")
 async def sync_courses(
     request: Request,
@@ -556,12 +561,14 @@ async def sync_courses(
         # assignments -- plus bulletin subscriptions, which are per device
         # and outside TigerSync; the panel files each under its device.
         settings_rows = await conn.fetch(
-            "SELECT namespace, schema_version, revision, document, "
+            "SELECT namespace, schema_version, revision, "
+            "CASE WHEN namespace = ANY($2::text[]) THEN NULL ELSE document END AS document, "
             "updated_by_device_id, updated_at "
             "FROM user_settings_documents "
             "WHERE user_id = $1 AND deleted_at IS NULL "
             "ORDER BY namespace",
             uid,
+            list(WITHHELD_SETTINGS),
         )
 
         subscriptions = await conn.fetch(

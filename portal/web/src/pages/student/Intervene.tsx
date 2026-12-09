@@ -10,15 +10,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Private } from "@/components/list-table";
 import { ErrorAlert, FormDialog } from "@/components/page";
 import { api, errorText } from "@/lib/api";
+import { useReveal } from "@/lib/reveal";
 import { OVERRIDABLE_SWITCHES, REASON_CODES, SWITCH_LABEL, type InterventionBody, type InterventionPreview, type OverridableSwitch, type StudentDevice, type TimelineEntry } from "./types";
 
 export type Request =
-  | { mode: "run"; body: Omit<InterventionBody, "reason" | "reason_code">; device?: StudentDevice }
+  | { mode: "run"; body: Omit<InterventionBody, "reason" | "reason_code">; device?: StudentDevice; penPal?: string }
   | { mode: "undo"; entry: TimelineEntry };
 
-const DANGER = new Set(["deregister_device", "delete_sync_data", "end_session"]);
+const DANGER = new Set(["deregister_device", "delete_sync_data", "end_session", "end_pen_pal"]);
 
 export function InterventionDialog({ studentId, request, onClose }: { studentId: string; request: Request | null; onClose: () => void }) {
   return request ? <Form key={JSON.stringify(request)} studentId={studentId} request={request} onClose={onClose} /> : null;
@@ -31,6 +33,7 @@ function Form({ studentId, request, onClose }: { studentId: string; request: Req
   const [code, setCode] = useState("");
   const [reason, setReason] = useState("");
   const [tried, setTried] = useState(false);
+  const revealed = useReveal();
 
   const preview = useQuery({
     queryKey: ["student", studentId, "preview", body],
@@ -69,7 +72,15 @@ function Form({ studentId, request, onClose }: { studentId: string; request: Req
       open
       onOpenChange={(o) => !o && !run.isPending && onClose()}
       title={shown?.title ?? "Intervention"}
-      meta={shown?.target}
+      meta={
+        request.mode === "run" && request.penPal ? (
+          <>
+            {shown?.target} · <Private value={request.penPal} shown={revealed} />
+          </>
+        ) : (
+          shown?.target
+        )
+      }
       width={560}
       footer={
         <>
