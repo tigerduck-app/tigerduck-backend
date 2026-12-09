@@ -893,3 +893,20 @@ async def test_a_token_revoked_for_another_reason_is_only_refused(
     assert refused.json()["detail"] == "session_revoked"
     assert await _reuse_detections(client) == detections
     assert (await _refresh(client, relogin["refresh_token"])).status_code == 200
+
+
+async def test_a_rotation_carries_the_sign_in_time(client) -> None:
+    login = await do_login(client)
+    first = await _row(client, login["refresh_token"])
+    assert first.signed_in_at is not None
+
+    second = (await _refresh(client, login["refresh_token"])).json()
+    assert (await _row(client, second["refresh_token"])).signed_in_at == first.signed_in_at
+
+    # Unknown on a session from before the column, and it stays unknown.
+    factory = build_session_factory(client.app.state.engine)
+    async with factory() as session:
+        await session.execute(update(AuthSession).values(signed_in_at=None))
+        await session.commit()
+    third = (await _refresh(client, second["refresh_token"])).json()
+    assert (await _row(client, third["refresh_token"])).signed_in_at is None

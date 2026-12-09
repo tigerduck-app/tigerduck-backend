@@ -76,7 +76,8 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q69). Open ite
     device active days.
   - Daily aggregates (R11, R12, R24) are kept forever; the admin audit log 3 years.
   - Prometheus and Loki keep 1 year.
-  - Exceptions: sessions 7 days past expiry (refresh tokens live 90 days at most); `user_change_log`
+  - Exceptions: sessions 7 days past expiry (refresh tokens live 90 days at most), a replaced one
+    14 days after its replacement; `user_change_log`
     30 days (it serves incremental sync, not history); the sync detail log 90 days; push tokens
     30 days after they expire or are invalidated.
   - Estimate: about 35 GB after a year, about 50 GB with 1.5x user growth.

@@ -140,7 +140,7 @@ def build_scheduler(
       `push_job_retention` terminal push_jobs (+ cascade deliveries),
       `admin_audit_retention` portal audit rows, `sync_history_retention`
       the sync log and finished sync runs, `auth_session_retention` sessions
-      past their expiry, `device_history_retention` device active days, the
+      past their expiry and replaced ones, `device_history_retention` device active days, the
       app version reports, retired devices and push tokens no longer active,
       `announcement_text_retention` clears the text of course
       announcements of terms long over, and `timeline_record_retention`
