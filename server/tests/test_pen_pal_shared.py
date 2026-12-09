@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select, text
 
 from server.academic_calendar.models import SemesterTerm
+from server.auth.models import AdminSyncOverride
 from server.pen_pals import shared
 from server.sync.models import (
     UserAssignment,
@@ -506,6 +507,43 @@ async def test_the_list_says_who_paused_a_pairing(client) -> None:
     assert await pauses(a) == [(True, "both"), (True, "me")]
     assert await pauses(c) == [(True, "them")]
     assert {v for p in (await listed(client, a)).json()["pen_pals"] for v in p["versions"].values()} == {"0"}
+
+
+async def last(client, who: dict) -> bool | None:
+    return (await listed(client, who)).json()["last_sharing_device"]
+
+
+async def test_the_list_says_whether_the_device_alone_keeps_pen_pals_from_pausing(client) -> None:
+    phone, b, _, _ = await paired(client)
+    alone = await listed(client, phone)
+    tablet = await student(client, "B11234567", device="tablet")
+    both = [await last(client, phone), await last(client, tablet)]
+    with_tablet = (await listed(client, phone)).headers["ETag"]
+    await set_device(client, phone, sync_courses=False)
+    tablet_only = [await last(client, phone), await last(client, tablet)]
+    await set_device(client, tablet, cloud_sync_enabled=False)
+
+    assert alone.json()["last_sharing_device"] is True
+    assert alone.headers["ETag"] != with_tablet
+    assert both == [False, False]
+    assert tablet_only == [False, True]
+    assert [await last(client, phone), await last(client, tablet)] == [False, False]
+    assert await last(client, b) is True
+
+
+async def test_the_last_sharing_device_is_the_one_the_backend_acts_on(client) -> None:
+    phone, _, _, _ = await paired(client)
+    tablet = await student(client, "B11234567", device="tablet")
+    async with db(client) as session:
+        session.add(
+            AdminSyncOverride(
+                user_id=uuid.UUID(phone["x-user"]), device_id=uuid.UUID(phone["x-device"]),
+                switch="cloud_sync", value=False, app_value_before=True, created_by="ops",
+            )
+        )
+        await session.commit()
+
+    assert [await last(client, phone), await last(client, tablet)] == [False, True]
 
 
 async def test_the_lists_versions_are_the_ones_the_reads_answer_with(client) -> None:

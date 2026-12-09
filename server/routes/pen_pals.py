@@ -132,7 +132,8 @@ async def list_pen_pals(
 ):
     await shared.one_view(session)
     found = await shared.listed(session, auth.user_id, datetime.now(UTC))
-    return _conditional({"pen_pals": found}, if_none_match)
+    last = await pairings.last_sharing_device(session, auth.user_id, auth.device_id)
+    return _conditional({"pen_pals": found, "last_sharing_device": last}, if_none_match)
 
 
 async def _read(kind: str, pairing_id: uuid.UUID, viewer: uuid.UUID, session, if_none_match: str | None) -> Response:
