@@ -11,6 +11,8 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from types import SimpleNamespace
+
 import asyncpg
 import pytest
 import pytest_asyncio
@@ -19,6 +21,7 @@ from sqlalchemy import update
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from portal.app.config import Settings as PortalSettings
 from portal.app.db import _asyncpg_dsn
 from portal.app.routes import overview as routes
 from server.auth.models import ExternalAccount, PushJob, User, UserActivityBucket, UserDevice
@@ -26,6 +29,7 @@ from server.course_announcements.models import (
     CourseAnnouncementItem,
     CourseAnnouncementItemDecision,
 )
+from server.config import Settings
 from server.scheduler.runtime import RETENTION_PURGES
 from server.syncjobs.models import SyncJob
 from server.tests.conftest import (
@@ -435,6 +439,32 @@ async def test_backend_is_bad_while_a_due_push_waits(pool, db_session) -> None:
     assert (light["state"], light["value"], light["as_of"]) == ("bad", "0 / 12", None)
 
 
+_SETTINGS = PortalSettings.model_construct(sync_job_device_active_days=90, sync_job_device_push_days=14)
+_REQUEST = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=_SETTINGS)))
+
+
+async def _queue(conn, now: datetime, settings: PortalSettings = _SETTINGS) -> dict:
+    return await routes._queue(conn, now, settings)
+
+
+async def test_the_queue_counts_by_the_workers_configured_windows(pool, db_session, monkeypatch) -> None:
+    await pool.execute(
+        "INSERT INTO sync_policies (job_type, enabled, default_interval_seconds)"
+        " VALUES ('moodle_assignments', true, 3600) ON CONFLICT (job_type) DO UPDATE SET enabled = true"
+    )
+    await _sync_job(db_session, "b1", late=timedelta(hours=5), seen=timedelta(days=100))
+    assert (await _light(pool, _queue))["state"] == "ok"
+    wider = PortalSettings.model_construct(sync_job_device_active_days=180, sync_job_device_push_days=14)
+    assert (await _light(pool, lambda conn, now: routes._queue(conn, now, wider)))["state"] == "bad"
+
+    monkeypatch.setenv("TIGERDUCK_SYNC_JOB_DEVICE_ACTIVE_DAYS", "180")
+    monkeypatch.setenv("TIGERDUCK_SYNC_JOB_DEVICE_PUSH_DAYS", "7")
+    backend, portal = Settings(_env_file=None, env="development"), PortalSettings.from_env()
+    for name in ("sync_job_device_active_days", "sync_job_device_push_days"):
+        assert getattr(portal, name) == getattr(backend, name)
+        assert PortalSettings.model_fields[name].default == Settings.model_fields[name].default
+
+
 async def _sync_job(
     db_session, student: str, *, late: timedelta, syncing: bool = True, status: str = "pending",
     seen: timedelta = timedelta(days=1),
@@ -455,7 +485,7 @@ async def _sync_job(
 
 
 async def test_the_queue_turns_on_the_jobs_the_worker_would_claim(pool, db_session) -> None:
-    assert (await _light(pool, routes._queue))["state"] == "no_data"
+    assert (await _light(pool, _queue))["state"] == "no_data"
     await pool.execute(
         "INSERT INTO system_settings (key, value) VALUES ('moodle_suspended_until', $1::jsonb)",
         # Not a time: the worker reads no pause in it.
@@ -481,25 +511,25 @@ async def test_the_queue_turns_on_the_jobs_the_worker_would_claim(pool, db_sessi
         " WHERE status = 'running'",
         NOW - timedelta(hours=5),
     )
-    light = await _light(pool, routes._queue)
+    light = await _light(pool, _queue)
     assert (light["state"], light["value"], light["detail"]) == ("ok", "On time", "1 running")
 
     await _sync_job(db_session, "b4", late=timedelta(minutes=40))
-    light = await _light(pool, routes._queue)
+    light = await _light(pool, _queue)
     assert (light["state"], light["value"]) == ("warn", "40 min")
     assert light["detail"] == "Oldest overdue, 1 waiting, 1 running"
 
     await _sync_job(db_session, "b5", late=timedelta(minutes=61))
-    assert (await _light(pool, routes._queue))["state"] == "bad"
+    assert (await _light(pool, _queue))["state"] == "bad"
 
     await pool.execute(
         "UPDATE sync_jobs SET locked_at = $1 WHERE status = 'running'", NOW - timedelta(minutes=30)
     )
-    assert (await _light(pool, routes._queue))["value"] == "1 h"
+    assert (await _light(pool, _queue))["value"] == "1 h"
     await pool.execute(
         "UPDATE sync_jobs SET locked_at = $1 WHERE status = 'running'", NOW - timedelta(minutes=31)
     )
-    light = await _light(pool, routes._queue)
+    light = await _light(pool, _queue)
     assert (light["state"], light["value"]) == ("bad", "Stuck")
     assert light["detail"] == "A job running for 31 min, 2 waiting"
 
@@ -507,7 +537,7 @@ async def test_the_queue_turns_on_the_jobs_the_worker_would_claim(pool, db_sessi
         "UPDATE system_settings SET value = $1::jsonb WHERE key = 'moodle_suspended_until'",
         json.dumps({"until": (NOW + timedelta(hours=2)).replace(tzinfo=None).isoformat()}),
     )
-    light = await _light(pool, routes._queue)
+    light = await _light(pool, _queue)
     assert (light["state"], light["value"]) == ("bad", "Paused")
 
 
@@ -567,7 +597,7 @@ async def test_the_overview_lists_every_light_and_a_failed_check_is_unknown(
         raise asyncpg.UndefinedTableError("relation does not exist")
 
     monkeypatch.setattr(routes, "_tls", broken)
-    body = await routes.overview(pool)
+    body = await routes.overview(_REQUEST, pool)
     lights = {light["key"]: light for light in body["lights"]}
     assert list(lights) == ["backend", "moodle_queue", "push", "school", "reviews", "backup", "tls"]
     assert {k for k, light in lights.items() if light["state"] == "no_data"} == {
@@ -583,7 +613,7 @@ async def test_a_failed_review_query_leaves_the_card_unknown(pool, db_session, m
         raise asyncpg.QueryCanceledError("canceling statement due to statement timeout")
 
     monkeypatch.setattr(routes, "_review_stats", broken)
-    body = await routes.overview(pool)
+    body = await routes.overview(_REQUEST, pool)
     reviews = next(light for light in body["lights"] if light["key"] == "reviews")
     assert (reviews["state"], body["reviews"]) == ("unknown", None)
 

@@ -12,8 +12,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from ..config import Settings
 from ..db import get_pool
 from .backup_status import latest_parts, run_state
 from .users import PUSH_OUTCOMES
@@ -76,11 +77,6 @@ QUEUE_BAD_AGE = timedelta(hours=1)
 # The worker's tick frees a lock after sync_job_stale_lock_minutes, 10 by
 # default; one this old means the tick has stopped.
 QUEUE_LOCK_STUCK = timedelta(minutes=30)
-# The worker serves a user whose device was seen or pushed to this lately
-# (server/syncjobs/devices.py): the defaults of sync_job_device_active_days
-# and sync_job_device_push_days.
-QUEUE_DEVICE_SEEN, QUEUE_DEVICE_PUSHED = timedelta(days=90), timedelta(days=14)
-
 SCHOOL_WINDOW = timedelta(hours=24)
 SCHOOL_OK, SCHOOL_WARN = 0.97, 0.90
 # A server failing most of an hour's requests is down now, whatever the day says.
@@ -304,12 +300,16 @@ SELECT (SELECT count(*) FROM overdue) AS overdue,
 """
 
 
-async def _queue(conn, now: datetime) -> dict:
+async def _queue(conn, now: datetime, settings: Settings) -> dict:
     """The pause an operator set, a job whose lock the worker's tick should
     have freed, or the sync jobs past their time that the worker would claim
     (`_claim_due_job`, server/syncjobs/executor.py)."""
     row = await conn.fetchrow(
-        _QUEUE_SQL, now - QUEUE_OVERDUE_AFTER, now, now - QUEUE_DEVICE_SEEN, now - QUEUE_DEVICE_PUSHED
+        _QUEUE_SQL,
+        now - QUEUE_OVERDUE_AFTER,
+        now,
+        now - timedelta(days=settings.sync_job_device_active_days),
+        now - timedelta(days=settings.sync_job_device_push_days),
     )
     try:
         until = row["suspended_until"] and datetime.fromisoformat(row["suspended_until"])
@@ -467,8 +467,9 @@ async def _checked(key: str, check: Callable[[], Awaitable[dict]]) -> dict:
 
 
 @router.get("")
-async def overview(pool: Annotated[Any, Depends(get_pool)]) -> dict:
+async def overview(request: Request, pool: Annotated[Any, Depends(get_pool)]) -> dict:
     now = datetime.now(UTC)
+    settings: Settings = request.app.state.settings
     async with pool.acquire() as conn:
         # Null when its query fails, which the reviews light then shows.
         stats: dict | None = None
@@ -480,7 +481,7 @@ async def overview(pool: Annotated[Any, Depends(get_pool)]) -> dict:
 
         lights = {
             "backend": await _checked("backend", lambda: _backend(conn, now)),
-            "moodle_queue": await _checked("moodle_queue", lambda: _queue(conn, now)),
+            "moodle_queue": await _checked("moodle_queue", lambda: _queue(conn, now, settings)),
             "school": await _checked("school", lambda: _school(conn, now)),
         }
         lights["push"] = await _checked("push", lambda: _push(conn, now))

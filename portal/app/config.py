@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     moodle_base_url: str = ""
     # The sync worker's Moodle budget; paces the Moodle page's Retry jobs.
     sync_job_requests_per_minute: int = Field(default=10, ge=1)
+    # How lately the worker must have seen or pushed to a user's device to
+    # run their jobs (server/syncjobs/devices.py); the Overview's queue light
+    # counts by them.
+    sync_job_device_active_days: int = 90
+    sync_job_device_push_days: int = 14
     log_level: str = "INFO"
     database_url: str = ""
     apns_key_path: str = ""
@@ -98,6 +103,8 @@ class Settings(BaseSettings):
             ),
             moodle_base_url=env.get("TIGERDUCK_MOODLE_BASE_URL", "https://moodle2.ntust.edu.tw"),
             sync_job_requests_per_minute=env.get("TIGERDUCK_SYNC_JOB_REQUESTS_PER_MINUTE", 10),
+            sync_job_device_active_days=env.get("TIGERDUCK_SYNC_JOB_DEVICE_ACTIVE_DAYS", 90),
+            sync_job_device_push_days=env.get("TIGERDUCK_SYNC_JOB_DEVICE_PUSH_DAYS", 14),
             log_level=env.get("TIGERDUCK_LOG_LEVEL", "INFO"),
             database_url=env.get("TIGERDUCK_DATABASE_URL", ""),
             apns_key_path=env.get("TIGERDUCK_APNS_KEY_PATH", ""),
