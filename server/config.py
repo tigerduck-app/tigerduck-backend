@@ -181,9 +181,11 @@ class Settings(BaseSettings):
     # Entries older than this are purged; clients further behind than the
     # purge watermark get HTTP 410 and full-sync.
     sync_changelog_retention_days: int = 30
-    # sync_log_entries and finished sync_runs older than this are deleted
-    # nightly. Only operators read them; Loki keeps the logs as long.
+    # Finished sync_runs older than this are deleted nightly. Only operators
+    # read them; Loki keeps the logs as long.
     sync_history_retention_days: int = 365
+    # sync_log_entries, the detail of each run and upload, are deleted sooner.
+    sync_log_retention_days: int = Field(default=90, ge=1)
     # /sync/full asks for the current term's roster when none arrived for
     # this long: only the apps can read course selection.
     sync_roster_request_days: int = Field(default=7, ge=1)

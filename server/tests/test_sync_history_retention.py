@@ -141,8 +141,10 @@ async def test_the_night_ends_when_the_log_purge_stops_early(monkeypatch) -> Non
     assert [log["stopped_early"] for log in logs] == [True]
 
 
-async def test_log_entries_past_the_window_go(db_session, prepared_engine) -> None:
-    await _log(db_session, ("old", OLD), ("recent", RECENT), ("now", NOW))
+async def test_log_entries_past_their_shorter_window_go(db_session, prepared_engine) -> None:
+    await _log(
+        db_session, ("old", NOW - timedelta(days=91)), ("recent", NOW - timedelta(days=89)), ("now", NOW)
+    )
 
     deleted = await prune_sync_history(build_session_factory(prepared_engine), SETTINGS)
 
@@ -171,11 +173,23 @@ async def test_finished_runs_past_the_window_go(db_session, prepared_engine) -> 
     )
     await db_session.commit()
 
+    # Past the log's window, inside the runs': only the log entry goes.
+    between = NOW - timedelta(days=100)
+    db_session.add_all(
+        [
+            SyncRun(sync_job_id=job.id, user_id=user.id, status="succeeded",
+                    started_at=between, finished_at=between, error="between"),
+            SyncLogEntry(user_id=user.id, source="s", message="between", ts=between),
+        ]
+    )
+    await db_session.commit()
+
     deleted = await prune_sync_history(build_session_factory(prepared_engine), SETTINGS)
 
-    assert deleted == 1
+    assert deleted == 2
     left = (await db_session.execute(select(SyncRun.error))).scalars().all()
-    assert sorted(left) == ["recent", "running"]
+    assert sorted(left) == ["between", "recent", "running"]
+    assert (await db_session.execute(select(SyncLogEntry.message))).scalars().all() == []
 
 
 async def test_a_device_behind_the_pruned_feed_gets_a_full_resync(client) -> None:

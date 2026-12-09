@@ -79,7 +79,9 @@ RETENTION_DAYS = {
     "sync_changelog_retention": lambda s: s.sync_changelog_retention_days,
     "push_job_retention": lambda s: s.push_job_retention_days,
     "admin_audit_retention": lambda s: s.admin_audit_retention_days,
-    "sync_history_retention": lambda s: s.sync_history_retention_days,
+    "sync_history_retention": lambda s: min(
+        s.sync_history_retention_days, s.sync_log_retention_days
+    ),
     "auth_session_retention": lambda s: s.auth_session_retention_days,
     "device_history_retention": lambda s: min(
         s.device_active_day_retention_days, s.version_report_retention_days, s.push_token_retention_days,

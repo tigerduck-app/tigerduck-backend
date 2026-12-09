@@ -116,7 +116,7 @@ function status(): BackupStatus {
       last_run_at: at(todayIso(), "04:40"),
       rules: [
         { key: "push", label: "Push jobs and deliveries", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
-        { key: "sync", label: "Sync runs and sync log", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
+        { key: "sync", label: "Sync runs and sync log", keep_days: 90, counted_from: "created", deleted_last_run: 0 },
         { key: "events", label: "Event records (R1–R26)", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
         { key: "devices", label: "Retired devices, invalid push tokens, active days", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
         { key: "school_checks", label: "School server checks, 15-minute buckets", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
