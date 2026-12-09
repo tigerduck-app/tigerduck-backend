@@ -131,13 +131,18 @@ UNION ALL
  WHERE (ch.created_at, 'c' || ch.id) < ($2, $5) AND 'course_change' = ANY($3)
  ORDER BY 3 DESC, 2 DESC LIMIT $4)
 UNION ALL
--- A session no other replaced began with a sign-in; a rotation is routine.
-(SELECT 'sign_in', 's' || s.id, s.issued_at, s.device_id::text, '{{}}'::jsonb
- FROM auth_sessions s
- WHERE s.user_id = $1 AND (s.issued_at, 's' || s.id) < ($2, $5) AND 'sign_in' = ANY($3)
-   AND NOT EXISTS (
-       SELECT 1 FROM auth_sessions p WHERE p.user_id = $1 AND p.replaced_by_session_id = s.id
-   )
+-- Every session carries its sign-in's time through the rotations, so one
+-- entry per sign-in outlasts the pruned sessions before the newest. Its id
+-- is made from the sign-in, not from a session that may be pruned.
+(SELECT 'sign_in', i.id, i.signed_in_at, i.device_id::text, '{{}}'::jsonb
+ FROM (
+     SELECT DISTINCT s.signed_in_at, s.device_id,
+            's' || (hashtextextended(coalesce(s.device_id::text, '') || s.signed_in_at::text, 0)
+                    & 9223372036854775807) AS id
+     FROM auth_sessions s
+     WHERE s.user_id = $1 AND s.signed_in_at IS NOT NULL AND 'sign_in' = ANY($3)
+ ) AS i
+ WHERE (i.signed_in_at, i.id) < ($2, $5)
  ORDER BY 3 DESC, 2 DESC LIMIT $4)
 UNION ALL
 (SELECT 'session', 'e' || s.id, s.revoked_at, s.device_id::text,
@@ -250,9 +255,9 @@ ORDER BY a.at DESC, a.id DESC
 LIMIT 50
 """
 
-# A live session, with when the chain of rotations it ends began and whether
-# any token in it was presented again (auth marks the reused, revoked one,
-# server/auth/service.py). UNION, not
+# A live session, with the sign-in it descends from and whether any token of
+# the sessions still kept before it was presented again (auth marks the
+# reused, revoked one, server/auth/service.py). UNION, not
 # UNION ALL: a refresh retried within its grace links two sessions both ways
 # (_rotate_again in server/auth/service.py).
 _SESSIONS_SQL = """
@@ -265,7 +270,7 @@ WITH RECURSIVE live AS (
     SELECT c.live, p.id, p.issued_at
     FROM chain c JOIN auth_sessions p ON p.user_id = $1 AND p.replaced_by_session_id = c.id
 )
-SELECT s.id::text, s.device_id::text, min(c.issued_at) AS created_at,
+SELECT s.id::text, s.device_id::text, LEAST(min(c.issued_at), min(m.signed_in_at)) AS created_at,
        COALESCE(s.last_used_at, s.issued_at) AS refreshed_at, s.expires_at,
        bool_or(m.reuse_detected_at IS NOT NULL) AS reuse_detected
 FROM auth_sessions s

@@ -190,6 +190,7 @@ async def login(
             refresh_token_hash=hash_refresh_token(
                 settings.auth_refresh_hmac_key, refresh_token
             ),
+            signed_in_at=now,
             expires_at=now + timedelta(days=settings.auth_refresh_token_ttl_days),
         )
         session.add(auth_session)
@@ -265,6 +266,8 @@ async def refresh(
         select(AuthSession.id).where(AuthSession.refresh_token_hash == token_hash)
     )
     if found_id is None:
+        # A replaced token sent after its session was pruned ends here too.
+        logger.info("auth.refresh.unknown_token")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="invalid_refresh_token",
@@ -322,6 +325,7 @@ async def _rotate(
         refresh_token_hash=hash_refresh_token(
             settings.auth_refresh_hmac_key, new_refresh_token
         ),
+        signed_in_at=old.signed_in_at,
         expires_at=now + timedelta(days=settings.auth_refresh_token_ttl_days),
         last_used_at=now,
     )

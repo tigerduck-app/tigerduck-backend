@@ -161,7 +161,7 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 
 - Same Bearer JWT and `auth_sessions`. A pair from `/v3` works on `/v4` and back, so updating signs nobody out.
 - On 401 `invalid_access_token`, refresh once and replay once. On `session_revoked` or `session_user_mismatch`, sign in again; a refresh would only spend a use.
-- Refresh is unchanged. A token sent again while its successor is unused is rotated again, keeping at most 16 unused sessions (`_UNUSED_SESSIONS_KEPT`). Once a successor is used, it gets 401 `session_revoked`. The limit is 10 per minute per IP, shared with `/v3`.
+- Refresh is unchanged. A token sent again while its successor is unused is rotated again, keeping at most 16 unused sessions (`_UNUSED_SESSIONS_KEPT`). Once a successor is used, it gets 401 `session_revoked`, or `invalid_refresh_token` from two weeks after it was replaced, when its session is deleted. The limit is 10 per minute per IP, shared with `/v3`.
 - The client sends one refresh token at most twice, counting sends that may have reached the server, and stores the count with the tokens. After that it signs in again.
 
 ### Versioning and retirement

@@ -963,7 +963,7 @@
     {
       "type": "timeseries",
       "title": "Sign-in sessions created per hour",
-      "description": "Logins plus refresh-token rotations. Access tokens last 15 minutes, so an app in use rotates a few times an hour: a rough activity signal.",
+      "description": "Logins plus refresh-token rotations. Access tokens last 15 minutes, so an app in use rotates a few times an hour: a rough activity signal. Complete for the last 14 days only: a replaced session is deleted after that.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "tigerduck-db"
@@ -1025,7 +1025,7 @@
     {
       "type": "timeseries",
       "title": "Replaced refresh tokens sent again",
-      "description": "From the backend log. grace_retry and lost_rotation_recovered rotated the token again for an app that lost the reply, within or after the 60-second grace; duplicate_refused and reuse_detected refused it. Not affected by the filters.",
+      "description": "From the backend log. grace_retry and lost_rotation_recovered rotated the token again for an app that lost the reply, within or after the 60-second grace; duplicate_refused and reuse_detected refused it; unknown_token is a token the backend holds no session for, which a replaced one becomes two weeks after its replacement. Not affected by the filters.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -1037,7 +1037,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (event) (count_over_time({service=\"backend\"} |= \"auth.refresh.\" | json event=\"event\" | event=~\"auth.refresh.(grace_retry|lost_rotation_recovered|duplicate_refused|reuse_detected)\" [$__auto]))",
+          "expr": "sum by (event) (count_over_time({service=\"backend\"} |= \"auth.refresh.\" | json event=\"event\" | event=~\"auth.refresh.(grace_retry|lost_rotation_recovered|duplicate_refused|reuse_detected|unknown_token)\" [$__auto]))",
           "legendFormat": "{{event}}",
           "queryType": "range",
           "editorMode": "code"

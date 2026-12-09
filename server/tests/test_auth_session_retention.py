@@ -149,3 +149,74 @@ async def test_deleting_a_session_finds_the_rows_it_replaced_by_index(
         )
     ).scalars()
     assert "idx_auth_sessions_replaced_by" in "\n".join(plan)
+
+
+async def test_a_replaced_session_goes_two_weeks_after_its_replacement_was_used(
+    db_session, prepared_engine
+) -> None:
+    user = User(student_id="b1")
+    db_session.add(user)
+    await db_session.flush()
+    phone = UserDevice(user_id=user.id, client_device_id="iphone-1", platform="ios")
+    db_session.add(phone)
+    await db_session.flush()
+    later = NOW + timedelta(days=60)
+    long_ago, lately = NOW - timedelta(days=15), NOW - timedelta(days=13)
+    used = _session(phone, "used", issued=long_ago, expires=later, first_used_at=long_ago,
+                    revoked_at=lately, revoked_reason="rotated")
+    unused = _session(phone, "unused", issued=long_ago, expires=later)
+    live = _session(phone, "live", issued=NOW, expires=later, first_used_at=NOW)
+    db_session.add_all([used, unused, live])
+    await db_session.flush()
+    used.replaced_by_session_id = live.id
+    replaced = dict(issued=long_ago - timedelta(days=1), expires=later, revoked_reason="rotated")
+    db_session.add_all(
+        [
+            _session(phone, "replaced long ago", revoked_at=long_ago,
+                     replaced_by_session_id=used.id, **replaced),
+            _session(phone, "its successor pruned", revoked_at=long_ago, **replaced),
+            _session(phone, "superseded long ago", revoked_at=long_ago,
+                     replaced_by_session_id=used.id, **{**replaced, "revoked_reason": "superseded"}),
+            _session(phone, "replaced lately", revoked_at=lately,
+                     replaced_by_session_id=used.id, **replaced),
+            # The client may hold this token and not its successor's.
+            _session(phone, "its successor unused", revoked_at=long_ago,
+                     replaced_by_session_id=unused.id, **replaced),
+            _session(phone, "signed out long ago", revoked_at=long_ago,
+                     **{**replaced, "revoked_reason": "logout"}),
+        ]
+    )
+    await db_session.commit()
+
+    deleted = await prune_expired_sessions(build_session_factory(prepared_engine), Settings())
+
+    assert deleted == 3
+    left = (await db_session.execute(select(AuthSession.refresh_token_hash))).scalars()
+    assert sorted(left) == [
+        "its successor unused", "live", "replaced lately", "signed out long ago", "unused", "used",
+    ]
+
+
+async def test_a_replaced_token_is_unknown_once_pruned_and_one_never_answered_still_rotates(
+    client,
+) -> None:
+    login = await do_login(client)
+    used = (await _refresh(client, login["refresh_token"])).json()
+    lost = (await _refresh(client, used["refresh_token"])).json()
+    factory = build_session_factory(client.app.state.engine)
+    async with factory() as session:
+        await session.execute(
+            update(AuthSession)
+            .where(AuthSession.revoked_at.is_not(None))
+            .values(revoked_at=NOW - timedelta(days=15))
+        )
+        await session.commit()
+
+    # The first token's successor was rotated; the second's was never used.
+    assert await prune_expired_sessions(factory, Settings()) == 1
+
+    refused = await _refresh(client, login["refresh_token"])
+    assert (refused.status_code, refused.json()["detail"]) == (401, "invalid_refresh_token")
+    again = await _refresh(client, used["refresh_token"])
+    assert again.status_code == 200
+    assert again.json()["refresh_token"] != lost["refresh_token"]

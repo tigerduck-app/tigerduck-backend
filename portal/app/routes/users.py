@@ -1,9 +1,9 @@
 """Users: the Status page's numbers, its user list, and one user's page.
 
 Read from the v3 tables, as `devices.py` does. Days and weeks are Taipei
-ones, the school's. Daily activity is a user's session renewals: the apps
-renew their 15-minute access token while open, and every renewal adds an
-`auth_sessions` row, kept about 97 days (server/auth/retention.py).
+ones, the school's. Daily activity is the days a user's devices were seen
+(`device_active_days`, server/auth/activity.py): a sign-in, a token renewal
+or a sync marks the day.
 """
 from __future__ import annotations
 
@@ -103,17 +103,17 @@ LEFT JOIN joined j ON j.week = w
 ORDER BY w
 """
 
-_RENEWALS = """
-FROM auth_sessions s
-JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL
+_ACTIVE_DAYS = """
+FROM device_active_days a
+JOIN user_devices d ON d.id = a.device_id
+JOIN users u ON u.id = d.user_id AND u.deleted_at IS NULL
 """
 
 _DAILY_ACTIVE_SQL = f"""
 WITH active AS (
-    SELECT (s.issued_at AT TIME ZONE 'Asia/Taipei')::date AS day,
-           count(DISTINCT s.user_id) AS users
-    {_RENEWALS}
-    WHERE s.issued_at > now() - interval '91 days'
+    SELECT a.day, count(DISTINCT d.user_id) AS users
+    {_ACTIVE_DAYS}
+    WHERE a.day >= {_TODAY} - 89
     GROUP BY 1
 )
 SELECT d::date AS day, COALESCE(a.users, 0) AS users
@@ -123,8 +123,8 @@ ORDER BY d
 """
 
 _ACTIVE_7D_SQL = f"""
-SELECT count(DISTINCT s.user_id) {_RENEWALS}
-WHERE s.issued_at > now() - interval '7 days'
+SELECT count(DISTINCT d.user_id) {_ACTIVE_DAYS}
+WHERE a.day >= {_TODAY} - 6
 """
 
 # The devices of accounts not deleted, as `ud` and `u`; a reader adds its
