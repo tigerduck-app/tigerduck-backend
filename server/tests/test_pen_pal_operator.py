@@ -100,7 +100,7 @@ async def test_a_pairing_ended_since_the_preview_changes_nothing(admin_client):
 
     late = await _take(admin_client, me, shown)
 
-    assert late.status_code == 422
+    assert late.status_code == 409
     assert await _one(admin_client, select(StudentIntervention)) == []
     assert await _one(admin_client, select(AdminAuditLog)) == []
 

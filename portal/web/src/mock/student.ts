@@ -309,18 +309,34 @@ function pushCheck(studentId: string, body: { device_id?: string; kind?: PushKin
 
 // ---------------------------------------------------------------- interventions
 
-const penPals = new Map<string, PenPal[]>();
+// One row for both students, as the backend keeps a pairing.
+type Pairing = { id: string; students: [string, string]; paired_at: string };
+let pairings: Pairing[] | null = null;
+
+function allPairings(): Pairing[] {
+  if (pairings) return pairings;
+  const all = allStudents();
+  const made = new Map<string, Pairing>();
+  all.forEach((s, i) => {
+    for (const step of [1, 2]) {
+      const other = all[(i + step) % all.length];
+      const students = [s.id, other.id].sort() as [string, string];
+      if (other.id === s.id || made.has(students.join())) continue;
+      const id = `${String(made.size).padStart(8, "0")}-0000-4000-8000-000000000000`;
+      made.set(students.join(), { id, students, paired_at: minutesAgo(60 * 24 * (3 + made.size * 20)) });
+    }
+  });
+  return (pairings = [...made.values()]);
+}
 
 function penPalsOf(studentId: string): PenPal[] {
-  let list = penPals.get(studentId);
-  if (!list) {
-    list = allStudents()
-      .filter((s) => s.id !== studentId)
-      .slice(0, 2)
-      .map((s, i) => ({ id: `0000000${i}-0000-4000-8000-${s.id.slice(-12)}`, user_id: s.id, student_id: s.student_id, paired_at: minutesAgo(60 * 24 * (3 + i * 20)) }));
-    penPals.set(studentId, list);
-  }
-  return list;
+  const byId = new Map(allStudents().map((s) => [s.id, s]));
+  return allPairings()
+    .filter((p) => p.students.includes(studentId))
+    .map((p) => {
+      const other = byId.get(p.students.find((id) => id !== studentId)!)!;
+      return { id: p.id, user_id: other.id, student_id: other.student_id, paired_at: p.paired_at };
+    });
 }
 
 const sessions = new Map<string, Session[]>();
@@ -449,7 +465,7 @@ function intervene(studentId: string, b: InterventionBody) {
     st.overrides[b.switch!] = { value: b.value!, at: new Date().toISOString(), by: OPERATOR };
   }
   if (b.action === "end_session") sessions.set(studentId, sessionsOf(studentId).filter((x) => x.id !== b.session_id));
-  if (b.action === "end_pen_pal") penPals.set(studentId, penPalsOf(studentId).filter((x) => x.id !== b.pairing_id));
+  if (b.action === "end_pen_pal") pairings = allPairings().filter((p) => p.id !== b.pairing_id);
   if (b.action === "deregister_device" && d) removeDevices(new Set([d.device_id]));
   const entry: TimelineEntry = {
     ...intervention(new Date().toISOString(), OPERATOR, b.action, d ?? null, b.reason_code, b.reason.trim(), p.rows[0].before, p.rows[0].after, b.action === "sync_switch" ? "available" : null, p.title, b.switch),

@@ -538,8 +538,8 @@ Behaviour the backend must keep:
 - `end_pen_pal` ends one pairing for both students, as either student's own ending does. Its
   preview and history row name the pairing by its id and date, never the other student, whose
   account may be deleted while the row stays; the dialog shows the other student's ID from the
-  list, which is not sent. The other student's page gets no row. A pairing its student ended
-  first answers 409. The Pen pals tab shows who each pairing is with; what
+  list, which is not sent. The other student's page gets no row. A pairing that ended
+  after the preview answers 409. The Pen pals tab shows who each pairing is with; what
   each student allows and their nicknames are never shown, and the sync inspection returns the
   `pen_pals` settings document with `document: null`.
 - The push check's kinds are `assignment_reminder`, `bulletin`, `live_activity` and `sync_wake`;

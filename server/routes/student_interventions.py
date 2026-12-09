@@ -723,11 +723,18 @@ async def intervene(
         raise HTTPException(status.HTTP_410_GONE, "preview expired")
     action = InterventionBody.model_validate(held.subject["body"])
     ctx = await _context(request, session, user_id, action, actor)
-    plan = await PLANS[action.action](ctx)
+    changed = HTTPException(
+        status.HTTP_409_CONFLICT, "This changed since the preview. Nothing was changed."
+    )
+    try:
+        plan = await PLANS[action.action](ctx)
+    except HTTPException as refused:
+        # The preview took this body, so what it names has gone since.
+        if refused.status_code != status.HTTP_422_UNPROCESSABLE_ENTITY:
+            raise
+        raise changed from None
     if not _saw_the_same(held.subject["shown"], plan):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT, "This changed since the preview. Nothing was changed."
-        )
+        raise changed
     if plan.run is not None:
         await plan.run()
     row = _record(
