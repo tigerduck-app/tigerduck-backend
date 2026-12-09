@@ -679,6 +679,15 @@ def _admin_path(user_id: uuid.UUID, rest: str) -> str:
     return f"/admin/students/{user_id}/{rest}"
 
 
+@router.get("/pen-pals")
+async def pen_pals(
+    user_id: uuid.UUID, request: Request, pool: Annotated[Any, Depends(get_pool)]
+) -> JSONResponse:
+    async with pool.acquire() as conn:
+        await _account(conn, request, user_id)
+    return await forward_to_backend(request, "GET", _admin_path(user_id, "pen-pals"))
+
+
 @router.post("/interventions/preview")
 async def preview_intervention(user_id: uuid.UUID, request: Request, body: JsonBody) -> JSONResponse:
     return await forward_to_backend(request, "POST", _admin_path(user_id, "interventions/preview"), body)

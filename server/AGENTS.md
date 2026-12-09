@@ -457,6 +457,15 @@ into the backend container via `docker-compose.yml`.
   (`shared.one_view`), which first commits what the request did so far, so
   call it before anything the route writes. Paused is read from the devices'
   switches (`shared.sharing`), never from which rows exist.
+  An operator sees a student's pairings, without switches or nicknames
+  (`GET /admin/students/{id}/pen-pals`), and ends one as the `end_pen_pal`
+  intervention (`routes/student_interventions.py`), whose history row names
+  the pairing's id and never the other student. It takes the account
+  lock of the student it was asked about before the pairing's row, and can
+  deadlock with the other student's account deletion as a student's own
+  ending can; the operator runs it again. The portal's sync
+  inspection returns the `pen_pals` document without its contents
+  (`WITHHELD_SETTINGS` in `portal/app/routes/moodle/inspection.py`).
 - Course changes and bulletins need a session once the system setting
   `feeds_require_session` is on (`server/feed_access.py`, tigerduck-app
   `docs/decisions/0033`). Their GETs take `feed_session`
