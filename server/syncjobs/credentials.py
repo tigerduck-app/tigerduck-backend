@@ -88,7 +88,7 @@ async def load_credential(
 ) -> tuple[ExternalAccount, ExternalAccountCredential, dict]:
     """The account, its credential row and the blob decrypted from that row,
     so the caller can tell later whether the stored credential is still the
-    one its token came from (the row's nonce changes on every write)."""
+    one its token came from (the row's nonce changes whenever its tokens do)."""
     account = await session.get(ExternalAccount, external_account_id)
     if account is None:
         raise CredentialInvalid("account_missing")
@@ -112,7 +112,6 @@ async def load_credential(
             external_account_id=external_account_id,
         )
         raise CredentialInvalid("decrypt_failed") from exc
-    credential.last_used_at = datetime.now(UTC)
     return account, credential, blob
 
 

@@ -274,7 +274,8 @@ async def apply_fetched_assignments(
             await log(str(row.id), "upsert", {"fields": list(_PROVIDER_FIELDS)})
             continue
 
-        row.moodle_read_at = now
+        if row.moodle_read_at is None:
+            row.moodle_read_at = now
         row.moodle_due_at = item.due_at
         row.moodle_cutoff_at = item.cutoff_at
         row.extension_due_at = kept_extension(item, row.extension_due_at)
@@ -299,8 +300,10 @@ async def apply_fetched_assignments(
         if row.deleted_at is not None:
             row.deleted_at = None
             fields.append("deleted_at")
-        row.fetched_at = now
-        row.last_seen_at = now
+        # Stamped with a change only: most runs find every assignment as it was.
+        if session.is_modified(row):
+            row.fetched_at = now
+            row.last_seen_at = now
         if fields:
             changed += 1
             await log(str(row.id), "upsert", {"fields": fields})

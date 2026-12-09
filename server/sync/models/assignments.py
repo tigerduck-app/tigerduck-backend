@@ -58,9 +58,9 @@ class UserAssignment(Base):
     extension_due_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # When the backend's own Moodle read last wrote the title and the
-    # description, and the due date and cutoff Moodle listed then, without
-    # the student's extension. Null on a row only an app has written.
+    # When the backend's own Moodle read first wrote the row, and the due
+    # date and cutoff Moodle listed at its latest read, without the student's
+    # extension. Null on a row only an app has written.
     moodle_read_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

@@ -11,7 +11,7 @@ from sqlalchemy import select
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
 from server.db import build_session_factory
 from server.sync.merge import to_clock
-from server.sync.models import UserChangeLog
+from server.sync.models import UserChangeLog, UserCourse
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -824,3 +824,49 @@ async def test_a_retried_hide_after_a_lost_reply_changes_nothing(client, t) -> N
     await upload(client, mac, adds={"CS2": at(t, 10)})
     assert (await delete(client, phone, "CS2", at(t, 5)))["applied"] is False
     assert await shown(client, mac) == {"CS2"}
+
+
+_DESCRIBED = {
+    "semester": SEMESTER, "course_no": "CS1", "course_name": "Compilers", "course_name_en": "Compilers",
+    "credits": 3.0, "classroom": "IB-101", "instructors": ["Wang", "Lin"],
+    "schedule_json": {"M": ["3", "4"]}, "classroom_map": {"M3": "IB-101"},
+}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"course_name": "Compilers II"},
+        {"course_name_en": None},
+        {"credits": 2.0},
+        {"classroom": None},
+        {"instructors": ["Lin", "Wang"]},
+        {"schedule_json": {"M": ["3"]}},
+        {"classroom_map": {"M3": "IB-102"}},
+    ],
+    ids=lambda change: next(iter(change), "nothing"),
+)
+async def test_an_upload_updates_a_course_only_when_it_differs(client, change) -> None:
+    phone = await login(client)
+    tablet = await login(client, "ipad-abc")
+    factory = build_session_factory(client.app.state.engine)
+
+    async def stored() -> tuple:
+        async with factory() as session:
+            row = (await session.execute(select(UserCourse))).scalar_one()
+            return row.version, row.updated_at, row.last_seen_at, row.updated_by_device_id
+
+    async def uploaded(headers: dict, course: dict) -> tuple:
+        response = await client.post("/v3/sync/courses/upload", headers=headers, json={"courses": [course]})
+        assert response.status_code == 200, response.text
+        return await stored()
+
+    first = await uploaded(phone, _DESCRIBED)
+    again = await uploaded(tablet, {**_DESCRIBED, **change})
+
+    if not change:
+        assert again == first
+    else:
+        assert again[0] == first[0] + 1
+        assert again[1] > first[1] and again[3] != first[3]

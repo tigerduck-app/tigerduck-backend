@@ -913,15 +913,24 @@ async def _handle_moodle_failure(
 
 
 async def _rejected_token_still_stored(
-    session: AsyncSession, external_account_id: int, credential_nonce: bytes | None
+    session: AsyncSession,
+    external_account_id: int,
+    credential_nonce: bytes | None,
+    run_started_at: datetime | None,
 ) -> bool:
     """Whether the credential stored under `credential_nonce` is still the
-    account's: the app may have stored a fresh token while Moodle rejected
-    the old one. The account row is locked before the credential's, the
-    order PATCH /v3/auth/credentials writes them in."""
-    await session.get(ExternalAccount, external_account_id, with_for_update=True)
+    account's and unverified since the run began: the app may have stored a
+    fresh token, or had Moodle accept the same one, while Moodle rejected
+    it here. The account row is locked before the credential's, the order
+    PATCH /v3/auth/credentials writes them in."""
+    account = await session.get(
+        ExternalAccount, external_account_id, with_for_update=True, populate_existing=True
+    )
     if credential_nonce is None:
         return True
+    verified_at = account.last_auth_success_at if account is not None else None
+    if run_started_at is not None and verified_at is not None and verified_at > run_started_at:
+        return False
     credential = await session.get(
         ExternalAccountCredential,
         external_account_id,
@@ -977,7 +986,8 @@ async def _record_failure(
         job.last_error = error
 
         if disable and await _rejected_token_still_stored(
-            session, job.external_account_id, credential_nonce
+            session, job.external_account_id, credential_nonce,
+            run.started_at if run is not None else None,
         ):
             # Keep the ORM object in line with the bulk UPDATE inside
             # mark_credentials_invalid — later code in this session must
