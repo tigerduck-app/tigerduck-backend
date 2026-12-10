@@ -32,11 +32,14 @@ _SESSIONS = (
     ("deviceless", None, 4, None, None, None),
     ("unanswered", 3, 41, 31, "rotated", "waiting"),
     ("waiting", 3, 31, None, None, None),
+    ("sent again", 4, 42, 32, "rotated", "used since"),
+    ("used since", 4, 32, None, None, None),
 )
 _FILLED = [
     ("again", "again"), ("deviceless", None), ("live", "origin"), ("lost", None), ("origin", None),
     ("resent", "resent"), ("rival a", "resent"), ("rival b", "resent"), ("second", "origin"),
-    ("unanswered", "unanswered"), ("waiting", "unanswered"),
+    ("sent again", "sent again"), ("unanswered", "unanswered"), ("used since", "sent again"),
+    ("waiting", "unanswered"),
 ]
 
 
@@ -47,7 +50,7 @@ async def test_upgrade_fills_the_sign_in_time_and_survives_a_rerun(migration_db_
     try:
         async with engine.begin() as conn:
             await conn.execute(text("INSERT INTO users (id, student_id) VALUES (:u, 'b1')"), {"u": user})
-            devices = {1: uuid.uuid4(), 2: uuid.uuid4(), 3: uuid.uuid4(), None: None}
+            devices = {1: uuid.uuid4(), 2: uuid.uuid4(), 3: uuid.uuid4(), 4: uuid.uuid4(), None: None}
             for n, device in devices.items():
                 if device is not None:
                     await conn.execute(
@@ -77,6 +80,14 @@ async def test_upgrade_fills_the_sign_in_time_and_survives_a_rerun(migration_db_
                     ),
                     {"name": name, "successor": successor},
                 )
+            # The purge keeps a replaced session a reuse was lately marked on.
+            await conn.execute(text(
+                "UPDATE auth_sessions SET first_used_at = now() WHERE refresh_token_hash = 'used since'"
+            ))
+            await conn.execute(text(
+                "UPDATE auth_sessions SET reuse_detected_at = now() - interval '1 day'"
+                " WHERE refresh_token_hash = 'sent again'"
+            ))
 
         _alembic(migration_db_url, "upgrade", REVISION)
         async with engine.connect() as conn:
@@ -95,6 +106,19 @@ async def test_upgrade_fills_the_sign_in_time_and_survives_a_rerun(migration_db_
         _alembic(migration_db_url, "upgrade", REVISION)
         async with engine.connect() as conn:
             assert [tuple(r) for r in await conn.execute(text(_STARTS))] == _FILLED
+
+        # The same after the purge took the session that signed in.
+        times = "SELECT refresh_token_hash, signed_in_at FROM auth_sessions ORDER BY 1"
+        _alembic(migration_db_url, "stamp", BEFORE)
+        async with engine.begin() as conn:
+            await conn.execute(text("DELETE FROM auth_sessions WHERE refresh_token_hash = 'origin'"))
+            filled = [tuple(r) for r in await conn.execute(text(times))]
+            await conn.execute(
+                text("UPDATE auth_sessions SET signed_in_at = NULL WHERE refresh_token_hash = 'live'")
+            )
+        _alembic(migration_db_url, "upgrade", REVISION)
+        async with engine.connect() as conn:
+            assert [tuple(r) for r in await conn.execute(text(times))] == filled
 
         _alembic(migration_db_url, "downgrade", BEFORE)
         async with engine.connect() as conn:

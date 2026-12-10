@@ -24,6 +24,7 @@ from portal.app.routes import users as users_route  # noqa: E402
 from portal.app.routes.users import get_user, user_stats  # noqa: E402
 from server.academic_calendar.models import CourseChange, SemesterTerm  # noqa: E402
 from server.auth.models import (  # noqa: E402
+    AuthSession,
     DeviceActiveDay,
     DevicePushToken,
     ExternalAccount,
@@ -142,20 +143,26 @@ async def test_daily_active_users_count_the_days_their_devices_were_seen(
             db_session.add(DeviceActiveDay(
                 device_id=device.id, day=_today() - timedelta(days=days_ago), first_at=seen, last_at=seen,
             ))
+    # Another student signed in on this one's device, which deleted it.
+    left = await _user(db_session, "a4")
+    db_session.add(AuthSession(
+        user_id=left.id, device_id=None, refresh_token_hash="left", issued_at=now,
+        expires_at=now + timedelta(days=90), revoked_at=now, revoked_reason="logout",
+    ))
     await db_session.commit()
 
     stats = await user_stats(pool=portal_pool)
 
     daily = stats["active"]["daily"]
     assert len(daily) == 90
-    assert daily[-1] == {"day": _today(), "users": 1}
+    assert daily[-1] == {"day": _today(), "users": 2}
     assert {"day": _today() - timedelta(days=10), "users": 1} in daily
-    assert stats["active"]["last_7d"] == 1
-    assert stats["users"]["total"] == 2
-    assert stats["users"]["new_7d"] == 2
+    assert stats["active"]["last_7d"] == 2
+    assert stats["users"]["total"] == 3
+    assert stats["users"]["new_7d"] == 3
     weekly = stats["users"]["weekly"]
     assert len(weekly) == 12
-    assert weekly[-1]["users"] == 2
+    assert weekly[-1]["users"] == 3
     assert weekly[-1]["week"].isoweekday() == 1
 
 

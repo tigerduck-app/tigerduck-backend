@@ -1045,10 +1045,13 @@ async def test_the_list_fetch_waits_on_moodle_without_the_job_lock(
     _, _, job = await _setup_user_job(db_session)
     seen: dict = {}
     leftover: list[str] = []
+    # The tick claims its next job while this one fetches, and may be between
+    # that claim's statements; the claim holds the advisory lock throughout.
     idle_in_transaction = text(
         "SELECT pid FROM pg_stat_activity "
         "WHERE datname = current_database() "
         "AND state LIKE 'idle in transaction%' "
+        "AND pid NOT IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted) "
         "AND pid <> pg_backend_pid()"
     )
     # A connection an earlier test left open until garbage collection is not the tick's.
@@ -1377,6 +1380,35 @@ async def test_a_token_moodle_accepted_again_during_the_run_stays_valid(
     await db_session.refresh(account)
     await db_session.refresh(job)
     assert (account.credential_status, job.status) == ("active", "pending")
+
+
+async def test_a_token_verified_before_the_run_read_it_is_still_invalidated(
+    db_session, prepared_engine, test_settings, monkeypatch
+):
+    user, account, job = await _setup_user_job(db_session)
+    real_load = executor_module.load_credential
+
+    async def verified_then_load(session, cipher, *, external_account_id):
+        async with prepared_engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE external_accounts SET last_auth_success_at = now() + interval '1 minute'"
+                    " WHERE id = :a"
+                ),
+                {"a": account.id},
+            )
+        return await real_load(session, cipher, external_account_id=external_account_id)
+
+    monkeypatch.setattr(executor_module, "load_credential", verified_then_load)
+    worker = _worker(
+        prepared_engine, test_settings, fetcher=StubFetcher(errors=[MoodleTokenInvalid("dead")])
+    )
+
+    await run_sync_tick(worker)
+
+    await db_session.refresh(account)
+    await db_session.refresh(job)
+    assert (account.credential_status, job.status) == ("invalid", "disabled")
 
 
 # Longer than the pause a 429 starts (sync_job_backoff_base_seconds).
