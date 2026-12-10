@@ -45,6 +45,7 @@ WHERE s.id = b.id AND s.signed_in_at IS NULL AND b.signed_in_at IS NOT NULL
   AND s.revoked_reason IS DISTINCT FROM 'superseded'
   AND (s.revoked_reason IS DISTINCT FROM 'rotated'
        OR s.revoked_at >= now() - interval '14 days'
+       OR s.reuse_detected_at >= now() - interval '14 days'
        OR EXISTS (
            SELECT 1 FROM auth_sessions n
            WHERE n.id = s.replaced_by_session_id
