@@ -182,6 +182,12 @@ async def test_a_replaced_session_goes_two_weeks_after_its_replacement_was_used(
             # The client may hold this token and not its successor's.
             _session(phone, "its successor unused", revoked_at=long_ago,
                      replaced_by_session_id=unused.id, **replaced),
+            _session(phone, "sent again lately", revoked_at=long_ago, reuse_detected_at=lately,
+                     replaced_by_session_id=used.id, **replaced),
+            _session(phone, "sent again long ago", revoked_at=long_ago, reuse_detected_at=long_ago,
+                     replaced_by_session_id=used.id, **replaced),
+            _session(phone, "expired, sent again lately", revoked_at=long_ago, reuse_detected_at=lately,
+                     replaced_by_session_id=used.id, **{**replaced, "expires": NOW - timedelta(days=8)}),
             _session(phone, "signed out long ago", revoked_at=long_ago,
                      **{**replaced, "revoked_reason": "logout"}),
         ]
@@ -190,10 +196,11 @@ async def test_a_replaced_session_goes_two_weeks_after_its_replacement_was_used(
 
     deleted = await prune_expired_sessions(build_session_factory(prepared_engine), Settings())
 
-    assert deleted == 3
+    assert deleted == 4
     left = (await db_session.execute(select(AuthSession.refresh_token_hash))).scalars()
     assert sorted(left) == [
-        "its successor unused", "live", "replaced lately", "signed out long ago", "unused", "used",
+        "expired, sent again lately", "its successor unused", "live", "replaced lately",
+        "sent again lately", "signed out long ago", "unused", "used",
     ]
 
 

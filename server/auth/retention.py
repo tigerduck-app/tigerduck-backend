@@ -60,11 +60,11 @@ async def prune_expired_sessions(
     newer = aliased(AuthSession)
     successor = aliased(AuthSession)
     superseded = SessionRevokedReason.superseded.value
+    replaced_cutoff = now - timedelta(days=settings.auth_replaced_session_retention_days)
     # Its successor used, revoked or gone: `_may_rotate_again` is false for good.
     replaced_for_good = and_(
         AuthSession.revoked_reason.in_(REPLACED_REASONS),
-        AuthSession.revoked_at
-        < now - timedelta(days=settings.auth_replaced_session_retention_days),
+        AuthSession.revoked_at < replaced_cutoff,
         ~exists().where(
             successor.id == AuthSession.replaced_by_session_id,
             successor.revoked_at.is_(None),
@@ -75,6 +75,8 @@ async def prune_expired_sessions(
         session_factory,
         AuthSession,
         or_(AuthSession.expires_at < cutoff, replaced_for_good),
+        # A reuse marked on it is what the portal and the reuse metric read.
+        or_(AuthSession.reuse_detected_at.is_(None), AuthSession.reuse_detected_at < replaced_cutoff),
         # A live row pointing at another is in a ring of unused rivals
         # (`_rotate_again`); cut out, a rival used later would not revoke the rest.
         or_(

@@ -1379,6 +1379,35 @@ async def test_a_token_moodle_accepted_again_during_the_run_stays_valid(
     assert (account.credential_status, job.status) == ("active", "pending")
 
 
+async def test_a_token_verified_before_the_run_read_it_is_still_invalidated(
+    db_session, prepared_engine, test_settings, monkeypatch
+):
+    user, account, job = await _setup_user_job(db_session)
+    real_load = executor_module.load_credential
+
+    async def verified_then_load(session, cipher, *, external_account_id):
+        async with prepared_engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE external_accounts SET last_auth_success_at = now() + interval '1 minute'"
+                    " WHERE id = :a"
+                ),
+                {"a": account.id},
+            )
+        return await real_load(session, cipher, external_account_id=external_account_id)
+
+    monkeypatch.setattr(executor_module, "load_credential", verified_then_load)
+    worker = _worker(
+        prepared_engine, test_settings, fetcher=StubFetcher(errors=[MoodleTokenInvalid("dead")])
+    )
+
+    await run_sync_tick(worker)
+
+    await db_session.refresh(account)
+    await db_session.refresh(job)
+    assert (account.credential_status, job.status) == ("invalid", "disabled")
+
+
 # Longer than the pause a 429 starts (sync_job_backoff_base_seconds).
 _PAST_ANY_PAUSE = 3600
 
