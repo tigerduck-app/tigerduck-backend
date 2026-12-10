@@ -69,9 +69,11 @@ class Settings(BaseSettings):
     auth_access_token_ttl_seconds: int = 900  # 15 min
     auth_refresh_token_ttl_days: int = 90
     # Days an auth_sessions row is kept past its expiry, pruned nightly; with
-    # the 90-day token, 97 from issue, past the portal's 91-day activity
-    # chart.
+    # the 90-day token, 97 from issue.
     auth_session_retention_days: int = 7
+    # Days a session replaced by one the client has used is kept past its
+    # replacement, which is most rows: an app renews every 15 minutes.
+    auth_replaced_session_retention_days: int = Field(default=14, ge=1)
     # Days a device_active_days row and a version_reporting_days row are
     # kept, by their day.
     device_active_day_retention_days: int = 365

@@ -28,7 +28,7 @@ from server.auth.schemas import (
     UserOut,
 )
 from server.db import SessionDep
-from server.syncjobs.credentials import revive_credentials
+from server.syncjobs.credentials import credential_holds, revive_credentials
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 logger = structlog.get_logger(__name__)
@@ -210,31 +210,32 @@ async def update_credentials(
         return UpdateCredentialsResponse(updated=False)
     credential = await session.get(ExternalAccountCredential, account.id)
     now = datetime.now(UTC)
-    new_blob = {
-        "token_cache": {
-            "moodle_token": payload.moodle_token,
-            "moodle_private_token": payload.moodle_private_token,
-            "obtained_at": now.isoformat(),
-        },
+    tokens = {
+        "moodle_token": payload.moodle_token,
+        "moodle_private_token": payload.moodle_private_token,
     }
-    encrypted = cipher.encrypt(
-        new_blob, build_credential_aad(account.id, account.provider)
-    )
-    if credential is None:
-        credential = ExternalAccountCredential(
-            external_account_id=account.id,
-            encryption_key_id=encrypted.key_id,
-            ciphertext=encrypted.ciphertext,
-            nonce=encrypted.nonce,
-            aad=encrypted.aad,
+    # An app sends its token on every return to the foreground, most often
+    # the one already stored.
+    if credential is None or not credential_holds(cipher, credential, tokens):
+        encrypted = cipher.encrypt(
+            {"token_cache": {**tokens, "obtained_at": now.isoformat()}},
+            build_credential_aad(account.id, account.provider),
         )
-        session.add(credential)
-    else:
-        credential.encryption_key_id = encrypted.key_id
-        credential.ciphertext = encrypted.ciphertext
-        credential.nonce = encrypted.nonce
-        credential.aad = encrypted.aad
-        credential.rotated_at = now
+        if credential is None:
+            credential = ExternalAccountCredential(
+                external_account_id=account.id,
+                encryption_key_id=encrypted.key_id,
+                ciphertext=encrypted.ciphertext,
+                nonce=encrypted.nonce,
+                aad=encrypted.aad,
+            )
+            session.add(credential)
+        else:
+            credential.encryption_key_id = encrypted.key_id
+            credential.ciphertext = encrypted.ciphertext
+            credential.nonce = encrypted.nonce
+            credential.aad = encrypted.aad
+            credential.rotated_at = now
 
     account.last_auth_success_at = now
     await revive_credentials(session, account)

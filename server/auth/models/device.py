@@ -197,6 +197,13 @@ class AuthSession(Base):
     issued_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # The sign-in this session descends from, carried through each rotation,
+    # since the sessions before it are pruned (server/auth/retention.py).
+    # Null where it is not known: a session from before the column that
+    # the migration left, and those rotated from one.
+    signed_in_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

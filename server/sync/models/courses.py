@@ -58,7 +58,6 @@ class UserCourse(Base):
     classroom_map: Mapped[dict] = mapped_column(
         JSONB, default=dict, server_default="{}"
     )
-    raw_payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     enrollment_status: Mapped[str] = mapped_column(
         String(32),
         default=EnrollmentStatus.enrolled.value,

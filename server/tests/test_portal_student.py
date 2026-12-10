@@ -113,18 +113,21 @@ async def _history(db_session, user: User, phone: UserDevice) -> None:
     await db_session.flush()
     first = AuthSession(
         user_id=user.id, device_id=phone.id, refresh_token_hash="a",
-        issued_at=NOW - timedelta(days=3), expires_at=NOW + timedelta(days=27),
+        issued_at=NOW - timedelta(days=3), signed_in_at=NOW - timedelta(days=3),
+        expires_at=NOW + timedelta(days=27),
         revoked_at=NOW - timedelta(days=2), revoked_reason="rotated",
     )
     db_session.add(first)
     await db_session.flush()
     second = AuthSession(
         user_id=user.id, device_id=phone.id, refresh_token_hash="b",
-        issued_at=NOW - timedelta(days=2), expires_at=NOW + timedelta(days=28),
+        issued_at=NOW - timedelta(days=2), signed_in_at=NOW - timedelta(days=3),
+        expires_at=NOW + timedelta(days=28),
     )
     ended = AuthSession(
         user_id=user.id, device_id=phone.id, refresh_token_hash="c",
-        issued_at=NOW - timedelta(days=10), expires_at=NOW + timedelta(days=20),
+        issued_at=NOW - timedelta(days=10), signed_in_at=NOW - timedelta(days=10),
+        expires_at=NOW + timedelta(days=20),
         revoked_at=NOW - timedelta(days=9), revoked_reason="logout",
     )
     db_session.add_all([
@@ -171,13 +174,19 @@ async def test_the_timeline_merges_its_sources_newest_first_by_pages(
 async def test_entries_of_one_instant_are_split_across_pages_without_loss(
     pool, db_session, monkeypatch
 ):
-    user, phone = await _student(db_session)
+    user, _ = await _student(db_session)
+    devices = [
+        UserDevice(user_id=user.id, client_device_id=f"T-{i}", platform="ios") for i in range(3)
+    ]
+    db_session.add_all(devices)
+    await db_session.flush()
     db_session.add_all(
         AuthSession(
-            user_id=user.id, device_id=phone.id, refresh_token_hash=f"t{i}",
-            issued_at=NOW - timedelta(hours=1), expires_at=NOW + timedelta(days=30),
+            user_id=user.id, device_id=device.id, refresh_token_hash=f"t{i}",
+            issued_at=NOW - timedelta(hours=1), signed_in_at=NOW - timedelta(hours=1),
+            expires_at=NOW + timedelta(days=30),
         )
-        for i in range(3)
+        for i, device in enumerate(devices)
     )
     await db_session.commit()
     monkeypatch.setattr(routes, "PAGE", 2)
@@ -366,6 +375,8 @@ async def test_the_records_show_on_the_student_page(pool, db_session):
         (NOW - timedelta(hours=2), "login", "moodle_verification_failed"),
         (NOW - timedelta(minutes=90), "refresh", "refresh_duplicate"),
         (NOW - timedelta(hours=1), "login", "moodle_invalid_token"),
+        # Answered by the token Moodle accepted since.
+        (NOW - timedelta(minutes=30), "credentials", "moodle_invalid_token"),
     ):
         await pool.execute(
             "INSERT INTO auth_attempts (user_id, device_id, stage, code, at)"
@@ -374,6 +385,10 @@ async def test_the_records_show_on_the_student_page(pool, db_session):
     db_session.add(AuthSession(
         user_id=user.id, device_id=phone.id, refresh_token_hash="r",
         issued_at=NOW - timedelta(hours=2, minutes=30), expires_at=NOW + timedelta(days=30),
+    ))
+    db_session.add(ExternalAccount(
+        user_id=user.id, provider="ntust_sso", external_user_id="b11000001",
+        last_auth_success_at=NOW - timedelta(minutes=10),
     ))
     await db_session.commit()
     await pool.execute(

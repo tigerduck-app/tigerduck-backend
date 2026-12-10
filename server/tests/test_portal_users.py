@@ -25,6 +25,7 @@ from portal.app.routes.users import get_user, user_stats  # noqa: E402
 from server.academic_calendar.models import CourseChange, SemesterTerm  # noqa: E402
 from server.auth.models import (  # noqa: E402
     AuthSession,
+    DeviceActiveDay,
     DevicePushToken,
     ExternalAccount,
     ExternalAccountCredential,
@@ -90,15 +91,6 @@ async def _user(
     return user
 
 
-def _session(user: User, issued_at: datetime) -> AuthSession:
-    return AuthSession(
-        user_id=user.id,
-        refresh_token_hash=f"{user.id}-{issued_at.isoformat()}",
-        issued_at=issued_at,
-        expires_at=issued_at + timedelta(days=30),
-    )
-
-
 async def _sync_job(db_session, user: User, status: str) -> None:
     account_id = await db_session.scalar(
         select(ExternalAccount.id).where(ExternalAccount.user_id == user.id)
@@ -135,36 +127,42 @@ def _delivery(job: PushJob, status: str, *, device: UserDevice | None = None) ->
     )
 
 
-async def test_daily_active_users_count_session_renewals_by_taipei_day(
+async def test_daily_active_users_count_the_days_their_devices_were_seen(
     db_session, portal_pool
 ):
     now = datetime.now(UTC)
     active = await _user(db_session, "a1")
     earlier = await _user(db_session, "a2")
     gone = await _user(db_session, "a3", deleted_at=now)
-    db_session.add_all(
-        [
-            _session(active, now),
-            _session(active, now - timedelta(minutes=5)),
-            _session(earlier, now - timedelta(days=10)),
-            _session(gone, now),
-        ]
-    )
+    for user, days_ago, devices in ((active, 0, 2), (earlier, 10, 1), (gone, 0, 1)):
+        for n in range(devices):
+            device = UserDevice(user_id=user.id, client_device_id=f"d{n}", platform="ios")
+            db_session.add(device)
+            await db_session.flush()
+            seen = now - timedelta(days=days_ago)
+            db_session.add(DeviceActiveDay(
+                device_id=device.id, day=_today() - timedelta(days=days_ago), first_at=seen, last_at=seen,
+            ))
+    # Another student signed in on this one's device, which deleted it.
+    left = await _user(db_session, "a4")
+    db_session.add(AuthSession(
+        user_id=left.id, device_id=None, refresh_token_hash="left", issued_at=now,
+        expires_at=now + timedelta(days=90), revoked_at=now, revoked_reason="logout",
+    ))
     await db_session.commit()
 
     stats = await user_stats(pool=portal_pool)
 
     daily = stats["active"]["daily"]
     assert len(daily) == 90
-    assert daily[-1] == {"day": _today(), "users": 1}
-    ten_days_ago = (now - timedelta(days=10)).astimezone(_TAIPEI).date()
-    assert {"day": ten_days_ago, "users": 1} in daily
-    assert stats["active"]["last_7d"] == 1
-    assert stats["users"]["total"] == 2
-    assert stats["users"]["new_7d"] == 2
+    assert daily[-1] == {"day": _today(), "users": 2}
+    assert {"day": _today() - timedelta(days=10), "users": 1} in daily
+    assert stats["active"]["last_7d"] == 2
+    assert stats["users"]["total"] == 3
+    assert stats["users"]["new_7d"] == 3
     weekly = stats["users"]["weekly"]
     assert len(weekly) == 12
-    assert weekly[-1]["users"] == 2
+    assert weekly[-1]["users"] == 3
     assert weekly[-1]["week"].isoweekday() == 1
 
 

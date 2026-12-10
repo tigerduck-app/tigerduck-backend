@@ -30,7 +30,7 @@ TigerDuck Backend 是 [TigerDuck](https://github.com/tigerduck-app/tigerduck-app
 
 ### 🔐 帳號與認證（`server/auth/`）
 - **登入** — App 自行完成 NTUST SSO，再把 Moodle token 交給後端驗證身分，避免觸發學校的 IP rate limit。後端不會拿密碼登入：沒帶 Moodle token 的登入回 `400 moodle_token_required`，一併送來的密碼一律忽略。連不上 Moodle，或 Moodle 回的錯誤與 token 無關（例如維護模式）時回 `503 moodle_unreachable`，只有 Moodle 拒絕的 token 才回 `401 moodle_verification_failed`。不論有沒有帶 token，每次嘗試都計入依 IP 與學號的登入限流
-- **Token** — 短效 JWT access token + 90 天 refresh token rotation。被 rotation 換掉的 token 再送來時，只要它換出的 session 都還沒用過，就每次再 rotation 一次（最多保留最新的 16 組），直到 token 本身過期；這些 session 最先被使用的那組會讓其餘失效，所以晚到的重複 refresh 不會讓 client 手上的那組 token 失效。已有一組用過之後，舊 token 回 `401 session_revoked`，不撤銷任何 session。登入會結束同一帳號在該裝置（`client_device_id`）上的其他有效 session，它們的 token 同樣回 `401 session_revoked`
+- **Token** — 短效 JWT access token + 90 天 refresh token rotation。被 rotation 換掉的 token 再送來時，只要它換出的 session 都還沒用過，就每次再 rotation 一次（最多保留最新的 16 組），直到 token 本身過期；這些 session 最先被使用的那組會讓其餘失效，所以晚到的重複 refresh 不會讓 client 手上的那組 token 失效。已有一組用過之後，舊 token 回 `401 session_revoked`，不撤銷任何 session；被換掉兩週後該筆 session 會刪除，之後回 `401 invalid_refresh_token`。登入會結束同一帳號在該裝置（`client_device_id`）上的其他有效 session，它們的 token 同樣回 `401 session_revoked`
 - **憑證保管** — 只存 Moodle token，以 AES-256-GCM + per-row AAD 加密（支援金鑰輪替），供伺服器端代抓使用；不保存 NTUST 密碼
 - **裝置管理** — `/v3/devices` 註冊使用者裝置與 push token（standard / live_activity_update）；刪除裝置同步撤銷 session 並失效 token；裝置回報語系與硬體型號，並各自帶有同步與推播開關（作業提醒、即時動態、公告推播等）
 
@@ -213,6 +213,7 @@ Dashboard 都在 **TigerDuck** 資料夾，每張右上角的 TigerDuck 選單�
 - **sql-exporter**：每 30 秒用 SQL 取一次 app 層的數字（線上裝置、推播佇列、同步工作⋯），讓它們有歷史。查詢都在 `monitoring/sql-exporter/collectors/`。
 - **Backend `:9000/metrics`**（`server/metrics.py`）：HTTP、排程、DB pool、APNs / FCM / LLM 耗時。這個 port 只綁在 backend 於內部 `tigerduck-monitoring` 網路上的位址（`TIGERDUCK_METRICS_HOST`），`proxy-net` 上的東西都連不到；對外的 `:40000` 永遠不回應 `/metrics`。
 - **Grafana 的 SQL datasource**：表格類 panel 直接讀資料庫，用唯讀的 `tigerduck_monitor` role；這個 role 由一次性的 `monitor-role` service 在每次 `./start.sh` 時建立或更新。它有自己的密碼（`TIGERDUCK_MONITOR_DB_PASSWORD`，沒設的話 `./start.sh` 會產生一組寫進 `.env`），並有 30 秒的 statement timeout，重的查詢不會卡住 migration 要等的 lock。
+- **pg_stat_statements**：Postgres 啟動時載入這個函式庫，`monitor-role` 在 `stats` schema 建立 extension；Postgres dashboard 依總耗時列出各個 statement。數字會一直累計到執行 `pg_stat_statements_reset()` 為止，正常重啟不會歸零。
 - **Alloy → Loki**：透過 docker socket 收每個 container 的輸出。
 
 從 Prometheus 畫的圖從第一次部署監控那天開始累積；SQL panel 則是資料表裡有什麼就顯示什麼。

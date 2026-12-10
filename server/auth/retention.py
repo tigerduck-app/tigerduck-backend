@@ -1,12 +1,15 @@
 """Prune auth_sessions rows `auth_session_retention_days` past their expiry,
-and the device history: active days, app version reports, the accounts
-active per 5 minutes, retired devices and push tokens that are no longer
-active.
+replaced ones sooner, and the device history: active days, app version
+reports, the accounts active per 5 minutes, retired devices and push tokens
+that are no longer active.
 
 A session row matters to the refresh path until its token expires: before
 then, the token presented again may be rotated again or must be refused as a
 reuse (`_handle_revoked_reuse` in server/auth/service.py); after it, every
-answer is a 401. The session reauth scan (server/push/session_reauth.py)
+answer is a 401. A replaced session whose replacement the client has used
+is never rotated again, so it goes `auth_replaced_session_retention_days`
+after it was replaced; its token sent after that is refused as unknown, not
+as a reuse. The session reauth scan (server/push/session_reauth.py)
 reads a device's newest session for longer. The days a device was active are
 in `device_active_days`, written as the activity happens
 (server/auth/activity.py).
@@ -40,6 +43,7 @@ from server.auth.models import (
     UserDevice,
     VersionReportingDay,
 )
+from server.auth.service import REPLACED_REASONS
 from server.config import Settings
 from server.db import delete_in_batches, lift_timeouts, session_scope
 from server.push.session_reauth import GIVE_UP_AFTER
@@ -54,11 +58,25 @@ async def prune_expired_sessions(
     now = datetime.now(UTC)
     cutoff = now - timedelta(days=settings.auth_session_retention_days)
     newer = aliased(AuthSession)
+    successor = aliased(AuthSession)
     superseded = SessionRevokedReason.superseded.value
+    replaced_cutoff = now - timedelta(days=settings.auth_replaced_session_retention_days)
+    # Its successor used, revoked or gone: `_may_rotate_again` is false for good.
+    replaced_for_good = and_(
+        AuthSession.revoked_reason.in_(REPLACED_REASONS),
+        AuthSession.revoked_at < replaced_cutoff,
+        ~exists().where(
+            successor.id == AuthSession.replaced_by_session_id,
+            successor.revoked_at.is_(None),
+            successor.first_used_at.is_(None),
+        ),
+    )
     deleted, stopped_early = await delete_in_batches(
         session_factory,
         AuthSession,
-        AuthSession.expires_at < cutoff,
+        or_(AuthSession.expires_at < cutoff, replaced_for_good),
+        # A reuse marked on it is what the portal and the reuse metric read.
+        or_(AuthSession.reuse_detected_at.is_(None), AuthSession.reuse_detected_at < replaced_cutoff),
         # A live row pointing at another is in a ring of unused rivals
         # (`_rotate_again`); cut out, a rival used later would not revoke the rest.
         or_(
@@ -85,6 +103,7 @@ async def prune_expired_sessions(
         stopped_early=stopped_early,
         cutoff=cutoff.isoformat(),
         retention_days=settings.auth_session_retention_days,
+        replaced_retention_days=settings.auth_replaced_session_retention_days,
     )
     return deleted
 

@@ -115,7 +115,8 @@ async def upload_assignments(
                 if getattr(row, name) != value:
                     setattr(row, name, value)
                     fields.append(name)
-            row.last_seen_at = now
+            if fields:
+                row.last_seen_at = now
         # No fetch writes a grade; an upload without one has none to tell.
         if a.grade is not None and a.grade != row.provider_grade:
             row.provider_grade = a.grade

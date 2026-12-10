@@ -440,12 +440,12 @@ WHERE $__timeFilter(created_at)
 GROUP BY 1
 ORDER BY 1
 """, fmt="time_series")], bars=True,
-    desc="Logins plus refresh-token rotations. Access tokens last 15 minutes, so an app in use rotates a few times an hour: a rough activity signal."), 8, 8)
+    desc="Logins plus refresh-token rotations. Access tokens last 15 minutes, so an app in use rotates a few times an hour: a rough activity signal. Complete for the last 14 days only: a replaced session is deleted after that."), 8, 8)
 L.add(series("Replaced refresh tokens sent again", LOKI, [loki(
     'sum by (event) (count_over_time({service="backend"} |= "auth.refresh." | json event="event"'
-    ' | event=~"auth.refresh.(grace_retry|lost_rotation_recovered|duplicate_refused|reuse_detected)" [$__auto]))',
+    ' | event=~"auth.refresh.(grace_retry|lost_rotation_recovered|duplicate_refused|reuse_detected|unknown_token)" [$__auto]))',
     "{{event}}")], bars=True, stacked=True,
-    desc="From the backend log. grace_retry and lost_rotation_recovered rotated the token again for an app that lost the reply, within or after the 60-second grace; duplicate_refused and reuse_detected refused it. Not affected by the filters."), 24, 8)
+    desc="From the backend log. grace_retry and lost_rotation_recovered rotated the token again for an app that lost the reply, within or after the 60-second grace; duplicate_refused and reuse_detected refused it; unknown_token is a token the backend holds no session for, which a replaced one becomes two weeks after its replacement. Not affected by the filters."), 24, 8)
 
 L.row("Breakdown")
 L.add(pie("Platform", PG, [sql(f"SELECT ud.platform AS \"platform\", count(*) AS \"devices\" {FROM_DEV} WHERE {DEV_FILTER} GROUP BY 1 ORDER BY 2 DESC")]), 6, 8)
@@ -1093,6 +1093,20 @@ L.add(bargauge("Largest tables", PROM, [prom(
 L.add(bargauge("Dead rows", PROM, [prom(
     f"topk(10, pg_stat_user_tables_n_dead_tup{{{DB}}} > 0)", "{{relname}}", instant=True)], "short",
     desc="Rows waiting for vacuum. A table that keeps growing here isn't being vacuumed often enough. Empty is good."), 8, 8)
+L.row("Statements")
+L.add(table("Statements by total time", PG, [sql("""
+SELECT left(regexp_replace(s.query, '\\s+', ' ', 'g'), 200) AS "statement",
+       s.calls AS "calls",
+       round(s.total_exec_time::numeric / 1000, 1) AS "total",
+       round(s.mean_exec_time::numeric, 2) AS "mean",
+       s.rows AS "rows"
+FROM stats.pg_stat_statements s
+JOIN pg_database d ON d.oid = s.dbid
+WHERE d.datname = current_database()
+ORDER BY s.total_exec_time DESC
+LIMIT 50
+""")], units={"total": "s", "mean": "ms"},
+    desc="From pg_stat_statements, counted since the statistics were last reset (stats_reset in stats.pg_stat_statements_info); a clean restart keeps them. Values in a statement are replaced by placeholders. Not affected by the time range."), 24, 12)
 dashboards["postgres"] = dashboard(
     "tigerduck-postgres", "Postgres", "Server health for tigerduck-db: connections, transactions, locks and sizes.",
     L.panels, "now-6h")

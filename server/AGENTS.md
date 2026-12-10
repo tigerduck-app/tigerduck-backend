@@ -125,8 +125,6 @@ server/
 │   ├── custom_push_targeting.py   # who a custom push reaches: signed-in devices by the
 │   │                              #   pipeline's `deliverable`, anonymous ones for the
 │   │                              #   bulletin dispatcher
-│   ├── custom_push_dispatcher.py  # drains the legacy custom_push_dispatches table on a
-│   │                              #   tick; nothing writes that table any more
 │   └── retention.py           # prune terminal push_jobs
 ├── bulletins/
 │   ├── scraper.py             # NTUST HTML → metadata
