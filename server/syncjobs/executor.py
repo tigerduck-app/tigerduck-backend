@@ -599,10 +599,10 @@ async def _lock_owned_job(
 
 async def _start_run(
     worker: SyncWorker, *, job_id: int, run_id: int
-) -> tuple[str, uuid.UUID, str, bytes] | None:
-    """The job's type, user and Moodle token, and the nonce of the stored
-    credential it came from, read and logged in a transaction of its own;
-    None if the job is no longer this worker's."""
+) -> tuple[str, uuid.UUID, str, ReadCredential] | None:
+    """The job's type, user and Moodle token, and what a rejection of that
+    token compares, read and logged in a transaction of its own; None if the
+    job is no longer this worker's."""
     from .log_entries import log_sync
 
     async with session_scope(worker.session_factory) as session:
