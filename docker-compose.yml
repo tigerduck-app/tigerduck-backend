@@ -39,7 +39,14 @@ services:
     networks: [tigerduck-db]
     # pg_stat_statements counts every statement only when loaded at start;
     # monitor-role.sh creates its extension, and the Postgres dashboard reads it.
-    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
+    # It keeps a utility statement's text as written, an ALTER ROLE's password
+    # included, so those are not tracked.
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track_utility=off
     # A stop waits for the shutdown checkpoint; compose kills after 10 seconds
     # by default, which leaves crash recovery to the next start.
     stop_grace_period: 2m

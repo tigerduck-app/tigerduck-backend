@@ -96,6 +96,19 @@ async def test_upgrade_fills_the_sign_in_time_and_survives_a_rerun(migration_db_
         async with engine.connect() as conn:
             assert [tuple(r) for r in await conn.execute(text(_STARTS))] == _FILLED
 
+        # The same after the purge took the session that signed in.
+        times = "SELECT refresh_token_hash, signed_in_at FROM auth_sessions ORDER BY 1"
+        _alembic(migration_db_url, "stamp", BEFORE)
+        async with engine.begin() as conn:
+            await conn.execute(text("DELETE FROM auth_sessions WHERE refresh_token_hash = 'origin'"))
+            filled = [tuple(r) for r in await conn.execute(text(times))]
+            await conn.execute(
+                text("UPDATE auth_sessions SET signed_in_at = NULL WHERE refresh_token_hash = 'live'")
+            )
+        _alembic(migration_db_url, "upgrade", REVISION)
+        async with engine.connect() as conn:
+            assert [tuple(r) for r in await conn.execute(text(times))] == filled
+
         _alembic(migration_db_url, "downgrade", BEFORE)
         async with engine.connect() as conn:
             columns = await conn.scalar(

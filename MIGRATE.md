@@ -44,7 +44,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   5,000, and the next night's goes on if it stops early; take a backup
   first. The file does not shrink by itself; the space is reused.
 - A replaced token sent again after that gets 401 `invalid_refresh_token`,
-  not `session_revoked`, and is logged as `auth.refresh.unknown_token`.
+  not `session_revoked`, and is logged as `auth.refresh.unknown_token`
+  without an account: it is no longer counted as a reuse. A session a reuse
+  was marked on is kept two weeks from the mark.
 - No row is rewritten without a change: the Moodle assignment job stamps an
   assignment only with a change, `PATCH /auth/credentials` keeps the stored
   credential when the token is the one it holds, and a course upload leaves
@@ -64,7 +66,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   c4e8b1a6d3f7`, check out 4.14.0 and run `./start.sh`. Postgres restarts
   without the library, and the extension stays unused. 4.14.0 ignores the
   new column; the sessions the purge deleted come back only from the backup,
-  and none of them could still be used.
+  and none of them could still be used. While 4.14.0 runs, its portal dates
+  a sign-in whose first session was deleted by the oldest one left.
 
 ## Upgrading to 4.14.0
 

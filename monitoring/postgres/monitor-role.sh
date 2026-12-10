@@ -42,7 +42,8 @@ psql -v ON_ERROR_STOP=1 -v pw="$MONITOR_DB_PASSWORD" <<'SQL'
 -- Re-granting an existing membership is a NOTICE on every run after the first.
 SET client_min_messages = warning;
 -- pg_stat_statements keeps a utility statement's text as written, the
--- password below included.
+-- password below included. docker-compose.yml turns that off for the server;
+-- this covers one started without it.
 SET pg_stat_statements.track_utility = off;
 SELECT 'CREATE ROLE tigerduck_monitor'
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'tigerduck_monitor')

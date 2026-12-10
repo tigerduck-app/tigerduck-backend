@@ -129,6 +129,15 @@ def default_worker_id() -> str:
 
 
 @dataclass(frozen=True)
+class ReadCredential:
+    """What a run read with its token, for a rejection to compare: the stored
+    credential's nonce and when Moodle last accepted the account's token."""
+
+    nonce: bytes
+    verified_at: datetime | None
+
+
+@dataclass(frozen=True)
 class SyncWorker:
     session_factory: async_sessionmaker[AsyncSession]
     settings: Settings
@@ -378,12 +387,12 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
     """Run one claimed job: read its token, fetch from Moodle with no
     transaction open, then store the result under the job's row lock again,
     re-checked, since the claim may have been taken back meanwhile."""
-    credential_nonce = None
+    read_credential = None
     try:
         started = await _start_run(worker, job_id=job_id, run_id=run_id)
         if started is None:
             return
-        job_type, user_id, token, credential_nonce = started
+        job_type, user_id, token, read_credential = started
         now = datetime.now(UTC)
         names: list[str] = []
         userids: list[int] = []
@@ -514,7 +523,7 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
         await _handle_moodle_failure(
             worker, job_id=job_id, run_id=run_id,
             error=ERROR_CREDENTIAL_INVALID, detail=exc.reason,
-            is_token_invalid=True, credential_nonce=credential_nonce,
+            is_token_invalid=True, read_credential=read_credential,
         )
     except MoodleRateLimited:
         pause = worker.settings.sync_job_backoff_base_seconds
@@ -601,16 +610,15 @@ async def _start_run(
         if owned is None:
             return None
         job, _run = owned
-        _account, credential, blob = await load_credential(
+        account, credential, blob = await load_credential(
             session, worker.cipher, external_account_id=job.external_account_id
         )
-        # One row read gives both the token and the nonce a rejection compares.
-        nonce = credential.nonce
+        read = ReadCredential(credential.nonce, account.last_auth_success_at)
         token = moodle_token_of(blob)
         await log_sync(session, user_id=job.user_id, source="executor",
                        message=f"Job started: {job.job_type}",
                        detail={"job_id": job.id, "run_id": run_id})
-        return job.job_type, job.user_id, token, nonce
+        return job.job_type, job.user_id, token, read
 
 
 async def _drop_courses_left_out(
@@ -862,7 +870,7 @@ async def _handle_moodle_failure(
     detail: str | None = None,
     is_token_invalid: bool,
     keep_retrying: bool = False,
-    credential_nonce: bytes | None = None,
+    read_credential: ReadCredential | None = None,
 ) -> None:
     """Check availability windows before disabling a sync job.
 
@@ -903,7 +911,7 @@ async def _handle_moodle_failure(
         await _record_failure(
             worker, job_id=job_id, run_id=run_id,
             error=error, disable=True, detail=detail,
-            credential_nonce=credential_nonce,
+            read_credential=read_credential,
         )
     else:
         await _record_failure(
@@ -915,21 +923,19 @@ async def _handle_moodle_failure(
 async def _rejected_token_still_stored(
     session: AsyncSession,
     external_account_id: int,
-    credential_nonce: bytes | None,
-    run_started_at: datetime | None,
+    read: ReadCredential | None,
 ) -> bool:
-    """Whether the credential stored under `credential_nonce` is still the
-    account's and unverified since the run began: the app may have stored a
-    fresh token, or had Moodle accept the same one, while Moodle rejected
-    it here. The account row is locked before the credential's, the order
-    PATCH /v3/auth/credentials writes them in."""
+    """Whether the credential the run read is still the account's and
+    unverified since: the app may have stored a fresh token, or had Moodle
+    accept the same one, while Moodle rejected it here. The account row is
+    locked before the credential's, the order PATCH /v3/auth/credentials
+    writes them in."""
     account = await session.get(
         ExternalAccount, external_account_id, with_for_update=True, populate_existing=True
     )
-    if credential_nonce is None:
+    if read is None:
         return True
-    verified_at = account.last_auth_success_at if account is not None else None
-    if run_started_at is not None and verified_at is not None and verified_at > run_started_at:
+    if account is not None and account.last_auth_success_at != read.verified_at:
         return False
     credential = await session.get(
         ExternalAccountCredential,
@@ -937,7 +943,7 @@ async def _rejected_token_still_stored(
         with_for_update=True,
         populate_existing=True,
     )
-    return credential is not None and credential.nonce == credential_nonce
+    return credential is not None and credential.nonce == read.nonce
 
 
 async def _record_failure(
@@ -949,13 +955,13 @@ async def _record_failure(
     disable: bool = False,
     detail: str | None = None,
     keep_retrying: bool = False,
-    credential_nonce: bytes | None = None,
+    read_credential: ReadCredential | None = None,
 ) -> None:
     """Record a failure in a FRESH session — the work session may have
     rolled back (or be poisoned by a DB error).
 
     `disable` invalidates the account's credential only while the rejected
-    token, the one stored under `credential_nonce`, is still the stored
+    token, the one `read_credential` names, is still the stored
     one; a token the app stored since is left alone and the job retried.
 
     With `keep_retrying`, a job past its max_attempts is not left 'failed'
@@ -986,8 +992,7 @@ async def _record_failure(
         job.last_error = error
 
         if disable and await _rejected_token_still_stored(
-            session, job.external_account_id, credential_nonce,
-            run.started_at if run is not None else None,
+            session, job.external_account_id, read_credential
         ):
             # Keep the ORM object in line with the bulk UPDATE inside
             # mark_credentials_invalid — later code in this session must
