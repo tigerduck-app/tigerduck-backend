@@ -91,7 +91,7 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q69). Open ite
     years (156 files, up to about 120 GB). It restores without restic.
   - Off-site total about 145-190 GB of 500 GB.
   - **R2, free tier only:** the last 30 days of the restic repository plus the latest full file,
-    about 4 GB, held under 9 GB.
+    about 4 GB, held under 9.5 GB.
   - **Verification:** every Sunday the week's full file and the latest snapshot are each restored
     into a throwaway database; every month `restic check` reads a 10% data subset.
   - Dumps include all history tables.

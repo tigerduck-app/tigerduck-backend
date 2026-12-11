@@ -57,8 +57,8 @@ DELETIONS_FILE="deletions.jsonl"
 # A user id as the portal writes one, str() of a uuid, or its 32 hex digits.
 USER_ID='[0-9a-fA-F]{8}(-?[0-9a-fA-F]{4}){3}-?[0-9a-fA-F]{12}'
 R2_RETENTION="30d"
-# R2's free tier holds 10 GB; R2's oldest snapshots give way before 9.
-R2_BUDGET_BYTES=9000000000
+# R2's free tier holds 10 GB; R2's oldest snapshots give way before 9.5.
+R2_BUDGET_BYTES=9500000000
 # restic's prune leaves up to 5% of a repository unused by default: the
 # blobs of forgotten snapshots, which must not outlive R2's 30 days.
 PRUNE="--prune --max-unused 0"

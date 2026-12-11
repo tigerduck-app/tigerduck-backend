@@ -731,7 +731,7 @@ Status (phase 2, marked) above today's Export and Restore cards, which move unch
 `Transfer.tsx` (mock mode only adds a branch, since they call `fetch` directly).
 
 - Tiles, each with a state dot and word: last backup (next run, 06:30, 14:30 and 22:30 Taipei),
-  off-site (Not set up until Q35), R2 usage against 9 GB, Sunday restore tests, monthly
+  off-site (Not set up until Q35), R2 usage against 9.5 GB, Sunday restore tests, monthly
   `restic check`, the account-deletion log (Q53), server disk against 100 GB with 20 GB reserved.
 - Copies: off-site restic (append-only, every snapshot 3 years), R2 restic (30 days and the latest
   full file), weekly full file (Sunday 06:30, custom format, GPG, 156 kept), and today's daily R2
@@ -764,7 +764,7 @@ rules are the backend's purges. The backend only reads. Thresholds, shared with 
 | Item | OK | Overdue | Failed |
 | --- | --- | --- | --- |
 | Last backup | success within 8 h 30 min | 8 h 30 min to 16 h 30 min, or the last run failed | over 16 h 30 min, or the last two runs failed |
-| R2 usage | under 8 GB | 8 to 9 GB | over 9 GB |
+| R2 usage | under 8.5 GB | 8.5 to 9.5 GB | over 9.5 GB |
 | Restore tests | passed within 8 days | older than 8 days | the last one failed |
 | restic check | within 35 days | older than 35 days | the last one failed |
 | Deletion log | written since the last full file | | the append failed |
