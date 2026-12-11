@@ -203,7 +203,7 @@ has run.
 
 ## R2's free tier
 
-The guard keeps the whole bucket, the nightly dumps included, under 9 GB
+The guard keeps the whole bucket, the nightly dumps included, under 9.5 GB
 (the free tier is 10 GB): before and after each R2 dump, after its deletion
 log and before the full file (counting last week's out, which it replaces),
 it forgets the oldest of R2's database snapshots and of its deletion logs,
