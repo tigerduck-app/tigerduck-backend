@@ -82,11 +82,15 @@ def make_handler(ocr: ddddocr.DdddOcr) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def main() -> None:
+def digit_reader() -> ddddocr.DdddOcr:
     ocr = ddddocr.DdddOcr(show_ad=False)
     ocr.set_ranges("0123456789")
+    return ocr
+
+
+def main() -> None:
     # Only the backend's internal network reaches the container.
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), make_handler(ocr))
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), make_handler(digit_reader()))
     print(f"captcha-ocr on :{PORT}", flush=True)
     server.serve_forever()
 

@@ -100,6 +100,9 @@ class CaptchaReader:
                 response = await client.post(
                     "/v1/read", content=image, headers={"Content-Type": "image/png"}
                 )
+        except (httpx.ConnectTimeout, httpx.PoolTimeout):
+            # The image never left: nothing was read.
+            raise CaptchaUnavailable from None
         except httpx.TimeoutException:
             raise CaptchaTimedOut from None
         except httpx.HTTPError:

@@ -36,6 +36,7 @@ jobs:
       server: ${{ steps.paths.outputs.server }}
       web: ${{ steps.paths.outputs.web }}
       app: ${{ steps.paths.outputs.app }}
+      ocr: ${{ steps.paths.outputs.ocr }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -52,13 +53,14 @@ jobs:
           printf '%s\n' "$files"
           any() { grep -q . && echo true || echo false; }
           if printf '%s\n' "$files" | grep -qx '\.github/workflows/ci\.yaml'; then
-            printf 'server=true\nweb=true\napp=true\n' >> "$GITHUB_OUTPUT"
+            printf 'server=true\nweb=true\napp=true\nocr=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           {
             echo "server=$(printf '%s\n' "$files" | grep -vE '^portal/web/' | any)"
             echo "web=$(printf '%s\n' "$files" | grep -E '^portal/(web/|app/operator_text\.json$)' | any)"
             echo "app=$(printf '%s\n' "$files" | grep -E '^portal/' | grep -vE '^portal/web/' | any)"
+            echo "ocr=$(printf '%s\n' "$files" | grep -E '^ocr/' | any)"
           } >> "$GITHUB_OUTPUT"
 
   server-tests:
@@ -172,3 +174,26 @@ jobs:
         # No database: the tests drive routes that only read settings and
         # request headers.
         run: uv run --frozen pytest -q
+
+  captcha-ocr:
+    needs: changes
+    if: needs.changes.outputs.ocr == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ocr
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: ocr/uv.lock
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Read a drawn captcha with the pinned reader
+        run: uv run --frozen python -m unittest -v test_serve.py

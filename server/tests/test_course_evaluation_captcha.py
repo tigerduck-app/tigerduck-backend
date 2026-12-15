@@ -60,9 +60,9 @@ def service(answer, status: int = 200) -> CaptchaReader:
     return reader
 
 
-def down() -> CaptchaReader:
+def down(error: type[httpx.TransportError] = httpx.ConnectError) -> CaptchaReader:
     def handle(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("refused", request=request)
+        raise error("unreachable", request=request)
 
     return CaptchaReader("http://captcha-ocr:40003", transport=httpx.MockTransport(handle))
 
@@ -174,7 +174,10 @@ async def test_a_body_that_is_not_a_small_png_is_refused_uncounted(client) -> No
 
 async def test_a_reader_that_is_down_or_unset_answers_503_uncounted(client) -> None:
     session = await login(client)
-    for reader in (down(), service({"error": "x"}, status=500), service(b"not json"), None):
+    for reader in (
+        down(), down(httpx.ConnectTimeout), down(httpx.PoolTimeout),
+        service({"error": "x"}, status=500), service(b"not json"), None,
+    ):
         client.app.state.captcha_reader = reader
         response = await client.post(URL, headers=bearer(session), content=PNG)
         assert (response.status_code, response.json()["error"]) == (503, "captcha_unavailable")
