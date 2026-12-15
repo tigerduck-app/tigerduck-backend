@@ -32,6 +32,35 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.16.0
+
+- One migration, `e9c4a7b2d5f1`, runs on start: it creates `captcha_reads`,
+  one row per course evaluation captcha the backend read for an account,
+  which holds each account to 20 reads in 30 days; older rows are deleted
+  as new reads come in. Safe to run again.
+- **A new container and network.** `captcha-ocr` (built from `ocr/`, ddddocr
+  1.6.1 limited to digits) joins only `tigerduck-ocr`, an internal network
+  the backend also joins; nothing outside reaches it and it has no route
+  out. `./start.sh` builds and starts it. The backend finds it through
+  `TIGERDUCK_CAPTCHA_OCR_URL`, which `docker-compose.yml` sets, so `.env`
+  needs no change. Unset or down, `POST /v4/course-evaluations/captcha`
+  answers 503 and the apps ask the student to type the code.
+- **Reload the classifier's launchd job.** `ai.tigerduck.classifier.plist`
+  now binds the classifier to 127.0.0.1 (OrbStack forwards
+  `host.docker.internal` to the host's loopback). The installed plist is a
+  link to the checkout's, so after the pull run
+  `launchctl bootout gui/$UID/ai.tigerduck.classifier` and
+  `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/ai.tigerduck.classifier.plist`.
+  The backend now sends it 16 posts a request instead of 64.
+- The columns and the `custom_push_dispatches` table 4.15.0 stopped using
+  still stay.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  d2b7f4a9c6e1`, check out 4.15.0, run `./start.sh`, then
+  `docker rm -f tigerduck-captcha-ocr`, since 4.15.0's compose file does
+  not list it and `up` leaves it running. The `captcha_reads` table stays
+  and 4.15.0 ignores it. The classifier keeps its loopback bind, which
+  4.15.0 reaches the same way.
+
 ## Upgrading to 4.15.0
 
 - One migration, `d2b7f4a9c6e1`, runs on start: `auth_sessions` gets
