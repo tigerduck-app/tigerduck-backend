@@ -41,6 +41,7 @@ from server.app_home import models as _app_home_models
 from server import retention_runs as _retention_run_models
 from server import trends as _trend_models
 from server.pen_pals import models as _pen_pal_models
+from server.course_evaluations import models as _course_evaluation_models
 """
 
 

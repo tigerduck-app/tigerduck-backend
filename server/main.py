@@ -57,6 +57,7 @@ from server.routes import bulletins_feed as bulletins_feed_routes
 from server.routes import course_catalog as course_catalog_routes
 from server.routes import app_home as app_home_routes
 from server.routes import crashes as crashes_routes
+from server.routes import course_evaluations as course_evaluations_routes
 from server.routes import pen_pals as pen_pals_routes
 from server.routes import custom_push as custom_push_routes
 from server.routes import student_interventions as student_interventions_routes
@@ -695,6 +696,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.crash_ip_limiter = SlidingWindowLimiter(
         max_attempts=UPLOAD_IP_MAX_CALLS, window_seconds=UPLOAD_WINDOW_SECONDS
     )
+    from server.course_evaluations.captcha import CaptchaReader
+
+    app.state.captcha_reader = (
+        CaptchaReader(settings.captcha_ocr_url) if settings.captcha_ocr_url else None
+    )
     try:
         app.state.credential_cipher = CredentialCipher.from_settings(settings)
     except CredentialCipherError:
@@ -791,6 +797,7 @@ def _mount_api_v4(app: FastAPI, prefix: str) -> None:
         (sync_applies.router, ""),
         (crashes_routes.router, ""),
         (app_home_routes.router, ""),
+        (course_evaluations_routes.router, ""),
         (pen_pals_routes.router, ""),
         (overrides_routes.v4_router, "/sync"),
         (_shared(settings_docs_routes.router), ""),

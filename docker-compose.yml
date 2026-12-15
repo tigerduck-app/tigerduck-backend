@@ -17,6 +17,8 @@
 #                      and the portal to read Loki.
 #   * tigerduck-admin — internal-only bridge between the backend and the
 #                      portal for the backend's operator endpoints (:9001).
+#   * tigerduck-ocr  — internal-only bridge between the backend and
+#                      captcha-ocr, which reads course evaluation captchas.
 #
 # No ports are published to the host for any service. Everything from
 # outside reaches the stack over proxy-net (nginx-proxy-manager / cloudflared).
@@ -85,6 +87,7 @@ services:
         aliases: [tigerduck-internal-metrics]
       tigerduck-admin:
         aliases: [tigerduck-internal-admin]
+      tigerduck-ocr:
     depends_on:
       postgres:
         condition: service_healthy
@@ -92,6 +95,7 @@ services:
     environment:
       TIGERDUCK_METRICS_HOST: tigerduck-internal-metrics
       TIGERDUCK_ADMIN_HOST: tigerduck-internal-admin
+      TIGERDUCK_CAPTCHA_OCR_URL: http://captcha-ocr:40003
       # The proxies whose X-Forwarded-For names the client (server/config.py):
       # nginx-proxy-manager on proxy-net, inside Docker's default address
       # pools. It takes the client from Cloudflare's CF-Connecting-IP and
@@ -120,6 +124,23 @@ services:
       timeout: 5s
       retries: 3
       start_period: 300s
+
+  # Reads the course evaluation captcha for the backend (ocr/serve.py). Only
+  # the backend shares its network, which has no route out.
+  captcha-ocr:
+    build: ./ocr
+    container_name: tigerduck-captcha-ocr
+    restart: unless-stopped
+    networks: [tigerduck-ocr]
+    # It idles at about 70 MB; the bounds keep a bad read from starving the host.
+    mem_limit: 512m
+    cpus: 1
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:40003/health', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   portal:
     build: ./portal
@@ -376,6 +397,9 @@ networks:
     internal: true
   tigerduck-admin:
     name: tigerduck-admin
+    internal: true
+  tigerduck-ocr:
+    name: tigerduck-ocr
     internal: true
   proxy-net:
     external: true

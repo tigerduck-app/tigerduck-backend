@@ -65,6 +65,9 @@ server/
 │                              #   shared.py (what a pen pal reads)
 │                              #   (list, switches, ending, the settings document),
 │                              #   endings.py (the endings a restore repeats)
+├── course_evaluations/        # the course evaluation captcha: model (reads per
+│                              #   account), captcha.py (the ocr/ client, which
+│                              #   reads it trusts, the 30-day quota)
 ├── links/                     # /links/{name} redirects: model, target checks,
 │                              #   rules and the scheduled link checker
 ├── course_announcements/      # first posts of Moodle course news forums: models,
@@ -98,6 +101,7 @@ server/
 │   ├── bulletins_v3.py        # subscriptions + read-state
 │   ├── schedule_v3.py         # /v3/schedule/*
 │   ├── live_activities_v3.py  # /v3/live-activities/register
+│   ├── course_evaluations.py  # /v4/course-evaluations/captcha
 │   ├── pen_pals.py            # /v4/pen-pals: pairing codes, the list, switches, ending,
 │   │                          #   the three reads
 │   └── settings_docs.py       # /v3/settings/*: the user's settings docs (revision CAS)
@@ -189,7 +193,8 @@ the backend, the portal, the one-shot `monitor-role`, `postgres-exporter`,
 `sql-exporter` and Grafana; nothing outside those services reaches it.
 Grafana is the only monitoring service on `proxy-net`, served at
 `<portal host>/grafana` behind Cloudflare Access (it checks the Access
-JWT itself).
+JWT itself). `captcha-ocr` sits alone with the backend on the
+internal-only `tigerduck-ocr` network.
 
 The LLM is an OpenAI-compatible server outside this repository. In
 production it is a service on the host shared with other apps, running

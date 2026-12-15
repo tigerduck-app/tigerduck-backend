@@ -387,6 +387,12 @@ class Settings(BaseSettings):
     # evidence, which quote it. A term with no semester_terms row keeps them.
     announcement_text_retention_days: int = 365
 
+    # --- Course evaluations (`/v4/course-evaluations`, server/course_evaluations/) ---
+    # The captcha reader (ocr/, the captcha-ocr service in docker-compose.yml),
+    # e.g. http://captcha-ocr:40003. Empty answers 503, and the apps ask the
+    # student to type the code.
+    captcha_ocr_url: str = ""
+
     # --- LLM (OpenAI-compatible endpoint: llama.cpp, Gemini, vLLM, ...) ---
     llm_base_url: str = "http://localhost:8080/v1"
     llm_api_key: str = "sk-local"
