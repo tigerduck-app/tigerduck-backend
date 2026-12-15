@@ -52,6 +52,14 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `launchctl bootout gui/$UID/ai.tigerduck.classifier` and
   `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/ai.tigerduck.classifier.plist`.
   The backend now sends it 16 posts a request instead of 64.
+- **Stored Moodle tokens of students with no device go.** The daily
+  retirement of silent devices now also forgets the stored Moodle token of a
+  student left with no device and no session that ran out within the last
+  day, as a sign-out does. Its first run after the upgrade also covers the
+  students retired before it.
+- The backup guard lets the R2 bucket reach 9.5 GB instead of 9 GB, and the
+  portal's warning band moves to 8.5 to 9.5 GB. The launchd jobs run the
+  checkout's script, so the pull is enough.
 - The columns and the `custom_push_dispatches` table 4.15.0 stopped using
   still stay.
 - Rollback: `docker compose run --rm --no-deps backend alembic stamp
@@ -59,7 +67,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   `docker rm -f tigerduck-captcha-ocr`, since 4.15.0's compose file does
   not list it and `up` leaves it running. The `captcha_reads` table stays
   and 4.15.0 ignores it. The classifier keeps its loopback bind, which
-  4.15.0 reaches the same way.
+  4.15.0 reaches the same way. Moodle tokens the retirement forgot come
+  back only from the backup, and those students have no device to use them.
 
 ## Upgrading to 4.15.0
 
