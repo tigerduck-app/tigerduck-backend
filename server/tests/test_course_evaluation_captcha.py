@@ -131,6 +131,7 @@ async def test_an_image_the_service_cannot_decode_is_refused_uncounted(client) -
     response = await client.post(URL, headers=bearer(session), content=PNG)
 
     assert (response.status_code, response.json()["error"]) == (422, "invalid_captcha")
+    assert response.headers["cache-control"] == "no-store"
     assert await reads_of(client, session["user"]["id"]) == 0
 
 
@@ -146,6 +147,7 @@ async def test_a_read_that_times_out_answers_503_and_counts(client) -> None:
     response = await client.post(URL, headers=bearer(session), content=PNG)
 
     assert (response.status_code, response.json()["error"]) == (503, "captcha_unavailable")
+    assert response.headers["cache-control"] == "no-store"
     assert await reads_of(client, session["user"]["id"]) == 1
 
 
@@ -211,6 +213,7 @@ async def test_the_twenty_first_read_in_30_days_is_refused(client) -> None:
 
     assert (last.status_code, last.json()) == (200, {"code": "4574"})
     assert (refused.status_code, refused.json()["error"]) == (429, "too_many_captcha_reads")
+    assert refused.headers["cache-control"] == "no-store"
     assert theirs.status_code == 200
     assert len(reader.seen) == 2
     assert await reads_of(client, me["user"]["id"]) == 20
