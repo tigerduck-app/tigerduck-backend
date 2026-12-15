@@ -6,7 +6,7 @@ Version-controlled launchd plists for TigerDuck services that run NATIVE on the 
 
 The bulletin classifier's LLM is not part of this repository. The backend calls the OpenAI-compatible server that `TIGERDUCK_LLM_BASE_URL`, `TIGERDUCK_LLM_MODEL` and `TIGERDUCK_LLM_API_KEY` in `.env` name; the README's LLM section lists what that server must support.
 
-In production it is a service on the host shared with other apps: `~/selfhost/llm`, launchd label `tw.xinshou.llm`, vllm-mlx serving `mlx-community/Qwen3.5-9B-6bit` as `qwen3.5-9b` on port 40001. It runs natively because Docker Desktop on Mac can't expose the Metal GPU to containers. It requires a Bearer key: the value of `TIGERDUCK_LLM_API_KEY`.
+In production it is a service on the host shared with other apps: `~/selfhost/llm`, launchd label `tw.xinshou.llm`, vllm-mlx serving `mlx-community/Qwen3.5-9B-6bit` as `qwen3.5-9b` on port 40001. It runs natively because Docker on a Mac, OrbStack included, can't expose the Metal GPU to containers. It requires a Bearer key: the value of `TIGERDUCK_LLM_API_KEY`.
 
 ```bash
 # From the host
@@ -21,7 +21,7 @@ A 401 means the key in `.env` is not the one the server expects.
 
 ## ai.tigerduck.classifier
 
-The course announcement classifier (`tigerduck-app/announcement-classifier`, `scripts/serve.py`) on port **40002**. It runs on the CPU; it stays outside Docker because its model would add over a gigabyte to the backend image. The backend calls it at `TIGERDUCK_ANNOUNCEMENT_CLASSIFIER_URL` (`http://host.docker.internal:40002`); with that unset, course announcements are not polled.
+The course announcement classifier (`tigerduck-app/announcement-classifier`, `scripts/serve.py`) on port **40002**. It runs on the CPU; it stays outside Docker because its model would add over a gigabyte to the backend image. It has no authentication and listens on `127.0.0.1` only. The backend calls it at `TIGERDUCK_ANNOUNCEMENT_CLASSIFIER_URL` (`http://host.docker.internal:40002`), which OrbStack forwards to the host's loopback; with that unset, course announcements are not polled.
 
 ### Install or upgrade
 
@@ -39,6 +39,13 @@ launchctl bootstrap gui/$UID ~/Library/LaunchAgents/ai.tigerduck.classifier.plis
 ```
 
 For a later release, `git pull` and `deploy/install.sh <new tag>` in the classifier checkout, then `launchctl kickstart -k gui/$UID/ai.tigerduck.classifier`.
+
+After a change to this plist, load it again; `kickstart` would restart the job with the arguments launchd loaded before:
+
+```bash
+launchctl bootout gui/$UID/ai.tigerduck.classifier
+launchctl bootstrap gui/$UID ~/Library/LaunchAgents/ai.tigerduck.classifier.plist
+```
 
 ### Verify
 

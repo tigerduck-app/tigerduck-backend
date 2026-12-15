@@ -79,14 +79,14 @@ async def test_a_service_without_a_release_reports_none(health):
     assert (info.threshold, info.release) == (0.4, None)
 
 
-async def test_posts_go_in_batches_of_64_in_order():
+async def test_posts_go_in_batches_of_16_in_order():
     sizes: list[int] = []
     classifier = HttpClassifier(BASE, transport=_service(sizes=sizes))
 
-    results = await classifier.classify(_posts(65))
+    results = await classifier.classify(_posts(33))
 
-    assert sizes == [64, 1]
-    assert [r.text.split("\n")[0] for r in results] == [f"Notice {i}" for i in range(65)]
+    assert sizes == [16, 16, 1]
+    assert [r.text.split("\n")[0] for r in results] == [f"Notice {i}" for i in range(33)]
     assert results[0].labels == ("class_cancel",)
     assert results[0].scores["class_cancel"] == 0.97
 
