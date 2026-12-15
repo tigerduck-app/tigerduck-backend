@@ -29,7 +29,7 @@ SNAPSHOT_STALE, SNAPSHOT_FAILED = timedelta(hours=8, minutes=30), timedelta(hour
 LEGACY_STALE, LEGACY_FAILED = timedelta(hours=26), timedelta(hours=50)
 WEEKLY_STALE = timedelta(days=8)
 CHECK_STALE = timedelta(days=35)
-R2_CAP, R2_WARN = 9_000_000_000, 8_000_000_000
+R2_CAP, R2_WARN = 9_500_000_000, 8_500_000_000
 R2_DAYS = 30
 DISK_BUDGET, DISK_RESERVE = 100 * GIB, 20 * GIB
 RUNS_SHOWN = 30

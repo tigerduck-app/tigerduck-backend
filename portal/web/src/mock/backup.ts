@@ -90,8 +90,8 @@ function status(): BackupStatus {
       { id: "weekly_full", state: "ok", last_at: full.started_at, bytes: 131 * MB, items: 1 },
       { id: "legacy_r2", state: "ok", last_at: legacy[0].started_at, bytes: Math.round(3.87 * GB), items: 30 },
     ],
-    r2_cap_bytes: 9 * GB,
-    r2_warn_bytes: 8 * GB,
+    r2_cap_bytes: 9.5 * GB,
+    r2_warn_bytes: 8.5 * GB,
     checks: [
       { id: "restore_full", state: "ok", last_at: at(sunday, "07:05"), due_at: at(addDays(sunday, 7), "07:00"), duration_s: 252, error: null },
       { id: "restore_snapshot", state: "ok", last_at: at(sunday, "07:11"), due_at: at(addDays(sunday, 7), "07:00"), duration_s: 228, error: null },

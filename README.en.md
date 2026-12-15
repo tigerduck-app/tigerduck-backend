@@ -424,6 +424,7 @@ tigerduck-backend/
 │   ├── tests/                   # pytest, no database needed
 │   └── web/                     # React 19 + Vite 8 + Tailwind 4 SPA (built into the image as web/dist)
 ├── monitoring/                  # Grafana (provisioning + dashboards), Prometheus, Loki, Alloy, sql-exporter collectors
+├── ocr/                         # captcha-ocr container: ddddocr reads the course evaluation captcha; only the backend reaches it
 ├── docs/                        # push-notification-flows.drawio (push flow charts)
 ├── scripts/                     # One-shot tools (backfill, seed, etc.)
 ├── deploy/launchd/              # macOS launchd plists (the nightly off-site backup and other host-side services)

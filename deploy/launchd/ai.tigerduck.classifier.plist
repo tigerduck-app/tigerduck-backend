@@ -4,10 +4,12 @@
   TigerDuck course announcement classifier (tigerduck-app/announcement-classifier,
   scripts/serve.py, e5-base on the CPU).
 
-  Runs NATIVE on the host beside ai.tigerduck.llm, for the same reason: the model
-  would add over a gigabyte to the backend image. The FastAPI backend (in Docker)
-  reaches it via host.docker.internal on port 40002. It has no authentication, so
-  keep the macOS firewall closed to the LAN.
+  Runs on the host, on the CPU: torch and the 1.1 GB model would add over a
+  gigabyte to the backend image, and the classifier repository's install.sh pins
+  the model to a release by checksum. It needs no GPU, unlike the shared LLM.
+  It has no authentication and listens on loopback only; the FastAPI backend (in
+  Docker) reaches it via host.docker.internal on port 40002, which OrbStack
+  forwards to the host's 127.0.0.1.
 
   Install (README.md in this folder: a clone of the classifier repository at
   ~/models/tigerduck/announcement-classifier, set up by its deploy/install.sh <tag>):
@@ -30,9 +32,7 @@
         <string>/Users/xinshoutw/models/tigerduck/announcement-classifier/scripts/serve.py</string>
         <string>/Users/xinshoutw/models/tigerduck/announcement-classifier/model</string>
         <string>--host</string>
-        <!-- 0.0.0.0 so the backend container can reach it via host.docker.internal.
-             LAN exposure depends on the macOS firewall setting. -->
-        <string>0.0.0.0</string>
+        <string>127.0.0.1</string>
         <string>--port</string>
         <string>40002</string>
         <string>--threads</string>

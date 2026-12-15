@@ -344,7 +344,7 @@ def test_the_full_files_guard_counts_last_weeks_file_out(tmp_path):
     # Over the budget with this week's file added, under it once it replaces
     # last week's.
     result, calls, log = _snapshot(tmp_path, "full", host=R2_ONLY,
-                                   STUB_R2_BYTES="8999999995", STUB_R2_FULL="1000")
+                                   STUB_R2_BYTES="9499999995", STUB_R2_FULL="1000")
 
     assert result.returncode == 0, result.stderr
     assert "forget" not in calls
@@ -353,8 +353,8 @@ def test_the_full_files_guard_counts_last_weeks_file_out(tmp_path):
 
 # rclone's size answer compact, indented, or with each value on its own line.
 @pytest.mark.parametrize("size_format", ["compact", "spaced", "split"])
-def test_r2_forgets_its_oldest_database_snapshots_to_stay_under_9_gb(tmp_path, size_format):
-    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_R2_BYTES="10500000000",
+def test_r2_forgets_its_oldest_database_snapshots_to_stay_under_9_5_gb(tmp_path, size_format):
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_R2_BYTES="11000000000",
                                    STUB_SIZE_FORMAT=size_format)
 
     assert result.returncode == 0, result.stderr
@@ -369,7 +369,7 @@ def test_r2_forgets_its_oldest_database_snapshots_to_stay_under_9_gb(tmp_path, s
 
 
 def test_r2_checks_the_bucket_again_with_the_new_snapshot_in(tmp_path):
-    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_R2_BYTES="8500000000",
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_R2_BYTES="9000000000",
                                    STUB_SNAPSHOT_BYTES="1000000000")
 
     assert result.returncode == 0, result.stderr
@@ -380,7 +380,7 @@ def test_r2_checks_the_bucket_again_with_the_new_snapshot_in(tmp_path):
 
 def test_r2_over_budget_with_one_database_snapshot_left_fails(tmp_path):
     # Its deletion log is no second snapshot to fall back on.
-    result, calls, log = _snapshot(tmp_path, STUB_R2_BYTES="10500000000", STUB_SNAPSHOTS="1")
+    result, calls, log = _snapshot(tmp_path, STUB_R2_BYTES="11000000000", STUB_SNAPSHOTS="1")
 
     assert result.returncode == 1
     assert "with 1 database snapshot left" in result.stderr
@@ -392,11 +392,11 @@ def test_r2_over_budget_with_one_database_snapshot_left_fails(tmp_path):
 
 
 def test_r2_forgets_nothing_when_the_rest_of_the_bucket_is_over_budget(tmp_path):
-    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_R2_BYTES="10500000000",
-                                   STUB_R2_OUTSIDE="9500000000")
+    result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_R2_BYTES="11000000000",
+                                   STUB_R2_OUTSIDE="10000000000")
 
     assert result.returncode == 1
-    assert "9500000000 bytes outside the restic repository" in result.stderr
+    assert "10000000000 bytes outside the restic repository" in result.stderr
     assert "forget" not in calls
     assert (_outcomes(log)["snapshot_r2"], _outcomes(log)["r2_budget"]) == (FAILED, FAILED)
 
@@ -743,7 +743,7 @@ def test_the_off_site_log_is_stored_before_r2_dumps(tmp_path):
 # deletion log, and the new log takes R2 over; the older log goes.
 def test_r2_forgets_an_older_deletion_log_its_new_one_takes_over_budget(tmp_path):
     result, calls, log = _snapshot(tmp_path, host=R2_ONLY, STUB_SNAPSHOTS="1",
-                                   STUB_R2_BYTES="8500000000", STUB_SNAPSHOT_BYTES="1000000000",
+                                   STUB_R2_BYTES="9000000000", STUB_SNAPSHOT_BYTES="1000000000",
                                    STUB_LOG_BYTES="600000000")
 
     assert result.returncode == 0, result.stderr

@@ -423,6 +423,7 @@ tigerduck-backend/
 │   ├── tests/                   # pytest，不需要資料庫
 │   └── web/                     # React 19 + Vite 8 + Tailwind 4 SPA（build 進 image 的 web/dist）
 ├── monitoring/                  # Grafana（provisioning + dashboards）、Prometheus、Loki、Alloy、sql-exporter collectors
+├── ocr/                         # captcha-ocr 容器：用 ddddocr 讀教學評量的驗證碼，只連得到 backend
 ├── docs/                        # push-notification-flows.drawio（推播流程圖）
 ├── scripts/                     # backfill / seed 等一次性腳本
 ├── deploy/launchd/              # macOS launchd plist（每晚異地備份等 host-side service）

@@ -157,6 +157,7 @@ async def docker_containers(timeout_s: float = 3.0) -> list[dict[str, Any]]:
         "tigerduck-db",
         "tigerduck-internal",
         "tigerduck-portal",
+        "tigerduck-captcha-ocr",
         # Monitoring (monitoring/ in the repo). The one-shot
         # tigerduck-monitor-role exits after each start, so it's left out.
         "tigerduck-grafana",

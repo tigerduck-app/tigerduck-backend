@@ -1045,10 +1045,13 @@ async def test_the_list_fetch_waits_on_moodle_without_the_job_lock(
     _, _, job = await _setup_user_job(db_session)
     seen: dict = {}
     leftover: list[str] = []
+    # The tick claims its next job while this one fetches, and may be between
+    # that claim's statements; the claim holds the advisory lock throughout.
     idle_in_transaction = text(
         "SELECT pid FROM pg_stat_activity "
         "WHERE datname = current_database() "
         "AND state LIKE 'idle in transaction%' "
+        "AND pid NOT IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted) "
         "AND pid <> pg_backend_pid()"
     )
     # A connection an earlier test left open until garbage collection is not the tick's.

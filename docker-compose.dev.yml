@@ -48,6 +48,7 @@ services:
         aliases: [tigerduck-internal-metrics]
       tigerduck-admin:
         aliases: [tigerduck-internal-admin]
+      tigerduck-ocr:
     ports:
       - "40000:40000"
   portal:
