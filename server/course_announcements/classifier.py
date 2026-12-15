@@ -21,7 +21,10 @@ from server.db import storable_text
 
 # The most posts serve.py takes in one request (its MAX_TEXTS).
 MAX_POSTS = 64
-# serve.py scores about 35 ms a post on the CPU, one request at a time.
+# serve.py scores one request at a time on the CPU, and 64 long posts have taken
+# 46 s in production. A request that times out keeps the service busy after the
+# client gives up, so each request stays far below the timeout instead.
+POSTS_PER_REQUEST = 16
 _TIMEOUT_SECONDS = 60.0
 
 _IMG_TAG = re.compile(r"""<img\b(?:[^>"']|"[^"]*"|'[^']*')*>""", re.IGNORECASE)
@@ -130,8 +133,8 @@ class HttpClassifier:
         results: list[Classification | None] = []
         try:
             async with self._client() as client:
-                for start in range(0, len(sent), MAX_POSTS):
-                    results += await self._batch(client, sent[start : start + MAX_POSTS])
+                for start in range(0, len(sent), POSTS_PER_REQUEST):
+                    results += await self._batch(client, sent[start : start + POSTS_PER_REQUEST])
         except httpx.HTTPError as exc:
             raise ClassifierError(type(exc).__name__) from None
         return results
