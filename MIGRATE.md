@@ -32,6 +32,21 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.16.1
+
+- **No migration.** The portal's Minimum versions page takes a minimum for
+  Apple as it does for Play and F-Droid, once 95% of the Apple devices active
+  in 7 days registered their version in those 7 days. No minimum is set by
+  the upgrade. iOS takes `app_version_retired` as final only after its own
+  version landed from 4.2.3, so an Apple minimum set while most devices run
+  an earlier iOS release can show an updated app the update prompt once.
+- The Devices filter menus list their values in a fixed order, app versions
+  newest first, instead of by count. Students and Devices find a student id
+  by any part of it, not only its start.
+- Rollback: check out 4.16.0 and run `./start.sh`. A minimum set for Apple
+  stays stored and keeps answering 410 below it; clear it on the portal
+  first if the rollback is for it.
+
 ## Upgrading to 4.16.0
 
 - One migration, `e9c4a7b2d5f1`, runs on start: it creates `captcha_reads`,
