@@ -341,8 +341,8 @@ The gate (Q15, Q27, Q59, and Sam's agreement of 2026-11-30):
   lands, and the stored version is still the old one. A client therefore takes
   `app_version_retired` as final only for a request sent after this build's version landed. A busy
   server (429 or 5xx) is not an answer, and `api_retired` latches as before. Android does this from
-  tigerduck-app-android#822. iOS's `APIVersionGate` latches on the first 410, so it needs the same
-  rule before the first minimum is set for Apple.
+  tigerduck-app-android#822, and iOS from 4.2.3. An Apple minimum set while most devices run an
+  earlier iOS release can show an updated app the update prompt once, on its first launch.
   `src/pages/analytics/minimum.ts` holds the rule the page and the mock share; the backend applies
   the same one.
 - A missing version (R9) is rejected only at sign-in and device register, and only after R9's
