@@ -88,7 +88,8 @@ Run it with `npm run dev:mock` in `portal/web`: every page answers from `src/moc
   string[]>; q?: string };
   type ListPage<R> = {
     items: R[]; total: number; page: number; per_page: number;
-    // Each filter's values, counted under every other filter and the search.
+    // Each filter's values, counted under every other filter and the search; most rows first
+    // unless the list orders them (Devices, 2.5).
     facets?: Record<string, { value: string; count: number }[]>;
   };
   ```
@@ -341,8 +342,8 @@ The gate (Q15, Q27, Q59, and Sam's agreement of 2026-11-30):
   lands, and the stored version is still the old one. A client therefore takes
   `app_version_retired` as final only for a request sent after this build's version landed. A busy
   server (429 or 5xx) is not an answer, and `api_retired` latches as before. Android does this from
-  tigerduck-app-android#822. iOS's `APIVersionGate` latches on the first 410, so it needs the same
-  rule before the first minimum is set for Apple.
+  tigerduck-app-android#822, and iOS from 4.2.3. An Apple minimum set while most devices run an
+  earlier iOS release can show an updated app the update prompt once, on its first launch.
   `src/pages/analytics/minimum.ts` holds the rule the page and the mock share; the backend applies
   the same one.
 - A missing version (R9) is rejected only at sign-in and device register, and only after R9's
@@ -386,7 +387,7 @@ account, cloud sync, last active, joined. A row opens `/students/{internal id}`.
     `week`, `older`, `never`), `family` (`apple`, `android`, `both`, `none`), `cloud_sync` (`on`,
     `off`).
   - Sorts: `last_active_at`, `created_at`, `student_id`, `devices`.
-  - `q` matches a student id prefix, a name substring, or either device id exactly.
+  - `q` matches a student id or name substring, or either device id exactly.
 - This list search is the diagnostics search of Q40; no separate search endpoint is needed.
 - Each query writes `user.list` with its row count and never the search text, at most one row per
   operator and route per 10 minutes (`portal/app/audit.py`); opening a student page writes
@@ -402,7 +403,8 @@ without open `/devices/{id}`. Selecting rows, or "Select all N matching", offers
 - `POST /api/devices/query` (new; replaces `GET /api/devices` for this page) with
   `{ page, per_page, sort, filters, q }` → `ListPage<DeviceListRow>`.
   - Filters: `account` (`signed_in`, `none` for an app that never signed in), `platform`, `app_version`, `push` (`on`, `off`,
-    `no_token`), `cloud_sync` (`on`, `off`).
+    `no_token`), `cloud_sync` (`on`, `off`). Each menu lists its values in these orders, platforms
+    by name and app versions newest first, not by count.
   - Sorts: `last_seen_at`, `created_at`, `platform`, `app_version`, `os_version`, `model`.
 - `POST /api/devices/deregister` takes `{ device_ids, registration_ids }` (signed-in devices, and
   apps that never signed in, whose ids can coincide) or `{ match: DeviceQuery, expect }`.
@@ -925,7 +927,7 @@ R11, R12 and R24's daily aggregate tables (the phase 2 trend cards) come from
 ### 5.1 Backend (pytest, `server/tests` and `portal/tests`)
 
 - Lists (2.4, 2.5, 2.8, 2.10): each filter, each sort both ways, facet counts under the other
-  filters, `per_page` capped at 200, an out-of-range page, `q` by student id prefix, name and either
+  filters, `per_page` capped at 200, an out-of-range page, `q` by student id and name substring and either
   device id; the search text never appears in the access log or an audit row.
 - Deregister by `match`: the count is resolved in the transaction; a changed count is 409 and
   deregisters nothing; picked ids deregister only those.
@@ -1021,7 +1023,7 @@ Made to complete the mock; each is a default to confirm, not a decision.
   table keeps no run history, so "the last two runs failed" shows as the 16 h 30 min limit.
 - The diagnostics search of Q40 is the Students list search; there is no separate search endpoint.
 - The student page is keyed by internal id (Q63 over Q19's "keyed by student id").
-- `q` on Students matches a student id by prefix and a name by substring; Logs matches a student
+- `q` on Students matches a student id and a name by substring; Logs matches a student
   only by exact id or exact name.
 - The review's hard checks are `term`, `class_day`, `rules` (clash) and `contradiction`; other
   checks (labels, weekday, certainty) do not hold an item back from the batch.

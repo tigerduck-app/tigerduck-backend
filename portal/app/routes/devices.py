@@ -216,7 +216,7 @@ FROM ({_QUERY_SQL}) d
     match_sql=(
         "(strpos(lower(device_id), lower($1)) > 0"
         " OR strpos(lower(client_device_id), lower($1)) > 0"
-        " OR starts_with(lower(COALESCE(student_id, '')), lower($1))"
+        " OR strpos(lower(COALESCE(student_id, '')), lower($1)) > 0"
         " OR strpos(lower(COALESCE(display_name, '')), lower($1)) > 0)"
     ),
     filters={
@@ -237,6 +237,16 @@ FROM ({_QUERY_SQL}) d
     default_sort="-last_seen_at",
     # A signed-in device and an app that never signed in may share an id.
     unique="device_id, user_id",
+    facet_order_sql={
+        "account": "array_position(ARRAY['signed_in', 'none'], account_filter)",
+        "platform": "platform",
+        "app_version": (
+            f"(app_version_filter = 'none'), {version_order('app_version_filter')} DESC NULLS LAST,"
+            " app_version_filter DESC"
+        ),
+        "push": "array_position(ARRAY['on', 'off', 'no_token'], push)",
+        "cloud_sync": "array_position(ARRAY['on', 'off', 'none'], cloud_sync_filter)",
+    },
 )
 
 _ROW = (

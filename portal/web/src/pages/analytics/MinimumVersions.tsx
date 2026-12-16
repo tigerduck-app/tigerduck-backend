@@ -117,7 +117,7 @@ function Readiness({ channel: c }: { channel: MinimumChannel }) {
       </TooltipTrigger>
       <TooltipContent>
         {num(r.refreshed_7d)} / {num(r.active_7d)} ·{" "}
-        {c.takes_minimum ? `needs ${Math.round(r.threshold * 100)}%${r.safe_from && !ready ? ` or ${r.safe_from}+` : ""}` : "the app does not take a minimum yet"}
+        {`needs ${Math.round(r.threshold * 100)}%${r.safe_from && !ready ? ` or ${r.safe_from}+` : ""}`}
       </TooltipContent>
     </Tooltip>
   );

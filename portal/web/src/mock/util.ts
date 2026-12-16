@@ -67,6 +67,7 @@ export function listPage<R>(
   opts: {
     sorts: Record<string, (r: R) => string | number>;
     facets: Record<string, (r: R) => string>;
+    facetOrder?: Record<string, (a: string, b: string) => number>;
     match?: (r: R, q: string) => boolean;
   },
   maxPerPage = 200,
@@ -95,7 +96,8 @@ export function listPage<R>(
     Object.entries(opts.facets).map(([k, value]) => {
       const counts = new Map<string, number>();
       for (const r of rows) if (passes(r, k)) counts.set(value(r), (counts.get(value(r)) ?? 0) + 1);
-      return [k, [...counts].map(([v, count]) => ({ value: v, count })).sort((a, c) => c.count - a.count)];
+      const order = opts.facetOrder?.[k];
+      return [k, [...counts].map(([v, count]) => ({ value: v, count })).sort((a, c) => (order ? order(a.value, c.value) : c.count - a.count))];
     }),
   );
   return { items: sorted.slice((page - 1) * perPage, page * perPage), total: sorted.length, page, per_page: perPage, facets };

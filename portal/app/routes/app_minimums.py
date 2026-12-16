@@ -39,18 +39,14 @@ class Channel:
     # The first release that registers again after an update; None when
     # every release does.
     safe_from: str | None
-    # Whether the app takes a 410 as final only for a request sent after its
-    # own version registered (MOCK-SPEC.md 2.2); until it does, a minimum
-    # would hold an updated app on the update screen.
-    takes_minimum: bool
 
 
 _APPLE = tuple(p.strip("'") for p in APPLE_PLATFORMS.strip("()").split(", "))
 _ANDROID = tuple(p.strip("'") for p in ANDROID_PLATFORMS.strip("()").split(", "))
 CHANNELS = (
-    Channel("apple", "Apple", _APPLE, None, takes_minimum=False),
-    Channel("play", "Android Play", _ANDROID, "4.2.0", takes_minimum=True),
-    Channel("fdroid", "Android F-Droid", _ANDROID, "4.2.0", takes_minimum=True),
+    Channel("apple", "Apple", _APPLE, None),
+    Channel("play", "Android Play", _ANDROID, "4.2.0"),
+    Channel("fdroid", "Android F-Droid", _ANDROID, "4.2.0"),
 )
 
 
@@ -132,7 +128,6 @@ def _state(channel: Channel, devices: list, saved: Any, now: datetime) -> dict:
             "threshold": THRESHOLD,
             "safe_from": channel.safe_from,
         },
-        "takes_minimum": channel.takes_minimum,
     }
 
 
@@ -197,8 +192,6 @@ async def set_minimum(
         if state["minimum"] != body.was:
             raise HTTPException(409, "The minimum changed since the page loaded.")
         channel = next(c for c in CHANNELS if c.id == channel_id)
-        if minimum is not None and not channel.takes_minimum:
-            raise HTTPException(409, f"The {channel.name} app does not take a minimum yet.")
         if minimum is not None:
             newest = state["newest_14d"]
             if not allowed(state, minimum):

@@ -202,14 +202,14 @@ async def test_students_sort_both_ways(db_session, portal_pool, sort, expected):
     ("q", "expected"),
     [
         ("b1100000", ["B11000001", "B11000002", "B11000004"]),
-        ("1100000", []),
+        ("1100000", ["B11000001", "B11000002", "B11000004", "M11000003"]),
         ("美玲", ["M11000003"]),
         ("iphone-a", ["B11000001"]),
         ("IPHONE", []),
         ("%", []),
     ],
 )
-async def test_students_search_by_id_prefix_name_or_whole_device_id(db_session, portal_pool, q, expected):
+async def test_students_search_by_id_or_name_text_or_whole_device_id(db_session, portal_pool, q, expected):
     await _people(db_session)
 
     page = await _students(portal_pool, q=q)
@@ -275,6 +275,22 @@ async def test_devices_list_signed_in_devices_and_apps_that_never_signed_in(db_s
     assert _facet(page, "cloud_sync") == {"on": 1, "off": 3, "none": 1}
 
 
+async def test_devices_facets_list_values_by_content(db_session, portal_pool):
+    p = await _people(db_session)
+    for device, version in (("b_phone", "4.10.0"), ("a_android", "4.1.0-fdroid"), ("d_android", "unknown")):
+        await portal_pool.execute("UPDATE user_devices SET app_version = $2 WHERE id = $1", p[device].id, version)
+
+    page = await _devices(portal_pool)
+
+    assert {key: [f["value"] for f in values] for key, values in page["facets"].items()} == {
+        "account": ["signed_in", "none"],
+        "platform": ["android", "ios", "ipados"],
+        "app_version": ["4.10.0", "4.1.0-fdroid", "4.1.0", "unknown", "none"],
+        "push": ["on", "no_token"],
+        "cloud_sync": ["on", "off", "none"],
+    }
+
+
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
@@ -282,6 +298,7 @@ async def test_devices_list_signed_in_devices_and_apps_that_never_signed_in(db_s
         ({"filters": {"account": ["none"]}}, ["anon-1"]),
         ({"filters": {"push": ["no_token"]}}, ["android-d"]),
         ({"q": "李大"}, ["iphone-b"]),
+        ({"q": "1000002"}, ["iphone-b"]),
         ({"q": "phone-"}, ["IPHONE-A", "iphone-b"]),
     ],
 )

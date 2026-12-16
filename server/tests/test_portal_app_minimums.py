@@ -104,7 +104,6 @@ async def test_each_channel_counts_what_a_minimum_cuts_off(pool, db_session) -> 
     assert apple["refresh"] == {
         "active_7d": 3, "refreshed_7d": 2, "threshold": 0.95, "safe_from": None,
     }
-    assert (apple["takes_minimum"], _channel(body, "play")["takes_minimum"]) == (False, True)
     play, fdroid = _channel(body, "play"), _channel(body, "fdroid")
     assert [o["version"] for o in play["options"]] == ["4.1.0", "4.0.0"]
     assert (fdroid["newest_14d"], fdroid["options"]) == (
@@ -151,17 +150,13 @@ async def test_a_save_from_a_page_shown_before_another_change_is_refused(pool, d
     assert await pool.fetchval("SELECT min_version FROM app_min_versions") == "4.1.0"
 
 
-async def test_apple_takes_no_minimum_until_the_ios_app_does(pool, db_session) -> None:
+async def test_apple_takes_a_minimum_once_its_versions_are_refreshed(pool, db_session) -> None:
     await _devices(db_session, ("ios", "4.1.0", 1, 1), ("ios", "4.0.3", 1, 1))
 
-    with pytest.raises(HTTPException) as refused:
-        await routes.set_minimum("apple", _put("4.1.0"), _request(), pool=pool)
-    cleared = await routes.set_minimum("apple", _put(None), _request(), pool=pool)
+    saved = await routes.set_minimum("apple", _put("4.1.0"), _request(), pool=pool)
+    cleared = await routes.set_minimum("apple", _put(None, was="4.1.0"), _request(), pool=pool)
 
-    assert (refused.value.status_code, refused.value.detail) == (
-        409, "The Apple app does not take a minimum yet.",
-    )
-    assert cleared["minimum"] is None
+    assert (saved["minimum"], cleared["minimum"]) == ("4.1.0", None)
 
 
 async def test_a_minimum_waits_for_refreshed_versions_or_a_safe_release(pool, db_session) -> None:
