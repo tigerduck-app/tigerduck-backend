@@ -5,9 +5,15 @@
 import type { DeviceRow, DevicesPayload } from "@/types/api";
 import type { DeviceListRow, DeregisterBody } from "@/pages/devices/types";
 import { allDevices, allStudents, clearPushTokens, removeDevices, type Device } from "./people";
+import { compareVersions } from "@/lib/version";
 import { fail, listMatching, listPage, type Route } from "./util";
 
 const studentOf = () => new Map(allStudents().map((s) => [s.id, s]));
+
+const inOrder = (order: string[]) => (a: string, b: string) => {
+  const at = (v: string) => (order.includes(v) ? order.indexOf(v) : order.length);
+  return at(a) - at(b) || a.localeCompare(b);
+};
 
 export const pushState = (d: Device): DeviceListRow["push"] => (!d.push_token ? "no_token" : d.server_push_enabled ? "on" : "off");
 
@@ -49,6 +55,13 @@ const OPTS = {
     push: (r: DeviceListRow) => r.push,
     cloud_sync: (r: DeviceListRow) => (r.cloud_sync === null ? "none" : r.cloud_sync ? "on" : "off"),
     account: (r: DeviceListRow) => (r.user_id ? "signed_in" : "none"),
+  },
+  facetOrder: {
+    account: inOrder(["signed_in", "none"]),
+    platform: (a: string, b: string) => a.localeCompare(b),
+    app_version: (a: string, b: string) => Number(a === "none") - Number(b === "none") || compareVersions(b, a),
+    push: inOrder(["on", "off", "no_token"]),
+    cloud_sync: inOrder(["on", "off", "none"]),
   },
   // Either device id, the student id or the name (Q63: the text arrives in the body, never the URL).
   match: (r: DeviceListRow, q: string) =>

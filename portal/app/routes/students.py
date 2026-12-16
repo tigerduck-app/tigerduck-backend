@@ -1,5 +1,5 @@
 """Students: the server-paged list of accounts (docs/portal/MOCK-SPEC.md 2.4),
-searched by a student id prefix, a name or either id of one of their devices.
+searched by part of a student id or name, or either id of one of their devices.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ router = APIRouter(prefix="/api/students")
 STUDENTS = ListSpec(
     base_sql=STUDENT_ROWS_SQL,
     match_sql=(
-        "(starts_with(lower(student_id), lower($1))"
+        "(strpos(lower(student_id), lower($1)) > 0"
         " OR strpos(lower(COALESCE(display_name, '')), lower($1)) > 0"
         " OR lower($1) = ANY(device_ids))"
     ),

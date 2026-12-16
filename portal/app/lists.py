@@ -8,7 +8,7 @@ the search text arrives as `$1` and never reaches a log or an audit row.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated
 
 from fastapi import HTTPException
@@ -16,7 +16,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 DEFAULT_PER_PAGE = 50
 MAX_PER_PAGE = 200
-# Values a facet lists, most rows first; a list fed free text could hold thousands.
 FACET_MAX = 100
 
 # A search, or one value of a filter. Postgres text cannot hold a NUL.
@@ -69,6 +68,7 @@ class ListSpec:
     default_sort: str
     # Columns unique per row, so equal sort values page in a fixed order.
     unique: str
+    facet_order_sql: dict[str, str] = field(default_factory=dict)
 
 
 def _where(spec: ListSpec, query: ListQuery, *, skip: str | None = None) -> tuple[str, list]:
@@ -127,9 +127,10 @@ async def _read_page(conn, spec: ListSpec, query: ListQuery, sort: str) -> dict:
     facets = {}
     for key, column in spec.filters.items():
         others, other_args = _where(spec, query, skip=key)
+        listed = spec.facet_order_sql.get(key, "count(*) DESC")
         counted = await conn.fetch(
             f"SELECT {column} AS value, count(*) AS count FROM ({spec.base_sql}) r"
-            f" WHERE {others} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT {FACET_MAX}",
+            f" WHERE {others} GROUP BY 1 ORDER BY {listed}, 1 LIMIT {FACET_MAX}",
             q, *other_args,
         )
         facets[key] = [{"value": r["value"], "count": r["count"]} for r in counted]
