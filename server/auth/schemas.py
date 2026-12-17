@@ -29,6 +29,9 @@ DeviceClass = Literal["iphone", "ipad", "mac", "android", "android_tablet"]
 # unpadded base64url.
 DeviceSecret = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
 
+# One line of text: Postgres text cannot hold a NUL.
+Line = Annotated[str, StringConstraints(pattern=r"^[^\x00-\x1f\x7f]*$")]
+
 IconName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]
 
 # The build number the app reports beside its version: Android's versionCode,

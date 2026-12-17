@@ -45,6 +45,7 @@ from server.auth.models import (
 )
 from server.auth.service import REPLACED_REASONS
 from server.config import Settings
+from server.course_evaluations.models import REPORT_RETENTION_DAYS, CourseEvaluationReport
 from server.db import delete_in_batches, lift_timeouts, session_scope
 from server.push.session_reauth import GIVE_UP_AFTER
 
@@ -211,10 +212,21 @@ async def prune_crash_reports(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
 ) -> int:
-    """Crash reports past `CRASH_RETENTION_DAYS`."""
-    cutoff = datetime.now(UTC) - timedelta(days=CRASH_RETENTION_DAYS)
-    deleted, stopped = await delete_in_batches(
-        session_factory, CrashReport, CrashReport.occurred_at < cutoff
+    """Crash reports past `CRASH_RETENTION_DAYS`, and course evaluation
+    reports past `REPORT_RETENTION_DAYS`."""
+    now = datetime.now(UTC)
+    crashes, crashes_stopped = await delete_in_batches(
+        session_factory, CrashReport, CrashReport.occurred_at < now - timedelta(days=CRASH_RETENTION_DAYS)
     )
-    logger.info("crash_reports.retention.done", deleted=deleted, stopped_early=stopped)
-    return deleted
+    pages, pages_stopped = await delete_in_batches(
+        session_factory,
+        CourseEvaluationReport,
+        CourseEvaluationReport.received_at < now - timedelta(days=REPORT_RETENTION_DAYS),
+    )
+    logger.info(
+        "crash_reports.retention.done",
+        deleted=crashes,
+        evaluation_reports_deleted=pages,
+        stopped_early=crashes_stopped or pages_stopped,
+    )
+    return crashes + pages

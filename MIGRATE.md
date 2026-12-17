@@ -32,6 +32,20 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.17.0
+
+- One migration, `f4b9d2a7c1e8`, runs on start: it creates
+  `course_evaluation_reports`, the course evaluation pages the apps could not
+  read, kept 90 days by the nightly crash report purge and deleted with the
+  account. Safe to run again.
+- `GET /v4/course-evaluations/rules` serves `server/course_evaluations/rules.json`,
+  the tables the apps read the school's evaluation pages by. A change to that
+  file reaches the apps on their next list read; the backend refuses to start
+  with a file its model does not accept.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  e9c4a7b2d5f1`, check out 4.16.1 and run `./start.sh`. The table stays and
+  4.16.1 ignores it; apps fall back to the rules they stored or carry.
+
 ## Upgrading to 4.16.1
 
 - **No migration.** The portal's Minimum versions page takes a minimum for

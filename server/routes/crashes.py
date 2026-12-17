@@ -9,10 +9,10 @@ from __future__ import annotations
 import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Literal
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, status
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from server.auth.dependencies import AnyAppVersionDep
 from server.auth.models import CRASH_RETENTION_DAYS, CrashReport, UserDevice
 from server.auth.rate_limit import SlidingWindowLimiter
-from server.auth.schemas import AppBuild, DeviceSecret
+from server.auth.schemas import AppBuild, DeviceSecret, Line
 from server.db import SessionDep, in_array
 from server.models import DeviceRegistration
 from server.routes.auth import _client_ip
@@ -47,9 +47,6 @@ ANONYMOUS_DAILY_MAX = 1000
 _UPLOAD_LOCK = 0x54444352
 # Its second key for the signed-out uploads' shared count, taken before a device's.
 _SIGNED_OUT_KEY = 0
-
-# One line of text: Postgres text cannot hold a NUL.
-Line = Annotated[str, StringConstraints(pattern=r"^[^\x00-\x1f\x7f]*$")]
 
 
 class CrashFrame(BaseModel):

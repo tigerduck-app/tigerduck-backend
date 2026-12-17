@@ -67,7 +67,10 @@ server/
 │                              #   endings.py (the endings a restore repeats)
 ├── course_evaluations/        # the course evaluation captcha: model (reads per
 │                              #   account), captcha.py (the ocr/ client, which
-│                              #   reads it trusts, the 30-day quota)
+│                              #   reads it trusts, the 30-day quota); rules.json
+│                              #   (the tables the apps read its pages by, served
+│                              #   by rules.py) and reports.py (pages they could
+│                              #   not read, 20 per account a day, 90 days)
 ├── links/                     # /links/{name} redirects: model, target checks,
 │                              #   rules and the scheduled link checker
 ├── course_announcements/      # first posts of Moodle course news forums: models,

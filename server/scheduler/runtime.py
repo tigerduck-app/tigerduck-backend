@@ -34,6 +34,7 @@ from server.course_announcements.items import mark_past_items
 from server.course_announcements.poller import build_poller, run_poll_tick
 from server.course_announcements.retention import clear_announcement_text
 from server.course_catalog.refresh import refresh_course_catalog
+from server.course_evaluations.models import REPORT_RETENTION_DAYS
 from server.links.checker import run_link_checks
 from server.metrics import instrument_scheduler
 from server.push.router import PushRouter
@@ -88,7 +89,7 @@ RETENTION_DAYS = {
     ),
     "announcement_text_retention": lambda s: s.announcement_text_retention_days,
     "timeline_record_retention": lambda s: min(RECORD_RETENTION_DAYS.values()),
-    "crash_report_retention": lambda s: CRASH_RETENTION_DAYS,
+    "crash_report_retention": lambda s: min(CRASH_RETENTION_DAYS, REPORT_RETENTION_DAYS),
     "school_check_retention": lambda s: SCHOOL_RETENTION.days,
     "pen_pal_code_retention": lambda s: PEN_PAL_CODE_RETENTION_DAYS,
 }
@@ -145,7 +146,8 @@ def build_scheduler(
       `announcement_text_retention` clears the text of course
       announcements of terms long over, and `timeline_record_retention`
       the Student page's records (`RECORD_RETENTION_DAYS`),
-      `crash_report_retention` crash reports past a year, and
+      `crash_report_retention` crash reports past a year and course
+      evaluation reports past 90 days, and
       `school_check_retention` the 15-minute school request counts past 90
       days, and `pen_pal_code_retention` pairing codes a day after they
       expired; each after its

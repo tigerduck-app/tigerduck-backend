@@ -62,6 +62,7 @@ CODES = {
     "too_many_captcha_reads": "Too many captchas read in 30 days; type the code instead.",
     "invalid_captcha": "The body is not a PNG of at most 64 KB.",
     "captcha_unavailable": "The captcha reader is not available; type the code instead.",
+    "too_many_evaluation_reports": "Too many course evaluation reports today.",
     "code_not_found": "No such pairing code.",
     "own_code": "This is your own pairing code.",
     "request_gone": "The request to pair is no longer there.",
