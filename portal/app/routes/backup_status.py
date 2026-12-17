@@ -46,7 +46,7 @@ RETENTION_RULES = (
     ("device_history_retention", "Active days, version reports, retired devices, old push tokens", "created"),
     ("announcement_text_retention", "Course announcement text", "term_end"),
     ("timeline_record_retention", "Student page records", "created"),
-    ("crash_report_retention", "Crash reports", "created"),
+    ("crash_report_retention", "Crash reports and course evaluation reports", "created"),
     ("school_check_retention", "School server request counts", "created"),
     ("pen_pal_code_retention", "Pen pal pairing codes", "expiry"),
 )

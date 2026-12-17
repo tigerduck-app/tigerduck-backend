@@ -1,14 +1,18 @@
-"""`/v4/course-evaluations`: the captcha of NTUST's course evaluation, read
-for a signed-in student (docs/api-v4.md). The apps fetch the captcha and post
-the evaluation themselves; only the image comes here."""
+"""`/v4/course-evaluations` (docs/api-v4.md): the captcha of NTUST's course
+evaluation, read for a signed-in student; the rules the apps read its pages
+by; and the pages they could not read. The apps fetch the pages and post the
+evaluation themselves."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from typing import Annotated
+
+from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 
 from server.auth.dependencies import CurrentAuthDep
-from server.course_evaluations import captcha
+from server.course_evaluations import captcha, reports, rules
 from server.db import SessionDep
+from server.http_cache import not_modified
 
 router = APIRouter(prefix="/course-evaluations", tags=["course-evaluations"])
 
@@ -45,3 +49,18 @@ async def read_captcha(
         refusal.headers = {**(refusal.headers or {}), **_NO_STORE}
         raise
     return {"code": code}
+
+
+@router.get("/rules")
+async def read_rules(if_none_match: Annotated[str | None, Header()] = None) -> Response:
+    """Unauthenticated: the apps read the school's pages before any TigerDuck
+    sign-in, and the rules hold nothing of anyone's."""
+    headers = {"Cache-Control": "no-cache", "ETag": rules.ETAG}
+    if not_modified(if_none_match, rules.ETAG):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    return Response(content=rules.BODY, media_type="application/json", headers=headers)
+
+
+@router.post("/reports", status_code=status.HTTP_204_NO_CONTENT)
+async def report_page(report: reports.ReportIn, auth: CurrentAuthDep, session: SessionDep) -> None:
+    await reports.store(session, auth.user_id, report)

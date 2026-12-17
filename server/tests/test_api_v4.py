@@ -55,6 +55,8 @@ V4_ROUTES = {
     ("POST", "/v4/calendar/course-changes"),
     ("GET", "/v4/course-catalog/{semester}"),
     ("POST", "/v4/course-evaluations/captcha"),
+    ("GET", "/v4/course-evaluations/rules"),
+    ("POST", "/v4/course-evaluations/reports"),
     ("POST", "/v4/pen-pals/codes"),
     ("POST", "/v4/pen-pals/codes/look"),
     ("POST", "/v4/pen-pals/codes/ask"),
