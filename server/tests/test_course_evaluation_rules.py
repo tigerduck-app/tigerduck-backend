@@ -76,6 +76,11 @@ async def test_the_shipped_rules_offer_their_best_options_and_every_section() ->
         lambda d: d["form"]["best_checks"].append({"options": ["甲", "其他"], "checked": ["其他"]}),
         lambda d: d["form"]["best_checks"].append({"options": ["甲", "乙"], "checked": ["丙"]}),
         lambda d: d["form"]["best_options"].append(d["form"]["best_options"][0]),
+        lambda d: d["form"]["best_options"].append({"options": ["差", "不佳", "可", "良", "優"], "best": "差"}),
+        lambda d: d["form"]["best_checks"].extend([
+            {"options": ["甲", "乙"], "checked": ["甲"]},
+            {"options": ["乙", "甲"], "checked": ["乙"]},
+        ]),
         lambda d: d["list"]["withdrawn_notes"].append(""),
     ],
 )
@@ -86,6 +91,14 @@ async def test_a_document_the_apps_could_not_read_stops_the_backend(tmp_path, ch
     path.write_text(json.dumps(document, ensure_ascii=False))
     with pytest.raises(ValidationError):
         rules.load(path)
+
+
+async def test_a_scale_shown_the_other_way_round_keeps_its_best_option(tmp_path) -> None:
+    document = json.loads(rules.BODY)
+    document["form"]["best_options"].append({"options": ["差", "不佳", "可", "良", "優"], "best": "優"})
+    path = tmp_path / "rules.json"
+    path.write_text(json.dumps(document, ensure_ascii=False))
+    assert rules.load(path)[0] == path.read_bytes()
 
 
 async def test_the_rules_keep_what_the_apps_built_in_copy_holds_them_to() -> None:

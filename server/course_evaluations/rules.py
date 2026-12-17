@@ -87,6 +87,15 @@ class FormRules(_Strict):
             sets = [tuple(entry.options) for entry in entries]
             if len(set(sets)) != len(sets):
                 raise ValueError(f"an option set is listed twice in {name}")
+        # A scale may show in either order; the apps give it one answer in both.
+        answers: dict[frozenset[str], object] = {}
+        for entry in self.best_options:
+            if answers.setdefault(frozenset(entry.options), entry.best) != entry.best:
+                raise ValueError("an option set has two best options in best_options")
+        checks: dict[frozenset[str], frozenset[str]] = {}
+        for entry in self.best_checks:
+            if checks.setdefault(frozenset(entry.options), frozenset(entry.checked)) != frozenset(entry.checked):
+                raise ValueError("an option set has two answers in best_checks")
         if any(set(entry.checked) & set(self.other_labels) for entry in self.best_checks):
             raise ValueError("best_checks checks an other option, which needs a reason")
         return self
