@@ -39,9 +39,10 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   read, kept 90 days by the nightly crash report purge and deleted with the
   account. Safe to run again.
 - `GET /v4/course-evaluations/rules` serves `server/course_evaluations/rules.json`,
-  the tables the apps read the school's evaluation pages by. A change to that
-  file reaches the apps on their next list read; the backend refuses to start
-  with a file its model does not accept.
+  the tables the apps read the school's evaluation pages by, as loaded when the
+  backend started. A change to that file reaches the apps once the backend is
+  rebuilt and restarted (`./start.sh`), on their next list read; the backend
+  refuses to start with a file its model does not accept.
 - Rollback: `docker compose run --rm --no-deps backend alembic stamp
   e9c4a7b2d5f1`, check out 4.16.1 and run `./start.sh`. The table stays and
   4.16.1 ignores it; apps fall back to the rules they stored or carry.
