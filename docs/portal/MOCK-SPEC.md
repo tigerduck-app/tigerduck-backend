@@ -296,7 +296,7 @@ and a select with Save. Every option of the select reads "version · blocked · 
 "4.0.3 · 214 · 7.9%": the devices active in the last 30 days on a lower version, and their share of
 that channel's active devices; "None · 0 · 0.0%" clears the minimum. Options the gate would refuse
 are disabled. The readiness bar fills to the refreshed share with the 95% threshold marked, green
-once ready, with the counts in its tooltip ("3 / 8 · needs 95% or 4.2.0+"). Save asks for a reason
+once ready, with the counts in its tooltip ("3 / 8 · needs 95% or 4.1.0+"). Save asks for a reason
 in a confirm dialog.
 
 Channels are data, so a new one (Windows, web) needs no portal change: the backend adds it to the
@@ -332,10 +332,10 @@ The gate (Q15, Q27, Q59, and Sam's agreement of 2026-11-30):
   never gated.
 - Apple, Play and F-Droid have separate minimums. A version ending `-fdroid` is the F-Droid channel.
 - A stored version is current only if the app registers again after an update. iOS registers at
-  every launch and the Mac registers passively at every launch. Android will register at the first
-  start after an update, in both flavors, from the release that adds it (assumed 4.2.0).
+  every launch and the Mac registers passively at every launch. Android registers at the first start
+  after an update, in both flavors, from 4.1.0 (tigerduck-app-android#822).
 - So a minimum is allowed when the channel is ready, or when it is at or above `safe_from`, the
-  first release of that channel that registers again after an update (4.2.0 for Play and F-Droid,
+  first release of that channel that registers again after an update (4.1.0 for Play and F-Droid,
   null for Apple). Ready: of the devices active in the last 7 days, the share whose stored version
   a register wrote in those 7 days (`refreshed_7d / active_7d`) is at least `threshold` (95%).
 - Right after an update, signed-in requests can reach the gate before the new version's register
@@ -1012,10 +1012,11 @@ R11, R12 and R24's daily aggregate tables (the phase 2 trend cards) come from
 
 Made to complete the mock; each is a default to confirm, not a decision.
 
-- Android's first release that registers again after an update is **4.2.0**; the Play gate waits
-  for it to be the minimum.
+- Android's first release that registers again after an update is **4.1.0**, confirmed
+  (tigerduck-app-android#822).
 - "Refreshed" means: an active device (a signed-in request in the last 7 days) whose stored version
-  was written by a sign-in or register in those 7 days. The gate needs **95%** per channel.
+  was written by a sign-in or register in those 7 days. The gate needs **95%** per channel, or a
+  minimum at or above `safe_from`.
 - The Overview thresholds and stale limits in 2.1 and the Backup thresholds in 2.13 are proposals;
   the requirements ask for written thresholds but give no numbers.
 - Overview's backup light reads the restic snapshot job's last success and failure in

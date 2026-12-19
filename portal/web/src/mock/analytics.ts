@@ -136,9 +136,9 @@ type ChannelSeed = { id: string; name: string; platforms: string[]; refreshed: n
 const CHANNELS: ChannelSeed[] = [
   // iOS registers at every launch and the Mac passively, so stored versions stay current.
   { id: "apple", name: "Apple", platforms: ["ios", "ipados", "macos", "watchos"], refreshed: 0.996, safe_from: null, owns: (d) => familyOf(d.platform) === "apple" },
-  // Android registers again after an update only from 4.2.0 on.
-  { id: "play", name: "Android Play", platforms: ["android", "wearos"], refreshed: 0.64, safe_from: "4.2.0", owns: (d) => familyOf(d.platform) === "android" && !d.app_version?.endsWith("-fdroid") },
-  { id: "fdroid", name: "Android F-Droid", platforms: ["android"], refreshed: 0.42, safe_from: "4.2.0", owns: (d) => !!d.app_version?.endsWith("-fdroid") },
+  // Android registers again after an update only from 4.1.0 on.
+  { id: "play", name: "Android Play", platforms: ["android", "wearos"], refreshed: 0.64, safe_from: "4.1.0", owns: (d) => familyOf(d.platform) === "android" && !d.app_version?.endsWith("-fdroid") },
+  { id: "fdroid", name: "Android F-Droid", platforms: ["android"], refreshed: 0.42, safe_from: "4.1.0", owns: (d) => !!d.app_version?.endsWith("-fdroid") },
 ];
 const minimums: Record<string, { minimum: string | null; set_at: string | null; set_by: string | null }> = {
   apple: { minimum: "2.6.0", set_at: "2026-10-30T10:12:00+08:00", set_by: OPERATOR },
