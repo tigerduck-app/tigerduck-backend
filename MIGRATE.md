@@ -32,6 +32,15 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.17.2
+
+- **No migration.** The portal's minimum-version page lets an Android Play or
+  F-Droid minimum of 4.1.0 or later be saved without waiting for 95% of the
+  channel's devices to refresh their stored version: Android registers its
+  version again after an update from 4.1.0 (tigerduck-app-android#822).
+- Rollback: check out 4.17.1 and run `./start.sh`. A minimum saved meanwhile
+  stays; only saving a new one waits for the refresh again.
+
 ## Upgrading to 4.17.1
 
 - **No migration.** The course catalog refresh stores a course whose teacher
