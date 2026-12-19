@@ -163,16 +163,16 @@ async def test_a_minimum_waits_for_refreshed_versions_or_a_safe_release(pool, db
     # Two of three Play devices registered in 7 days: not ready.
     await _devices(
         db_session,
-        ("android", "4.2.0", 1, 1), ("android", "4.1.0", 1, 1), ("android", "4.1.0", 1, 30),
+        ("android", "4.1.0", 1, 1), ("android", "4.0.3", 1, 1), ("android", "4.0.3", 1, 30),
     )
     with pytest.raises(HTTPException) as refused:
-        await routes.set_minimum("play", _put("4.1.0"), _request(), pool=pool)
-    safe = await routes.set_minimum("play", _put("4.2.0"), _request(), pool=pool)
+        await routes.set_minimum("play", _put("4.0.3"), _request(), pool=pool)
+    safe = await routes.set_minimum("play", _put("4.1.0"), _request(), pool=pool)
 
     assert (refused.value.status_code, refused.value.detail) == (
         409, "Stored versions are not refreshed yet.",
     )
-    assert safe["minimum"] == "4.2.0"
+    assert safe["minimum"] == "4.1.0"
 
 
 @pytest.mark.parametrize(

@@ -1015,7 +1015,8 @@ Made to complete the mock; each is a default to confirm, not a decision.
 - Android's first release that registers again after an update is **4.1.0**, confirmed
   (tigerduck-app-android#822).
 - "Refreshed" means: an active device (a signed-in request in the last 7 days) whose stored version
-  was written by a sign-in or register in those 7 days. The gate needs **95%** per channel.
+  was written by a sign-in or register in those 7 days. The gate needs **95%** per channel, or a
+  minimum at or above `safe_from`.
 - The Overview thresholds and stale limits in 2.1 and the Backup thresholds in 2.13 are proposals;
   the requirements ask for written thresholds but give no numbers.
 - Overview's backup light reads the restic snapshot job's last success and failure in
