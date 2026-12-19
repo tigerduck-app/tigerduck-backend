@@ -576,6 +576,23 @@ async def test_a_course_without_a_teacher_is_kept_with_an_empty_one(db_session) 
         assert rows["3T1001701"]["CourseTeacher"] == rows["EC1011301"]["CourseTeacher"] == ""
 
 
+async def test_a_teacher_assigned_after_the_en_sweep_shows_in_en(db_session) -> None:
+    factory = await _factory(db_session)
+
+    def unassigned(row: dict) -> dict:
+        return row | {"CourseTeacher": None} if row["CourseNo"] == "3T1001701" else row
+
+    await refresh_course_catalog(factory, transport=httpx.MockTransport(School(edit=unassigned)), now=FIRST)
+    await refresh_course_catalog(factory, transport=httpx.MockTransport(School()), now=LATER)
+    snapshots = await _snapshots(factory)
+    zh, en = (
+        {r["CourseNo"]: r for r in _document(snapshots["1151", language])["courses"]}
+        for language in ("zh", "en")
+    )
+    assert en["3T1001701"]["CourseTeacher"] == zh["3T1001701"]["CourseTeacher"] != ""
+    assert en["3T1001701"]["CourseName"] == "Calculus"
+
+
 async def test_the_job_runs_every_two_hours_from_start(test_settings) -> None:
     """No run at start: a deploy overlap or a crash loop must not start extra
     sweeps against the school."""
