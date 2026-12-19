@@ -32,6 +32,16 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.17.1
+
+- **No migration.** The course catalog refresh stores a course whose teacher
+  the school has not assigned yet, sent as a null teacher, with an empty one.
+  Such a row failed the whole term before, so a term with one never stored
+  and the refresh alert fired. The job does not run at start: the run two
+  hours after it stores the term.
+- Rollback: check out 4.17.0 and run `./start.sh`. A term with such a course
+  stops refreshing again; the snapshot already stored stays and is served.
+
 ## Upgrading to 4.17.0
 
 - One migration, `f4b9d2a7c1e8`, runs on start: it creates
@@ -39,9 +49,10 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   read, kept 90 days by the nightly crash report purge and deleted with the
   account. Safe to run again.
 - `GET /v4/course-evaluations/rules` serves `server/course_evaluations/rules.json`,
-  the tables the apps read the school's evaluation pages by. A change to that
-  file reaches the apps on their next list read; the backend refuses to start
-  with a file its model does not accept.
+  the tables the apps read the school's evaluation pages by, as loaded when the
+  backend started. A change to that file reaches the apps once the backend is
+  rebuilt and restarted (`./start.sh`), on their next list read; the backend
+  refuses to start with a file its model does not accept.
 - Rollback: `docker compose run --rm --no-deps backend alembic stamp
   e9c4a7b2d5f1`, check out 4.16.1 and run `./start.sh`. The table stays and
   4.16.1 ignores it; apps fall back to the rules they stored or carry.

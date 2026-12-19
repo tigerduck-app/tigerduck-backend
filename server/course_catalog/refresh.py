@@ -101,8 +101,9 @@ ALLIANCE_PREFIX = "3"
 ENGLISH_TAUGHT_MARK = "英語授課"
 
 # CourseSearchResult in tigerduck-app's
-# swift/TigerDuck/Services/API/NTUST/NTUSTAPIModels.swift. A row with one of
-# the required fields missing fails the app's decode of the whole list.
+# swift/TigerDuck/School/NTUST/NTUSTAPIModels.swift. A row with one of the
+# required fields missing fails the app's decode of the whole list; the
+# teacher, which the school leaves null until one is assigned, is stored empty.
 _REQUIRED_TEXT = ("Semester", "CourseNo", "CourseName", "CourseTeacher", "CreditPoint")
 _OPTIONAL_TEXT = (
     "Dimension", "RequireOption", "AllYear", "Restrict1", "Restrict2",
@@ -175,6 +176,8 @@ async def _call(client: httpx.AsyncClient, path: str, body: dict | None = None) 
 
 
 def _course_row(raw: Any, semester: str, prefix: str) -> dict[str, Any]:
+    if isinstance(raw, dict) and raw.get("CourseTeacher") is None:
+        raw = raw | {"CourseTeacher": ""}
     if not (
         isinstance(raw, dict)
         and all(isinstance(raw.get(k), str) for k in _REQUIRED_TEXT)
