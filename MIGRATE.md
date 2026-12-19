@@ -32,6 +32,16 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.17.1
+
+- **No migration.** The course catalog refresh stores a course whose teacher
+  the school has not assigned yet, sent as a null teacher, with an empty one.
+  Such a row failed the whole term before, so a term with one never stored
+  and the refresh alert fired. The job does not run at start: the run two
+  hours after it stores the term.
+- Rollback: check out 4.17.0 and run `./start.sh`. A term with such a course
+  stops refreshing again; the snapshot already stored stays and is served.
+
 ## Upgrading to 4.17.0
 
 - One migration, `f4b9d2a7c1e8`, runs on start: it creates
