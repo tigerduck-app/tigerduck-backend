@@ -18,7 +18,8 @@ in Taipei each day, or by one with no en text stored, and every run builds
 the en snapshot from its zh rows and the last en sweep's text, matched by
 CourseNo and Node. A row the last en sweep did not have keeps its zh text
 until the next one, and a row it had keeps that sweep's en name, teacher and
-notes until the next one, even when zh has changed them since. An en sweep
+notes until the next one, even when zh has changed them since, except a
+teacher it had none for, which takes the zh one. An en sweep
 that fails, or comes back with under `MIN_EN_COVERAGE` of the zh course
 numbers, does not hold up zh: the run builds en from the stored text, and en
 stays due for the next run.
@@ -295,8 +296,16 @@ def _key(row: dict[str, Any]) -> str:
 
 def _in_english(rows: list[dict[str, Any]], texts: dict[str, list]) -> list[dict[str, Any]]:
     """The zh rows with the en text of the same course and Node; a row the
-    en sweep did not have keeps its zh text."""
-    return [row | dict(zip(_TRANSLATED, texts.get(_key(row), ()))) for row in rows]
+    en sweep did not have keeps its zh text, and so does a teacher the en
+    sweep had none for, as one assigned since."""
+    return [
+        row | {
+            field: text
+            for field, text in zip(_TRANSLATED, texts.get(_key(row), ()))
+            if text or field != "CourseTeacher"
+        }
+        for row in rows
+    ]
 
 
 async def _english_texts(

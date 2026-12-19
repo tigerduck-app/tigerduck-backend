@@ -46,8 +46,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **No migration.** The course catalog refresh stores a course whose teacher
   the school has not assigned yet, sent as a null teacher, with an empty one.
   Such a row failed the whole term before, so a term with one never stored
-  and the refresh alert fired. The job does not run at start: the run two
-  hours after it stores the term.
+  and the refresh alert fired. The job does not run at start: its first run
+  whose zh requests all succeed, two hours after start at the earliest,
+  stores the term.
 - Rollback: check out 4.17.0 and run `./start.sh`. A term with such a course
   stops refreshing again; the snapshot already stored stays and is served.
 
