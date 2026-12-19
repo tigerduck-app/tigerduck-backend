@@ -45,8 +45,8 @@ _APPLE = tuple(p.strip("'") for p in APPLE_PLATFORMS.strip("()").split(", "))
 _ANDROID = tuple(p.strip("'") for p in ANDROID_PLATFORMS.strip("()").split(", "))
 CHANNELS = (
     Channel("apple", "Apple", _APPLE, None),
-    Channel("play", "Android Play", _ANDROID, "4.2.0"),
-    Channel("fdroid", "Android F-Droid", _ANDROID, "4.2.0"),
+    Channel("play", "Android Play", _ANDROID, "4.1.0"),
+    Channel("fdroid", "Android F-Droid", _ANDROID, "4.1.0"),
 )
 
 
