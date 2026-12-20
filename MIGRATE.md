@@ -32,6 +32,20 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.18.0
+
+- **No migration.** Course announcements of a course active in the last 7
+  days are polled every hour instead of every 15 minutes; a failed poll is
+  retried after 15 minutes as before.
+- `PATCH /auth/credentials` stores a Moodle token without asking Moodle when
+  the account's stored token is the same one and was verified within 24 hours
+  and nothing failed since. `/v4/auth/credentials` also answers `verified`,
+  whether Moodle was asked; `/v3` answers as before.
+- The en course catalog keeps the zh teacher of a course whose teacher the
+  school assigned after the last en sweep.
+- Rollback: check out 4.17.2 and run `./start.sh`. Polls go back to every 15
+  minutes at each course's next due time; nothing stored changes shape.
+
 ## Upgrading to 4.17.2
 
 - **No migration.** The portal's minimum-version page lets an Android Play or
@@ -46,8 +60,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - **No migration.** The course catalog refresh stores a course whose teacher
   the school has not assigned yet, sent as a null teacher, with an empty one.
   Such a row failed the whole term before, so a term with one never stored
-  and the refresh alert fired. The job does not run at start: the run two
-  hours after it stores the term.
+  and the refresh alert fired. The job does not run at start: its first run
+  whose zh requests all succeed, two hours after start at the earliest,
+  stores the term.
 - Rollback: check out 4.17.0 and run `./start.sh`. A term with such a course
   stops refreshing again; the snapshot already stored stays and is served.
 

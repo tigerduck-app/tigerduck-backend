@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import structlog
 from fastapi import APIRouter, HTTPException, Request, status
@@ -11,6 +11,7 @@ from sqlalchemy import exists, select
 from server.auth.crypto import CredentialCipher, build_credential_aad
 from server.auth.dependencies import AnyAppVersionDep
 from server.auth.models import (
+    CredentialStatus,
     ExternalAccount,
     ExternalAccountCredential,
     UserDevice,
@@ -25,12 +26,15 @@ from server.auth.schemas import (
     RefreshResponse,
     UpdateCredentialsRequest,
     UpdateCredentialsResponse,
+    UpdateCredentialsV4Response,
     UserOut,
 )
 from server.db import SessionDep
 from server.syncjobs.credentials import credential_holds, revive_credentials
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+# /v4's own variants of this router's routes (server/main.py, `_mount_api_v4`).
+v4_router = APIRouter(prefix="/auth", tags=["auth"])
 logger = structlog.get_logger(__name__)
 
 # Per-IP rate limit for /auth/refresh — separate from login_limiter so
@@ -43,6 +47,9 @@ _REFRESH_WINDOW_SECONDS = 60
 # NTUST Moodle. Legitimate traffic is one call per app foreground.
 _CREDENTIALS_MAX_ATTEMPTS = 10
 _CREDENTIALS_WINDOW_SECONDS = 300
+# The stored token, sent again this soon after Moodle last accepted it, is
+# taken without asking Moodle: apps send it on every return to the foreground.
+CREDENTIALS_RECHECK_AFTER = timedelta(hours=24)
 
 
 def _client_ip(request: Request) -> str:
@@ -139,9 +146,33 @@ async def update_credentials(
     request: Request,
     session: SessionDep,
 ) -> UpdateCredentialsResponse:
-    """Accept a fresh Moodle token from the app (called on every foreground).
-    Verifies the token against Moodle, then updates the encrypted credential
-    blob and auto-revives disabled sync jobs so a token-invalid outage heals
+    """Accept a fresh Moodle token from the app (called on every foreground)."""
+    updated, _ = await _update_credentials(payload, auth, request, session)
+    return UpdateCredentialsResponse(updated=updated)
+
+
+@v4_router.patch("/credentials", response_model=UpdateCredentialsV4Response)
+async def update_credentials_v4(
+    payload: UpdateCredentialsRequest,
+    auth: AnyAppVersionDep,
+    request: Request,
+    session: SessionDep,
+) -> UpdateCredentialsV4Response:
+    """As /v3's, also saying whether Moodle was asked this time."""
+    updated, verified = await _update_credentials(payload, auth, request, session)
+    return UpdateCredentialsV4Response(updated=updated, verified=verified)
+
+
+async def _update_credentials(
+    payload: UpdateCredentialsRequest,
+    auth: AnyAppVersionDep,
+    request: Request,
+    session: SessionDep,
+) -> tuple[bool, bool]:
+    """Whether the token is stored, and whether Moodle was asked. The token
+    Moodle accepted for the account within `CREDENTIALS_RECHECK_AFTER` is
+    taken as it is. Any other is verified against Moodle, then stored, and
+    the sync jobs a token failure disabled come back, so an outage heals
     the moment the user opens the app."""
     limiter = request.app.state.credentials_limiter
     limit_key = f"credentials:{auth.user_id}"
@@ -154,15 +185,38 @@ async def update_credentials(
 
     cipher: CredentialCipher | None = request.app.state.credential_cipher
     if cipher is None:
-        return UpdateCredentialsResponse(updated=False)
+        return False, False
 
+    # Locked, so a sync run still marking the token invalid is waited for, not read past.
     account = (
         await session.execute(
-            select(ExternalAccount).where(ExternalAccount.user_id == auth.user_id)
+            select(ExternalAccount)
+            .where(ExternalAccount.user_id == auth.user_id)
+            .with_for_update()
         )
     ).scalar_one_or_none()
     if account is None:
-        return UpdateCredentialsResponse(updated=False)
+        return False, False
+    credential = await session.get(ExternalAccountCredential, account.id)
+    tokens = {
+        "moodle_token": payload.moodle_token,
+        "moodle_private_token": payload.moodle_private_token,
+    }
+    checked_at = account.last_auth_success_at
+    failed_at = account.last_auth_failure_at
+    if (
+        account.credential_status == CredentialStatus.active.value
+        and checked_at is not None
+        and datetime.now(UTC) - checked_at < CREDENTIALS_RECHECK_AFTER
+        # Not refused by a sync run since: the portal's Reset Moodle sign-in
+        # makes a refused token active again without asking Moodle.
+        and (failed_at is None or failed_at < checked_at)
+        and credential is not None
+        and credential_holds(cipher, credential, tokens)
+    ):
+        await session.commit()
+        return True, False
+    read_nonce = None if credential is None else credential.nonce
 
     # Committed first, so no connection or row lock is held while Moodle answers.
     await session.commit()
@@ -188,7 +242,7 @@ async def update_credentials(
                 user_id=auth.user_id,
                 device_id=auth.device_id,
             )
-        return UpdateCredentialsResponse(updated=False)
+        return False, True
 
     # Read again, locked: the account may have changed, or gone, while Moodle
     # answered, and a sync run's invalidation must not land between here and commit.
@@ -196,7 +250,7 @@ async def update_credentials(
         ExternalAccount, account.id, populate_existing=True, with_for_update=True
     )
     if account is None:
-        return UpdateCredentialsResponse(updated=False)
+        return False, True
     # The last device may have signed out while Moodle answered, dropping
     # the token (service.forget_credentials_once_signed_out); keep it dropped.
     signed_in = await session.scalar(
@@ -207,16 +261,22 @@ async def update_credentials(
         )
     )
     if not signed_in:
-        return UpdateCredentialsResponse(updated=False)
-    credential = await session.get(ExternalAccountCredential, account.id)
+        return False, True
+    credential = await session.get(
+        ExternalAccountCredential, account.id, populate_existing=True
+    )
+    holds = credential is not None and credential_holds(cipher, credential, tokens)
+    # Another request stored a different token, or signed in, while Moodle
+    # answered: this check is of an older one and must not replace it. The
+    # sync worker makes the same check (`_rejected_token_still_stored` in
+    # server/syncjobs/executor.py).
+    if not holds and (
+        account.last_auth_success_at != checked_at
+        or (None if credential is None else credential.nonce) != read_nonce
+    ):
+        return False, True
     now = datetime.now(UTC)
-    tokens = {
-        "moodle_token": payload.moodle_token,
-        "moodle_private_token": payload.moodle_private_token,
-    }
-    # An app sends its token on every return to the foreground, most often
-    # the one already stored.
-    if credential is None or not credential_holds(cipher, credential, tokens):
+    if not holds:
         encrypted = cipher.encrypt(
             {"token_cache": {**tokens, "obtained_at": now.isoformat()}},
             build_credential_aad(account.id, account.provider),
@@ -244,7 +304,7 @@ async def update_credentials(
     await service.try_store_display_name(
         request.app.state.session_factory, auth.user_id, verify.fullname
     )
-    return UpdateCredentialsResponse(updated=True)
+    return True, True
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

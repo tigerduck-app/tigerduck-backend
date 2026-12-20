@@ -1,6 +1,8 @@
-"""End-to-end tests for PATCH /v3/auth/credentials."""
+"""End-to-end tests for PATCH /v3/auth/credentials and its /v4 variant."""
 
 from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import structlog
@@ -153,7 +155,7 @@ async def test_verified_token_activates_and_revives(client) -> None:
 
 
 async def test_credentials_rate_limited_per_user(client) -> None:
-    """Every call hits Moodle for verification, so the endpoint must throttle
+    """A new token is verified against Moodle, so the endpoint must throttle
     per user to prevent amplification against NTUST Moodle."""
     from server.routes.auth import _CREDENTIALS_MAX_ATTEMPTS
 
@@ -327,7 +329,7 @@ async def test_a_rejected_refresh_stores_no_name(client, error) -> None:
     response = await client.patch(
         "/v3/auth/credentials",
         headers={"Authorization": f"Bearer {login['access_token']}"},
-        json={"moodle_token": "fresh-tok"},
+        json={"moodle_token": "rejected-tok"},
     )
     assert response.json()["updated"] is False
     name, _ = await _stored_name_and_row_version(client)
@@ -367,3 +369,152 @@ async def test_a_refresh_with_the_stored_token_leaves_the_credential_alone(clien
     other = await client.patch("/v3/auth/credentials", headers=headers, json={"moodle_token": "tok-2"})
     assert other.json()["updated"] is True
     assert (await stored())[0] != with_private[0]
+
+
+class _CountingVerifier:
+    """Accepts every token, counting the checks."""
+
+    def __init__(self) -> None:
+        self.tokens: list[str] = []
+
+    async def verify(self, *, token: str, student_id: str) -> MoodleVerifyResult:
+        self.tokens.append(token)
+        return MoodleVerifyResult(ok=True, username=student_id.lower())
+
+
+async def _account_and_credential(client) -> tuple:
+    factory = build_session_factory(client.app.state.engine)
+    async with factory() as session:
+        account = (await session.execute(select(ExternalAccount))).scalar_one()
+        credential = (await session.execute(select(ExternalAccountCredential))).scalar_one()
+        return (
+            account.credential_status,
+            account.last_auth_success_at,
+            credential.nonce,
+            credential.rotated_at,
+        )
+
+
+@pytest.mark.parametrize("prefix", ["/v3", "/v4"])
+async def test_the_stored_token_checked_lately_is_taken_without_moodle(client, prefix) -> None:
+    login = await _login(client)
+    verifier = _CountingVerifier()
+    client.app.state.moodle_verifier = verifier
+    before = await _account_and_credential(client)
+
+    response = await client.patch(
+        f"{prefix}/auth/credentials",
+        headers={"Authorization": f"Bearer {login['access_token']}"},
+        json={"moodle_token": LOGIN_BODY["moodle_token"]},
+    )
+
+    assert response.status_code == 200, response.text
+    expected = {"updated": True} if prefix == "/v3" else {"updated": True, "verified": False}
+    assert response.json() == expected
+    assert verifier.tokens == []
+    assert await _account_and_credential(client) == before
+
+
+@pytest.mark.parametrize("prefix", ["/v3", "/v4"])
+async def test_a_new_token_is_checked_with_moodle(client, prefix) -> None:
+    login = await _login(client)
+    verifier = _CountingVerifier()
+    client.app.state.moodle_verifier = verifier
+
+    response = await client.patch(
+        f"{prefix}/auth/credentials",
+        headers={"Authorization": f"Bearer {login['access_token']}"},
+        json={"moodle_token": "fresh-tok"},
+    )
+
+    expected = {"updated": True} if prefix == "/v3" else {"updated": True, "verified": True}
+    assert response.json() == expected
+    assert verifier.tokens == ["fresh-tok"]
+
+
+@pytest.mark.parametrize(
+    "state", ["invalid", "reset_after_a_refusal", "checked_25_hours_ago", "private_token_differs"]
+)
+async def test_the_stored_token_is_checked_again_when_it_cannot_be_taken(client, state) -> None:
+    login = await _login(client)
+    factory = build_session_factory(client.app.state.engine)
+    body = {"moodle_token": LOGIN_BODY["moodle_token"]}
+    async with factory() as session:
+        account = (await session.execute(select(ExternalAccount))).scalar_one()
+        if state == "invalid":
+            # Committed before the request, as a sync run marking the token invalid would be.
+            account.credential_status = "invalid"
+        elif state == "reset_after_a_refusal":
+            # A sync run's refusal, then the portal's Reset Moodle sign-in.
+            account.last_auth_failure_at = account.last_auth_success_at + timedelta(minutes=1)
+        elif state == "checked_25_hours_ago":
+            account.last_auth_success_at -= timedelta(hours=25)
+        else:
+            body["moodle_private_token"] = "private"
+        await session.commit()
+    verifier = _CountingVerifier()
+    client.app.state.moodle_verifier = verifier
+
+    response = await client.patch(
+        "/v4/auth/credentials",
+        headers={"Authorization": f"Bearer {login['access_token']}"},
+        json=body,
+    )
+
+    assert response.json() == {"updated": True, "verified": True}
+    assert verifier.tokens == [LOGIN_BODY["moodle_token"]]
+    status_after, checked_after, *_ = await _account_and_credential(client)
+    assert status_after == "active"
+    assert datetime.now(UTC) - checked_after < timedelta(minutes=1)
+
+
+class _OvertakenVerifier:
+    """Accepts every token. While it first answers for `slow`, the same
+    user's other device stores `fast` through the route."""
+
+    def __init__(self, client, headers: dict, slow: str, fast: str) -> None:
+        self.client = client
+        self.headers = headers
+        self.slow = slow
+        self.fast = fast
+        self.overtaken = False
+
+    async def verify(self, *, token: str, student_id: str) -> MoodleVerifyResult:
+        if token == self.slow and not self.overtaken:
+            self.overtaken = True
+            overtaking = await self.client.patch(
+                "/v3/auth/credentials", headers=self.headers, json={"moodle_token": self.fast}
+            )
+            assert overtaking.json() == {"updated": True}
+        return MoodleVerifyResult(ok=True, username=student_id.lower())
+
+
+async def test_a_slower_check_of_an_older_token_does_not_replace_a_newer_one(client) -> None:
+    login = await _login(client)
+    headers = {"Authorization": f"Bearer {login['access_token']}"}
+    client.app.state.moodle_verifier = _OvertakenVerifier(client, headers, "tok-a", "tok-b")
+
+    response = await client.patch(
+        "/v4/auth/credentials", headers=headers, json={"moodle_token": "tok-a"}
+    )
+
+    assert response.json() == {"updated": False, "verified": True}
+    verifier = _CountingVerifier()
+    client.app.state.moodle_verifier = verifier
+    stored_b = await client.patch(
+        "/v4/auth/credentials", headers=headers, json={"moodle_token": "tok-b"}
+    )
+    assert stored_b.json() == {"updated": True, "verified": False}
+    assert verifier.tokens == []
+
+
+async def test_two_checks_of_the_same_token_both_store_it(client) -> None:
+    login = await _login(client)
+    headers = {"Authorization": f"Bearer {login['access_token']}"}
+    client.app.state.moodle_verifier = _OvertakenVerifier(client, headers, "tok-a", "tok-a")
+
+    response = await client.patch(
+        "/v4/auth/credentials", headers=headers, json={"moodle_token": "tok-a"}
+    )
+
+    assert response.json() == {"updated": True, "verified": True}

@@ -56,10 +56,12 @@ from server.syncjobs.moodle_client import (
 logger = structlog.get_logger(__name__)
 
 # A course is due again this long after a poll, by the age of its latest post.
-ACTIVE_INTERVAL = timedelta(minutes=15)  # under 7 days
+ACTIVE_INTERVAL = timedelta(hours=1)  # under 7 days
 RECENT_INTERVAL = timedelta(hours=3)  # 7 to 14 days
 QUIET_INTERVAL = timedelta(hours=12)  # beyond 14 days
 SILENT_INTERVAL = timedelta(days=1)  # no post at all
+# A course whose poll failed, or whose holder was refused while another remains.
+RETRY_INTERVAL = timedelta(minutes=15)
 ACTIVE_FOR = timedelta(days=7)
 RECENT_FOR = timedelta(days=14)
 # Courses one forum lookup asks for; their ids ride in the request's URL.
@@ -396,9 +398,9 @@ async def _courses_without_forum(
 async def _defer(
     poller: CourseAnnouncementPoller, course_id: int, term: str, now: datetime
 ) -> None:
-    """Make `course_id` due after the shortest interval, the rest of its
-    state kept, so a course that fails does not lead every tick."""
-    due = now + ACTIVE_INTERVAL
+    """Make `course_id` due after `RETRY_INTERVAL`, the rest of its state
+    kept, so a course that fails does not lead every tick."""
+    due = now + RETRY_INTERVAL
     async with session_scope(poller.session_factory) as session:
         await session.execute(
             pg_insert(CourseAnnouncementCourse)
@@ -422,8 +424,8 @@ async def _record_poll(
     holder_failed: bool = False,
 ) -> None:
     """Store what one poll read and when the course is due again, in one
-    transaction. After a holder failed, the next one is tried after the
-    shortest interval until every holder has failed once since a poll that
+    transaction. After a holder failed, the next one is tried after
+    `RETRY_INTERVAL` until every holder has failed once since a poll that
     read the forum."""
     latest = max(
         [course.latest_post_at, *(d.created_at for d in discussions)],
@@ -453,7 +455,7 @@ async def _record_poll(
             "course_codes": course.codes,
             "forum_id": (forums or {}).get(course.moodle_course_id, course.forum_id),
             "latest_post_at": latest,
-            "next_due_at": now + (ACTIVE_INTERVAL if retry_soon else poll_interval(latest, now)),
+            "next_due_at": now + (RETRY_INTERVAL if retry_soon else poll_interval(latest, now)),
             "holder_user_id": holder,
             "holder_failures": failures,
         }
