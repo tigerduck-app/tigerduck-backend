@@ -218,8 +218,8 @@ async def _set_state(db_session, course_id: int = 7001, **values) -> None:
     ("age", "interval"),
     [
         (None, timedelta(days=1)),
-        (timedelta(0), timedelta(minutes=15)),
-        (timedelta(days=7) - timedelta(seconds=1), timedelta(minutes=15)),
+        (timedelta(0), timedelta(hours=1)),
+        (timedelta(days=7) - timedelta(seconds=1), timedelta(hours=1)),
         (timedelta(days=7), timedelta(hours=3)),
         (timedelta(days=14), timedelta(hours=3)),
         (timedelta(days=14, seconds=1), timedelta(hours=12)),
@@ -243,7 +243,7 @@ async def test_a_poll_stores_the_posts_and_schedules_by_the_latest(
     assert (state.forum_id, state.latest_post_at, state.next_due_at) == (
         30,
         NOW - timedelta(days=2),
-        NOW + timedelta(minutes=15),
+        NOW + timedelta(hours=1),
     )
     assert state.course_codes == ["CS2006301"]
     row = await db_session.get(CourseAnnouncement, "101-901", populate_existing=True)

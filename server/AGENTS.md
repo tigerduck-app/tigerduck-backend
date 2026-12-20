@@ -551,8 +551,8 @@ into the backend container via `docker-compose.yml`.
   which every `moodle_assignments` run refreshes from the course list it already
   fetches, that have an eligible holder: enrolled, an active credential and a
   device `has_syncing_device` accepts. Never-polled courses go first, then the
-  longest overdue, as many as its budget allows; a course is due again 15
-  minutes, 3 hours, 12 hours or a day after a poll, by the age of its latest
+  longest overdue, as many as its budget allows; a course is due again an
+  hour, 3 hours, 12 hours or a day after a poll, by the age of its latest
   post. It sends nothing while `is_moodle_available` says no or either budget
   is paused, and a 429 pauses both, since they share one Moodle limit. A
   rejected token, refused course or unseen news forum moves the course to the
