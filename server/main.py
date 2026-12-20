@@ -747,11 +747,10 @@ def _mount_api_v3(app: FastAPI, prefix: str) -> None:
 
 
 # The /v3 handlers /v4 serves as they are (docs/api-v4.md, section 2). Its
-# seven other routes are its own variants, mounted in `_mount_api_v4`.
+# other routes are its own variants, mounted in `_mount_api_v4`.
 _V4_SHARED = {
     auth_routes.login,
     auth_routes.refresh,
-    auth_routes.update_credentials,
     user_devices_routes.register_device,
     user_devices_routes.register_anonymous_device,
     user_devices_routes.delete_device,
@@ -788,6 +787,7 @@ def _mount_api_v4(app: FastAPI, prefix: str) -> None:
     first. Protocol 2 is implied on every route (`ClockProtocolDep`)."""
     for router, at in (
         (_shared(auth_routes.router), ""),
+        (auth_routes.v4_router, ""),
         (_shared(user_devices_routes.router), ""),
         (_shared(sync_snapshot.router), ""),
         (sync_snapshot.v4_router, ""),
