@@ -32,6 +32,20 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.18.0
+
+- **No migration.** Course announcements of a course active in the last 7
+  days are polled every hour instead of every 15 minutes; a failed poll is
+  retried after 15 minutes as before.
+- `PATCH /auth/credentials` stores a Moodle token without asking Moodle when
+  the account's stored token is the same one and was verified within 24 hours
+  and nothing failed since. `/v4/auth/credentials` also answers `verified`,
+  whether Moodle was asked; `/v3` answers as before.
+- The en course catalog keeps the zh teacher of a course whose teacher the
+  school assigned after the last en sweep.
+- Rollback: check out 4.17.2 and run `./start.sh`. Polls go back to every 15
+  minutes at each course's next due time; nothing stored changes shape.
+
 ## Upgrading to 4.17.2
 
 - **No migration.** The portal's minimum-version page lets an Android Play or
