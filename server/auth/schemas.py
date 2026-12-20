@@ -140,6 +140,12 @@ class UpdateCredentialsResponse(BaseModel):
     updated: bool
 
 
+class UpdateCredentialsV4Response(BaseModel):
+    updated: bool
+    # False when the token was taken without asking Moodle.
+    verified: bool
+
+
 class PushTokenIn(BaseModel):
     provider: Literal["apns", "fcm"]
     token_kind: Literal["standard", "push_to_start", "live_activity_update"]

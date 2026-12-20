@@ -57,7 +57,8 @@ Protocol 2 is implied on `/v4`: the header is ignored, every write that takes a 
 
 | v3 | v4 | Change |
 |---|---|---|
-| 1–8, 14, 18, 19, 21–24, 27–29, 28a | same path under `/v4` | envelope only |
+| 1, 2, 4–8, 14, 18, 19, 21–24, 27–29, 28a | same path under `/v4` | envelope only |
+| 3 auth/credentials | same | changed |
 | 20 schedule/sync | same | envelope only; the client skips unchanged lists |
 | 11 courses/upload | same | changed |
 | 16 `courses/{moodle_id}/override` | `courses/{course_key}/override` | renamed, changed |
@@ -66,9 +67,11 @@ Protocol 2 is implied on `/v4`: the header is ignored, every write that takes a 
 | 9 `/sync`, 10 `/sync/full` | same | changed |
 | 25, 26 subscriptions | same | changed |
 
-Changed: 10 endpoints (9–13, 15–17, 25, 26). Dropped: the per-rule subscription routes, which Android leaves for the `client_id` PUT (Q1).
+Changed: 11 endpoints (3, 9–13, 15–17, 25, 26). Dropped: the per-rule subscription routes, which Android leaves for the `client_id` PUT (Q1).
 
 ### Changed endpoints
+
+**Credentials, `PATCH /auth/credentials`.** Response `updated, verified`. The token Moodle last accepted for the account, sent again within 24 hours of that check while the credential is active and no sync run has refused it since, is taken without asking Moodle: `updated` true, `verified` false. Any other token is checked with Moodle as on v3, `verified` true. `updated` is false when the check of a token ends after another request stored a different one. `/v3` answers the same without `verified`.
 
 **Course upload.** Request `courses`, `adds[{course_key, age_ms or hlc}]` (≤50, every hand-added course listed), `roster_terms`. Sending `course_overrides` or `force_keys` is 422 `invalid_request`. Response `upserted, skipped_tombstoned, accepted_keys, adds[{course_key, applied, hlc}]`. Why: colours take two routes that disagree on both apps. iOS uploads every colour while TigerSync is on, ignoring the colour switch, while its PATCH queue follows it. Android uploads `course_overrides.color_hex` for every custom colour, gated only on the master and course switches, while its PATCH queue follows the colour switch.
 
