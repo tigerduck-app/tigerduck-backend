@@ -32,6 +32,19 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.19.0
+
+- One migration, `c5a8e2f7b9d4`, runs on start: it adds `snow` to
+  `home_settings`, off by default. Safe to run again.
+- The portal's Home page has a Snow switch. `GET /v4/app-home` answers `snow`,
+  so every app takes its answer again once after the upgrade (a new ETag); iOS
+  shows the snow from its next release, and the apps already released ignore it.
+- Portal dependency updates (radix-ui 1.9.0, React Query 5.108.7, React Virtual
+  3.15.3, the Vite React plugin 6.3.1) and GitHub Actions updates.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  f4b9d2a7c1e8`, check out 4.18.0 and run `./start.sh`. The column stays and
+  4.18.0 ignores it, so the switch's value is kept for the next upgrade.
+
 ## Upgrading to 4.18.0
 
 - **No migration.** Course announcements of a course active in the last 7
