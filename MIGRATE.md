@@ -32,6 +32,21 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.19.1
+
+- One migration, `15281b3a4f51`, runs on start. It deletes the school course rows
+  the apps filed under 1152 whose course number the same user holds in 1151, and
+  leaves a hide tombstone for each, so every app hides the course. A rerun finds
+  nothing.
+- The course-selection site now lists the next term on a page of its own, and the
+  released apps file the term in session's courses under the next term. An upload
+  or a first import now refuses a school course of the next term whose number the
+  user holds in the term in session, and leaves a hide tombstone in its place.
+  Courses added by hand are kept.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  c5a8e2f7b9d4`, check out 4.19.0 and run `./start.sh`. The deleted rows and the
+  tombstones stay, and 4.19.0 stores the copies the released apps send again.
+
 ## Upgrading to 4.19.0
 
 - One migration, `c5a8e2f7b9d4`, runs on start: it adds `snow` to
