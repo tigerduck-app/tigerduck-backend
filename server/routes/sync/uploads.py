@@ -15,7 +15,7 @@ from server.push.sync_trigger import enqueue_sync_trigger
 from server.auth.models import PushDelivery, PushDeliveryStatus, PushJobStatus, User
 from server.sync.changelog import RevisionExpired, append_change, lock_sync_state, read_changes
 from server.sync.upload import InitialUploadRequest, process_initial_upload
-from server.sync import membership
+from server.sync import membership, next_term_copies
 from server.sync.merge import (
     OLDEST,
     ArrivalDep,
@@ -157,6 +157,15 @@ async def upload_courses(
         adds[add.course_key] = max(stamp, adds.get(add.course_key, stamp))
     # Before any row: the override writes take it first too.
     state = await lock_sync_state(session, auth.user_id)
+    copies = await next_term_copies.refuse(
+        session, auth.user_id, payload.courses,
+        by_hand={a.course_key for a in payload.adds} | set(payload.force_keys), now=now, state=state,
+    )
+    if copies:
+        payload.courses = [
+            c for c in payload.courses if f"client:{c.semester}:{c.course_no}" not in copies
+        ]
+        payload_keys -= copies
 
     existing_rows = (await session.execute(
         select(UserCourse.course_key, UserCourse.source, UserCourse.enrollment_status).where(
@@ -254,7 +263,7 @@ async def upload_courses(
         f"client:{c.semester}:{c.course_no}" for c in payload.courses if c.semester in roster_terms
     }
     upserted = 0
-    skipped = 0
+    skipped = len(copies)
     uploaded_keys: set[str] = set()
     for c in payload.courses:
         course_key = f"client:{c.semester}:{c.course_no}"

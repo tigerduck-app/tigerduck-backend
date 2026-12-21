@@ -1,0 +1,144 @@
+"""School course rows of the next term that repeat a course number of the
+term in session.
+
+From 2026-12-21 the course-selection site lists the term in session on its
+first list page (ChooseList/D01) and the next term on a page of its own
+(ChooseList/D03), while the term it marks open for selection is the next
+one. Apps released before then read the first page for the open term, so
+they file the term in session's courses under the next term; course
+numbers the next term also offers then show with its times.
+
+A school row of the next term whose course number the user holds in the
+term in session is refused, and a tombstone takes its place: every app
+hides a course a tombstone names, including the apps that keep reading the
+first page. A course added by hand is never refused.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterable
+from datetime import datetime
+
+from sqlalchemy import delete, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from server.academic_calendar.terms import current_term_code
+from server.sync.changelog import append_change
+from server.sync.models import (
+    ChangeEntityType,
+    CourseSource,
+    UserCourse,
+    UserCourseTombstone,
+    UserSyncState,
+)
+
+
+def next_regular_term(code: str) -> str | None:
+    """The fall or spring term after a fall or spring term: 1151 -> 1152,
+    1152 -> 1161. None for a summer term or a code of another shape."""
+    year, season = code[:3], code[3:]
+    if not year.isdigit() or season not in ("1", "2"):
+        return None
+    return f"{year}2" if season == "1" else f"{int(year) + 1:03d}1"
+
+
+async def refuse(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    courses: Iterable,
+    *,
+    by_hand: set[str],
+    now: datetime,
+    state: UserSyncState,
+) -> set[str]:
+    """The keys of `courses` that copy the term in session into the next
+    term, each tombstoned and its stored row, if any, deleted. `courses`
+    are upload items (`semester`, `course_no`); keys in `by_hand` are hand
+    adds and stay."""
+    current = await current_term_code(session, now)
+    upcoming = next_regular_term(current) if current else None
+    if upcoming is None:
+        return set()
+    asked = {
+        c.course_no for c in courses
+        if c.semester == upcoming and f"client:{upcoming}:{c.course_no}" not in by_hand
+    }
+    if not asked:
+        return set()
+    held = set((await session.scalars(
+        select(UserCourse.course_no).where(
+            UserCourse.user_id == user_id,
+            UserCourse.semester == current,
+            UserCourse.course_no.in_(asked),
+        )
+    )).all())
+    if not held:
+        return set()
+    keys = {f"client:{upcoming}:{no}" for no in held}
+    await session.execute(
+        delete(UserCourse).where(
+            UserCourse.user_id == user_id,
+            UserCourse.course_key.in_(keys),
+            UserCourse.source == CourseSource.ntust_portal.value,
+            UserCourse.added_at.is_(None),
+        )
+    )
+    marked = (await session.scalars(
+        pg_insert(UserCourseTombstone)
+        .values([
+            {
+                "user_id": user_id,
+                "course_key": f"client:{upcoming}:{no}",
+                "semester": upcoming,
+                "course_no": no,
+                "deleted_at": now,
+            }
+            for no in sorted(held)
+        ])
+        .on_conflict_do_nothing(index_elements=["user_id", "course_key"])
+        .returning(UserCourseTombstone.course_key)
+    )).all()
+    # No device: the uploading app has to read the tombstone as well.
+    for key in marked:
+        await append_change(
+            session,
+            user_id=user_id,
+            entity_type=ChangeEntityType.course.value,
+            entity_id=key,
+            operation="delete",
+            payload={"course_key": key},
+            locked_state=state,
+        )
+    return keys
+
+
+# The rows the apps filed under 1152 before this module refused them, as
+# `refuse` treats them. A rerun finds none.
+COPIES_1152_DELETE = text("""
+WITH copies AS (
+    DELETE FROM user_courses c
+    WHERE c.semester = '1152'
+      AND c.source = 'ntust_portal'
+      AND c.added_at IS NULL
+      AND EXISTS (
+          SELECT 1 FROM user_courses p
+          WHERE p.user_id = c.user_id AND p.semester = '1151' AND p.course_no = c.course_no
+      )
+    RETURNING c.user_id, c.course_key, c.semester, c.course_no
+), marked AS (
+    INSERT INTO user_course_tombstones (user_id, course_key, semester, course_no, deleted_at)
+    SELECT user_id, course_key, semester, course_no, now() FROM copies
+    ON CONFLICT (user_id, course_key) DO NOTHING
+    RETURNING user_id, course_key
+), logged AS (
+    INSERT INTO user_change_log (user_id, entity_type, entity_id, operation, payload)
+    SELECT user_id, 'course', course_key, 'delete', jsonb_build_object('course_key', course_key)
+    FROM copies
+    RETURNING user_id, revision
+)
+INSERT INTO user_sync_state (user_id, current_revision)
+SELECT user_id, max(revision) FROM logged GROUP BY user_id
+ON CONFLICT (user_id) DO UPDATE SET current_revision = EXCLUDED.current_revision
+""")
