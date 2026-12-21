@@ -4,7 +4,7 @@ refused at upload, and replaced with tombstones by the data migration."""
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import func, select
@@ -150,6 +150,44 @@ async def test_a_reset_tombstone_of_a_copy_becomes_one_that_hides_it(client) -> 
         after = (await session.get(UserSyncState, user_id)).current_revision
     assert tombstones == [("client:1152:CS1", False, False, None)]
     assert after > before
+
+
+async def test_a_first_import_leaves_out_copies_and_keeps_hand_adds(client) -> None:
+    factory = await _with_term_in_session(client)
+    headers, user_id = await _sign_in(client)
+
+    answer = await client.post("/v3/sync/initial-upload", headers=headers, json={"courses": [
+        {"semester": t, "course_key": f"client:{t}:{no}", "course_no": no, "course_name": no, "source": s}
+        for t, no, s in [
+            ("1151", "CS1", "ntust_portal"), ("1151", "CS2", "ntust_portal"),
+            ("1152", "CS1", "ntust_portal"), ("1152", "CS2", "user_added"),
+        ]
+    ]})
+
+    assert answer.status_code == 200
+    courses, tombstones = await _rows(factory, user_id)
+    assert ("1152", "CS1", "ntust_portal") not in courses and ("1152", "CS2", "user_added") in courses
+    assert tombstones == [("client:1152:CS1", False, False, None)]
+
+
+async def test_a_copy_brings_a_month_old_tombstone_back_to_the_released_apps(client) -> None:
+    factory = await _with_term_in_session(client)
+    headers, user_id = await _sign_in(client)
+    await _upload(client, headers, ("1151", "CS1"))
+    old = datetime.now(UTC) - timedelta(days=31)
+    async with factory() as session:
+        session.add(UserCourseTombstone(
+            user_id=user_id, course_key="client:1152:CS1", semester="1152", course_no="CS1", deleted_at=old
+        ))
+        await session.commit()
+
+    await _upload(client, headers, ("1152", "CS1"))
+
+    async with factory() as session:
+        deleted_at = await session.scalar(
+            select(UserCourseTombstone.deleted_at).where(UserCourseTombstone.user_id == user_id)
+        )
+    assert deleted_at > old + timedelta(days=30)
 
 
 async def test_the_migration_statement_replaces_1152_copies_with_tombstones_once(client) -> None:

@@ -157,6 +157,7 @@ async def upload_courses(
         adds[add.course_key] = max(stamp, adds.get(add.course_key, stamp))
     # Before any row: the override writes take it first too.
     state = await lock_sync_state(session, auth.user_id)
+    revision_before_refusal = state.current_revision
     copies = await next_term_copies.refuse(
         session, auth.user_id, payload.courses,
         by_hand={a.course_key for a in payload.adds} | set(payload.force_keys), now=now, state=state,
@@ -426,6 +427,7 @@ async def upload_courses(
                 device_id=auth.device_id,
                 locked_state=state,
             )
+    if new_keys or state.current_revision != revision_before_refusal:
         push_row = await enqueue_sync_trigger(
             session,
             auth.user_id,

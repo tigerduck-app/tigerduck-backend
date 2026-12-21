@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -93,7 +93,9 @@ async def refuse(
         .where(UserCourse.user_id == user_id, UserCourse.course_key.in_(keys))
         .returning(UserCourse.course_key)
     )).all())
-    # A reset or a removal hides nothing on the device that made it.
+    # A reset or a removal hides nothing on the device that made it, and
+    # released apps read only the last 30 days' tombstones
+    # (`routes/sync/snapshot.py`).
     marker = {"deleted_at": now, "deleted_by_reset": False, "user_added": False, "deleted_by_device_id": None}
     marked = set((await session.scalars(
         pg_insert(UserCourseTombstone)
@@ -105,7 +107,11 @@ async def refuse(
         .on_conflict_do_update(
             index_elements=["user_id", "course_key"],
             set_=marker,
-            where=or_(UserCourseTombstone.deleted_by_reset, UserCourseTombstone.user_added),
+            where=or_(
+                UserCourseTombstone.deleted_by_reset,
+                UserCourseTombstone.user_added,
+                UserCourseTombstone.deleted_at < now - timedelta(days=30),
+            ),
         )
         .returning(UserCourseTombstone.course_key)
     )).all())
