@@ -1,5 +1,5 @@
-"""Home (docs/portal/MOCK-SPEC.md 2.12): the greeting rules and the default
-icon order the apps' Home tab reads from `/v4/app-home`, and the app versions
+"""Home (docs/portal/MOCK-SPEC.md 2.12): the greeting rules, the default
+icon order and the snow switch the apps' Home tab reads from `/v4/app-home`, and the app versions
 whose devices choose among the icons they ship. Every write is audited and
 stamps `home_settings`, which the icon order's save compares against."""
 from __future__ import annotations
@@ -116,12 +116,13 @@ def _greeting(row) -> dict:
 
 async def _home(conn) -> dict:
     await conn.execute(_SETTINGS_SQL)
-    settings = await conn.fetchrow("SELECT icon_order, updated_at, updated_by FROM home_settings WHERE id = 1")
+    settings = await conn.fetchrow("SELECT icon_order, snow, updated_at, updated_by FROM home_settings WHERE id = 1")
     greetings = await conn.fetch(_GREETINGS_SQL + " ORDER BY id")
     versions = await conn.fetch(_VERSIONS_SQL)
     return {
         "greetings": [_greeting(r) for r in greetings],
         "icon_order": list(settings["icon_order"]),
+        "snow": settings["snow"],
         "floors": FLOORS,
         "versions": [
             {
@@ -219,4 +220,20 @@ async def set_icon_order(
         await conn.execute("UPDATE home_settings SET icon_order = $1 WHERE id = 1", order)
         await conn.execute(_STAMP_SQL, request.state.actor)
         await audit(conn, request, "home.icon_order", count=len(order))
+        return await _home(conn)
+
+
+class SnowBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    snow: bool
+
+
+@router.put("/snow")
+async def set_snow(body: SnowBody, request: Request, pool: Annotated[Any, Depends(get_pool)]) -> dict:
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(_SETTINGS_SQL)
+        await conn.execute("UPDATE home_settings SET snow = $1 WHERE id = 1", body.snow)
+        await conn.execute(_STAMP_SQL, request.state.actor)
+        await audit(conn, request, "home.snow", snow=body.snow)
         return await _home(conn)
