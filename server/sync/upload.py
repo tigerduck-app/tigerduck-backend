@@ -181,9 +181,10 @@ async def process_initial_upload(
     # Lock the user's sync-state row once for the whole upload — appending
     # per entity would re-acquire the same lock hundreds of times.
     locked_state = await lock_sync_state(session, user_id)
+    # Keyed as the apps key a course, whatever key an item carries.
     copies = await next_term_copies.refuse(
         session, user_id, [c for c in payload.courses if c.course_no],
-        by_hand={c.course_key for c in payload.courses if c.source == "user_added"},
+        by_hand={f"client:{c.semester}:{c.course_no}" for c in payload.courses if c.source == "user_added"},
         now=now, state=locked_state,
     )
 
@@ -216,7 +217,9 @@ async def process_initial_upload(
 
     for item in payload.courses:
         key = (item.semester, item.course_key)
-        if key in course_by_key or item.course_key in copies:
+        if key in course_by_key or (
+            item.source != "user_added" and f"client:{item.semester}:{item.course_no}" in copies
+        ):
             continue
         course = UserCourse(
             user_id=user_id,

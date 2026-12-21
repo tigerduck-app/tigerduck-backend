@@ -162,11 +162,15 @@ async def test_a_first_import_leaves_out_copies_and_keeps_hand_adds(client) -> N
             ("1151", "CS1", "ntust_portal"), ("1151", "CS2", "ntust_portal"),
             ("1152", "CS1", "ntust_portal"), ("1152", "CS2", "user_added"),
         ]
+    ] + [
+        {"semester": "1152", "course_key": "portal-1152-CS1", "course_no": "CS1", "course_name": "CS1"},
+        {"semester": "1152", "course_key": "mine-1152-CS2", "course_no": "CS2", "course_name": "CS2",
+         "source": "user_added"},
     ]})
 
     assert answer.status_code == 200
     courses, tombstones = await _rows(factory, user_id)
-    assert ("1152", "CS1", "ntust_portal") not in courses and ("1152", "CS2", "user_added") in courses
+    assert [c for c in courses if c[0] == "1152"] == [("1152", "CS2", "user_added")] * 2
     assert tombstones == [("client:1152:CS1", False, False, None)]
 
 
