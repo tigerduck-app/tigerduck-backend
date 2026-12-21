@@ -58,6 +58,25 @@ async def test_no_settings_yet_is_an_empty_home(client):
     answer = await client.get("/v4/app-home", params={"platform": "macos", "app_version": "x"})
 
     assert (answer.status_code, answer.json()["greetings"], answer.json()["icon_order"]) == (200, [], [])
+    assert answer.json()["snow"] is False
+
+
+async def test_snow_follows_the_switch_with_a_new_etag(client):
+    async with build_session_factory(client.app.state.engine)() as s:
+        s.add(HomeSettings(id=1, icon_order=["Night"]))
+        await s.commit()
+    off = await client.get("/v4/app-home", params={"platform": "ios", "app_version": "4.2.9"})
+    async with build_session_factory(client.app.state.engine)() as s:
+        (await s.get(HomeSettings, 1)).snow = True
+        await s.commit()
+    on = await client.get(
+        "/v4/app-home", params={"platform": "ios", "app_version": "4.2.9"},
+        headers={"If-None-Match": off.headers["etag"]},
+    )
+
+    assert off.json()["snow"] is False
+    assert (on.status_code, on.json()["snow"]) == (200, True)
+    assert on.headers["etag"] != off.headers["etag"]
 
 
 async def test_register_stores_the_icons_a_version_ships(client):
