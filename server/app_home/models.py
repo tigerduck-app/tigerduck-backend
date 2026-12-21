@@ -81,6 +81,7 @@ class HomeSettings(Base):
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, server_default="1")
     # Asset names, first choice first.
     icon_order: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
+    snow: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(Text, nullable=True)
 

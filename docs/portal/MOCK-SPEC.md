@@ -720,7 +720,7 @@ Portal API (all new, every write audited):
 App API: `GET /v4/app-home?platform=&app_version=`, no sign-in (anonymous devices show greetings
 too). It drops disabled rules, the other family's and those above the caller's version, and
 answers `{ greetings: [{ id, start, end, weekdays, date_from, date_to, weight, text_zh, text_en }],
-icon_order, fetched_at }` with an `ETag`. Device register gains `app_icons: [String]`.
+icon_order, snow, fetched_at }` with an `ETag`. Device register gains `app_icons: [String]`.
 
 Platform limits: an alternate icon must be built into the signed app (`CFBundleAlternateIcons`;
 Android `<activity-alias>` resources), so the list chooses only among shipped icons and a new icon
@@ -906,7 +906,7 @@ One Alembic revision each, in this order; each ships with the backend change tha
 8. **Home (phase 2).** `home_greetings` (columns as `Greeting`, checks: weekdays 1-7, `date_from
    <= date_to`, family in (apple, android), `min_version` only with a family, weight 1-100,
    `text_zh` varchar(24), `text_en` varchar(48)); `home_settings` (one row: `icon_order text[]` of
-   at most 10, `updated_at`, `updated_by`); `app_version_icons ((family, app_version) PK, icons
+   at most 10, `snow boolean`, `updated_at`, `updated_by`); `app_version_icons ((family, app_version) PK, icons
    text[], first_seen_at, last_seen_at)`, upserted at register.
 9. **Backup status (phase 2, with Q42's backup change).** `ops.backup_parts (id, kind,
    started_at, finished_at, exit_status, detail jsonb)`, one row per part of a run (runs and
