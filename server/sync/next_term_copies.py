@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Iterable
 from datetime import datetime
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,53 +55,62 @@ async def refuse(
 ) -> set[str]:
     """The keys of `courses` that copy the term in session into the next
     term, each tombstoned and its stored row, if any, deleted. `courses`
-    are upload items (`semester`, `course_no`); keys in `by_hand` are hand
-    adds and stay."""
+    are upload items (`semester`, `course_no`); keys in `by_hand`, and
+    courses stored as added by hand, stay."""
     current = await current_term_code(session, now)
     upcoming = next_regular_term(current) if current else None
     if upcoming is None:
         return set()
+    courses = list(courses)
     asked = {
         c.course_no for c in courses
         if c.semester == upcoming and f"client:{upcoming}:{c.course_no}" not in by_hand
     }
     if not asked:
         return set()
-    held = set((await session.scalars(
+    # The term in session as the user holds it: this upload's courses, the
+    # stored rows and the courses hidden there, which have no row.
+    held = asked & {c.course_no for c in courses if c.semester == current}
+    for model in (UserCourse, UserCourseTombstone):
+        held |= set((await session.scalars(
+            select(model.course_no).where(
+                model.user_id == user_id, model.semester == current, model.course_no.in_(asked)
+            )
+        )).all())
+    held -= set((await session.scalars(
         select(UserCourse.course_no).where(
             UserCourse.user_id == user_id,
-            UserCourse.semester == current,
-            UserCourse.course_no.in_(asked),
+            UserCourse.semester == upcoming,
+            UserCourse.course_no.in_(held),
+            or_(UserCourse.source == CourseSource.user_added.value, UserCourse.added_at.is_not(None)),
         )
     )).all())
     if not held:
         return set()
     keys = {f"client:{upcoming}:{no}" for no in held}
-    await session.execute(
-        delete(UserCourse).where(
-            UserCourse.user_id == user_id,
-            UserCourse.course_key.in_(keys),
-            UserCourse.source == CourseSource.ntust_portal.value,
-            UserCourse.added_at.is_(None),
-        )
-    )
-    marked = (await session.scalars(
+    gone = set((await session.scalars(
+        delete(UserCourse)
+        .where(UserCourse.user_id == user_id, UserCourse.course_key.in_(keys))
+        .returning(UserCourse.course_key)
+    )).all())
+    # A reset or a removal hides nothing on the device that made it.
+    marker = {"deleted_at": now, "deleted_by_reset": False, "user_added": False, "deleted_by_device_id": None}
+    marked = set((await session.scalars(
         pg_insert(UserCourseTombstone)
         .values([
-            {
-                "user_id": user_id,
-                "course_key": f"client:{upcoming}:{no}",
-                "semester": upcoming,
-                "course_no": no,
-                "deleted_at": now,
-            }
+            {"user_id": user_id, "course_key": f"client:{upcoming}:{no}", "semester": upcoming,
+             "course_no": no, **marker}
             for no in sorted(held)
         ])
-        .on_conflict_do_nothing(index_elements=["user_id", "course_key"])
+        .on_conflict_do_update(
+            index_elements=["user_id", "course_key"],
+            set_=marker,
+            where=or_(UserCourseTombstone.deleted_by_reset, UserCourseTombstone.user_added),
+        )
         .returning(UserCourseTombstone.course_key)
-    )).all()
+    )).all())
     # No device: the uploading app has to read the tombstone as well.
-    for key in marked:
+    for key in sorted(gone | marked):
         await append_change(
             session,
             user_id=user_id,
@@ -122,15 +131,23 @@ WITH copies AS (
     WHERE c.semester = '1152'
       AND c.source = 'ntust_portal'
       AND c.added_at IS NULL
-      AND EXISTS (
-          SELECT 1 FROM user_courses p
-          WHERE p.user_id = c.user_id AND p.semester = '1151' AND p.course_no = c.course_no
+      AND (
+          EXISTS (
+              SELECT 1 FROM user_courses p
+              WHERE p.user_id = c.user_id AND p.semester = '1151' AND p.course_no = c.course_no
+          )
+          OR EXISTS (
+              SELECT 1 FROM user_course_tombstones p
+              WHERE p.user_id = c.user_id AND p.semester = '1151' AND p.course_no = c.course_no
+          )
       )
     RETURNING c.user_id, c.course_key, c.semester, c.course_no
 ), marked AS (
     INSERT INTO user_course_tombstones (user_id, course_key, semester, course_no, deleted_at)
     SELECT user_id, course_key, semester, course_no, now() FROM copies
-    ON CONFLICT (user_id, course_key) DO NOTHING
+    ON CONFLICT (user_id, course_key) DO UPDATE
+    SET deleted_at = now(), deleted_by_reset = false, user_added = false, deleted_by_device_id = NULL
+    WHERE user_course_tombstones.deleted_by_reset OR user_course_tombstones.user_added
     RETURNING user_id, course_key
 ), logged AS (
     INSERT INTO user_change_log (user_id, entity_type, entity_id, operation, payload)
@@ -140,5 +157,6 @@ WITH copies AS (
 )
 INSERT INTO user_sync_state (user_id, current_revision)
 SELECT user_id, max(revision) FROM logged GROUP BY user_id
-ON CONFLICT (user_id) DO UPDATE SET current_revision = EXCLUDED.current_revision
+ON CONFLICT (user_id) DO UPDATE
+SET current_revision = GREATEST(user_sync_state.current_revision, EXCLUDED.current_revision)
 """)

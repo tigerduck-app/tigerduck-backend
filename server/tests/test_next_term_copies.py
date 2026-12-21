@@ -64,10 +64,7 @@ async def test_the_next_regular_term_follows_fall_and_spring_only() -> None:
 
 
 async def test_an_upload_tombstones_a_copy_of_the_term_in_session_and_keeps_the_rest(client) -> None:
-    factory = build_session_factory(client.app.state.engine)
-    async with factory() as session:
-        session.add(SemesterTerm(code="1151", start_date=date(2026, 9, 14), end_date=date(2027, 1, 8)))
-        await session.commit()
+    factory = await _with_term_in_session(client)
     headers, user_id = await _sign_in(client)
     await _upload(client, headers, ("1151", "CS1"), ("1151", "CS2"))
 
@@ -96,13 +93,77 @@ async def test_an_upload_tombstones_a_copy_of_the_term_in_session_and_keeps_the_
     assert deletes == 1
 
 
+async def _with_term_in_session(client):
+    factory = build_session_factory(client.app.state.engine)
+    async with factory() as session:
+        session.add(SemesterTerm(code="1151", start_date=date(2026, 9, 14), end_date=date(2027, 1, 8)))
+        await session.commit()
+    return factory
+
+
+async def test_a_hand_added_course_stays_when_a_later_upload_lists_it(client) -> None:
+    factory = await _with_term_in_session(client)
+    headers, user_id = await _sign_in(client)
+    await _upload(client, headers, ("1151", "CS1"))
+    await _upload(client, headers, ("1152", "CS1"), force_keys=["client:1152:CS1"])
+
+    answer = await _upload(client, headers, ("1152", "CS1"))
+
+    courses, tombstones = await _rows(factory, user_id)
+    assert ("1152", "CS1", "user_added") in courses
+    assert (tombstones, answer["accepted_keys"]) == ([], ["client:1152:CS1"])
+
+
+async def test_a_copy_of_the_same_upload_or_of_a_hidden_course_is_refused(client) -> None:
+    factory = await _with_term_in_session(client)
+    headers, user_id = await _sign_in(client)
+    async with factory() as session:
+        session.add(UserCourseTombstone(
+            user_id=user_id, course_key="client:1151:CS2", semester="1151", course_no="CS2"
+        ))
+        await session.commit()
+
+    answer = await _upload(client, headers, ("1151", "CS1"), ("1152", "CS1"), ("1152", "CS2"))
+
+    courses, tombstones = await _rows(factory, user_id)
+    assert courses == [("1151", "CS1", "ntust_portal")]
+    assert sorted(k for k, *_ in tombstones) == ["client:1151:CS2", "client:1152:CS1", "client:1152:CS2"]
+    assert answer["accepted_keys"] == ["client:1151:CS1"]
+
+
+async def test_a_reset_tombstone_of_a_copy_becomes_one_that_hides_it(client) -> None:
+    factory = await _with_term_in_session(client)
+    headers, user_id = await _sign_in(client)
+    await _upload(client, headers, ("1151", "CS1"))
+    async with factory() as session:
+        session.add(UserCourseTombstone(
+            user_id=user_id, course_key="client:1152:CS1", semester="1152", course_no="CS1",
+            deleted_by_reset=True,
+        ))
+        await session.commit()
+        before = (await session.get(UserSyncState, user_id)).current_revision
+
+    await _upload(client, headers, ("1152", "CS1"))
+
+    _, tombstones = await _rows(factory, user_id)
+    async with factory() as session:
+        after = (await session.get(UserSyncState, user_id)).current_revision
+    assert tombstones == [("client:1152:CS1", False, False, None)]
+    assert after > before
+
+
 async def test_the_migration_statement_replaces_1152_copies_with_tombstones_once(client) -> None:
     factory = build_session_factory(client.app.state.engine)
     headers, user_id = await _sign_in(client)
     # No term published yet, so the upload refuses nothing.
     await _upload(client, headers, ("1151", "CS1"), ("1152", "CS1"), ("1152", "CS9"))
     await _upload(client, headers, ("1152", "CS3"), force_keys=["client:1152:CS3"])
-    await _upload(client, headers, ("1151", "CS3"))
+    await _upload(client, headers, ("1151", "CS3"), ("1152", "CS4"))
+    async with factory() as session:
+        session.add(UserCourseTombstone(
+            user_id=user_id, course_key="client:1151:CS4", semester="1151", course_no="CS4"
+        ))
+        await session.commit()
 
     async with factory() as session:
         before = (await session.get(UserSyncState, user_id)).current_revision
@@ -120,5 +181,5 @@ async def test_the_migration_statement_replaces_1152_copies_with_tombstones_once
         ("1151", "CS1", "ntust_portal"), ("1151", "CS3", "ntust_portal"),
         ("1152", "CS3", "user_added"), ("1152", "CS9", "ntust_portal"),
     ]
-    assert tombstones == [("client:1152:CS1", False, False, None)]
+    assert sorted(k for k, *_ in tombstones) == ["client:1151:CS4", "client:1152:CS1", "client:1152:CS4"]
     assert after > before and rerun == after
