@@ -87,7 +87,9 @@ export function listPage<R>(
     ? [...found].sort((x, y) => {
         const a = key(x);
         const c = key(y);
-        return dir * (typeof a === "number" && typeof c === "number" ? a - c : String(a).localeCompare(String(c), "en", { numeric: true }));
+        // As the server orders them: names by stroke count, and what is missing last either way.
+        if (a === "" || c === "") return Number(a === "") - Number(c === "");
+        return dir * (typeof a === "number" && typeof c === "number" ? a - c : String(a).localeCompare(String(c), "zh-Hant-u-co-stroke", { numeric: true }));
       })
     : found;
   const pages = Math.max(1, Math.ceil(sorted.length / perPage));

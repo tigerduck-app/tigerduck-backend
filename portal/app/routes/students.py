@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Request
 
 from ..audit import audit
 from ..db import get_pool
-from ..lists import ListQuery, ListSpec, list_page
+from ..lists import NAME_ORDER, ListQuery, ListSpec, list_page
 from .users import STUDENT_ROWS_SQL
 
 router = APIRouter(prefix="/api/students")
@@ -29,6 +29,7 @@ STUDENTS = ListSpec(
         "last_active_at": "last_active_at",
         "created_at": "created_at",
         "student_id": "student_id",
+        "display_name": NAME_ORDER,
         "devices": "devices",
     },
     default_sort="-last_active_at",

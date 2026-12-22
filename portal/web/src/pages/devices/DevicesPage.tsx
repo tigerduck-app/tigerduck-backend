@@ -65,8 +65,8 @@ function columns(shown: boolean): ListColumn<DeviceListRow>[] {
   return [
     selectColumn((d) => d.client_device_id),
     { accessorKey: "client_device_id", header: "Device", enableSorting: false, enableHiding: false, cell: (c) => <span className="font-mono text-xs">{c.row.original.client_device_id}</span> },
-    { id: "student_id", header: "Student", enableSorting: false, cell: (c) => <Private value={c.row.original.student_id} shown={shown} /> },
-    { id: "display_name", header: "Name", enableSorting: false, cell: (c) => <Private value={c.row.original.display_name} shown={shown} /> },
+    { accessorKey: "student_id", header: "Student", cell: (c) => <Private value={c.row.original.student_id} shown={shown} /> },
+    { accessorKey: "display_name", header: "Name", cell: (c) => <Private value={c.row.original.display_name} shown={shown} /> },
     { accessorKey: "platform", header: "Platform", cell: (c) => platformLabel(c.row.original.platform) },
     { accessorKey: "model", header: "Model", cell: (c) => <span className="text-ink-2">{c.row.original.model}</span> },
     {

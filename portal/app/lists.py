@@ -55,6 +55,10 @@ def version_order(column: str) -> str:
     return f"string_to_array(substring({column} FROM '^[0-9]+(?:\\.[0-9]+)*'), '.')::numeric[]"
 
 
+# Chinese names by stroke count, as a class roster in Taiwan lists them; a column's own order is by byte.
+NAME_ORDER = 'display_name COLLATE "zh-Hant-x-icu"'
+
+
 @dataclass(frozen=True)
 class ListSpec:
     # Each row's columns, among them every filter's and sort's.

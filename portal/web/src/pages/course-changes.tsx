@@ -367,9 +367,7 @@ export function CourseChangesPage() {
           term={term}
           holidays={holidays}
           today={today}
-          existing={changes.filter(
-            (c) => c.course_no === (dialog.change?.course_no ?? course.course_no) && c.id !== dialog.change?.id,
-          )}
+          existing={changes}
           change={dialog.change}
           initDay={dialog.day}
           pending={saveMut.isPending}

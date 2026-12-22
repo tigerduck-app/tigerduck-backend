@@ -122,7 +122,7 @@ function summary(): CrashSummary {
 
 const FACETS = ["platform", "app_version", "exception_type", "source"] as const;
 const OPTS = {
-  sorts: { at: (c: CrashRow) => c.at, app_version: (c: CrashRow) => c.app_version, platform: (c: CrashRow) => c.platform },
+  sorts: { at: (c: CrashRow) => c.at, student_id: (c: CrashRow) => c.student_id ?? "", app_version: (c: CrashRow) => c.app_version, platform: (c: CrashRow) => c.platform },
   facets: {
     platform: (c: CrashRow) => c.platform,
     app_version: (c: CrashRow) => c.app_version,
