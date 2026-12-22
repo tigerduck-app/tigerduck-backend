@@ -723,7 +723,8 @@ Portal API (all new, every write audited):
 App API: `GET /v4/app-home?platform=&app_version=`, no sign-in (anonymous devices show greetings
 too). It drops disabled rules, the other family's and those above the caller's version, and
 answers `{ greetings: [{ id, start, end, weekdays, date_from, date_to, weight, text_zh, text_en }],
-icon_order, snow, fetched_at }` with an `ETag`. Device register gains `app_icons: [String]`.
+icon_order, snow, fetched_at }` with an `ETag` of its own for each `app_version`, so an updated app
+reads fields its last version did not know. Device register gains `app_icons: [String]`.
 
 Platform limits: an alternate icon must be built into the signed app (`CFBundleAlternateIcons`;
 Android `<activity-alias>` resources), so the list chooses only among shipped icons and a new icon

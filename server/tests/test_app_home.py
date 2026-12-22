@@ -79,6 +79,24 @@ async def test_snow_follows_the_switch_with_a_new_etag(client):
     assert on.headers["etag"] != off.headers["etag"]
 
 
+async def test_an_updated_app_gets_the_same_home_again(client):
+    async with build_session_factory(client.app.state.engine)() as s:
+        s.add(HomeSettings(id=1, icon_order=["Night"], snow=True))
+        await s.commit()
+    before = await client.get("/v4/app-home", params={"platform": "ios", "app_version": "4.2.8"})
+
+    updated, still = [
+        await client.get(
+            "/v4/app-home", params={"platform": "ios", "app_version": version},
+            headers={"If-None-Match": before.headers["etag"]},
+        )
+        for version in ("4.2.9", "4.2.8")
+    ]
+
+    assert (updated.status_code, updated.json()["snow"]) == (200, True)
+    assert still.status_code == 304
+
+
 async def test_register_stores_the_icons_a_version_ships(client):
     login = await do_login(client)
     body = {"client_device_id": "iphone-abc", "platform": "ios", "app_version": "4.2.0",
