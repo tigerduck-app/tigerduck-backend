@@ -20,7 +20,7 @@ _RETIRED = (
     " OR table_name = 'custom_push_dispatches' AND column_name = 'id')"
 )
 _COURSES = "SELECT count(*) FROM user_courses"
-_LINKED = "SELECT user_course_id FROM user_assignments"
+_UNLINKED = "SELECT count(*) FROM user_assignments WHERE user_course_id IS NULL"
 _PLAN = (
     "EXPLAIN UPDATE user_assignments SET user_course_id = NULL WHERE user_course_id = 1"
 )
@@ -52,6 +52,7 @@ async def test_it_keeps_every_row_and_goes_both_ways(migration_db_url: str) -> N
         _alembic(migration_db_url, "upgrade", REVISION)
         assert await scalar(_RETIRED) == 0
         assert await scalar(_COURSES) == 1
+        assert await scalar(_UNLINKED) == 0
 
         _alembic(migration_db_url, "stamp", BEFORE)
         _alembic(migration_db_url, "upgrade", REVISION)
@@ -61,7 +62,7 @@ async def test_it_keeps_every_row_and_goes_both_ways(migration_db_url: str) -> N
             plan = "\n".join(await conn.scalars(text(_PLAN)))
             assert "idx_user_assignments_user_course_id" in plan
             await conn.execute(text("DELETE FROM user_courses"))
-        assert await scalar(_LINKED) is None
+        assert await scalar(_UNLINKED) == 1
 
         _alembic(migration_db_url, "downgrade", BEFORE)
         assert await scalar(_RETIRED) == 4
