@@ -1,8 +1,8 @@
 """Assignment uploads."""
 
 from __future__ import annotations
-from datetime import UTC, datetime, timedelta
-from fastapi import APIRouter, BackgroundTasks, Query, Request
+from datetime import UTC, datetime
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from server.auth.dependencies import CurrentAuthDep
@@ -12,16 +12,6 @@ from server.sync.changelog import append_change, lock_sync_state
 from server.sync.models import (
     ChangeEntityType,
     UserAssignment,
-    UserAssignmentOverride,
-    UserBulletinState,
-    UserBulletinSubscription,
-    UserChangeLog,
-    UserCourse,
-    UserCourseOverride,
-    UserCourseSkippedDate,
-    UserCourseTombstone,
-    UserSettingsDocument,
-    UserSyncState,
 )
 from server.syncjobs.log_entries import log_sync
 from server.syncjobs.models import SyncJobType

@@ -14,7 +14,7 @@ from typing import Literal
 
 import httpx
 import structlog
-from sqlalchemy import Date, DateTime, Double, Integer, Text, delete, func, select, text
+from sqlalchemy import Date, DateTime, Double, Integer, Text, delete, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
