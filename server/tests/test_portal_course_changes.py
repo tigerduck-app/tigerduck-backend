@@ -174,6 +174,14 @@ async def test_the_courses_table_lists_each_course_of_the_term_once(term, pool) 
     assert (el["students"], el["devices"], el["changes"]) == (1, 1, 0)
 
 
+async def test_a_students_odd_periods_do_not_break_the_courses_table(term, pool, db_session) -> None:
+    user = await _user(db_session, "b9")
+    db_session.add(_course(user, "XX1001701", schedule_json={"1": ["9" * 5000, "2"]}))
+    await db_session.commit()
+
+    assert (await list_courses("1151", pool=pool)).status_code == 200
+
+
 async def test_an_unknown_term_is_not_found(term, pool) -> None:
     assert (await list_courses("1161", pool=pool)).status_code == 404
     assert (await list_changes("1161", pool=pool)).status_code == 404

@@ -240,3 +240,13 @@ async def test_delete_with_base_revision_cas(client) -> None:
         "/v3/bulletin-subscriptions", headers=bearer(login)
     )
     assert listing.json()["items"] == []
+
+
+async def test_a_device_holds_a_limited_number_of_rules(client, monkeypatch) -> None:
+    monkeypatch.setattr("server.routes.bulletins_v3.MAX_RULES", 2)
+    login = await do_login(client)
+    statuses = [
+        (await client.post("/v3/bulletin-subscriptions", json={"name": str(n)}, headers=bearer(login))).status_code
+        for n in range(3)
+    ]
+    assert statuses == [200, 200, 422]

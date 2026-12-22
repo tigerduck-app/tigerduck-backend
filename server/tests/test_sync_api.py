@@ -968,3 +968,40 @@ async def test_the_longest_term_and_course_number_fit_the_derived_moodle_id(clie
     async with factory() as session:
         stored = (await session.execute(select(UserCourse.moodle_id))).scalar_one()
     assert stored == "1" * 16 + "C" * 48
+
+
+async def test_an_upload_past_the_assignments_a_student_can_hold_is_refused(client, monkeypatch) -> None:
+    monkeypatch.setattr("server.routes.sync.assignments.MAX_ASSIGNMENTS", 2)
+    login = await do_login(client)
+
+    async def upload(*ids: int) -> int:
+        body = {
+            "assignments": [
+                {"moodle_assignment_id": n, "course_no": "CS1", "course_name": "c", "title": "t"} for n in ids
+            ]
+        }
+        return (await client.post("/v3/sync/assignments/upload", json=body, headers=bearer(login))).status_code
+
+    assert [await upload(1, 2), await upload(1, 2), await upload(1, 3)] == [200, 200, 422]
+    monkeypatch.setattr("server.routes.sync.assignments.MAX_ASSIGNMENTS", 1)
+    assert await upload(1) == 200
+
+
+async def test_an_upload_past_the_courses_a_student_can_hold_is_refused(client, monkeypatch) -> None:
+    monkeypatch.setattr("server.routes.sync.uploads.MAX_COURSES", 2)
+    login = await do_login(client)
+
+    async def upload(*numbers: str) -> int:
+        body = {"courses": [{"course_no": n, "course_name": "c", "semester": "1151"} for n in numbers]}
+        return (await client.post("/v3/sync/courses/upload", json=body, headers=bearer(login))).status_code
+
+    assert [await upload("CS1", "CS2"), await upload("CS1", "CS2"), await upload("CS3")] == [200, 200, 422]
+    monkeypatch.setattr("server.routes.sync.uploads.MAX_COURSES", 1)
+    assert await upload("CS1") == 200
+
+
+async def test_a_timetable_far_larger_than_any_student_has_is_refused(client) -> None:
+    login = await do_login(client)
+    course = {"course_no": "CS1", "course_name": "c", "semester": "1151", "schedule_json": {"1": ["1"] * 9000}}
+    response = await client.post("/v3/sync/courses/upload", json={"courses": [course]}, headers=bearer(login))
+    assert response.status_code == 422

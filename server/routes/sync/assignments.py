@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 from datetime import UTC, datetime
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep, in_array
 from server.push.submission_cancel import cancel_for_submitted
@@ -30,8 +30,12 @@ class AssignmentUploadItem(BaseModel):
     moodle_url: str | None = Field(default=None, max_length=512)
     is_submitted: bool = False
     grade: str | None = Field(default=None, max_length=64)
+# Each due assignment is a row of the reminder scan. The most any student has is about 300.
+MAX_ASSIGNMENTS = 5000
+
+
 class AssignmentUploadRequest(BaseModel):
-    assignments: list[AssignmentUploadItem]
+    assignments: list[AssignmentUploadItem] = Field(max_length=2000)
 @router.post("/assignments/upload")
 async def upload_assignments(
     payload: AssignmentUploadRequest,
@@ -74,6 +78,13 @@ async def upload_assignments(
     by_assignment: dict[int, UserAssignment] = {}
     for row in rows:
         by_assignment.setdefault(row.moodle_assignment_id, row)
+
+    held = await session.scalar(
+        select(func.count()).where(UserAssignment.user_id == auth.user_id)
+    )
+    new = {a.moodle_assignment_id for a in payload.assignments} - by_assignment.keys()
+    if new and held + len(new) > MAX_ASSIGNMENTS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="too_many_assignments")
 
     submitted: set[int] = set()
     changed: dict[int, list[str]] = {}

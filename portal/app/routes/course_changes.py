@@ -123,9 +123,9 @@ def _bad(detail: str, status: int = 400) -> JSONResponse:
 
 
 def _period_key(period: str) -> tuple:
-    # NTUST's order: 1-10, then the evening's A-D. isdigit() alone lets in
-    # digits such as "\u00b2" that int() rejects.
-    numeric = period.isascii() and period.isdigit()
+    # NTUST's order: 1-10, then the evening's A-D. A student's upload can hold
+    # any text, and int() rejects digits such as "\u00b2" and thousands of them.
+    numeric = len(period) <= 2 and period.isascii() and period.isdigit()
     return (not numeric, int(period) if numeric else 0, period)
 
 

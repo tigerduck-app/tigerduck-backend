@@ -17,6 +17,7 @@ from server.pen_pals import pairings as pen_pals
 from server.sync import serializers
 from server.sync.changelog import append_change
 from server.sync.models import SETTINGS_NAMESPACES, UserSettingsDocument
+from server.sync.sizes import SettingsJson
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 logger = structlog.get_logger(__name__)
@@ -24,7 +25,7 @@ logger = structlog.get_logger(__name__)
 
 class SettingsPut(BaseModel):
     schema_version: int = Field(default=1, ge=1, le=2**31 - 1)
-    document: dict
+    document: SettingsJson
     # null = "create this namespace"; an integer = optimistic update.
     base_revision: int | None = Field(default=None, ge=1)
 
