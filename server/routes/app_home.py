@@ -1,7 +1,8 @@
 """What the apps' Home tab shows (docs/portal/MOCK-SPEC.md 2.12 and 3.4-3.5),
 on `/v4` only and without a sign-in, since a signed-out device greets too:
-the greeting rules for the caller's app and version, and the default icon
-order. The app matches the rules to its own clock and draws one."""
+the greeting rules for the caller's app and version, the default icon
+order and whether Home snows. The app matches the rules to its own clock and
+draws one."""
 
 from __future__ import annotations
 
@@ -63,12 +64,18 @@ async def app_home(
             select(HomeGreeting).where(HomeGreeting.enabled.is_(True)).order_by(HomeGreeting.id)
         )
     ).scalars()
-    order = await session.scalar(select(HomeSettings.icon_order).where(HomeSettings.id == 1))
+    settings = (
+        await session.execute(select(HomeSettings.icon_order, HomeSettings.snow).where(HomeSettings.id == 1))
+    ).one_or_none()
     body = {
         "greetings": [_greeting(r) for r in rules if _shown(r, family, version)],
-        "icon_order": order or [],
+        "icon_order": (settings.icon_order if settings else None) or [],
+        "snow": bool(settings and settings.snow),
     }
-    etag = 'W/"' + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:32] + '"'
+    # An app keeps only the fields its version knows, so the version is part of the
+    # ETag: an updated app reads the whole answer again, unchanged or not.
+    key = json.dumps([app_version, body], sort_keys=True)
+    etag = 'W/"' + hashlib.sha256(key.encode()).hexdigest()[:32] + '"'
     headers = {"ETag": etag, "Cache-Control": "no-cache"}
     if not_modified(request.headers.get("if-none-match"), etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)

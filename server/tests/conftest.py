@@ -107,6 +107,47 @@ async def _drop_db(admin_url: str, db_name: str) -> None:
     await admin.dispose()
 
 
+# Changes with every constraint, column, index, trigger or function a test adds, alters or drops,
+# and not with its rows.
+_SCHEMA_STATE = " UNION ALL ".join(
+    f"SELECT count(*), max(xmin::text::bigint) FROM {catalog}"
+    for catalog in ("pg_attribute", "pg_constraint", "pg_index", "pg_proc", "pg_trigger")
+)
+_created_schema: Sequence[tuple[int, int]] = ()
+
+
+async def _create_tables(engine: AsyncEngine) -> None:
+    global _created_schema
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    async with engine.connect() as conn:
+        _created_schema = [tuple(row) for row in await conn.exec_driver_sql(_SCHEMA_STATE)]
+
+
+async def _reset_tables(engine: AsyncEngine) -> None:
+    """Empties every table and restarts the id sequences. Building all the tables again for each
+    test took most of the suite's time, so that happens only after a test that changed the schema."""
+    async with engine.begin() as conn:
+        schema = [tuple(row) for row in await conn.exec_driver_sql(_SCHEMA_STATE)]
+        if schema == _created_schema:
+            quote = conn.dialect.identifier_preparer.format_table
+            tables = [quote(table) for table in Base.metadata.tables.values()]
+            filled = await conn.exec_driver_sql(" UNION ALL ".join(
+                f"SELECT {number} WHERE EXISTS (SELECT FROM {table})" for number, table in enumerate(tables)
+            ))
+            # Without foreign keys and triggers, so the order does not matter.
+            await conn.exec_driver_sql("SET LOCAL session_replication_role = replica")
+            for (number,) in filled.all():
+                await conn.exec_driver_sql(f"DELETE FROM {tables[number]}")
+            await conn.exec_driver_sql(
+                "SELECT setval(format('%I.%I', schemaname, sequencename)::regclass, start_value, false)"
+                " FROM pg_sequences WHERE last_value IS NOT NULL"
+            )
+            return
+    await _create_tables(engine)
+
+
 def _run_alembic(
     database_url: str, *args: str, timeout: float = 300
 ) -> subprocess.CompletedProcess[str]:
@@ -186,8 +227,7 @@ async def prepared_engine(test_settings: Settings) -> AsyncIterator[AsyncEngine]
 
     await _drop_create_db(admin_url, test_db)
     engine = build_engine(test_settings)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    await _create_tables(engine)
 
     yield engine
 
@@ -200,10 +240,7 @@ async def client(
     test_settings: Settings,
     prepared_engine: AsyncEngine,
 ) -> AsyncIterator[AsyncClient]:
-    # Fresh tables for every test
-    async with prepared_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-        await conn.run_sync(Base.metadata.create_all)
+    await _reset_tables(prepared_engine)
 
     app = create_app(test_settings)
 
@@ -259,9 +296,7 @@ async def db_session(
     Used by unit tests that exercise DB helpers without going through the
     HTTP transport (e.g. custom-push targeting resolver).
     """
-    async with prepared_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-        await conn.run_sync(Base.metadata.create_all)
+    await _reset_tables(prepared_engine)
 
     factory = build_session_factory(prepared_engine)
     async with factory() as s:

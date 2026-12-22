@@ -8,9 +8,10 @@ import structlog
 from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy import exists, select
 
-from server.auth.crypto import CredentialCipher, build_credential_aad
+from server.auth.crypto import CredentialCipher
 from server.auth.dependencies import AnyAppVersionDep
 from server.auth.models import (
+    AuthSession,
     CredentialStatus,
     ExternalAccount,
     ExternalAccountCredential,
@@ -18,7 +19,6 @@ from server.auth.models import (
 )
 
 from server.auth import refusals, service
-from server.auth.moodle import display_name_from
 from server.auth.schemas import (
     LoginRequest,
     LoginResponse,
@@ -88,8 +88,8 @@ async def login(
         raise
     # The sign-in is stored first, so a failed name write cannot cost it.
     await session.commit()
-    stored = await service.try_store_display_name(
-        state.session_factory, result.user.id, result.fullname
+    stored_name = await service.try_store_display_name(
+        state.session_factory, result.user.id, result.fullname, result.verification_id
     )
     return LoginResponse(
         access_token=result.access_token,
@@ -98,10 +98,7 @@ async def login(
         user=UserOut(
             id=str(result.user.id),
             student_id=result.user.student_id,
-            display_name=(
-                (stored and display_name_from(result.fullname))
-                or result.user.display_name
-            ),
+            display_name=stored_name or result.user.display_name,
         ),
         device_id=str(result.device.id),
     )
@@ -216,7 +213,7 @@ async def _update_credentials(
     ):
         await session.commit()
         return True, False
-    read_nonce = None if credential is None else credential.nonce
+    before = service.check_state(account, credential)
 
     # Committed first, so no connection or row lock is held while Moodle answers.
     await session.commit()
@@ -251,12 +248,16 @@ async def _update_credentials(
     )
     if account is None:
         return False, True
-    # The last device may have signed out while Moodle answered, dropping
-    # the token (service.forget_credentials_once_signed_out); keep it dropped.
+    # The calling device may have signed out while Moodle answered, and the
+    # last one drops the token (service.forget_credentials_once_signed_out).
+    # Any live session of the device counts, as a refresh replaces the caller's.
     signed_in = await session.scalar(
         select(
             exists().where(
-                UserDevice.user_id == auth.user_id, UserDevice.deleted_at.is_(None)
+                AuthSession.device_id == auth.device_id,
+                AuthSession.revoked_at.is_(None),
+                UserDevice.id == AuthSession.device_id,
+                UserDevice.deleted_at.is_(None),
             )
         )
     )
@@ -265,44 +266,19 @@ async def _update_credentials(
     credential = await session.get(
         ExternalAccountCredential, account.id, populate_existing=True
     )
-    holds = credential is not None and credential_holds(cipher, credential, tokens)
-    # Another request stored a different token, or signed in, while Moodle
-    # answered: this check is of an older one and must not replace it. The
-    # sync worker makes the same check (`_rejected_token_still_stored` in
-    # server/syncjobs/executor.py).
-    if not holds and (
-        account.last_auth_success_at != checked_at
-        or (None if credential is None else credential.nonce) != read_nonce
-    ):
+    # Another check was accepted, or a sync run's refused, while Moodle
+    # answered: this one is older and must not replace or revive it.
+    if service.check_state(account, credential) != before:
         return False, True
-    now = datetime.now(UTC)
-    if not holds:
-        encrypted = cipher.encrypt(
-            {"token_cache": {**tokens, "obtained_at": now.isoformat()}},
-            build_credential_aad(account.id, account.provider),
-        )
-        if credential is None:
-            credential = ExternalAccountCredential(
-                external_account_id=account.id,
-                encryption_key_id=encrypted.key_id,
-                ciphertext=encrypted.ciphertext,
-                nonce=encrypted.nonce,
-                aad=encrypted.aad,
-            )
-            session.add(credential)
-        else:
-            credential.encryption_key_id = encrypted.key_id
-            credential.ciphertext = encrypted.ciphertext
-            credential.nonce = encrypted.nonce
-            credential.aad = encrypted.aad
-            credential.rotated_at = now
-
-    account.last_auth_success_at = now
+    holds = credential is not None and credential_holds(cipher, credential, tokens)
+    verification_id = service.store_verified(
+        session, cipher, account, credential, None if holds else tokens, datetime.now(UTC)
+    )
     await revive_credentials(session, account)
     # The token is stored first, so a failed name write cannot cost it.
     await session.commit()
     await service.try_store_display_name(
-        request.app.state.session_factory, auth.user_id, verify.fullname
+        request.app.state.session_factory, auth.user_id, verify.fullname, verification_id
     )
     return True, True
 

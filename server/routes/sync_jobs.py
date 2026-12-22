@@ -108,10 +108,13 @@ async def run_now(
     if job is None:
         account = (
             await session.execute(
-                select(ExternalAccount).where(
+                select(ExternalAccount)
+                .where(
                     ExternalAccount.user_id == auth.user_id,
                     ExternalAccount.provider == PROVIDER_NTUST_SSO,
                 )
+                # Before the jobs, as a sign-in takes them.
+                .with_for_update()
             )
         ).scalar_one_or_none()
         if account is None:

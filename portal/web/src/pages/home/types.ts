@@ -41,6 +41,8 @@ export type AppHome = {
   greetings: Greeting[];
   /** Asset names, first choice first; a device on the Default option shows the first one its build ships. */
   icon_order: string[];
+  /** Whether the apps' Home tab snows. */
+  snow: boolean;
   /** The first release of each app that reads this page's settings. */
   floors: Record<AppFamily, string>;
   versions: AppVersion[];
