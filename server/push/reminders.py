@@ -26,6 +26,7 @@ passed, so it removes the reminder from Notification Center.
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import structlog
@@ -66,6 +67,15 @@ CHANNEL = "assignment"
 #: A due time passed longer ago than this gets no wake; the app also clears
 #: expired reminders whenever it comes to the foreground.
 DUE_WAKE_MISSED = timedelta(hours=1)
+
+#: More reminders per assignment than the apps offer to choose from.
+MAX_OFFSETS = 24
+
+#: Reminders a scan keeps for one student, the soonest due first, in all and in one hour.
+#: Each one's send can ask Moodle, through the one address every student's requests share.
+#: The most any student has had is 90 in a week and 27 in an hour.
+MAX_REMINDERS = 400
+MAX_REMINDERS_AN_HOUR = 60
 
 # Marks a sent reminder whose due time has had its wake.
 _DUE_WAKE_MARK = "due_wake"
@@ -136,11 +146,17 @@ async def _notification_prefs(
         user_ids, default
     )
     for doc in docs:
-        section = (doc.document or {}).get("assignments") or {}
+        section = (doc.document or {}).get("assignments")
+        if not isinstance(section, dict):
+            section = {}
         # Absent means on; anything but a JSON boolean is malformed and counts
         # as off (#104).
         enabled = section.get("enabled", True) is True
-        prefs[doc.user_id] = (enabled, _offsets_hours(section, default[1]))
+        # The scan covers every user in one transaction, so no user's document may fail it or
+        # multiply its rows. An offset past the window could never fire.
+        window = settings.assignment_reminder_window_hours
+        offsets = {h for h in _offsets_hours(section, default[1]) if h <= window}
+        prefs[doc.user_id] = (enabled, sorted(offsets)[:MAX_OFFSETS])
     return prefs
 
 
@@ -154,7 +170,7 @@ def _offsets_hours(section: dict, default: list[float]) -> list[float]:
     not, which is all a client older than 2.1.0 writes. A value that is not
     a list counts as not carrying the field; for `null` that is also what
     the iOS reader (`NotificationSettingsSync.resolveOffsets`) does. Both
-    lists drop elements that are not numbers.
+    lists drop elements that are not numbers a clock can use.
     """
     minutes = section.get("reminder_offsets_minutes")
     if isinstance(minutes, list):
@@ -170,6 +186,8 @@ def _numbers(raw: list) -> list[float]:
         float(value)
         for value in raw
         if isinstance(value, (int, float)) and not isinstance(value, bool)
+        # Compared before `float()`, which raises on an integer past its range.
+        and 0 <= value <= 1_000_000
     ]
 
 
@@ -318,6 +336,7 @@ async def scan_assignment_reminders(
                     UserAssignment.due_at > now,
                     UserAssignment.due_at <= window_end,
                 )
+                .order_by(UserAssignment.due_at, UserAssignment.id)
             )
         ).all()
 
@@ -378,6 +397,7 @@ async def scan_assignment_reminders(
         # still-eligible key must not keep user B's stale job alive.
         valid_keys: set[tuple[uuid.UUID, str]] = set()
         values: list[dict] = []
+        kept = Counter[tuple[uuid.UUID, datetime | None]]()
         for assignment in eligible:
             enabled, offsets = prefs[assignment.user_id]
             # No device could ever receive it (Android only, sync or
@@ -398,9 +418,15 @@ async def scan_assignment_reminders(
                 )
                 # Valid even when fire_at has passed — an already-due
                 # pending job must not be cancelled mid-delivery.
-                valid_keys.add((assignment.user_id, key))
                 if fire_at <= now:
+                    valid_keys.add((assignment.user_id, key))
                     continue
+                in_all = (assignment.user_id, None)
+                in_hour = (assignment.user_id, fire_at.replace(minute=0, second=0, microsecond=0))
+                if kept[in_all] >= MAX_REMINDERS or kept[in_hour] >= MAX_REMINDERS_AN_HOUR:
+                    continue
+                kept.update((in_all, in_hour))
+                valid_keys.add((assignment.user_id, key))
                 values.append(
                     {
                         "user_id": assignment.user_id,
