@@ -140,41 +140,10 @@ class SyncWorker:
     budget: RequestBudget
 
 
-def _in_maintenance_window(window: str) -> bool:
-    """Return True if current UTC time falls within the maintenance window.
-
-    *window* format: ``"HH:MM-HH:MM"`` (start-end, UTC).  Wrapping past
-    midnight is supported (e.g. ``"23:00-02:00"``).  Empty string or
-    unparseable values → ``False`` (no window).
-    """
-    if not window or "-" not in window:
-        return False
-    try:
-        start_str, end_str = window.split("-", 1)
-        sh, sm = (int(x) for x in start_str.strip().split(":"))
-        eh, em = (int(x) for x in end_str.strip().split(":"))
-    except (ValueError, TypeError):
-        return False
-    now = datetime.now(UTC)
-    now_minutes = now.hour * 60 + now.minute
-    start_minutes = sh * 60 + sm
-    end_minutes = eh * 60 + em
-    if start_minutes <= end_minutes:
-        return start_minutes <= now_minutes < end_minutes
-    # Window wraps past midnight (e.g. 23:00-02:00).
-    return now_minutes >= start_minutes or now_minutes < end_minutes
-
-
 async def run_sync_tick(worker: SyncWorker) -> int:
     """One scheduler tick: recover stale locks, then claim due jobs one at a
     time, up to `sync_job_batch_size`, and run `sync_job_concurrency` of them
     at once. Returns the number of jobs started."""
-    if _in_maintenance_window(worker.settings.sync_maintenance_window):
-        logger.info(
-            "syncjobs.maintenance_window",
-            window=worker.settings.sync_maintenance_window,
-        )
-        return 0
     await _recover_stale_jobs(worker)
     slots = asyncio.Semaphore(worker.settings.sync_job_concurrency)
     running: list[asyncio.Task[None]] = []

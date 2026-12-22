@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import Settings
 from ..db import get_pool
+from ..switches import acting
 from .backup_status import latest_parts, run_state
 from .users import PUSH_OUTCOMES
 
@@ -276,7 +277,7 @@ async def _backend(conn, now: datetime) -> dict:
     )
 
 
-_QUEUE_SQL = """
+_QUEUE_SQL = f"""
 WITH overdue AS (
     SELECT j.run_after FROM sync_jobs j JOIN sync_policies p ON p.job_type = j.job_type
     WHERE j.status = 'pending' AND j.run_after < $1::timestamptz AND p.enabled
@@ -287,9 +288,7 @@ WITH overdue AS (
       AND EXISTS (
         SELECT 1 FROM user_devices d
         WHERE d.user_id = j.user_id AND d.deleted_at IS NULL
-          AND coalesce((SELECT o.value FROM admin_sync_overrides o
-                        WHERE o.device_id = d.id AND o.switch = 'cloud_sync'
-                          AND o.released_at IS NULL), d.cloud_sync_enabled)
+          AND {acting("cloud_sync", "d")}
           AND (d.last_seen_at > $3::timestamptz
                OR EXISTS (SELECT 1 FROM device_push_tokens t
                           WHERE t.device_id = d.id AND t.token_kind = 'standard'

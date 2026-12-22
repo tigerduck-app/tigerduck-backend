@@ -204,9 +204,6 @@ class Settings(BaseSettings):
     # school behind our single egress IP. An HTTP 429 holds every request
     # back for sync_job_backoff_base_seconds.
     sync_job_requests_per_minute: int = Field(default=10, ge=1)
-    # Maintenance window — no server-side sync during this period.
-    # Format: "HH:MM-HH:MM" in UTC, e.g. "02:00-04:00". Empty = no window.
-    sync_maintenance_window: str = ""
     # Cap on `status='running'` rows ACROSS all workers — counted before
     # claiming so multiple instances can't collectively hammer the school
     # APIs from our single egress IP.

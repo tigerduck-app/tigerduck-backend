@@ -26,8 +26,6 @@ from server.db import Base, delete_in_batches, lift_timeouts, session_scope
 logger = structlog.get_logger(__name__)
 
 SchoolTarget = Literal["moodle", "courses", "bulletins"]
-SCHOOL_TARGETS: tuple[SchoolTarget, ...] = ("moodle", "courses", "bulletins")
-SCHOOL_BUCKET = timedelta(minutes=15)
 SCHOOL_RETENTION = timedelta(days=90)
 # Days counted again each night: a push or sync settles after its day ends.
 RECOUNT_DAYS = 3
