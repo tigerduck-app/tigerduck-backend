@@ -51,7 +51,8 @@ export function AnnouncementPage() {
   const qc = useQueryClient();
   const [query, setQuery] = useState("");
   // null: closed; `bulletin` null for a new one.
-  const [editing, setEditing] = useState<{ bulletin: BulletinDetail | null } | null>(null);
+  // `requestId` stays through a retry, so a broadcast whose answer was lost is not sent again.
+  const [editing, setEditing] = useState<{ bulletin: BulletinDetail | null; requestId?: string } | null>(null);
 
   const taxonomyQ = useQuery<Taxonomy>({
     queryKey: ["taxonomy"],
@@ -65,19 +66,23 @@ export function AnnouncementPage() {
   });
 
   const saveMut = useMutation({
-    mutationFn: ({ d, original }: { d: Draft; original: BulletinDetail | null }) =>
+    mutationFn: ({ d, original, requestId }: { d: Draft; original: BulletinDetail | null; requestId?: string }) =>
       original
         ? api<BulletinDetail>(`/api/announcement/${original.id}`, {
             method: "PATCH",
             json: patchBody(d, original),
           })
-        : api<BulletinDetail>("/api/announcement", { method: "POST", json: createBody(d) }),
+        : api<BulletinDetail>("/api/announcement", { method: "POST", json: { ...createBody(d), request_id: requestId } }),
     onSuccess: (b, { original }) => {
       toast.success(original ? `Updated #${b.id}` : `Broadcast #${b.id}`);
       setEditing(null);
       qc.invalidateQueries({ queryKey: ["bulletins-list"] });
     },
-    onError: (e) => toast.error(errorText(e)),
+    onError: (e) => {
+      toast.error(errorText(e));
+      // A broadcast whose answer was lost shows here.
+      qc.invalidateQueries({ queryKey: ["bulletins-list"] });
+    },
   });
 
   const orgs = taxonomyQ.data?.orgs ?? [];
@@ -93,7 +98,7 @@ export function AnnouncementPage() {
     if (saveMut.isPending) return;
     saveMut.reset();
     const seq = ++opened.current;
-    if (id === null) return setEditing({ bulletin: null });
+    if (id === null) return setEditing({ bulletin: null, requestId: crypto.randomUUID?.() });
     try {
       const bulletin = await api<BulletinDetail>(`/api/announcement/${id}`);
       if (seq === opened.current) setEditing({ bulletin });
@@ -294,7 +299,7 @@ export function AnnouncementPage() {
           taxonomy={taxonomyQ.data}
           pending={saveMut.isPending}
           onClose={() => !saveMut.isPending && setEditing(null)}
-          onSubmit={(d) => saveMut.mutate({ d, original: editing.bulletin })}
+          onSubmit={(d) => saveMut.mutate({ d, original: editing.bulletin, requestId: editing.requestId })}
         />
       )}
     </>
