@@ -12,6 +12,7 @@ course under it.
 """
 from __future__ import annotations
 
+import re
 from datetime import date
 
 import asyncpg
@@ -22,6 +23,9 @@ from ..audit import audit
 from ..db import get_pool
 
 router = APIRouter(prefix="/api/academic-calendar")
+
+# As server/academic_calendar/terms.py: the ROC year, then fall, spring or summer.
+_TERM_CODE = re.compile(r"[0-9]{3}[12H]")
 
 
 def _term_to_dict(r) -> dict:
@@ -107,6 +111,11 @@ async def upsert_term(code: str, request: Request, pool=Depends(get_pool)) -> JS
     if isinstance(parsed, JSONResponse):
         return parsed
     start, end = parsed
+    adding = body.get("adding") is True
+    if adding and not _TERM_CODE.fullmatch(code):
+        return JSONResponse(
+            status_code=400, content={"detail": "a term code is three digits, then 1, 2 or H"}
+        )
     async with pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow(
             "INSERT INTO semester_terms (code, start_date, end_date, name_zh, name_en) "
@@ -114,13 +123,19 @@ async def upsert_term(code: str, request: Request, pool=Depends(get_pool)) -> JS
             "ON CONFLICT (code) DO UPDATE SET start_date=EXCLUDED.start_date, "
             "end_date=EXCLUDED.end_date, name_zh=EXCLUDED.name_zh, "
             "name_en=EXCLUDED.name_en, updated_at=now() "
+            "WHERE NOT $6::bool "
             "RETURNING code, start_date, end_date, name_zh, name_en",
             code,
             start,
             end,
             (body.get("name_zh") or "").strip(),
             (body.get("name_en") or "").strip(),
+            adding,
         )
+        if row is None:
+            return JSONResponse(
+                status_code=409, content={"detail": f"{code} already has dates; edit it instead"}
+            )
         await audit(conn, request, "calendar.term.upsert", code=code)
     return JSONResponse(content=_term_to_dict(row))
 
