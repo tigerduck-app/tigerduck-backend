@@ -18,6 +18,9 @@ import { allowed, isReady, refreshShare } from "./minimum";
 import type { MinimumChannel, MinimumsResponse } from "./types";
 
 const NONE = "none";
+// On a phone a row is a card, and each value carries its column's name.
+const LABELLED =
+  "phone:p-0 phone:before:block phone:before:font-sans phone:before:text-xs phone:before:text-ink-3 phone:before:content-[attr(data-label)]";
 const KEY = ["app-versions", "minimums"];
 
 const pct = (n: number, of: number) => `${of ? ((n / of) * 100).toFixed(1) : "0.0"}%`;
@@ -28,8 +31,8 @@ export function MinimumVersions() {
     <Card title="Minimum versions">
       {q.isError && <ErrorAlert onRetry={() => q.refetch()}>{errorText(q.error)}</ErrorAlert>}
       <div tabIndex={0} role="region" aria-label="Minimum versions table" className="relative -mx-6 overflow-x-auto phone:-mx-4">
-        <table className="w-full min-w-[720px] border-collapse text-[13px]">
-          <thead>
+        <table className="w-full min-w-[720px] border-collapse text-[13px] phone:block phone:min-w-0">
+          <thead className="phone:hidden">
             <tr className="text-left text-xs text-ink-3">
               <th scope="col" className="py-2 pr-3 pl-6 font-medium phone:pl-4">Channel</th>
               <th scope="col" className="px-3 py-2 font-medium">Minimum</th>
@@ -40,7 +43,7 @@ export function MinimumVersions() {
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="phone:block">
             {q.data?.channels.map((c) => <ChannelRow key={c.id} channel={c} />)}
           </tbody>
         </table>
@@ -61,24 +64,24 @@ function ChannelRow({ channel: c }: { channel: MinimumChannel }) {
     return { blocked, text: `${v ?? "None"} · ${num(blocked)} · ${pct(blocked, c.active_30d)}` };
   };
   return (
-    <tr className="border-t border-divider">
-      <th scope="row" className="py-2.5 pr-3 pl-6 text-left font-medium whitespace-nowrap phone:pl-4">
+    <tr className="border-t border-divider phone:grid phone:grid-cols-[1fr_1fr_1.4fr] phone:gap-3 phone:px-4 phone:py-3.5">
+      <th scope="row" className="py-2.5 pr-3 pl-6 text-left font-medium whitespace-nowrap phone:col-span-3 phone:p-0">
         <span className="inline-flex items-center gap-2">
           {Icon && <Icon aria-hidden="true" className="size-4 text-ink-3" />}
           {c.name}
         </span>
       </th>
-      <td className="px-3 py-2.5 font-mono tabular-nums" title={c.set_at ? `${c.set_by} · ${new Date(c.set_at).toLocaleDateString("en-GB")}` : undefined}>
+      <td data-label="Minimum" className={cn("px-3 py-2.5 font-mono tabular-nums", LABELLED)} title={c.set_at ? `${c.set_by} · ${new Date(c.set_at).toLocaleDateString("en-GB")}` : undefined}>
         {c.minimum ?? <span className="font-sans text-ink-3">None</span>}
       </td>
-      <td className="px-3 py-2.5 font-mono tabular-nums">{c.newest_14d}</td>
-      <td className="px-3 py-2.5">
+      <td data-label="Newest" className={cn("px-3 py-2.5 font-mono tabular-nums", LABELLED)}>{c.newest_14d}</td>
+      <td data-label="Refreshed" className={cn("px-3 py-2.5", LABELLED)}>
         <Readiness channel={c} />
       </td>
-      <td className="py-2 pr-6 pl-3 phone:pr-4">
+      <td className="py-2 pr-6 pl-3 phone:col-span-3 phone:p-0">
         <div className="flex items-center gap-2">
           <Select value={pick} onValueChange={setPick}>
-            <SelectTrigger aria-label={`${c.name} minimum`} className="h-9 w-[220px] font-mono text-[13px] tabular-nums">
+            <SelectTrigger aria-label={`${c.name} minimum`} className="h-9 w-[220px] font-mono text-[13px] tabular-nums phone:w-auto phone:flex-1">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

@@ -8,6 +8,7 @@ import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorAlert, Pill, type Tone } from "@/components/page";
+import { cn } from "@/lib/cn";
 import { api, errorText } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
 import { changesLink } from "@/pages/moodle/Timetable";
@@ -47,7 +48,13 @@ function Grid({ label, head, rows }: { label: string; head: string[]; rows: Reac
           {rows.map((r, i) => (
             <tr key={i} className="border-b border-divider last:border-b-0">
               {r.map((c, j) => (
-                <td key={j} className="h-10 px-3 whitespace-nowrap first:pl-6 last:pr-6 phone:first:pl-4">
+                <td
+                  key={j}
+                  className={cn(
+                    "h-10 px-3 whitespace-nowrap first:pl-6 last:pr-6 phone:first:pl-4",
+                    head[j] === "" && "phone:sticky phone:right-0 phone:bg-surface phone:last:pr-4",
+                  )}
+                >
                   {c}
                 </td>
               ))}

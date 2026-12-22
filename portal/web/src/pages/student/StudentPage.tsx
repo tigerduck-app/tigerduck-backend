@@ -290,7 +290,7 @@ function Devices({ devices, onAction }: { devices: StudentDevice[]; onAction: (b
                   <td className="px-3 py-2.5 whitespace-nowrap">
                     <span title={monthDayTime(d.last_seen_at)}>{when(d.last_seen_at)}</span>
                   </td>
-                  <td className="py-1.5 pr-6 pl-3 text-right phone:pr-4">
+                  <td className="py-1.5 pr-6 pl-3 text-right phone:sticky phone:right-0 phone:bg-surface phone:pr-2">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button variant="quiet" size="icon" aria-label={`Actions for ${deviceName(d)}`}>
