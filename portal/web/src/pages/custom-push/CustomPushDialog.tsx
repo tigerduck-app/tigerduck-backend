@@ -317,7 +317,7 @@ export function CustomPushDialog({
                 setTouched(true);
                 if (unpicked) setAdvanced(true);
               });
-              form.current?.querySelector<HTMLElement>("[aria-invalid=true]")?.focus();
+              form.current?.querySelector<HTMLElement>("[aria-invalid=true], [data-invalid=true] button")?.focus();
             }}
             className={cn("max-[720px]:flex-1", (!valid || hold.isPending) && "bg-soft text-ink-3 hover:bg-soft")}
           >
@@ -407,7 +407,7 @@ export function CustomPushDialog({
 
           <fieldset disabled={hold.isPending} className="flex flex-col gap-3">
             <legend className={cn(legendClass, "pb-2.5")}>Audience</legend>
-            <div role="group" aria-label="Device classes" className="flex flex-wrap gap-2">
+            <div role="group" aria-label="Device classes" data-invalid={classErr} className="flex flex-wrap gap-2">
               {CLASSES.map((c) => {
                 const on = classes.includes(c.id);
                 return (
