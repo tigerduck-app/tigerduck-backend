@@ -206,6 +206,10 @@ function DeregisterButton({ selection, body, onDone }: { selection: Selection; b
       await qc.invalidateQueries({ queryKey: ["devices"] });
     },
   });
+  const close = () => {
+    mutation.reset();
+    setOpen(false);
+  };
   return (
     <>
       <Button variant="danger" size="sm" onClick={() => setOpen(true)}>
@@ -214,17 +218,13 @@ function DeregisterButton({ selection, body, onDone }: { selection: Selection; b
       </Button>
       <FormDialog
         open={open}
-        onOpenChange={(o) => {
-          if (mutation.isPending) return;
-          mutation.reset();
-          setOpen(o);
-        }}
+        onOpenChange={(o) => !o && !mutation.isPending && close()}
         title={`Deregister ${plural(n)}?`}
         meta="Devices are signed out and their push tokens invalidated."
         width={480}
         footer={
           <>
-            <Button variant="line" size="form" disabled={mutation.isPending} onClick={() => setOpen(false)}>
+            <Button variant="line" size="form" disabled={mutation.isPending} onClick={close}>
               Cancel
             </Button>
             <Button variant="danger" size="form" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
