@@ -32,7 +32,7 @@ server/
 ├── db.py                      # Base, async engine/session, SessionDep;
 │                              #   in_array and INSERT_CHUNK_ROWS (bind limit);
 │                              #   delete_in_batches for the retention purges
-├── models.py                  # DeviceRegistration, DeviceList, CustomPushDispatch
+├── models.py                  # DeviceRegistration, DeviceList, CustomPushSend
 ├── security.py                # shared-secret dependency (X-Push-Token) for the admin endpoints
 ├── system_settings.py         # operator-tunable settings read at runtime
 ├── state_cache.py             # a value each worker reads again every 30 seconds

@@ -168,68 +168,6 @@ class DeviceListMember(Base):
     )
 
 
-class CustomPushStatus(StrEnum):
-    pending = "pending"
-    sent = "sent"
-    failed = "failed"
-    cancelled = "cancelled"
-
-
-class CustomPushDispatch(Base):
-    """One row per (request, device) for pure-notification custom pushes.
-
-    Record-keeping pushes do NOT use this table — they live in `bulletins`
-    with `source='custom_push'` and `dispatch_filter_json` set.
-
-    Nothing writes or sends these rows any more; the table goes in the
-    release after 4.15.0.
-    """
-
-    __tablename__ = "custom_push_dispatches"
-
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    request_id: Mapped[str] = mapped_column(String(32), index=True)
-    device_id: Mapped[str] = mapped_column(
-        String(128),
-        ForeignKey("device_registrations.device_id", ondelete="CASCADE"),
-        index=True,
-    )
-    title: Mapped[str] = mapped_column(String(500))
-    body: Mapped[str] = mapped_column(Text)
-    force_ring: Mapped[bool] = mapped_column(Boolean, default=True)
-    notification_id: Mapped[str] = mapped_column(String(64))
-    # Comma-joined target classes (e.g. "iphone,ipad") for `/recent` audit
-    # display. Same value across every row of a request — the record path
-    # keeps the equivalent in `Bulletin.dispatch_filter_json`.
-    target_classes: Mapped[str] = mapped_column(
-        String(64), default="", server_default=""
-    )
-
-    status: Mapped[str] = mapped_column(
-        String(16), default=CustomPushStatus.pending.value
-    )
-    attempts: Mapped[int] = mapped_column(BigInteger, default=0)
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
-    sent_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-
-    __table_args__ = (
-        Index(
-            "ix_custom_push_pending",
-            "status",
-            postgresql_where=(status == "pending"),
-        ),
-    )
-
-
 class CustomPushSend(Base):
     """One row per operator custom push, powering the portal's "recent sends"
     list. The admin listener writes it (`server/routes/custom_push.py`) and
