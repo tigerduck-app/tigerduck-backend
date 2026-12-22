@@ -70,11 +70,11 @@ export function SemesterDatesPage() {
   const askDelete = (d: Deleting) => setDeleting({ ...d, key: ++opened.current });
 
   const saveMut = useMutation({
-    mutationFn: ({ draft, value }: { key: number; draft: SemesterDraft; value: SemesterSave }) =>
+    mutationFn: ({ draft, value, editing }: { key: number; draft: SemesterDraft; value: SemesterSave; editing: boolean }) =>
       draft.kind === "term"
         ? api(`/api/academic-calendar/terms/${encodeURIComponent(value.code)}`, {
             method: "PUT",
-            json: value,
+            json: { ...value, adding: !editing },
           })
         : api(`/api/academic-calendar/holidays${draft.id ? `/${draft.id}` : ""}`, {
             method: draft.id ? "PUT" : "POST",
@@ -255,7 +255,7 @@ export function SemesterDatesPage() {
           pending={saveMut.isPending}
           error={saveMut.isError && saveMut.variables?.key === dialog.key ? asMessage(saveMut.error) : null}
           onClose={() => setDialog(null)}
-          onSave={(value) => saveMut.mutate({ key: dialog.key, draft: dialog.draft, value })}
+          onSave={(value) => saveMut.mutate({ key: dialog.key, draft: dialog.draft, value, editing: dialog.editing })}
           onDelete={() => {
             const d = dialog.draft;
             const term = terms.find((t) => t.code === d.code);

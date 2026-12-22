@@ -27,6 +27,8 @@ export type ChangeBody = {
   to?: string;
   excluded_weekdays?: number[];
   periods?: string[];
+  /** The version of the change the form was filled from; the server refuses a save over a newer one. */
+  updated_at?: string;
   room: string;
   start: string;
   end: string;
@@ -110,6 +112,8 @@ export function ChangeDialog({
   const [end, setEnd] = useState(init?.end ?? "");
   const [noteZh, setNoteZh] = useState(init?.note_zh ?? "");
   const [noteEn, setNoteEn] = useState(init?.note_en ?? "");
+  // Kept from when the form opened: the page refetches while it is open.
+  const [version] = useState(change?.updated_at);
   const firstMonth = term.start_date.slice(0, 7);
   const lastMonth = term.end_date.slice(0, 7);
   const [month, setMonth] = useState(() => {
@@ -218,6 +222,7 @@ export function ChangeDialog({
       end: endNew,
       note_zh: noteZh.trim(),
       note_en: noteEn.trim(),
+      updated_at: version,
     });
   };
 

@@ -14,7 +14,7 @@ sync with `server/bulletins/taxonomy.py` if the enums change.
 """
 from __future__ import annotations
 
-import time
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -190,6 +190,7 @@ class _CreateSubmission(BaseModel):
         min_length=1,
         max_length=1000,
     )
+    request_id: UUID | None = None
 
     @field_validator("source_url")
     @classmethod
@@ -208,7 +209,19 @@ async def create_bulletin(
         raise HTTPException(status_code=422, detail="unknown canonical_org")
     tags = [t for t in payload.content_tags if t in _TAG_IDS]
     # Born processed so the v3 user_dispatch tick fans it out to subscribers.
-    external_id = f"manual-{int(time.time() * 1000)}"
+    # The composer keeps its id through a retry, which then finds the bulletin already sent.
+    external_id = f"manual-{payload.request_id or uuid4()}"
+    content = {
+        "source_url": payload.source_url,
+        "title": payload.title,
+        "title_clean": payload.title_clean or payload.title,
+        "summary": payload.summary,
+        "body_clean": payload.body_clean,
+        "body_md": payload.body_md,
+        "canonical_org": payload.canonical_org,
+        "content_tags": tags,
+        "importance": payload.importance,
+    }
     async with pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow(
             f"""
@@ -221,20 +234,23 @@ async def create_bulletin(
                 'manual', $1, $2, $3, $4, $5, $6, $7, $8, $9::varchar[],
                 $10, now(), 'processed', 0, false
             )
+            ON CONFLICT (source, external_id) DO NOTHING
             RETURNING {_COLS}
             """,
             external_id,
-            payload.source_url,
-            payload.title,
-            payload.title_clean or payload.title,
-            payload.summary,
-            payload.body_clean,
-            payload.body_md,
-            payload.canonical_org,
-            tags,
-            payload.importance,
+            *content.values(),
         )
-        await audit(conn, request, "bulletin.create", bulletin_id=row["id"])
+        if row is None:
+            row = await conn.fetchrow(
+                f"SELECT {_COLS} FROM bulletins WHERE source = 'manual' AND external_id = $1", external_id
+            )
+            if any(row[column] != value for column, value in content.items()):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"The earlier version was already broadcast as #{row['id']}. Edit that bulletin instead.",
+                )
+        else:
+            await audit(conn, request, "bulletin.create", bulletin_id=row["id"])
     return JSONResponse(status_code=201, content=_detail(row))
 
 

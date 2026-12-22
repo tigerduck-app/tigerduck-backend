@@ -30,8 +30,9 @@ def _list_to_dict(r) -> dict:
 
 _LIST_SELECT = """
 SELECT dl.id, dl.name, dl.description, dl.created_at, dl.updated_at,
-       (SELECT count(*) FROM device_list_members m WHERE m.list_id = dl.id)
-           AS member_count
+       (SELECT count(*) FROM device_list_members m
+        JOIN user_devices ud ON ud.id = m.device_id AND ud.deleted_at IS NULL
+        WHERE m.list_id = dl.id) AS member_count
 FROM device_lists dl
 """
 
@@ -145,7 +146,7 @@ SELECT
     """ + DEVICE_CLASS_SQL + """     AS device_class,
     m.added_at                             AS added_at
 FROM device_list_members m
-JOIN user_devices ud ON ud.id = m.device_id
+JOIN user_devices ud ON ud.id = m.device_id AND ud.deleted_at IS NULL
 JOIN users u ON u.id = ud.user_id
 WHERE m.list_id = $1
 ORDER BY m.added_at DESC
@@ -170,7 +171,8 @@ async def list_members(
                 status_code=404, content={"detail": "list not found"}
             )
         total = await conn.fetchval(
-            "SELECT count(*) FROM device_list_members WHERE list_id = $1",
+            "SELECT count(*) FROM device_list_members m"
+            " JOIN user_devices ud ON ud.id = m.device_id AND ud.deleted_at IS NULL WHERE m.list_id = $1",
             list_id,
         )
         rows = await conn.fetch(_MEMBERS_SQL, list_id, limit, offset)
