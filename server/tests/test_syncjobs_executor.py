@@ -1288,7 +1288,8 @@ async def test_a_token_stored_while_moodle_rejected_the_old_one_stays_valid(
                 await conn.execute(
                     text(
                         "UPDATE external_account_credentials SET "
-                        "ciphertext = :c, nonce = :n WHERE external_account_id = :a"
+                        "ciphertext = :c, nonce = :n, verification_id = gen_random_uuid()"
+                    " WHERE external_account_id = :a"
                     ),
                     {"c": fresh.ciphertext, "n": fresh.nonce, "a": account.id},
                 )
@@ -1313,7 +1314,7 @@ async def test_a_token_stored_while_moodle_rejected_the_old_one_stays_valid(
 async def test_a_token_stored_right_after_the_run_read_its_own_stays_valid(
     db_session, prepared_engine, test_settings, monkeypatch
 ):
-    """The nonce a rejection compares must come from the row the token was
+    """The check a rejection compares must come from the row the token was
     decrypted from. A fresh token stored just after that read must not be
     taken for the one Moodle rejected, as a second read would."""
     user, account, job = await _setup_user_job(db_session)
@@ -1331,7 +1332,8 @@ async def test_a_token_stored_right_after_the_run_read_its_own_stays_valid(
             await conn.execute(
                 text(
                     "UPDATE external_account_credentials SET "
-                    "ciphertext = :c, nonce = :n WHERE external_account_id = :a"
+                    "ciphertext = :c, nonce = :n, verification_id = gen_random_uuid()"
+                    " WHERE external_account_id = :a"
                 ),
                 {"c": fresh.ciphertext, "n": fresh.nonce, "a": account.id},
             )
@@ -1363,8 +1365,8 @@ async def test_a_token_moodle_accepted_again_during_the_run_stays_valid(
         async with prepared_engine.begin() as conn:
             await conn.execute(
                 text(
-                    "UPDATE external_accounts SET last_auth_success_at = now() + interval '1 minute'"
-                    " WHERE id = :a"
+                    "UPDATE external_account_credentials SET verification_id = gen_random_uuid()"
+                    " WHERE external_account_id = :a"
                 ),
                 {"a": account.id},
             )
@@ -1392,8 +1394,8 @@ async def test_a_token_verified_before_the_run_read_it_is_still_invalidated(
         async with prepared_engine.begin() as conn:
             await conn.execute(
                 text(
-                    "UPDATE external_accounts SET last_auth_success_at = now() + interval '1 minute'"
-                    " WHERE id = :a"
+                    "UPDATE external_account_credentials SET verification_id = gen_random_uuid()"
+                    " WHERE external_account_id = :a"
                 ),
                 {"a": account.id},
             )
@@ -2546,6 +2548,29 @@ async def test_a_course_sync_fills_in_a_missing_name(
     assert await run_sync_tick(worker) == 1
 
     assert await _display_name(db_session, user) == "Test Student"
+
+
+async def test_a_course_sync_leaves_the_name_of_a_newer_sign_in(
+    db_session, prepared_engine, test_settings
+):
+    user = await _setup_course_job(db_session, display_name="Before")
+
+    class SignedInMeanwhile(StubCourseFetcher):
+        async def fetch_courses(self, **kwargs):
+            async with prepared_engine.begin() as conn:
+                await conn.execute(
+                    text("UPDATE external_account_credentials SET verification_id = gen_random_uuid()")
+                )
+                await conn.execute(text("UPDATE users SET display_name = 'Newer'"))
+            return await super().fetch_courses(**kwargs)
+
+    worker = _worker(
+        prepared_engine, test_settings, course_fetcher=SignedInMeanwhile(fullname="Older")
+    )
+
+    assert await run_sync_tick(worker) == 1
+
+    assert await _display_name(db_session, user) == "Newer"
 
 
 async def test_a_course_sync_without_a_name_keeps_the_stored_one(

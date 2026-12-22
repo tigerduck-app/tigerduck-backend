@@ -109,7 +109,9 @@ function parse(raw: unknown): GreetingBody {
 
 const stamp = () => (updated = { updated_at: new Date().toISOString(), updated_by: OPERATOR });
 
-const home = (): AppHome => ({ greetings, icon_order: iconOrder, floors: FLOORS, versions: versions(), ...updated });
+let snow = false;
+
+const home = (): AppHome => ({ greetings, icon_order: iconOrder, snow, floors: FLOORS, versions: versions(), ...updated });
 
 export const homeRoutes: Route[] = [
   ["GET", /^\/api\/app-home$/, () => home()],
@@ -152,6 +154,17 @@ export const homeRoutes: Route[] = [
         fail(422, "order must list icons a version ships");
       if (expected_updated_at && expected_updated_at !== updated.updated_at) fail(409, "the order changed since it was loaded");
       iconOrder = [...new Set(order as string[])];
+      stamp();
+      return home();
+    },
+  ],
+  [
+    "PUT",
+    /^\/api\/app-home\/snow$/,
+    (_, body) => {
+      const next = (body as { snow?: unknown } | undefined)?.snow;
+      if (typeof next !== "boolean") fail(422, "snow must be true or false");
+      snow = next;
       stamp();
       return home();
     },
