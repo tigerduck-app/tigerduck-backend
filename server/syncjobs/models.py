@@ -198,8 +198,8 @@ class SyncRun(Base):
 
 class SyncLogEntry(Base):
     """Per-user sync event log. Written by `server/syncjobs/log_entries.py`
-    and read by the portal's Moodle logs page, both with raw SQL -- writes are
-    best-effort and must never fail a sync, so they bypass the ORM.
+    and read by Grafana's Moodle sync dashboard, both with raw SQL -- writes
+    are best-effort and must never fail a sync, so they bypass the ORM.
 
     The table is created by `4e6c604ad58c` with `CREATE TABLE IF NOT EXISTS`
     rather than `op.create_table`, which means Alembic's autogenerate never

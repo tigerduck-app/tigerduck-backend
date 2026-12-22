@@ -97,7 +97,6 @@ async def force_push_tick(request: Request) -> JSONResponse:
 
 
 class ClearRequest(BaseModel):
-    # Data inspection lists at most 300 queued pushes (inspection.py).
     job_ids: list[Annotated[int, Field(ge=1, le=BIGINT_MAX)]] = Field(
         min_length=1, max_length=300
     )

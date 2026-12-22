@@ -1,4 +1,4 @@
-// Labels shared by the Status page and the user page.
+// Labels shared by the analytics, list and student pages.
 
 import { Globe, Laptop, Monitor, Smartphone, Tablet, Watch, type LucideIcon } from "lucide-react";
 import type { DotTone } from "@/components/page";

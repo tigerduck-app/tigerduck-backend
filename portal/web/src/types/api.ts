@@ -3,8 +3,6 @@
 // upstream backend schemas it proxies). Keep them in sync if you change
 // either side.
 
-import type { CourseChange } from "@/pages/moodle/types";
-
 export type EnvInfo = {
   env: "development" | "production" | string;
   apns_env: string;
@@ -130,70 +128,6 @@ export type UserStats = {
 
 export type FeatureKey = keyof UserStats["devices"]["features"];
 
-export type UserRow = {
-  id: string;
-  student_id: string | null;
-  display_name: string | null;
-  created_at: string;
-  platforms: string[];
-  last_active_at: string | null;
-  /** Null without a device. */
-  cloud_sync: boolean | null;
-  account: AccountState | null;
-};
-
-export type UserDevice = {
-  id: string;
-  device_name: string | null;
-  device_model: string | null;
-  platform: string;
-  os_version: string | null;
-  app_version: string | null;
-  last_seen_at: string | null;
-  created_at: string;
-  cloud_sync_enabled: boolean;
-  bulletin_push_enabled: boolean;
-  sync_live_activity: boolean;
-  push_token: { provider: string; environment: string | null } | null;
-};
-
-export type UserPush = {
-  id: string;
-  at: string;
-  channel: string;
-  scenario: string;
-  title: string;
-  device_id: string | null;
-  status: "sent" | "failed" | "cancelled";
-};
-
-export type UserDetail = {
-  id: string;
-  student_id: string | null;
-  display_name: string | null;
-  locale: string | null;
-  created_at: string;
-  account: AccountState | null;
-  devices: UserDevice[];
-  term: string | null;
-  week_start: string;
-  courses: {
-    id: number;
-    course_no: string | null;
-    name: string;
-    classroom: string | null;
-    schedule: { day?: number; periods?: string[] }[];
-    skipped: string[];
-  }[];
-  /** The school's changes to those courses, with their class days from `week_start` on. */
-  changes: CourseChange[];
-  /** Up to 500, newest first. */
-  pushes: UserPush[];
-  /** Every push of the last 7 days, by status. */
-  push_counts: Record<UserPush["status"], number>;
-  last_upload: { at: string; device_id: string } | null;
-};
-
 export type DeviceInfo = {
   device_id: string;
   user_id: string;
@@ -208,7 +142,7 @@ export type DeviceInfo = {
 export type DeviceRow = {
   device_id: string;
   user_id: string;
-  /** The internal id, which keys the user page. */
+  /** The internal id, which keys the student page. */
   user_uuid: string;
   client_device_id: string;
   student_id: string | null;

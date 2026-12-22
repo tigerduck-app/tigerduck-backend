@@ -203,7 +203,7 @@ class PushJob(Base):
             sa.text("split_part(dedupe_key, ':', 2)"),
             postgresql_where=sa.text("channel = 'custom'"),
         ),
-        # A user's jobs, which the portal's user and inspection pages read
+        # A user's jobs, which the portal's student page reads
         # newest first, and a deregister's cascade deletes.
         Index("idx_push_jobs_user", "user_id", "created_at"),
         # A user's jobs yet to go out on a channel, which the schedule,

@@ -61,7 +61,6 @@ from ..restore import (
     writers,
 )
 from ..status import live_revision
-from .moodle import logs as moodle_logs
 
 logger = logging.getLogger(__name__)
 
@@ -717,8 +716,6 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                 "removed_accounts": removed,
                 "dropped": dropped,
             })
-            # The restore may have dropped the table this flag says is there.
-            moodle_logs._log_table_ready = False
             try:
                 # Only now: a failed attempt costs no older rollback point.
                 _prune(pre_restore)
