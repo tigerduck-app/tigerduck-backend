@@ -284,7 +284,13 @@ export function FormDialog({
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[rgba(20,22,26,0.48)] animate-fade-in" />
         <DialogPrimitive.Content
           {...(meta ? {} : { "aria-describedby": undefined })}
+          // A stray tap beside a form must not throw away what was typed.
+          onInteractOutside={(e) => footer && e.preventDefault()}
           // Radix gives the focus back to its own trigger only, and these dialogs have none.
+          // Escape in a search closes its list first.
+          onEscapeKeyDown={(e) => {
+            if (e.target instanceof HTMLElement && e.target.matches("[role=combobox][aria-expanded=true]")) e.preventDefault();
+          }}
           onOpenAutoFocus={() => {
             opener.current = document.activeElement;
           }}
