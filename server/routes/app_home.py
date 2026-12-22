@@ -72,7 +72,10 @@ async def app_home(
         "icon_order": (settings.icon_order if settings else None) or [],
         "snow": bool(settings and settings.snow),
     }
-    etag = 'W/"' + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:32] + '"'
+    # An app keeps only the fields its version knows, so the version is part of the
+    # ETag: an updated app reads the whole answer again, unchanged or not.
+    key = json.dumps([app_version, body], sort_keys=True)
+    etag = 'W/"' + hashlib.sha256(key.encode()).hexdigest()[:32] + '"'
     headers = {"ETag": etag, "Cache-Control": "no-cache"}
     if not_modified(request.headers.get("if-none-match"), etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
