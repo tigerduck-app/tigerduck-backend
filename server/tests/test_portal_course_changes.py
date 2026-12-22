@@ -116,7 +116,10 @@ async def term(db_session):
                 instructors=["陳教授"], credits=3, classroom="TR-412",
                 classroom_map={"2-3": "TR-412"}, schedule_json=_DS,
             ),
-            _course(second, "CS2001301", schedule_json=_DS, classroom="TR-412"),
+            _course(
+                second, "CS2001301", schedule_json=_DS, classroom="TR-412",
+                updated_at=datetime(2026, 9, 1, tzinfo=UTC),
+            ),
             _course(third, "CS2001301", semester="1152", schedule_json=_DS),
             _course(third, "EE2005701", course_name="電子學", schedule_json=_EL),
             _course(second, "MA1001703", enrollment_status="dropped", schedule_json=_DS),
