@@ -73,12 +73,6 @@ class UserSettingsDocument(Base):
             unique=True,
             postgresql_where=sa.text("deleted_at IS NULL"),
         ),
-        Index(
-            "idx_user_settings_user_updated",
-            "user_id",
-            "updated_at",
-            postgresql_where=sa.text("deleted_at IS NULL"),
-        ),
         foreign_key_index("user_settings_documents", "created_by_device_id"),
         foreign_key_index("user_settings_documents", "updated_by_device_id"),
     )

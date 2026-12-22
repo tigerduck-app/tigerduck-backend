@@ -107,21 +107,7 @@ class UserAssignment(Base):
             "user_id",
             postgresql_where=sa.text("deleted_at IS NULL"),
         ),
-        # Pre-filter for reminder generation only — the real exclusion must
-        # also join user_assignment_overrides (spec note).
-        Index(
-            "idx_user_assignments_due",
-            "user_id",
-            "due_at",
-            postgresql_where=sa.text(
-                "deleted_at IS NULL AND provider_is_submitted = false"
-            ),
-        ),
-        Index(
-            "idx_user_assignments_course",
-            "user_course_id",
-            postgresql_where=sa.text("deleted_at IS NULL"),
-        ),
+        foreign_key_index("user_assignments", "user_course_id"),
     )
 class UserAssignmentOverride(Base):
     __tablename__ = "user_assignment_overrides"

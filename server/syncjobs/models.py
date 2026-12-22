@@ -145,13 +145,6 @@ class SyncJob(Base):
         CheckConstraint(
             "attempts >= 0 AND max_attempts > 0", name="chk_sync_job_attempts"
         ),
-        Index(
-            "idx_sync_jobs_due",
-            "status",
-            "run_after",
-            "priority",
-            postgresql_where=sa.text("status = 'pending'"),
-        ),
     )
 
 
