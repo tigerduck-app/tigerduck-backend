@@ -9,7 +9,7 @@ is transparent to the frontend.
 Field mapping (v2 device_registrations → v3):
   device_id        ← user_devices.id            (server UUID, stable key)
   user_id          ← users.student_id           (human-meaningful owner)
-  user_uuid        ← users.id                   (the user page's key)
+  user_uuid        ← users.id                   (the student page's key)
   device_class     ← user_devices.device_class, or from platform for a row
                      registered before that column (ios→iphone, ipados→ipad,
                      macos→mac, else "")

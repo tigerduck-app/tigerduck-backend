@@ -470,9 +470,8 @@ into the backend container via `docker-compose.yml`.
   the pairing's id and never the other student. It takes the account
   lock of the student it was asked about before the pairing's row, and can
   deadlock with the other student's account deletion as a student's own
-  ending can; the operator runs it again. The portal's sync
-  inspection returns the `pen_pals` document without its contents
-  (`WITHHELD_SETTINGS` in `portal/app/routes/moodle/inspection.py`).
+  ending can; the operator runs it again. No portal route returns the
+  `pen_pals` settings document.
 - Course changes and bulletins need a session once the system setting
   `feeds_require_session` is on (`server/feed_access.py`, tigerduck-app
   `docs/decisions/0033`). Their GETs take `feed_session`

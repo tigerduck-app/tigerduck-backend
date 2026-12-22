@@ -32,7 +32,6 @@ import { api, errorText } from "@/lib/api";
 import { ago, monthDayTime } from "@/lib/format";
 import { platformLabel } from "@/lib/platform";
 import { PageFrame } from "@/shell/Page";
-import { live } from "@/shell/live";
 import type { DeregisterBody, DeviceListRow, DeviceQuery } from "./types";
 
 const FILTERS = ["account", "platform", "app_version", "push", "cloud_sync"] as const;
@@ -173,7 +172,7 @@ export function DevicesPage() {
           label="Devices"
           loading={devices.isFetching}
           linkColumn="client_device_id"
-          rowHref={(d) => (d.user_id ? `/students/${d.user_id}` : live("phase2") ? `/devices/${d.device_id}` : undefined)}
+          rowHref={(d) => (d.user_id ? `/students/${d.user_id}` : `/devices/${d.device_id}`)}
           empty="No device matches."
         />
         <Pager page={devices.data?.page ?? list.query.page} perPage={list.query.per_page} total={total} onPage={list.setPage} onPerPage={list.setPerPage} />

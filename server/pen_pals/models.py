@@ -29,8 +29,6 @@ from server.db import Base, among, foreign_key_index
 
 #: What a student lets a pen pal see of them, in the order the API lists them.
 SWITCHES = ("live_class_table", "clubs", "assignments")
-#: The switches that are on when two students pair.
-ON_AT_PAIRING = frozenset({"live_class_table"})
 
 CODE_STATES = ("waiting", "asked", "paired", "spent")
 

@@ -25,12 +25,6 @@ from portal.app.routes.deregister import (  # noqa: E402
 )
 from portal.app.routes.moodle import manual_tests  # noqa: E402
 from portal.app.routes.moodle import push as push_routes  # noqa: E402
-from portal.app.routes.moodle.inspection import (  # noqa: E402
-    student_timetable,
-    sync_courses,
-    sync_events,
-)
-from portal.app.routes.moodle.logs import sync_logs  # noqa: E402
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -92,7 +86,6 @@ async def _deregister(pool):
 @pytest.mark.parametrize(
     ("call", "found"),
     [
-        (lambda p: sync_logs(_request(), student_id=TYPED, after_id=0, limit=10, pool=p), _viewed),
         (
             lambda p: push_routes.clear_push_queue(
                 _request(), push_routes.ClearRequest(job_ids=[1], reason="test"),
@@ -108,20 +101,13 @@ async def _deregister(pool):
             lambda p: manual_tests.send_test_reauth_push(_request(), student_id=TYPED, pool=p),
             _viewed,
         ),
-        (lambda p: student_timetable(_request(), student_id=TYPED, term=None, pool=p), _viewed),
-        (lambda p: sync_events(_request(), student_id=TYPED, limit=10, pool=p), _viewed),
-        (lambda p: sync_courses(_request(), student_id=TYPED, pool=p), _viewed),
         (lambda p: preview_student(PreviewRequest(student_id=TYPED), _request(), pool=p), _viewed),
         (_deregister, _deleted),
     ],
     ids=[
-        "sync logs",
         "clear push queue",
         "sync trigger",
         "reauth push",
-        "timetable",
-        "sync events",
-        "sync courses",
         "deregister preview",
         "deregister",
     ],

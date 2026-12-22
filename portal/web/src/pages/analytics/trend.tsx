@@ -2,7 +2,6 @@
 // R11, R12, R24): stacked columns, or lines for percentages, with the date
 // the record starts (Q66).
 
-import { live } from "@/shell/live";
 import * as React from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
@@ -31,10 +30,7 @@ type TrendProps = {
   percent?: boolean;
 };
 
-/** Shown once phase 2's daily aggregates exist. */
-export const TrendCard = (props: TrendProps) => (live("phase2") ? <Trend {...props} /> : null);
-
-function Trend({
+export function TrendCard({
   title,
   metric,
   colors = CHART,

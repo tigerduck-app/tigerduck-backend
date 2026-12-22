@@ -98,46 +98,6 @@ export function TabBar<V extends string>({
   );
 }
 
-export function Chips<V extends string>({
-  label,
-  options,
-  isOn,
-  onPick,
-  className,
-  mono = false,
-}: {
-  label: string;
-  options: readonly Option<V>[];
-  isOn: (v: V) => boolean;
-  onPick: (v: V) => void;
-  className?: string;
-  mono?: boolean;
-}) {
-  return (
-    <div role="group" aria-label={label} className={cn("flex flex-wrap gap-1.5", className)}>
-      {options.map((o) => {
-        const on = isOn(o.value);
-        return (
-          <button
-            key={o.value}
-            type="button"
-            aria-pressed={on}
-            onClick={() => onPick(o.value)}
-            className={cn(
-              "inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 text-[13px]",
-              mono && "font-mono text-xs",
-              on ? "border-ink bg-ink text-on-ink" : "border-field bg-surface text-ink hover:bg-row-hover",
-            )}
-          >
-            {o.label}
-            {o.count !== undefined && <span className="text-xs opacity-80">{o.count}</span>}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 /** The banner for a page part that failed to load, with the HTTP reason. */
 export function LoadError({ title, detail, onRetry }: { title: string; detail: string; onRetry: () => void }) {
   return (

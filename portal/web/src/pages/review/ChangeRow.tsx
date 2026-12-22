@@ -51,6 +51,8 @@ export function ChangeRow({
       await onChanged();
       setMode("view");
     },
+    // Another operator's edit may be why, and it shows once the form closes.
+    onError: () => void onChanged(),
   });
   const open = (next: Mode) => {
     run.reset();
@@ -137,7 +139,7 @@ export function ChangeRow({
             )}
             {((pending && item.action !== "remove") || target) && (
               // Without a student's class times for the course the server takes no edit of it.
-              <Button variant="outline" size="sm" disabled={run.isPending || !hasTimes} title={hasTimes ? undefined : "No class times for this course"} onClick={() => open("edit")}>
+              <Button variant="outline" size="sm" disabled={run.isPending || !hasTimes || (pending && item.action === "replace" && !replaced)} title={hasTimes ? undefined : "No class times for this course"} onClick={() => open("edit")}>
                 <Pencil />
                 Edit
               </Button>

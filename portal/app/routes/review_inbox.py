@@ -38,7 +38,7 @@ SELECT a.id, a.subject, a.posted_at, a.course_codes,
 FROM course_announcement_items AS i
 JOIN course_announcement_extractions AS e ON e.id = i.extraction_id
 JOIN course_announcements AS a ON a.id = e.announcement_id
-WHERE a.term_code = $1 AND i.state = 'pending' AND i.action IS NOT NULL
+WHERE i.state = 'pending' AND i.action IS NOT NULL
 GROUP BY a.id
 ORDER BY a.posted_at DESC, a.id
 """
@@ -66,13 +66,13 @@ _BATCH_MAX = 100
 
 @router.get("/terms/{term}/inbox")
 async def inbox(term: str, request: Request, pool=Depends(get_pool)) -> JSONResponse:
-    """The term's announcements with an undecided course change item, newest
-    first, with how many wait, are removals, are held by a hard check, or
-    wait on a choice."""
+    """The announcements of any term with an undecided course change item,
+    newest first, with how many wait, are removals, are held by a hard check,
+    or wait on a choice. `polled_at` is `term`'s."""
     async with pool.acquire() as conn:
         if not await conn.fetchval(_TERM, term):
             return _bad("term not found", 404)
-        rows = await conn.fetch(_INBOX, term)
+        rows = await conn.fetch(_INBOX)
         polled = await conn.fetchval(_POLLED, term)
         await audit(conn, request, "user.list", count=len(rows))
     return JSONResponse(

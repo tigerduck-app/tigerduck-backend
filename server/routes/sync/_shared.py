@@ -7,9 +7,9 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 import asyncio
 import structlog
-from fastapi import APIRouter, BackgroundTasks, Query, Request
-from sqlalchemy import delete, func, literal_column, select, text, update
-from server.auth.models import PushDelivery, PushDeliveryStatus, PushJob, PushJobStatus, User, UserDevice
+from fastapi import Request
+from sqlalchemy import func, literal_column, select, update
+from server.auth.models import PushDelivery, PushDeliveryStatus, PushJob, PushJobStatus, UserDevice
 from server.syncjobs.models import SyncJob, SyncJobStatus, SyncPolicy
 
 

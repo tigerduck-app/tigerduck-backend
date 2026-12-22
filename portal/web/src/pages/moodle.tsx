@@ -1,5 +1,5 @@
 // Moodle › Sync: the server-side sync job queue, its runs, and the switches
-// that pause or retry it. Data inspection lives in ./moodle/Inspection.
+// that pause or retry it.
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

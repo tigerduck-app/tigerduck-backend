@@ -22,8 +22,7 @@ import { api } from "@/lib/api";
 import { HOME_KEY } from "@/pages/home/format";
 import type { AppHome } from "@/pages/home/types";
 import type { BackendVersion } from "@/types/api";
-import { live, MOCK } from "./live";
-import { NAV, navItemOf, navShown, type NavItem } from "./nav";
+import { NAV, navItemOf, type NavItem } from "./nav";
 
 /** The Course announcements badge; the review screen invalidates this key after each decision. */
 export const PENDING_KEY = ["course-announcements", "pending"];
@@ -38,12 +37,10 @@ export function usePendingCount() {
 
 /** The icon the apps show on their Default option: the first of the backend's order. */
 function useDefaultIcon() {
-  // The Home page and its endpoint come with phase 2.
   const home = useQuery({
     queryKey: HOME_KEY,
     queryFn: () => api<AppHome>("/api/app-home"),
     staleTime: 60_000,
-    enabled: live("phase2"),
   });
   return home.data?.icon_order[0] ?? "TigerDuck";
 }
@@ -78,7 +75,7 @@ export function AppSidebar() {
               {group.label && <SidebarGroupLabel className="text-sidebar-foreground">{group.label}</SidebarGroupLabel>}
               <SidebarGroupContent>
                 <SidebarMenu>
-                  {group.items.filter(navShown).map((item) => (
+                  {group.items.map((item) => (
                     <NavEntry key={item.to} item={item} />
                   ))}
                 </SidebarMenu>
@@ -124,8 +121,6 @@ function NavEntry({ item }: { item: NavItem }) {
   const pending = usePendingCount();
   const active = navItemOf(pathname)?.to === item.to;
   const count = item.pendingBadge ? pending : undefined;
-  // Mock mode marks the pages that come with phase 2; production shows only live ones.
-  const marked = MOCK && item.phase === 2;
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild isActive={active} tooltip={item.title}>
@@ -134,16 +129,9 @@ function NavEntry({ item }: { item: NavItem }) {
           <item.icon />
           <span>{item.title}</span>
           {count ? <span className="sr-only">, {count} pending</span> : null}
-          {marked ? <span className="sr-only">, phase 2</span> : null}
         </NavLink>
       </SidebarMenuButton>
-      {count ? (
-        <SidebarMenuBadge aria-hidden="true">{count}</SidebarMenuBadge>
-      ) : marked ? (
-        <SidebarMenuBadge aria-hidden="true" className="font-mono text-[10px] font-semibold text-muted-foreground">
-          P2
-        </SidebarMenuBadge>
-      ) : null}
+      {count ? <SidebarMenuBadge aria-hidden="true">{count}</SidebarMenuBadge> : null}
     </SidebarMenuItem>
   );
 }

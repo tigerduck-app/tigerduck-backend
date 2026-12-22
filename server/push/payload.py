@@ -87,9 +87,9 @@ def _normalize_snapshot_for_apns(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of the snapshot with Date fields converted to the
     format Swift's default JSONDecoder expects. Non-destructive."""
     out = dict(snapshot)
-    for field in _DATE_FIELDS:
-        if field in out:
-            out[field] = _to_swift_reference_seconds(out[field])
+    for key in _DATE_FIELDS:
+        if key in out:
+            out[key] = _to_swift_reference_seconds(out[key])
     return out
 
 

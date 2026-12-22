@@ -11,7 +11,6 @@ import { ErrorAlert, Pill, type Tone } from "@/components/page";
 import { cn } from "@/lib/cn";
 import { api, errorText } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
-import { changesLink } from "@/pages/moodle/Timetable";
 import { Card } from "@/pages/status/Card";
 import { termLabel } from "@/pages/status/format";
 import { when } from "./format";
@@ -19,6 +18,9 @@ import { Timetable, type Week } from "./Timetable";
 import { Private } from "@/components/list-table";
 import { useReveal } from "@/lib/reveal";
 import { PUSH_KIND_LABEL, type PenPal, type PushKind, type PushQueueTab, type Session, type SyncTab } from "./types";
+
+const changesLink = (term: string | null) =>
+  term ? `/course-changes?term=${encodeURIComponent(term)}` : "/course-changes";
 
 function useTab<T>(studentId: string, path: string) {
   return useQuery({ queryKey: ["student", studentId, path], queryFn: () => api<T>(`/api/students/${studentId}/${path}`) });
@@ -79,7 +81,7 @@ const code = (c: string | null) => (c ? <span className="font-mono text-xs">{c}<
 const device = (name: (id: string) => string | null, id: string | null) => (id ? (name(id) ?? id.slice(0, 8)) : <span className="text-ink-3">Removed</span>);
 
 export function TimetableTab({ studentId }: { studentId: string }) {
-  const q = useTab<Week & { term: string | null }>(studentId, "timetable");
+  const q = useTab<Week>(studentId, "timetable");
   return (
     <Loaded q={q}>
       {(week) => (

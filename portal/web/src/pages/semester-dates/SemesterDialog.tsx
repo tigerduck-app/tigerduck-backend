@@ -30,6 +30,9 @@ const MONTH_NAMES = [
 ];
 
 /** Adds or edits a term (`kind: "term"`) or a holiday; `editing` picks the mode. */
+/** The ROC year, then 1 (fall), 2 (spring) or H (summer). */
+const TERM_CODE = /^[0-9]{3}[12H]$/;
+
 export function SemesterDialog({
   draft,
   editing,
@@ -84,7 +87,7 @@ export function SemesterDialog({
 
   const zhMissing = !isTerm && tried && !nameZh.trim();
   const enMissing = !isTerm && tried && !nameEn.trim();
-  const disabled = pending || !(isTerm ? from && to : from) || (isTerm && !code.trim());
+  const disabled = pending || !(isTerm ? from && to : from) || (isTerm && !editing && !TERM_CODE.test(code));
   const span = from && to ? daysBetween(from, to) + 1 : 0;
 
   const save = () => {
@@ -163,11 +166,12 @@ export function SemesterDialog({
               Code
               <input
                 value={code}
-                onChange={(e) => setCode(e.target.value.trim())}
+                onChange={(e) => setCode(e.target.value.trim().toUpperCase())}
                 placeholder="1152"
-                maxLength={8}
+                maxLength={4}
                 autoFocus
-                className={cn(fieldClass, "font-mono font-normal")}
+                aria-invalid={code.length === 4 && !TERM_CODE.test(code)}
+                className={cn(fieldClass, "font-mono font-normal aria-invalid:border-dot-bad")}
               />
             </label>
           )}
