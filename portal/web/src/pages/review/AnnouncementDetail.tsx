@@ -248,7 +248,7 @@ function AddChange({
     },
   });
   // A course no student has class times for takes no change.
-  const choices = detail.course_codes.flatMap((c) => courses.get(c) ?? []);
+  const choices = detail.course_codes.flatMap((c) => courses.get(c) ?? []).filter((c) => c.meetings.length);
   return (
     <>
       <Button

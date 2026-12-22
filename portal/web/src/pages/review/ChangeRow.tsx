@@ -63,6 +63,7 @@ export function ChangeRow({
   const target = row.type === "added" ? row.change : live ? changes.get(item.existing_change_id!) : undefined;
   const courseNo = row.type === "added" ? row.change.course_no : item?.course_no;
   const course = courseNo ? courses.get(courseNo) : undefined;
+  const hasTimes = !!course?.meetings.length;
   const kind = item?.kind === "course_change" ? (item.payload.kind as Kind) : (target?.kind ?? null);
   const error = run.error ? changeError(run.error, kind) : null;
   const choosing = pending && item && (item.reextracted !== null || item.deleted_before !== null);
@@ -121,7 +122,7 @@ export function ChangeRow({
           {item?.state === "rejected" && item.rejection && <span className="text-xs text-muted-foreground">{rejectionText(item.rejection)}</span>}
           {pending && !choosing && <CheckPills item={item as Item} />}
         </div>
-        {mode === "view" && !choosing && (
+        {(mode === "view" || mode === "edit") && !choosing && (
           <div className="flex flex-wrap items-center gap-1">
             {pending && (
               <Button
@@ -136,7 +137,7 @@ export function ChangeRow({
             )}
             {((pending && item.action !== "remove") || target) && (
               // Without a student's class times for the course the server takes no edit of it.
-              <Button variant="outline" size="sm" disabled={run.isPending || !course} title={course ? undefined : "No class times for this course"} onClick={() => open("edit")}>
+              <Button variant="outline" size="sm" disabled={run.isPending || !hasTimes} title={hasTimes ? undefined : "No class times for this course"} onClick={() => open("edit")}>
                 <Pencil />
                 Edit
               </Button>

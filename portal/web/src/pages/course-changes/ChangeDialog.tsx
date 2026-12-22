@@ -184,13 +184,13 @@ export function ChangeDialog({
     setMonth(toIso(Date.UTC(y, m - 1 + n, 1)).slice(0, 7));
   };
 
-  // A new time belongs inside the meeting. A range's days may meet at other times than its first.
+  // A new time belongs inside every meeting it changes, and a range's days may meet at different times.
+  const spans = (isRange && !sentPeriods ? meetingDays.map((d) => periodSpan(meetingOn(course, d)?.periods ?? [])) : [span]).filter((s) => s !== null);
   const timeFits =
     !timeKind ||
-    (HHMM.test(startNew) &&
-      HHMM.test(endNew) &&
-      ((isRange && !rangePicks) || startNew < endNew) &&
-      (isRange || (kind === "start" ? startNew !== regStart : endNew !== regEnd)));
+    (HHMM.test(kind === "start" ? startNew : endNew) &&
+      spans.every(([from, to]) => (kind === "start" ? startNew < to : endNew > from)) &&
+      spans.some(([from, to]) => (kind === "start" ? startNew !== from : endNew !== to)));
 
   const optionalNote = kind === "online" || kind === "cancelled";
   const needsChinese = kind === "note" || kind === "assessment" || (optionalNote && noteEn.trim() !== "");
