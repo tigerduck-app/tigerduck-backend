@@ -688,7 +688,8 @@ Follow-ups these pages need, not in the mock:
 ### 2.12 Home `/home`, phase 2 (Q37, Q38, Q61, Q62)
 
 Tabs in the URL: Greeting (`/home`) and Default icon (`/home?tab=icon`). The heading says which
-releases read the settings: "Read by Apple 4.2.0+ and Android 4.1.1+".
+releases read the settings: "Read by Apple 4.2.0+ and Android 4.1.1+", and holds the Snow switch,
+which makes the apps' Home tab snow from the first release that reads it.
 
 - Greeting: rules with an on/off switch, zh-Hant and en text, chips for time window, weekdays,
   dates, app and minimum version, and weight; New rule, edit, delete (confirm) and toggle. A
@@ -703,7 +704,7 @@ releases read the settings: "Read by Apple 4.2.0+ and Android 4.1.1+".
 
 Portal API (all new, every write audited):
 
-- `GET /api/app-home` → `{ greetings: Greeting[], icon_order, floors: { apple, android }, versions:
+- `GET /api/app-home` → `{ greetings: Greeting[], icon_order, snow, floors: { apple, android }, versions:
   [{ family, app_version, platforms, icons | null }], updated_at, updated_by }`.
 - `Greeting = { id, enabled, start, end, weekdays, date_from, date_to, family, min_version, weight,
   text_zh, text_en, updated_at, updated_by }`. Times are Taipei "HH:MM"; `end` before `start` runs
@@ -716,11 +717,14 @@ Portal API (all new, every write audited):
   `date_from > date_to`, a bad family, or `min_version` without a family. 404 for an unknown id.
 - `PUT /api/app-home/icon-order { order, expected_updated_at }` → the whole `AppHome`. 422 for a
   name no reporting version ships or more than 10; 409 when `expected_updated_at` is stale.
+- `PUT /api/app-home/snow { snow }` → the whole `AppHome`; `GET /v4/app-home` then answers
+  `snow` with the new value and a new ETag.
 
 App API: `GET /v4/app-home?platform=&app_version=`, no sign-in (anonymous devices show greetings
 too). It drops disabled rules, the other family's and those above the caller's version, and
 answers `{ greetings: [{ id, start, end, weekdays, date_from, date_to, weight, text_zh, text_en }],
-icon_order, fetched_at }` with an `ETag`. Device register gains `app_icons: [String]`.
+icon_order, snow, fetched_at }` with an `ETag` of its own for each `app_version`, so an updated app
+reads fields its last version did not know. Device register gains `app_icons: [String]`.
 
 Platform limits: an alternate icon must be built into the signed app (`CFBundleAlternateIcons`;
 Android `<activity-alias>` resources), so the list chooses only among shipped icons and a new icon
@@ -906,7 +910,7 @@ One Alembic revision each, in this order; each ships with the backend change tha
 8. **Home (phase 2).** `home_greetings` (columns as `Greeting`, checks: weekdays 1-7, `date_from
    <= date_to`, family in (apple, android), `min_version` only with a family, weight 1-100,
    `text_zh` varchar(24), `text_en` varchar(48)); `home_settings` (one row: `icon_order text[]` of
-   at most 10, `updated_at`, `updated_by`); `app_version_icons ((family, app_version) PK, icons
+   at most 10, `snow boolean`, `updated_at`, `updated_by`); `app_version_icons ((family, app_version) PK, icons
    text[], first_seen_at, last_seen_at)`, upserted at register.
 9. **Backup status (phase 2, with Q42's backup change).** `ops.backup_parts (id, kind,
    started_at, finished_at, exit_status, detail jsonb)`, one row per part of a run (runs and

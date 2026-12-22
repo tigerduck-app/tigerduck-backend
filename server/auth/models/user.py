@@ -147,6 +147,13 @@ class ExternalAccountCredential(Base):
     nonce: Mapped[bytes] = mapped_column(LargeBinary)
     aad: Mapped[str] = mapped_column(String(256))
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # New each time Moodle accepts a token for the account, so whoever read
+    # one can tell whether a later check was accepted since.
+    verification_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        default=uuid.uuid4,
+        server_default=sa.text("gen_random_uuid()"),
+    )
     rotated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

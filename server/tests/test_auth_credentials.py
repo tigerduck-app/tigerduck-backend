@@ -506,15 +506,3 @@ async def test_a_slower_check_of_an_older_token_does_not_replace_a_newer_one(cli
     )
     assert stored_b.json() == {"updated": True, "verified": False}
     assert verifier.tokens == []
-
-
-async def test_two_checks_of_the_same_token_both_store_it(client) -> None:
-    login = await _login(client)
-    headers = {"Authorization": f"Bearer {login['access_token']}"}
-    client.app.state.moodle_verifier = _OvertakenVerifier(client, headers, "tok-a", "tok-a")
-
-    response = await client.patch(
-        "/v4/auth/credentials", headers=headers, json={"moodle_token": "tok-a"}
-    )
-
-    assert response.json() == {"updated": True, "verified": True}

@@ -96,3 +96,17 @@ async def test_the_icon_order_takes_only_shipped_icons_and_the_latest_load(pool,
     assert home["floors"] == {"apple": "4.2.0", "android": "4.1.1"}
     assert (unknown, too_many, stale) == (422, 422, 409)
     assert (saved["icon_order"], saved["updated_by"]) == (["Night", "Classic"], "ops@example.com")
+
+
+async def test_the_snow_switch_is_stored_stamped_and_audited(pool):
+    loaded = await routes.app_home(pool=pool)
+    on = await routes.set_snow(routes.SnowBody(snow=True), _request(), pool=pool)
+    off = await routes.set_snow(routes.SnowBody(snow=False), _request(), pool=pool)
+
+    assert (loaded["snow"], on["snow"], off["snow"]) == (False, True, False)
+    assert on["updated_by"] == "ops@example.com" and on["updated_at"] != loaded["updated_at"]
+    with pytest.raises(ValidationError):
+        routes.SnowBody.model_validate({"snow": True, "extra": 1})
+    actions = [r["action"] for r in await pool.fetch("SELECT action FROM admin_audit_log ORDER BY id")]
+    assert actions == ["home.snow", "home.snow"]
+
