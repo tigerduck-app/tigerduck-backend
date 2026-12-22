@@ -3,19 +3,15 @@ runs that decide which bulletins reach which user."""
 
 from __future__ import annotations
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
-    Date,
     DateTime,
     ForeignKey,
     Index,
-    Integer,
-    Numeric,
-    SmallInteger,
     String,
     Text,
     UniqueConstraint,

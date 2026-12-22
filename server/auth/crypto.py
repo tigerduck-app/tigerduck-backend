@@ -23,8 +23,6 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 _NONCE_BYTES = 12
 _KEY_BYTES = 32
 
-ENCRYPTION_ALGORITHM = "AES-256-GCM"
-
 
 class CredentialCipherError(Exception):
     """Raised on any encryption/decryption failure (bad key, tampering)."""

@@ -2,18 +2,17 @@
 that follows it."""
 
 from __future__ import annotations
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Annotated
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 from pydantic import BaseModel, Field, StrictInt, model_validator
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from server.auth.activity import device_seen
 from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
 from server.push.sync_trigger import enqueue_sync_trigger
-from server.auth.models import PushDelivery, PushDeliveryStatus, PushJobStatus, User
-from server.sync.changelog import RevisionExpired, append_change, lock_sync_state, read_changes
+from server.sync.changelog import append_change, lock_sync_state
 from server.sync.upload import InitialUploadRequest, process_initial_upload
 from server.sync import membership, next_term_copies
 from server.sync.merge import (
@@ -29,18 +28,10 @@ from server.sync.models import (
     ChangeEntityType,
     CourseSource,
     EnrollmentStatus,
-    UserAssignment,
-    UserAssignmentOverride,
-    UserBulletinState,
-    UserBulletinSubscription,
-    UserChangeLog,
     UserCourse,
     UserCourseOverride,
     UserCourseRoster,
-    UserCourseSkippedDate,
     UserCourseTombstone,
-    UserSettingsDocument,
-    UserSyncState,
 )
 from server.syncjobs.log_entries import log_sync
 from server.syncjobs.models import SyncJobType

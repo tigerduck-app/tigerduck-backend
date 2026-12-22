@@ -2,25 +2,19 @@
 
 from __future__ import annotations
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy import (
     BigInteger,
-    Boolean,
     CheckConstraint,
-    Date,
     DateTime,
     ForeignKey,
     Index,
     Integer,
-    Numeric,
-    SmallInteger,
     String,
-    Text,
-    UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from server.db import Base, foreign_key_index
 from server.sync.models.enums import SETTINGS_NAMESPACES

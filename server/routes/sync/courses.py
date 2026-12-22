@@ -2,30 +2,22 @@
 rows, so other devices learn about the deletion on their next sync."""
 
 from __future__ import annotations
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Annotated, Literal
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, status
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
 from server.push.sync_trigger import enqueue_sync_trigger
-from server.auth.models import PushDelivery, PushDeliveryStatus, PushJobStatus, User, UserDevice
-from server.sync.changelog import RevisionExpired, append_change, lock_sync_state, read_changes
+from server.auth.models import User
+from server.sync.changelog import append_change, lock_sync_state
 from server.sync.models import (
     ChangeEntityType,
     CourseSource,
-    UserAssignment,
-    UserAssignmentOverride,
-    UserBulletinState,
-    UserBulletinSubscription,
-    UserChangeLog,
     UserCourse,
     UserCourseOverride,
-    UserCourseSkippedDate,
     UserCourseTombstone,
-    UserSettingsDocument,
-    UserSyncState,
 )
 from server.sync import membership
 from server.sync.merge import ArrivalDep, ClockProtocolDep, edit_time, require_stamp, to_clock

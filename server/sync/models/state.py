@@ -3,25 +3,18 @@ that incremental sync reads to answer "what moved since revision N?"."""
 
 from __future__ import annotations
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 from sqlalchemy import (
     BigInteger,
-    Boolean,
     CheckConstraint,
-    Date,
     DateTime,
     ForeignKey,
     Index,
-    Integer,
-    Numeric,
-    SmallInteger,
     String,
-    Text,
-    UniqueConstraint,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from server.db import Base
 
