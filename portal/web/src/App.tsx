@@ -3,10 +3,9 @@
 // PageFrame; the split views fill the column themselves.
 
 import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
-import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { live } from "@/shell/live";
 import { AppSidebar } from "@/shell/AppSidebar";
 import { PageBoundary } from "@/shell/PageBoundary";
 import { PageFrame } from "@/shell/Page";
@@ -40,18 +39,10 @@ const StackPage = page(() => import("@/pages/stack"), "StackPage");
 const StudentPage = page(() => import("@/pages/student/StudentPage"), "StudentPage");
 const StudentsPage = page(() => import("@/pages/students/StudentsPage"), "StudentsPage");
 const TlsPinsPage = page(() => import("@/pages/tls-pins"), "TlsPinsPage");
-const DataInspectionPage = page(() => import("@/pages/moodle/Inspection"), "DataInspectionPage");
-const UserDetailPage = page(() => import("@/pages/user-detail"), "UserDetailPage");
 const ListDetailPage = page(() => import("@/pages/lists"), "ListDetailPage");
 const ListsPage = page(() => import("@/pages/lists"), "ListsPage");
 
 const framed = (content: ReactNode) => <PageFrame>{content}</PageFrame>;
-
-/** Until the student page ships, a Students row opens the user page it replaces. */
-function LegacyStudent() {
-  const { id = "" } = useParams();
-  return <Navigate to={`/users/${encodeURIComponent(id)}`} replace />;
-}
 
 export function App() {
   const { pathname } = useLocation();
@@ -84,12 +75,12 @@ export function App() {
                   <Route path="analytics/sync" element={<SyncPage />} />
 
                   <Route path="students" element={<StudentsPage />} />
-                  <Route path="students/:id/*" element={live("phase2") ? <StudentPage /> : <LegacyStudent />} />
+                  <Route path="students/:id/*" element={<StudentPage />} />
                   <Route path="devices" element={<DevicesPage />} />
-                  <Route path="devices/:id" element={live("phase2") ? <DevicePage /> : <Navigate to="/devices" replace />} />
-                  <Route path="crashes" element={live("phase2") ? <CrashesPage /> : <Navigate to="/" replace />} />
+                  <Route path="devices/:id" element={<DevicePage />} />
+                  <Route path="crashes" element={<CrashesPage />} />
                   <Route path="logs" element={<LogsPage />} />
-                  <Route path="audit" element={live("phase2") ? <AuditPage /> : <Navigate to="/" replace />} />
+                  <Route path="audit" element={<AuditPage />} />
 
                   <Route path="course-announcements/:id?" element={<ReviewPage />} />
                   <Route path="course-changes" element={framed(<CourseChangesPage />)} />
@@ -98,7 +89,7 @@ export function App() {
                   <Route path="custom-push" element={framed(<CustomPushPage />)} />
                   <Route path="lists" element={framed(<ListsPage />)} />
                   <Route path="lists/:id" element={framed(<ListDetailPage />)} />
-                  <Route path="home" element={live("phase2") ? <HomePage /> : <Navigate to="/" replace />} />
+                  <Route path="home" element={<HomePage />} />
 
                   <Route path="moodle" element={framed(<MoodlePage />)} />
                   <Route path="stack" element={framed(<StackPage />)} />
@@ -107,9 +98,9 @@ export function App() {
                   <Route path="links" element={framed(<LinksPage />)} />
                   <Route path="deregister" element={framed(<DeregisterPage />)} />
 
-                  {/* Old addresses: one student page replaces both (Q19), in phase 2. */}
-                  <Route path="users/:id" element={live("phase2") ? <Navigate to="/students" replace /> : framed(<UserDetailPage />)} />
-                  <Route path="inspect" element={live("phase2") ? <Navigate to="/students" replace /> : framed(<DataInspectionPage />)} />
+                  {/* Old addresses: one student page replaces both (Q19). */}
+                  <Route path="users/:id" element={<Navigate to="/students" replace />} />
+                  <Route path="inspect" element={<Navigate to="/students" replace />} />
                   <Route path="announcement" element={<Navigate to="/bulletins" replace />} />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>

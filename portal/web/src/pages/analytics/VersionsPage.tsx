@@ -2,7 +2,7 @@
 // release with its exact count, shaded newest (strongest) to oldest, each
 // opening its patch versions, builds and platforms; a version opens its full
 // split. Below, daily adoption since the record began, and the minimum
-// versions (phase 2).
+// versions.
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -21,7 +21,6 @@ import { num } from "@/pages/status/format";
 import { PageFrame } from "@/shell/Page";
 import { Adoption } from "./Adoption";
 import { MinimumVersions } from "./MinimumVersions";
-import { live } from "@/shell/live";
 import { FAMILY_NAME, VersionDialog } from "./VersionDialog";
 import type { AppFamily, VersionsResponse } from "./types";
 
@@ -55,7 +54,7 @@ export function VersionsPage() {
           : [0, 1].map((i) => <Skeleton key={i} className="h-[420px] rounded-[14px]" />)}
       </div>
       <Adoption />
-      {live("minimums") && <MinimumVersions />}
+      <MinimumVersions />
     </PageFrame>
   );
 }

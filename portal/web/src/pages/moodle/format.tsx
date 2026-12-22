@@ -1,9 +1,7 @@
-// Words, times and status pills the two Moodle pages share.
+// Words, times and status pills of the Moodle sync page.
 
 import { api, ApiError } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { monthDayTime } from "@/lib/format";
-import { platformLabel } from "@/lib/platform";
 import { Pill, type Tone } from "@/components/page";
 
 const JOB_TYPE: Record<string, string> = {
@@ -40,23 +38,6 @@ export function clock(iso: string | Date, seconds = false): string {
   const d = new Date(iso);
   return `${pad(d.getHours())}:${pad(d.getMinutes())}${seconds ? `:${pad(d.getSeconds())}` : ""}`;
 }
-
-/** "08:31", "Yesterday 08:31" or "Oct 27 08:31" */
-export function dayClock(iso: string): string {
-  const d = new Date(iso);
-  const days = Math.round(
-    (new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 86_400_000,
-  );
-  if (days === 0) return clock(d);
-  if (days === 1) return `Yesterday ${clock(d)}`;
-  return monthDayTime(iso);
-}
-
-/** "1151" -> "115-1" */
-export const termLabel = (code: string) => `${code.slice(0, 3)}-${code.slice(3)}`;
-
-const DEVICE: Record<string, string> = { ios: "iPhone", ipados: "iPad", macos: "Mac" };
-export const deviceNoun = (platform: string) => DEVICE[platform] ?? platformLabel(platform);
 
 /** The reason a portal route gave: our routes answer `error`, FastAPI `detail`. */
 export function errorText(e: unknown): string {
@@ -98,38 +79,6 @@ export function StatusPill({ status, dot = true }: { status: string; dot?: boole
       {label}
     </Pill>
   );
-}
-
-const LA_SCENARIO: Record<string, string> = {
-  classPreparing: "class preparing",
-  inClass: "in class",
-  assignmentUrgent: "assignment due",
-};
-
-/** What a push job is, in the words the apps use. */
-export function pushLabel(j: { channel: string; scenario: string; kind: string | null }): string {
-  const offset = /^reminder_(\d+(?:\.\d+)?)(m|h)$/.exec(j.scenario);
-  const lead = offset ? ` · ${offset[1]} ${offset[2] === "m" ? "min" : "h"} before` : "";
-  switch (j.channel) {
-    case "schedule":
-      return j.kind === "live_activity_end"
-        ? "Live Activity end"
-        : `Live Activity start · ${LA_SCENARIO[j.scenario] ?? j.scenario}`;
-    case "course":
-      return `Class reminder${lead}`;
-    case "assignment":
-      return `Assignment due reminder${lead}`;
-    case "bulletin":
-      return "Bulletin";
-    case "custom":
-      return "Custom push";
-    case "system":
-      if (j.scenario === "sync_trigger") return "Silent sync trigger";
-      if (j.scenario === "reauth_required") return "Sign-in expired notice";
-      return `System · ${j.scenario}`;
-    default:
-      return `${j.channel} · ${j.scenario}`;
-  }
 }
 
 /** The run's length in seconds, or null while it runs. */

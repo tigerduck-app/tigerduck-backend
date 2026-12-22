@@ -8,8 +8,7 @@ CLI leaves).
 
 - Phase 1 (Q54) is fully interactive in the mock: the shell, Overview, App versions, Students and
   Devices lists, and the review inbox. Existing pages move into the shell unchanged.
-- Phase 2 pages carry a `P2` in the sidebar; which sections inside a page are phase 2 is said only
-  here. They are clickable mocks: the shapes below are proposals.
+- Which pages and sections came with phase 2 is said only here.
 - Pages carry no explanatory text (the owner's review of 2026-11-30): only labels, values, units,
   times, counts and errors. Thresholds, record ids, phases and the reasons behind a value live in
   this file. The only mock-only controls are the Overview's layout and data switches.
@@ -495,7 +494,7 @@ Sessions, Pen pals.
 | `POST /students/{id}/interventions/preview` | `InterventionBody` | `{ title, target, rows: [{ label, before, after }], removes: [{ label, count }] \| null, notifies, request_id, expires_at }` |
 | `POST /students/{id}/interventions` | `{ request_id, reason_code, reason }` | `{ entry: TimelineEntry }`; 422 without `reason_code` or `reason`, 410 once the preview expired |
 | `POST /students/{id}/interventions/{intervention_id}/undo` | `{ reason_code, reason }` | `{ entry }`; 409 unless a sync override that still holds |
-| `GET /students/{id}/timetable` | | `{ term, week_start, courses, changes }` (today's `UserDetail` shape) |
+| `GET /students/{id}/timetable` | | `{ term, week_start, courses, changes }` |
 | `GET /students/{id}/sync` | | `{ jobs, runs, applies, shared }` |
 | `GET /students/{id}/push-queue` | | `{ queued: [{ id, kind, title, fire_at, recipients: [{ device_id, token_ready }] }], attempts }` |
 | `GET /students/{id}/sessions` | | `{ sessions: [{ id, device_id, created_at, refreshed_at, expires_at, reuse_detected }] }` |
@@ -552,8 +551,8 @@ Behaviour the backend must keep:
   account may be deleted while the row stays; the dialog shows the other student's ID from the
   list, which is not sent. The other student's page gets no row. A pairing that ended
   after the preview answers 409. The Pen pals tab shows who each pairing is with; what
-  each student allows and their nicknames are never shown, and the sync inspection returns the
-  `pen_pals` settings document with `document: null`.
+  each student allows and their nicknames are never shown, and no route returns the `pen_pals`
+  settings document.
 - The push check's kinds are `assignment_reminder`, `bulletin`, `live_activity` and `sync_wake`;
   no course change push exists (a change holds or rewrites a class Live Activity start). It
   evaluates `recipient_rules` (server/push/pipeline.py), which the pipeline applies to its token

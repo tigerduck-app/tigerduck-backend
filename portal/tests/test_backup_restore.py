@@ -1051,17 +1051,6 @@ async def test_a_finished_restore_whose_line_cannot_be_written_asks_for_no_rollb
         assert h.journal()[-1]["event"] == "started"
 
 
-async def test_a_restore_forgets_the_tables_the_portal_made_in_the_old_database(
-    h: Harness, monkeypatch
-) -> None:
-    from app.routes.moodle import logs
-
-    monkeypatch.setattr(logs, "_log_table_ready", True)
-
-    assert (await h.restore(await _staged(h))).status_code == 200
-    assert logs._log_table_ready is False
-
-
 async def test_a_restore_cut_off_inside_pg_restore_counts_as_changed(h: Harness) -> None:
     """Its child may still commit, so only the rollback may follow."""
     h.pg_restore_dies = True
