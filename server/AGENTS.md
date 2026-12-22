@@ -271,10 +271,11 @@ into the backend container via `docker-compose.yml`.
   and sign-out, then its `users` row `FOR UPDATE`, and only then deletes; a
   sign-in writes the `users` row only after `lock_accounts`. A retention
   batch (`delete_in_batches`) of a table with a `user_id` locks those
-  `users` rows `FOR KEY SHARE` in id order before deleting its rows. The
-  sync executor takes no
-  account lock: it locks a job, then needs the `users` row for its run, so
-  a deregister can still deadlock with it. The deregister tries its
+  `users` rows `FOR KEY SHARE` in id order before deleting its rows. A
+  transaction that needs an account's lock and its sync jobs takes the
+  account first, the sync executor's too when it marks a token refused. Its
+  others take no account lock: they lock a job, then need the `users` row
+  for its run, so a deregister can still deadlock with them. The deregister tries its
   transaction again on a deadlock (40P01), up to 3 times, and a purge
   batch likewise, ending the night's run after the third. Its cascade
   through `pen_pal_pairings` also takes each pen pal's sync lock and
@@ -513,6 +514,13 @@ into the backend container via `docker-compose.yml`.
   (`lock_contest`), and reads them without a lock until a read finds none:
   a locking read that waited on a refresh would miss the session it made.
   It takes only unexpired sessions, which no retention batch deletes.
+- Every accepted check of a Moodle token sets a new `verification_id` on the
+  credential row, under the account's lock (`store_verified` in
+  `auth/service.py`). A sign-in, `PATCH /auth/credentials` and a sync run
+  each read it before they ask Moodle and write nothing about the token when
+  it moved meanwhile, or, for the first two, when a sync run's token was
+  refused meanwhile; the name Moodle gave is stored only while its own check
+  is still the credential's (`store_display_name`).
 - A user's sync jobs are claimed only while a device with TigerSync on was
   seen within `sync_job_device_active_days` (90, the refresh token's
   lifetime, so a device that can still sign in counts) or took a standard
