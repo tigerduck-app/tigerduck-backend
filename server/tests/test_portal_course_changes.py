@@ -556,6 +556,17 @@ async def test_an_edit_of_a_start_change_names_one_meeting(term, pool) -> None:
     assert _body(await list_changes("1151", pool=pool))["changes"][0]["start"] == "09:30"
 
 
+async def test_an_edit_of_a_version_someone_changed_since_is_refused(term, pool) -> None:
+    _, change = await _create(pool, kind="start", day="2026-11-05", start="09:40")
+    edit = {"kind": "start", "mode": "day", "day": "2026-11-05", "updated_at": change["updated_at"]}
+
+    first = await update_change(change["id"], _OTHER, pool=pool, body={**edit, "start": "09:50"})
+    second = await update_change(change["id"], _OTHER, pool=pool, body={**edit, "start": "10:00"})
+
+    assert (first.status_code, second.status_code) == (200, 409)
+    assert _body(await list_changes("1151", pool=pool))["changes"][0]["start"] == "09:50"
+
+
 async def test_an_edit_keeps_the_change_and_its_author(term, pool) -> None:
     _, first = await _create(pool, kind="start", day="2026-11-05", start="09:40")
     _, other = await _create(pool, kind="end", day="2026-11-10", end="12:00")

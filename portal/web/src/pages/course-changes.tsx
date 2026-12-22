@@ -118,14 +118,17 @@ export function CourseChangesPage() {
       change
         ? api<Change>(`/api/course-changes/changes/${change.id}`, { method: "PUT", json: body })
         : api<Change>(`/api/course-changes/terms/${encodeURIComponent(term)}/changes`, { method: "POST", json: body }),
-    onSuccess: (_, { key, change }) => {
+    // The form stays, busy, until the table holds the version it saved, which the next edit names.
+    onSuccess: async (_, { key, change }) => {
+      await refresh();
       toast.success(change ? "Change updated" : "Change added");
       setDialog((d) => (d?.key === key ? null : d));
-      refresh();
     },
     // The open dialog shows its own error; one closed meanwhile gets a toast.
     onError: (e, { key, body }) => {
       if (dialogKey.current !== key) toast.error(changeError(e, body.kind));
+      // Another operator's edit may be why, and it shows once the dialog closes.
+      refresh();
     },
   });
 

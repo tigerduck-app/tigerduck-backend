@@ -554,12 +554,15 @@ async def replace_change(
     # NO KEY UPDATE, since the id stays: a term delete's foreign key check
     # then still reads this row, and cannot deadlock with the term lock below.
     current = await conn.fetchrow(
-        "SELECT term_code, course_no, note_zh, note_en FROM course_changes"
+        "SELECT term_code, course_no, note_zh, note_en, updated_at FROM course_changes"
         " WHERE id = $1 FOR NO KEY UPDATE",
         change_id,
     )
     if current is None:
         return _bad("change not found", 404)
+    # The version the operator edited, when the page sends it.
+    if body.get("updated_at") not in (None, current["updated_at"].isoformat()):
+        return _bad("This change was edited since you opened it. Open it again.", 409)
     if keep_note_en:
         body = kept_note_en(body, current["note_zh"], current["note_en"])
     item = None
