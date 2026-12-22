@@ -521,9 +521,20 @@ export function Private({ value, shown }: { value: string | null; shown: boolean
 }
 
 /** The search box of a server-paged list: its text waits 300 ms, then goes to the page's state, not the URL. */
-export function ListSearch({ label, placeholder, onSearch }: { label: string; placeholder: string; onSearch: (q: string) => void }) {
-  const [text, setText] = React.useState("");
-  const sent = React.useRef("");
+export function ListSearch({
+  label,
+  placeholder,
+  initial = "",
+  onSearch,
+}: {
+  label: string;
+  placeholder: string;
+  /** What the list already searches for when it opens. */
+  initial?: string;
+  onSearch: (q: string) => void;
+}) {
+  const [text, setText] = React.useState(initial);
+  const sent = React.useRef(initial);
   React.useEffect(() => {
     if (text.trim() === sent.current) return;
     const t = setTimeout(() => {

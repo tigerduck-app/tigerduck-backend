@@ -3,7 +3,7 @@
 // PageFrame; the split views fill the column themselves.
 
 import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
-import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { live } from "@/shell/live";
@@ -51,6 +51,12 @@ const framed = (content: ReactNode) => <PageFrame>{content}</PageFrame>;
 function LegacyStudent() {
   const { id = "" } = useParams();
   return <Navigate to={`/users/${encodeURIComponent(id)}`} replace />;
+}
+
+/** An old student link opens the list with that student searched for. */
+function FindStudent() {
+  const [params] = useSearchParams();
+  return <Navigate to="/students" state={{ q: params.get("student") ?? "" }} replace />;
 }
 
 export function App() {
@@ -109,7 +115,7 @@ export function App() {
 
                   {/* Old addresses: one student page replaces both (Q19), in phase 2. */}
                   <Route path="users/:id" element={live("phase2") ? <Navigate to="/students" replace /> : framed(<UserDetailPage />)} />
-                  <Route path="inspect" element={live("phase2") ? <Navigate to="/students" replace /> : framed(<DataInspectionPage />)} />
+                  <Route path="inspect" element={live("phase2") ? <FindStudent /> : framed(<DataInspectionPage />)} />
                   <Route path="announcement" element={<Navigate to="/bulletins" replace />} />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
