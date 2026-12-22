@@ -94,6 +94,8 @@ class Settings(BaseSettings):
     # student_id and the client IP. Protects both against credential
     # stuffing and against our single server IP getting blocked by Moodle.
     auth_login_max_attempts: int = 5
+    # The campus network shares a few addresses, so a small limit would let one student lock out all.
+    auth_login_max_attempts_per_address: int = 100
     auth_login_window_seconds: int = 900
     # The reverse proxy's addresses and networks, comma-separated, as
     # uvicorn's --forwarded-allow-ips takes them. Only a request from one of

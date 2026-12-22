@@ -315,7 +315,9 @@ async def test_tokenless_attempts_count_against_the_limit(
     test_settings, prepared_engine, shared
 ) -> None:
     # Only the key under test repeats, so the 429 can come from it alone.
-    settings = test_settings.model_copy(update={"forwarded_allow_ips": _PROXY})
+    settings = test_settings.model_copy(
+        update={"forwarded_allow_ips": _PROXY, "auth_login_max_attempts_per_address": 5}
+    )
     attempts = [
         (
             "B11015000" if shared == "student_id" else f"B1101510{n}",
@@ -335,7 +337,9 @@ async def test_tokenless_attempts_count_against_the_limit(
 async def test_a_forwarded_for_from_an_untrusted_peer_does_not_change_the_key(
     test_settings, prepared_engine, trusted
 ) -> None:
-    settings = test_settings.model_copy(update={"forwarded_allow_ips": trusted})
+    settings = test_settings.model_copy(
+        update={"forwarded_allow_ips": trusted, "auth_login_max_attempts_per_address": 5}
+    )
     attempts = [
         (f"B1101520{n}", f"10.0.3.{n}")
         for n in range(settings.auth_login_max_attempts + 1)
@@ -351,7 +355,9 @@ async def test_the_key_is_the_last_address_the_trusted_proxy_did_not_add(
 ) -> None:
     """A client's own X-Forwarded-For sits left of the address the proxy
     appends, so only the rightmost untrusted entry names the client."""
-    settings = test_settings.model_copy(update={"forwarded_allow_ips": _PROXY})
+    settings = test_settings.model_copy(
+        update={"forwarded_allow_ips": _PROXY, "auth_login_max_attempts_per_address": 5}
+    )
     n = settings.auth_login_max_attempts + 1
 
     forged = await tokenless_logins(
@@ -587,3 +593,31 @@ async def test_an_invalid_body_is_refused_without_echoing_its_input(client) -> N
             }
         ]
     }
+
+
+async def test_a_loop_of_sign_ins_is_limited(client) -> None:
+    allow_moodle(client)
+    statuses = [
+        (await client.post("/v3/auth/login", json=LOGIN_BODY)).status_code
+        for _ in range(service.MAX_SIGN_INS + 1)
+    ]
+    assert statuses == [200] * service.MAX_SIGN_INS + [429]
+
+
+async def test_the_failures_of_some_students_do_not_lock_out_the_others_on_their_network(client) -> None:
+    deny_moodle(client)
+    for n in range(8):
+        body = {**LOGIN_BODY, "student_id": f"B9990010{n}"}
+        assert (await client.post("/v3/auth/login", json=body)).status_code == 401
+    allow_moodle(client)
+    assert (await client.post("/v3/auth/login", json=LOGIN_BODY)).status_code == 200
+    # The sign-in clears none of those eight.
+    assert not client.app.state.login_limiter.allow("login:ip:127.0.0.1", 8)
+    assert client.app.state.login_limiter.allow("login:ip:127.0.0.1", 9)
+
+
+async def test_a_throttled_moodle_is_not_asked_without_end(client) -> None:
+    """Moodle refusing us for too many requests answers as an outage does."""
+    deny_moodle(client, error="unreachable")
+    assert (await client.post("/v3/auth/login", json=LOGIN_BODY)).status_code == 503
+    assert not client.app.state.login_limiter.allow("login:ip:127.0.0.1", 1)

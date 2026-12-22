@@ -86,6 +86,10 @@ def ensure_auth_configured(
         )
 
 
+# Sign-ins of one account per login window: each asks Moodle once and adds a session.
+MAX_SIGN_INS = 20
+
+
 async def login(
     session: AsyncSession,
     settings: Settings,
@@ -104,7 +108,12 @@ async def login(
 
     sid_key = f"login:sid:{student_id.lower()}"
     ip_key = f"login:ip:{client_ip}"
-    if not limiter.allow(sid_key) or not limiter.allow(ip_key):
+    signed_in_key = f"login:ok:{student_id.lower()}"
+    if (
+        not limiter.allow(sid_key)
+        or not limiter.allow(ip_key, settings.auth_login_max_attempts_per_address)
+        or not limiter.allow(signed_in_key, MAX_SIGN_INS)
+    ):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="too_many_login_attempts",
@@ -238,7 +247,10 @@ async def login(
     )
 
     limiter.reset(sid_key)
-    limiter.reset(ip_key)
+    # Only this attempt: an account that signs in must not clear the failures of others behind
+    # the same address.
+    limiter.forgive(ip_key)
+    limiter.record(signed_in_key)
     logger.info(
         "auth.login.success",
         user_id=str(user.id),
