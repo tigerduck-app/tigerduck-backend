@@ -386,7 +386,8 @@ account, cloud sync, last active, joined. A row opens `/students/{internal id}`.
   - Filters: `account` (`signed_in`, `needs_sign_in`, `failing`, `no_device`), `active` (`today`,
     `week`, `older`, `never`), `family` (`apple`, `android`, `both`, `none`), `cloud_sync` (`on`,
     `off`).
-  - Sorts: `last_active_at`, `created_at`, `student_id`, `devices`.
+  - Sorts: `last_active_at`, `created_at`, `student_id`, `display_name` (Chinese by stroke count),
+    `devices`.
   - `q` matches a student id or name substring, or either device id exactly.
 - This list search is the diagnostics search of Q40; no separate search endpoint is needed.
 - Each query writes `user.list` with its row count and never the search text, at most one row per
@@ -405,7 +406,8 @@ without open `/devices/{id}`. Selecting rows, or "Select all N matching", offers
   - Filters: `account` (`signed_in`, `none` for an app that never signed in), `platform`, `app_version`, `push` (`on`, `off`,
     `no_token`), `cloud_sync` (`on`, `off`). Each menu lists its values in these orders, platforms
     by name and app versions newest first, not by count.
-  - Sorts: `last_seen_at`, `created_at`, `platform`, `app_version`, `os_version`, `model`.
+  - Sorts: `last_seen_at`, `created_at`, `student_id`, `display_name`, `platform`, `app_version`,
+    `os_version`, `model`.
 - `POST /api/devices/deregister` takes `{ device_ids, registration_ids }` (signed-in devices, and
   apps that never signed in, whose ids can coincide) or `{ match: DeviceQuery, expect }`.
   With `match`, the server reads the matching devices in the same transaction, locks them with

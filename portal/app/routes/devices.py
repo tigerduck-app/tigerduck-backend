@@ -25,7 +25,7 @@ from pydantic import ValidationError
 
 from ..audit import audit
 from ..db import get_pool
-from ..lists import ListQuery, ListSpec, list_page, matching_rows, version_order
+from ..lists import NAME_ORDER, ListQuery, ListSpec, list_page, matching_rows, version_order
 from ..switches import acting
 
 router = APIRouter(prefix="/api/devices")
@@ -229,6 +229,8 @@ FROM ({_QUERY_SQL}) d
     sorts={
         "last_seen_at": "last_seen_at",
         "created_at": "created_at",
+        "student_id": "student_id",
+        "display_name": NAME_ORDER,
         "platform": "platform",
         "app_version": "app_version_order",
         "os_version": "os_version",

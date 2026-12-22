@@ -31,6 +31,8 @@ const active = (r: StudentRow) => {
 
 const OPTS = {
   sorts: {
+    student_id: (r: StudentRow) => r.student_id,
+    display_name: (r: StudentRow) => r.display_name ?? "",
     last_active_at: (r: StudentRow) => r.last_active_at ?? "",
     created_at: (r: StudentRow) => r.created_at,
     devices: (r: StudentRow) => r.platforms.length,

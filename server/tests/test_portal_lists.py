@@ -188,6 +188,8 @@ async def test_students_facets_count_under_the_other_filters(db_session, portal_
         ("student_id", ["B11000001", "B11000002", "B11000004", "M11000003"]),
         ("-student_id", ["M11000003", "B11000004", "B11000002", "B11000001"]),
         ("last_active_at", ["B11000004", "B11000002", "B11000001", "M11000003"]),
+        # By stroke count: 王 4, 李 7, 林 8, 陳 11. By byte 王 comes after 林.
+        ("display_name", ["B11000001", "B11000002", "B11000004", "M11000003"]),
     ],
 )
 async def test_students_sort_both_ways(db_session, portal_pool, sort, expected):
@@ -254,6 +256,17 @@ async def test_the_search_text_reaches_no_audit_row(db_session, portal_pool):
     rows = await portal_pool.fetch("SELECT action, detail::text AS detail FROM admin_audit_log")
     assert {r["action"] for r in rows} == {"user.list"}
     assert not any("B11000001" in r["detail"] or "王小明" in r["detail"] for r in rows)
+
+
+@pytest.mark.parametrize("sort", ["student_id", "display_name"])
+async def test_devices_sort_by_student_with_apps_that_never_signed_in_last(db_session, portal_pool, sort):
+    await _people(db_session)
+
+    up = await _devices(portal_pool, sort=sort)
+    down = await _devices(portal_pool, sort=f"-{sort}")
+
+    assert [r["student_id"] for r in up["items"]] == ["B11000001", "B11000001", "B11000002", "B11000004", None]
+    assert [r["student_id"] for r in down["items"]] == ["B11000004", "B11000002", "B11000001", "B11000001", None]
 
 
 async def test_devices_list_signed_in_devices_and_apps_that_never_signed_in(db_session, portal_pool):

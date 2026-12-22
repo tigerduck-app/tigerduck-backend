@@ -42,6 +42,8 @@ function rows(): DeviceListRow[] {
 
 const OPTS = {
   sorts: {
+    student_id: (r: DeviceListRow) => r.student_id ?? "",
+    display_name: (r: DeviceListRow) => r.display_name ?? "",
     last_seen_at: (r: DeviceListRow) => r.last_seen_at,
     created_at: (r: DeviceListRow) => r.created_at,
     platform: (r: DeviceListRow) => r.platform,

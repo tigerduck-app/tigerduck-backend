@@ -57,9 +57,9 @@ function Platforms({ platforms }: { platforms: string[] }) {
 
 function columns(shown: boolean): ListColumn<StudentRow>[] {
   return [
-    { id: "student_id", header: "Student", enableSorting: false, cell: (c) => <Private value={c.row.original.student_id} shown={shown} /> },
-    { id: "display_name", header: "Name", enableSorting: false, cell: (c) => <Private value={c.row.original.display_name} shown={shown} /> },
-    { id: "devices", header: "Devices", cell: (c) => <Platforms platforms={c.row.original.platforms} /> },
+    { accessorKey: "student_id", header: "Student", cell: (c) => <Private value={c.row.original.student_id} shown={shown} /> },
+    { accessorKey: "display_name", header: "Name", cell: (c) => <Private value={c.row.original.display_name} shown={shown} /> },
+    { id: "devices", accessorFn: (s) => s.platforms.length, header: "Devices", cell: (c) => <Platforms platforms={c.row.original.platforms} /> },
     {
       id: "account",
       header: "School account",

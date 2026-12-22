@@ -35,9 +35,8 @@ function columns(shown: boolean): ListColumn<CrashRow>[] {
     },
     { accessorKey: "platform", header: "Platform", cell: (c) => platformLabel(c.row.original.platform) },
     {
-      id: "student",
+      accessorKey: "student_id",
       header: "Student",
-      enableSorting: false,
       cell: ({ row: { original: r } }) =>
         r.user_id ? (
           <Link to={`/students/${r.user_id}`} className="text-link hover:underline" onClick={(e) => e.stopPropagation()}>

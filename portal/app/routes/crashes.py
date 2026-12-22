@@ -36,7 +36,7 @@ CRASHES = ListSpec(
         "exception_type": "exception_type",
         "source": "source",
     },
-    sorts={"at": "at", "app_version": "app_version_order", "platform": "platform"},
+    sorts={"at": "at", "student_id": "student_id", "app_version": "app_version_order", "platform": "platform"},
     default_sort="-at",
     unique="seq",
 )
