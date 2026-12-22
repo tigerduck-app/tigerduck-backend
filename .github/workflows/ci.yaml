@@ -127,6 +127,9 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
+      - name: Unused and undefined names
+        run: uvx ruff@0.17.7 check server portal/app
+
       - name: Install dependencies
         # --frozen fails if uv.lock is stale rather than silently resolving
         # something the lockfile does not describe.

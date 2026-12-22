@@ -42,3 +42,10 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["server/tests"]
+
+# Unused imports and variables, and names nothing defines. Tests import fixtures by name.
+[tool.ruff]
+extend-exclude = ["**/tests/**", "**/migrations/versions/**"]
+
+[tool.ruff.lint]
+select = ["F"]
