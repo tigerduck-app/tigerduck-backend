@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Megaphone, Pencil, Plus, RefreshCw, Search } from "lucide-react";
 import { api, errorText } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
+import { newRequestId } from "@/lib/request-id";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DataTable, useTable, type Column } from "@/components/data-table";
@@ -98,7 +99,7 @@ export function AnnouncementPage() {
     if (saveMut.isPending) return;
     saveMut.reset();
     const seq = ++opened.current;
-    if (id === null) return setEditing({ bulletin: null, requestId: crypto.randomUUID?.() });
+    if (id === null) return setEditing({ bulletin: null, requestId: newRequestId() });
     try {
       const bulletin = await api<BulletinDetail>(`/api/announcement/${id}`);
       if (seq === opened.current) setEditing({ bulletin });
