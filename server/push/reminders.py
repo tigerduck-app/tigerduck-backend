@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.academic_calendar.terms import current_term_code
 from server.auth.models import (
+    PUSH_JOB_FINISHED_WHERE,
     PUSH_JOB_PENDING_WHERE,
     REMINDER_DUE_EPOCH,
     SENT_REMINDER_WHERE,
@@ -397,7 +398,22 @@ async def scan_assignment_reminders(
         # still-eligible key must not keep user B's stale job alive.
         valid_keys: set[tuple[uuid.UUID, str]] = set()
         values: list[dict] = []
-        kept = Counter[tuple[uuid.UUID, datetime | None]]()
+        this_hour = now.replace(minute=0, second=0, microsecond=0)
+        # What fired earlier this hour counts toward the hour as well.
+        kept = Counter[tuple[uuid.UUID, datetime | None]](
+            (job.user_id, this_hour) for job in pending_jobs if this_hour <= job.fire_at <= now
+        )
+        fired = await session.execute(
+            select(PushJob.user_id, func.count())
+            .where(
+                PUSH_JOB_FINISHED_WHERE,
+                PushJob.updated_at >= this_hour,
+                PushJob.channel == CHANNEL,
+                PushJob.fire_at.between(this_hour, now),
+            )
+            .group_by(PushJob.user_id)
+        )
+        kept.update({(user_id, this_hour): jobs for user_id, jobs in fired})
         for assignment in eligible:
             enabled, offsets = prefs[assignment.user_id]
             # No device could ever receive it (Android only, sync or

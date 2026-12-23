@@ -1007,3 +1007,41 @@ async def test_one_students_reminders_do_not_all_fire_at_once(
 
     # Two reminders an assignment by default, at two different hours.
     assert len(await _jobs(db_session, user.id)) == 6
+
+
+async def test_reminders_that_fired_this_hour_count_toward_the_hour(
+    db_session, prepared_engine, test_settings, monkeypatch
+):
+    five_past = datetime.now(UTC).replace(minute=5, second=0, microsecond=0)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return five_past
+
+    monkeypatch.setattr("server.push.reminders.datetime", Clock)
+    monkeypatch.setattr("server.push.reminders.MAX_REMINDERS_AN_HOUR", 2)
+    user = await _make_user(db_session)
+    db_session.add(
+        UserSettingsDocument(
+            user_id=user.id, namespace="notification",
+            document={"assignments": {"reminder_offsets_hours": [24]}},
+        )
+    )
+    for minutes in (3, 30):
+        fired = five_past - timedelta(minutes=minutes)
+        db_session.add(
+            PushJob(
+                user_id=user.id, dedupe_key=f"assignment:moodle:9:reminder_{minutes}h:1",
+                channel="assignment", scenario="reminder_24h", payload={}, status="sent",
+                fire_at=fired, updated_at=fired,
+            )
+        )
+    due = five_past + timedelta(hours=24, minutes=30)
+    db_session.add_all([_assignment(user, n, due_at=due) for n in range(1, 4)])
+    await db_session.commit()
+
+    await scan_assignment_reminders(build_session_factory(prepared_engine), test_settings)
+
+    # One of the two sent ones went out this hour, so one place is left in it.
+    assert [job.status for job in await _jobs(db_session, user.id)].count("pending") == 1
