@@ -1,7 +1,7 @@
 // Student ids and names stay dotted out until the eye reveals them. One state for
 // the whole tab, so every eye agrees and a page change keeps it; it locks again
 // after REVEAL_IDLE_MS without interaction, or on the eye. A reload of the tab
-// within that time keeps it. Client side only: the server sends the ids either way.
+// within that time keeps it for what is left. Client side only: the server sends the ids either way.
 
 import { useSyncExternalStore } from "react";
 import { readStored, writeStored } from "./storage";
@@ -29,15 +29,15 @@ function onVisibility() {
   if (document.visibilityState === "visible" && Date.now() >= deadline) lock();
 }
 
-function arm() {
+function arm(until = Date.now() + REVEAL_IDLE_MS) {
   if (!deadline) {
     EVENTS.forEach((e) => window.addEventListener(e, onActivity, OPTIONS));
     document.addEventListener("visibilitychange", onVisibility);
   }
-  deadline = Date.now() + REVEAL_IDLE_MS;
+  deadline = until;
   writeStored(STORAGE_KEY, String(deadline), "sessionStorage");
   clearTimeout(timer);
-  timer = setTimeout(lock, REVEAL_IDLE_MS);
+  timer = setTimeout(lock, until - Date.now());
   emit();
 }
 
@@ -50,7 +50,8 @@ function lock() {
   emit();
 }
 
-if (Number(readStored(STORAGE_KEY, "sessionStorage")) > Date.now()) arm();
+const kept = Number(readStored(STORAGE_KEY, "sessionStorage"));
+if (kept > Date.now()) arm(kept);
 
 export const toggleReveal = () => (deadline ? lock() : arm());
 

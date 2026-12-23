@@ -271,7 +271,8 @@ Q59, Q66)
 
 One card per app family (Apple: iOS, iPadOS, macOS, watchOS; Android: phones, Wear OS). A bar with
 one segment per version, shaded newest (darkest) to oldest, among more than 8 every other one a
-step lighter; every segment at least 6 px wide and a button. Below it one row per version: its builds ("4.1.0 (134,
+step lighter; every segment at least 6 px wide, or less where
+they would not fit, and a button. Below it one row per version: its builds ("4.1.0 (134,
 135)"), devices, share and a Details button (dialog: platforms, builds, OS versions, models by
 product name, feature switches, last seen; a segment opens the same dialog), and a "Not reported"
 row. Then the adoption chart and, phase 2, the minimum versions. By version since 2026-12-23 (the owner);

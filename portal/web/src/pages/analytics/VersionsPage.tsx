@@ -74,7 +74,7 @@ function FamilyCard({ family: f }: { family: Family }) {
         </span>
       }
     >
-      {/* One segment per version, each at least 6px wide however few devices it has. */}
+      {/* One segment per version, each at least 6px wide however few devices it has, or less where they would not fit. */}
       <div role="group" aria-label={`${FAMILY_NAME[f.family]} by version`} className="flex h-9 w-full gap-[2px]">
         {f.versions.map((v, i) => {
           const text = `${versionLabel(v.version)}: ${num(v.devices)} devices, ${share(v.devices, f.devices)}`;
@@ -85,8 +85,8 @@ function FamilyCard({ family: f }: { family: Family }) {
               aria-label={text}
               title={text}
               onClick={() => setDetail(v.version)}
-              className="h-full min-w-[6px] first:rounded-l-md last:rounded-r-md hover:brightness-110 focus-visible:z-[1]"
-              style={{ flex: `${v.devices} 1 0`, background: color(i) }}
+              className="h-full first:rounded-l-md last:rounded-r-md hover:brightness-110 focus-visible:z-[1]"
+              style={{ flex: `${v.devices} 1 0`, minWidth: `min(6px, ${100 / f.versions.length}% - 2px)`, background: color(i) }}
             />
           );
         })}
