@@ -431,11 +431,15 @@ async def _sign_out_previous_student(
     is the client's word, so only the app that owns the registration does
     this, as only it sets the link. A student who signed in later stays, link
     included: a register the app sent for the one before can arrive after."""
-    previous_id = None
-    while (linked := await _other_student_linked(session, user_id, payload)) != previous_id:
-        previous_id = linked
-        if linked is not None:
-            await lock_accounts(session, user_id, linked)
+    while (previous_id := await _other_student_linked(session, user_id, payload)) is not None:
+        locking = await session.begin_nested()
+        await lock_accounts(session, user_id, previous_id)
+        if await _other_student_linked(session, user_id, payload) == previous_id:
+            await locking.commit()
+            break
+        # Taken over while this waited. Lets the accounts go, so that the
+        # next round locks its own in `lock_accounts`'s order.
+        await locking.rollback()
     if previous_id is None:
         return
     rows = await session.scalars(

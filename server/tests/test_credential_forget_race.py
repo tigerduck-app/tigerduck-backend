@@ -386,6 +386,41 @@ async def test_two_students_taking_a_device_over_at_once_leave_neither_behind(
     assert await _owners(db_session) == [("shared", "b00000003")]
 
 
+async def test_a_register_overtaken_while_it_waited_lets_its_accounts_go(
+    db_session, prepared_engine, test_settings, monkeypatch
+):
+    """C read A's link and waited, and B took the device over meanwhile. C
+    now waits for B's account, which a transaction that also needs C's holds."""
+    a_id = await _student(db_session, ["shared"], student_id="b00000001")
+    ids = [await _student(db_session, [], student_id=s) for s in ("b00000002", "b00000003")]
+    db_session.add(_registration("shared", a_id))
+    await db_session.commit()
+    factory = build_session_factory(prepared_engine)
+    for student_id in ("b00000002", "b00000003"):
+        async with factory() as session:
+            await _login(session, test_settings, student_id, "shared")
+            await session.commit()
+    forgetting, go_on = _hold_the_forgetting(monkeypatch)
+
+    async with factory() as as_b, factory() as as_c, factory() as other:
+        b_in = asyncio.create_task(_register(as_b, ids[0], "shared"))
+        await _until(prepared_engine, forgetting.is_set)
+        c_in = asyncio.create_task(_register(as_c, ids[1], "shared"))
+        b_locked = asyncio.create_task(service.lock_accounts(other, ids[0]))
+        await asyncio.wait({c_in, b_locked}, timeout=_BLOCKED_FOR)
+        go_on.set()
+        await b_in
+        await as_b.commit()
+        await b_locked
+        await asyncio.wait({c_in}, timeout=_BLOCKED_FOR)
+        await service.lock_accounts(other, ids[1])
+        await other.commit()
+        await c_in
+        await as_c.commit()
+
+    assert await _owners(db_session) == [("shared", "b00000003")]
+
+
 async def test_a_device_taken_over_during_a_sign_out_does_not_deadlock(
     db_session, prepared_engine, test_settings, monkeypatch
 ):
