@@ -5,10 +5,11 @@ announcement and answer here is invented."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from sqlalchemy import event, select, text, update
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from server.auth.models import User
@@ -1378,6 +1379,36 @@ async def test_a_later_notice_held_as_usual_contradicts_a_pending_cancellation(
     assert item.state == "pending" and not item.passes_checks
     assert item.checks["contradiction"] == {"ok": False, "announcement_id": later}
     assert await announcement_course.items(later) == []
+
+
+async def test_an_item_held_while_a_later_notice_is_stored_is_marked_once_it_is_let_go(
+    announcement_course,
+):
+    """An approval that holds the item refuses once the notice is stored; the
+    item it leaves pending then shows the contradiction."""
+    await announcement_course.post()
+    await announcement_course.extract(CANCEL_19)
+    (item,) = await announcement_course.items()
+    later = await announcement_course.post(
+        2, text="11/19 照常上課", posted=timedelta(days=1), scores={"class_change": 0.95}
+    )
+
+    async with announcement_course.factory() as approval:
+        await approval.get(CourseAnnouncementItem, item.id, with_for_update=True)
+        storing = asyncio.create_task(announcement_course.extract(HELD_19))
+        async with asyncio.timeout(10):
+            while not await approval.scalar(
+                select(func.count()).where(
+                    CourseAnnouncementExtraction.announcement_id == later,
+                    CourseAnnouncementExtraction.status == "done",
+                )
+            ):
+                await asyncio.sleep(0.01)
+        await approval.rollback()
+    await storing
+
+    (item,) = await announcement_course.items()
+    assert item.checks["contradiction"] == {"ok": False, "announcement_id": later}
 
 
 async def test_a_later_notice_held_as_usual_leaves_an_applied_room_change(announcement_course):

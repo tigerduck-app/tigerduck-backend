@@ -17,12 +17,18 @@ from .course_announcements import (
     _TERM,
     APPROVING,
     HARD_CHECKS,
-    LOCK_ITEMS,
     WAITS_ON_CHOICE_SQL,
     approve_one,
     reject_one,
 )
-from .course_changes import _bad, choice_of, is_id, lock_courses, pending_item
+from .course_changes import (
+    LOCK_ITEMS,
+    _bad,
+    choice_of,
+    is_id,
+    lock_to_approve,
+    pending_item,
+)
 
 router = APIRouter(prefix="/api/course-announcements")
 
@@ -44,21 +50,6 @@ ORDER BY a.posted_at DESC, a.id
 """
 
 _POLLED = "SELECT max(updated_at) FROM course_announcement_courses WHERE term_code = $1"
-
-# The courses an approval of the items may write: an add's, and the change's
-# that a replace or a remove names.
-_COURSES = """
-SELECT a.term_code, i.course_no
-FROM course_announcement_items AS i
-JOIN course_announcement_extractions AS e ON e.id = i.extraction_id
-JOIN course_announcements AS a ON a.id = e.announcement_id
-WHERE i.id = ANY($1::bigint[]) AND i.course_no IS NOT NULL
-UNION
-SELECT c.term_code, c.course_no
-FROM course_announcement_items AS i
-JOIN course_changes AS c ON c.id = i.course_change_id
-WHERE i.id = ANY($1::bigint[])
-"""
 
 CHOICES = ("keep_edited", "take_reextracted", "recreate", "keep_deleted")
 _BATCH_MAX = 100
@@ -138,8 +129,8 @@ async def approve_announcement(
     try:
         async with pool.acquire() as conn, conn.transaction():
             # All of them, then their courses in order, before the first write.
-            await conn.execute(LOCK_ITEMS, item_ids)
-            await lock_courses(conn, [tuple(row) for row in await conn.fetch(_COURSES, item_ids)])
+            if refused := await lock_to_approve(conn, item_ids):
+                raise _Refused(item_ids[0], refused)
             for item_id in item_ids:
                 refused = await approve_one(
                     conn, request, item_id, "approved_batch",
@@ -179,7 +170,11 @@ async def resolve(
 
 
 async def _resolve(conn, request: Request, item_id: int, choice: str) -> JSONResponse | None:
-    await conn.execute(LOCK_ITEMS, [item_id])
+    if choice in ("take_reextracted", "recreate"):
+        if refused := await lock_to_approve(conn, [item_id]):
+            return refused
+    else:
+        await conn.execute(LOCK_ITEMS, [item_id])
     waiting = await conn.fetchrow(APPROVING, item_id)
     if waiting is None:
         return _bad("item not found", 404)

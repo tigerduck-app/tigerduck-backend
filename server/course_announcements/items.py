@@ -279,39 +279,46 @@ async def record_items(
 
 
 async def refresh_contradictions(
-    session: AsyncSession, term: str, course_nos: Iterable[str]
-) -> None:
+    session: AsyncSession, term: str, course_nos: Iterable[str], *, held_item: int | None = None
+) -> list[int]:
     """Mark again, against the announcements now stored and extracted, every
-    pending add or replace item of the term's `course_nos`."""
+    pending add or replace item of the term's `course_nos`. An item another
+    transaction holds is being superseded or decided there; waiting for it
+    could deadlock with a store that locked items in another order, so it is
+    left and its id returned. `held_item` names such an item, to wait for in a
+    transaction that holds nothing else."""
     codes = sorted(set(course_nos))
+    waiting = (
+        select(CourseAnnouncementItem, CourseAnnouncement.id, CourseAnnouncement.posted_at)
+        .join(
+            CourseAnnouncementExtraction,
+            CourseAnnouncementExtraction.id == CourseAnnouncementItem.extraction_id,
+        )
+        .join(
+            CourseAnnouncement,
+            CourseAnnouncement.id == CourseAnnouncementExtraction.announcement_id,
+        )
+        .where(
+            CourseAnnouncement.term_code == term,
+            in_array(CourseAnnouncementItem.course_no, codes),
+            CourseAnnouncementItem.state == ItemState.pending.value,
+            CourseAnnouncementItem.action.in_([ItemAction.add.value, ItemAction.replace.value]),
+        )
+        .order_by(CourseAnnouncementItem.id)
+    )
+    if held_item is not None:
+        waiting = waiting.where(CourseAnnouncementItem.id == held_item)
+    every = (await session.scalars(waiting.with_only_columns(CourseAnnouncementItem.id))).all()
     rows = (
         await session.execute(
-            select(CourseAnnouncementItem, CourseAnnouncement.id, CourseAnnouncement.posted_at)
-            .join(
-                CourseAnnouncementExtraction,
-                CourseAnnouncementExtraction.id == CourseAnnouncementItem.extraction_id,
-            )
-            .join(
-                CourseAnnouncement,
-                CourseAnnouncement.id == CourseAnnouncementExtraction.announcement_id,
-            )
-            .where(
-                CourseAnnouncement.term_code == term,
-                in_array(CourseAnnouncementItem.course_no, codes),
-                CourseAnnouncementItem.state == ItemState.pending.value,
-                CourseAnnouncementItem.action.in_(
-                    [ItemAction.add.value, ItemAction.replace.value]
-                ),
-            )
-            .order_by(CourseAnnouncementItem.id)
-            # An item another transaction holds is being superseded or decided
-            # there; waiting for it could deadlock with a store that locked
-            # items in another order.
-            .with_for_update(of=CourseAnnouncementItem, skip_locked=True)
+            waiting.with_for_update(
+                of=CourseAnnouncementItem, skip_locked=held_item is None
+            ).execution_options(populate_existing=True)
         )
     ).all()
+    held = sorted(set(every) - {item.id for item, _, _ in rows})
     if not rows:
-        return
+        return held
     listed = await listed_rooms(session, term)
     statements = await course_statements(session, term, codes, listed)
     for item, announcement_id, posted_at in rows:
@@ -330,6 +337,7 @@ async def refresh_contradictions(
             checks["contradiction"] = mark
             item.checks = checks
             item.passes_checks = passes(checks)
+    return held
 
 
 async def mark_past_items(
