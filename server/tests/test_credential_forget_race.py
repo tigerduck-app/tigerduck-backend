@@ -354,6 +354,43 @@ async def test_a_sign_out_from_a_deregistered_device_and_a_sign_in_do_not_deadlo
     assert await _stored(db_session) == 0
 
 
+async def test_two_students_taking_a_device_over_at_once_leave_neither_behind(
+    db_session, prepared_engine, test_settings, monkeypatch
+):
+    """Both read the first student's link. The one that waited leaves the
+    other's link alone, so the next register signs that one out."""
+    a_id = await _student(db_session, ["shared"], student_id="b00000001")
+    ids = [await _student(db_session, [], student_id=s) for s in ("b00000002", "b00000003")]
+    db_session.add(_registration("shared", a_id))
+    await db_session.commit()
+    factory = build_session_factory(prepared_engine)
+    async with factory() as session:
+        await _login(session, test_settings, "b00000002", "shared")
+        await session.commit()
+    async with factory() as session:
+        await _login(session, test_settings, "b00000003", "shared")
+        await session.commit()
+    forgetting, go_on = _hold_the_forgetting(monkeypatch)
+
+    async with factory() as as_b, factory() as as_c:
+        b_in = asyncio.create_task(_register(as_b, ids[0], "shared"))
+        await _until(prepared_engine, forgetting.is_set)
+        c_in = asyncio.create_task(_register(as_c, ids[1], "shared"))
+        await _until(prepared_engine, c_in.done)
+        go_on.set()
+        await b_in
+        await as_b.commit()
+        await c_in
+        await as_c.commit()
+    assert await _owners(db_session) == [("shared", "b00000002"), ("shared", "b00000003")]
+
+    async with factory() as as_c:
+        await _register(as_c, ids[1], "shared")
+        await as_c.commit()
+
+    assert await _owners(db_session) == [("shared", "b00000003")]
+
+
 async def test_a_device_taken_over_during_a_sign_out_does_not_deadlock(
     db_session, prepared_engine, test_settings, monkeypatch
 ):

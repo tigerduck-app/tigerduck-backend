@@ -898,11 +898,28 @@ async def test_a_late_register_of_the_student_before_takes_nothing_back(client) 
     after = await do_login(client, student_id="B11015001")
     await _register(client, after, device_secret=SECRET)
 
+    linked = await _linked_user_id(client)
+
     await _register(client, before, device_secret=SECRET)
     assert await _owners(client) == ["B11015000", "B11015001"]
+    assert await _linked_user_id(client) == linked
 
-    await _register(client, after, device_secret=SECRET)
-    assert await _owners(client) == ["B11015001"]
+    await _register(client, await do_login(client, student_id="B11015002"), device_secret=SECRET)
+    assert await _owners(client) == ["B11015000", "B11015002"]
+
+
+async def test_a_retired_students_link_goes_to_the_next_one(client) -> None:
+    """Retirement deregisters a device and leaves its link."""
+    await _seed_anonymous_registration(client, secret_hash=_secret_hash(SECRET))
+    await _register(client, await do_login(client), device_secret=SECRET)
+    async with build_session_factory(client.app.state.engine)() as session:
+        await session.execute(update(UserDevice).values(deleted_at=datetime.now(UTC)))
+        await session.commit()
+    before = await _linked_user_id(client)
+
+    await _register(client, await do_login(client, student_id="B11015001"), device_secret=SECRET)
+
+    assert await _linked_user_id(client) not in (None, before)
 
 
 async def test_a_row_with_no_token_does_not_link_without_a_secret(client) -> None:

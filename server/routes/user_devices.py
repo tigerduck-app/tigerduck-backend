@@ -390,7 +390,9 @@ async def register_device(
     # (same client device id), mark it as linked so the anonymous bulletin
     # fan-out stops double-pushing to it. `client_device_id` is the
     # client's word, so the row is linked only for the app that owns it:
-    # by its secret, or by a token it stores when it has no secret.
+    # by its secret, or by a token it stores when it has no secret. A link
+    # another student still has is `_sign_out_previous_student`'s to clear;
+    # one set since is taken over by the next register.
     anonymous = (
         await session.execute(
             select(DeviceRegistration)
@@ -399,7 +401,11 @@ async def register_device(
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
-    if anonymous is not None and _may_link(anonymous, payload):
+    if (
+        anonymous is not None
+        and anonymous.linked_user_id in (None, auth.user_id)
+        and _may_link(anonymous, payload)
+    ):
         anonymous.linked_user_id = auth.user_id
 
     logger.info(
@@ -421,10 +427,10 @@ async def _sign_out_previous_student(
     session: AsyncSession, user_id: uuid.UUID, payload: DeviceRegisterV3Request, now: datetime
 ) -> None:
     """Sign out the student the device's anonymous registration is linked to,
-    whose own sign-out never arrived. `client_device_id` is the client's word,
-    so only the app that owns the registration does this, as only it moves
-    the link. A student who signed in later stays: a register the app sent
-    for the one before can arrive after it."""
+    whose own sign-out never arrived, and clear the link. `client_device_id`
+    is the client's word, so only the app that owns the registration does
+    this, as only it sets the link. A student who signed in later stays, link
+    included: a register the app sent for the one before can arrive after."""
     anonymous = await session.get(DeviceRegistration, payload.client_device_id)
     if (
         anonymous is None
@@ -439,13 +445,15 @@ async def _sign_out_previous_student(
         .where(
             UserDevice.client_device_id == payload.client_device_id,
             in_array(UserDevice.user_id, [user_id, previous_id]),
-            UserDevice.deleted_at.is_(None),
         )
         .execution_options(populate_existing=True)
     )
     devices = {device.user_id: device for device in rows}
     own, previous = devices.get(user_id), devices.get(previous_id)
-    if previous is None or own is None or own.last_login_at is None:
+    if previous is None or previous.deleted_at is not None:
+        await _unlink(session, payload.client_device_id, previous_id)
+        return
+    if own is None or own.last_login_at is None:
         return
     if previous.last_login_at is not None and previous.last_login_at >= own.last_login_at:
         return
@@ -616,11 +624,15 @@ async def sign_out_device(session: AsyncSession, device: UserDevice, now: dateti
 
     # Unlink the matching anonymous registration (if any) so the device
     # falls back to the anonymous bulletin pipeline after sign-out.
+    await _unlink(session, device.client_device_id, device.user_id)
+
+
+async def _unlink(session: AsyncSession, client_device_id: str, user_id: uuid.UUID) -> None:
     await session.execute(
         update(DeviceRegistration)
         .where(
-            DeviceRegistration.device_id == device.client_device_id,
-            DeviceRegistration.linked_user_id == device.user_id,
+            DeviceRegistration.device_id == client_device_id,
+            DeviceRegistration.linked_user_id == user_id,
         )
         .values(linked_user_id=None)
     )
