@@ -335,12 +335,12 @@ async def upload_courses(
     withdrawn_keys = await withdrawn_courses.store(session, auth.user_id, auth.device_id, withdrawn, now)
     # A roster leaves out the term's courses the student dropped or withdrew
     # from. A course added by hand, hidden or reset stays, and a term
-    # the upload lists no school course of is no roster.
+    # the upload lists no school course of, taken or withdrawn from, is no roster.
     hand_keys = {a.course_key for a in payload.adds} | set(payload.force_keys)
     rostered = roster_terms & {
         c.semester for c in payload.courses
         if f"client:{c.semester}:{c.course_no}" not in hand_keys
-    }
+    } | roster_terms & {c.semester for c in withdrawn}
     dropped_keys: set[str] = set()
     if rostered:
         dropped_keys = set((await session.scalars(
