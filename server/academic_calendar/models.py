@@ -326,7 +326,9 @@ FROM (
     FROM user_courses
     WHERE course_no IS NOT NULL AND enrollment_status = 'enrolled'
     WINDOW version AS (
-        PARTITION BY semester, course_no, source = 'ntust_portal', schedule_json, nullif(classroom, ''), classroom_map
+        PARTITION BY semester, course_no, source = 'ntust_portal',
+                     (SELECT jsonb_object_agg(weekday, periods) FROM course_meetings(schedule_json)),
+                     nullif(classroom, ''), classroom_map
     )
 ) AS taken
 ORDER BY semester, course_no, (source = 'ntust_portal') DESC,

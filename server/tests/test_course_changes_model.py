@@ -448,3 +448,15 @@ async def test_new_class_times_three_students_have_replace_the_older_majority(db
     # One upload of the old times afterwards does not bring them back.
     await _takes(db_session, "b99900040", {"1": ["1"]}, minute=2)
     assert await _course(db_session) == ({"2": ["3"]}, "TR-313")
+
+
+async def test_one_timetable_written_in_two_ways_counts_together(db_session) -> None:
+    for n in range(3):
+        await _takes(db_session, f"b9990005{n}", {"1": ["1"]})
+    for n, schedule in enumerate(
+        ({"2": ["3", "4"]}, {"2": [4, 3]}, [{"day": 2, "periods": ["3", "4"]}])
+    ):
+        await _takes(db_session, f"b9990006{n}", schedule, minute=n + 1)
+
+    meets = text("SELECT weekday, periods FROM term_courses, course_meetings(schedule_json) WHERE course_no = :no")
+    assert (await db_session.execute(meets, {"no": _ROW["course_no"]})).all() == [(2, ["3", "4"])]
