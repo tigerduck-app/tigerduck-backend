@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 from types import SimpleNamespace
 
 import pytest
@@ -23,13 +24,16 @@ from server.auth.models import (
 )
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
 from server.auth.rate_limit import SlidingWindowLimiter
-from server.auth.schemas import DeviceInfo
+from server.auth.schemas import DeviceInfo, DeviceRegisterV3Request
 from server.db import build_session_factory
-from server.routes.user_devices import delete_device
+from server.models import DeviceRegistration
+from server.routes import user_devices
+from server.routes.user_devices import delete_device, register_device
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 _STUDENT = "b11203058"
+_SECRET = "s" * 43
 # Long enough for a statement that is not blocked to finish first.
 _BLOCKED_FOR = 0.5
 
@@ -93,6 +97,54 @@ async def _login(session, settings, student_id: str, client_device_id: str):
         device_info=DeviceInfo(client_device_id=client_device_id, platform="ios"),
         client_ip="127.0.0.1",
     )
+
+
+def _registration(client_device_id: str, linked_user_id) -> DeviceRegistration:
+    return DeviceRegistration(
+        linked_user_id=linked_user_id,
+        device_id=client_device_id,
+        user_id="anon",
+        pts_token_hex="",
+        bundle_id="org.ntust.app.TigerDuck",
+        attrs_type="TigerDuckActivityAttributes",
+        apns_env="development",
+        secret_hash=hashlib.sha256(_SECRET.encode()).hexdigest(),
+    )
+
+
+async def _register(session, user_id, client_device_id: str):
+    return await register_device(
+        DeviceRegisterV3Request(
+            client_device_id=client_device_id, platform="ios", device_secret=_SECRET
+        ),
+        CurrentAuth(user_id=user_id, session_id=0, device_id=None),
+        session,
+    )
+
+
+def _hold_the_forgetting(monkeypatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Stop a register that signs the student before out, its account locks
+    held and their row written, until the second event is set."""
+    reached, go_on = asyncio.Event(), asyncio.Event()
+    real = user_devices.forget_credentials_once_signed_out
+
+    async def held(session, user_id):
+        reached.set()
+        await go_on.wait()
+        await real(session, user_id)
+
+    monkeypatch.setattr(user_devices, "forget_credentials_once_signed_out", held)
+    return reached, go_on
+
+
+async def _owners(session) -> list[tuple[str, str]]:
+    rows = await session.execute(
+        select(UserDevice.client_device_id, User.student_id)
+        .join(User, User.id == UserDevice.user_id)
+        .where(UserDevice.deleted_at.is_(None))
+        .order_by(UserDevice.client_device_id, User.student_id)
+    )
+    return [tuple(row) for row in rows]
 
 
 def _hold_logins_before_the_device(monkeypatch) -> tuple[dict, asyncio.Event]:
@@ -234,32 +286,32 @@ async def test_a_sign_out_and_a_sign_in_on_the_same_device_do_not_deadlock(
 async def test_two_students_swapping_devices_do_not_deadlock(
     db_session, prepared_engine, test_settings, monkeypatch
 ):
-    """Each sign-in held its own account and waited for the other's, whose
-    device row it had just deleted."""
-    await _student(db_session, ["phone-a"], student_id="b00000001")
-    await _student(db_session, ["phone-b"], student_id="b00000002")
+    """Each has signed in on the other's phone, and both phones register at
+    once: either takes both accounts' locks."""
+    ids = {}
+    for student_id, device in [("b00000001", "phone-a"), ("b00000002", "phone-b")]:
+        ids[student_id] = await _student(db_session, [device], student_id=student_id)
+        db_session.add(_registration(device, ids[student_id]))
+    await db_session.commit()
     factory = build_session_factory(prepared_engine)
-    reached, release = _hold_logins_before_the_device(monkeypatch)
+    async with factory() as session:
+        await _login(session, test_settings, "b00000001", "phone-b")
+        await _login(session, test_settings, "b00000002", "phone-a")
+        await session.commit()
+    forgetting, go_on = _hold_the_forgetting(monkeypatch)
 
     async with factory() as first, factory() as second:
-        on_b = asyncio.create_task(_login(first, test_settings, "b00000001", "phone-b"))
-        await _until(prepared_engine, lambda: "phone-b" in reached)
-        on_a = asyncio.create_task(_login(second, test_settings, "b00000002", "phone-a"))
-        await _until(prepared_engine, lambda: "phone-a" in reached)
-        release.set()
+        on_b = asyncio.create_task(_register(first, ids["b00000001"], "phone-b"))
+        await _until(prepared_engine, forgetting.is_set)
+        on_a = asyncio.create_task(_register(second, ids["b00000002"], "phone-a"))
+        await _until(prepared_engine, on_a.done)
+        go_on.set()
         await on_b
         await first.commit()
         await on_a
         await second.commit()
 
-    owners = (
-        await db_session.execute(
-            select(UserDevice.client_device_id, User.student_id)
-            .join(User, User.id == UserDevice.user_id)
-            .order_by(UserDevice.client_device_id)
-        )
-    ).all()
-    assert [tuple(o) for o in owners] == [("phone-a", "b00000002"), ("phone-b", "b00000001")]
+    assert await _owners(db_session) == [("phone-a", "b00000002"), ("phone-b", "b00000001")]
     assert await _stored(db_session) == 2
 
 
@@ -302,37 +354,25 @@ async def test_a_sign_out_from_a_deregistered_device_and_a_sign_in_do_not_deadlo
     assert await _stored(db_session) == 0
 
 
-async def test_two_sign_ins_taking_over_a_device_and_a_sign_out_do_not_deadlock(
+async def test_a_device_taken_over_during_a_sign_out_does_not_deadlock(
     db_session, prepared_engine, test_settings, monkeypatch
 ):
-    """B and C both found A owning the device. B took it over first; C then
-    held only A's and C's accounts, deleted B's device row, and waited for
-    B's account, which B's sign-out held while it waited for that row."""
-    await _student(db_session, ["shared"], student_id="b00000001")
-    b_id = await _student(db_session, [], student_id="b00000002")
-    await _student(db_session, [], student_id="b00000003")
+    """The register that takes the device from B holds both accounts before
+    it writes B's row, so B's sign-out, which locks B's account and then the
+    row, waits for the first and finds the row signed out."""
+    b_id = await _student(db_session, ["shared"], student_id="b00000002")
+    c_id = await _student(db_session, [], student_id="b00000003")
+    db_session.add(_registration("shared", b_id))
+    await db_session.commit()
     factory = build_session_factory(prepared_engine)
-    reached, release = _hold_logins_before_the_device(monkeypatch)
-    forgetting_b, go_on = asyncio.Event(), asyncio.Event()
-    real_forget = service.forget_credentials_once_signed_out
+    async with factory() as session:
+        await _login(session, test_settings, "b00000003", "shared")
+        await session.commit()
+    forgetting, go_on = _hold_the_forgetting(monkeypatch)
 
-    async def forget_held_for_b(session, user_id):
-        if user_id == b_id:
-            forgetting_b.set()
-            await go_on.wait()
-        await real_forget(session, user_id)
-
-    monkeypatch.setattr(service, "forget_credentials_once_signed_out", forget_held_for_b)
-
-    async with factory() as as_b, factory() as as_c, factory() as signing_out:
-        b_in = asyncio.create_task(_login(as_b, test_settings, "b00000002", "shared"))
-        await _until(prepared_engine, lambda: "shared" in reached)
-        c_in = asyncio.create_task(_login(as_c, test_settings, "b00000003", "shared"))
-        await _until(prepared_engine, c_in.done)
-        release.set()
-        await b_in
-        await as_b.commit()
-        await _until(prepared_engine, forgetting_b.is_set)
+    async with factory() as as_c, factory() as signing_out:
+        taking = asyncio.create_task(_register(as_c, c_id, "shared"))
+        await _until(prepared_engine, forgetting.is_set)
         b_out = asyncio.create_task(
             delete_device(
                 "shared", CurrentAuth(user_id=b_id, session_id=0, device_id=None), signing_out
@@ -340,16 +380,11 @@ async def test_two_sign_ins_taking_over_a_device_and_a_sign_out_do_not_deadlock(
         )
         await _until(prepared_engine, b_out.done)
         go_on.set()
-        await c_in
+        await taking
         await as_c.commit()
-        # The device was C's by the time B's sign-out could look for it.
         with pytest.raises(HTTPException) as gone:
             await b_out
         assert gone.value.status_code == 404
 
-    owner = (
-        await db_session.execute(
-            select(User.student_id).join(UserDevice, UserDevice.user_id == User.id)
-        )
-    ).scalars().all()
-    assert owner == ["b00000003"]
+    assert await _owners(db_session) == [("shared", "b00000003")]
+    assert await _stored(db_session) == 1

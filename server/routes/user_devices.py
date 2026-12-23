@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import uuid
 from datetime import UTC, datetime
 from typing import NoReturn
 
@@ -134,9 +135,11 @@ async def register_anonymous_device(
     as the device's last announce.
 
     Scope is kept narrow: this endpoint may create a row, refresh its token,
-    and carry its owner's push preference. It never rewrites `user_id` and
-    never touches `linked_user_id` — the signed-in path owns that, and
-    clearing it would double-push every bulletin.
+    and carry its owner's push preference. It never rewrites `user_id`, and
+    clears `linked_user_id` only when it takes a secret or a token without
+    the secret or a stored token to show for it — the signed-in path owns the
+    link, and until its next register sets it again every bulletin is pushed
+    twice.
 
     `server_push_enabled` is honoured in both directions. The app is the
     only thing that knows the setting while signed out, so it has to be able
@@ -212,13 +215,17 @@ async def register_anonymous_device(
         access = _anonymous_access(existing, payload, token, required=required)
         if access not in _ANONYMOUS_GRANTS:
             refuse_secret(payload.device_id, access)
+        proven = access == "owner" or (token is not None and _holds_token(existing, token))
+        takes_token = bool(token) and (access != "limited" or not _delivery_token(existing))
+        if not proven and (access == "claim" or takes_token):
+            existing.linked_user_id = None
         if access == "claim":
             existing.secret_hash = _secret_hash(secret)
             logger.info("device.secret_bound", device_id=payload.device_id, reason="claimed")
         # An absent token means "nothing new to report", not "drop the one you
         # have": FCM only hands over a token once it is ready. Without a
         # secret, only a row with no delivery token takes one.
-        if token and (access != "limited" or not _delivery_token(existing)):
+        if takes_token:
             if is_android:
                 existing.pts_token_hex = token
             else:
@@ -318,6 +325,7 @@ async def register_device(
     """Upsert the calling user's device (and optionally one push token).
     Idempotent — called on every app launch."""
     now = datetime.now(UTC)
+    await _sign_out_previous_student(session, auth.user_id, payload, now)
     find = select(UserDevice).where(
         UserDevice.user_id == auth.user_id,
         UserDevice.client_device_id == payload.client_device_id,
@@ -388,6 +396,7 @@ async def register_device(
             select(DeviceRegistration)
             .where(DeviceRegistration.device_id == payload.client_device_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if anonymous is not None and _may_link(anonymous, payload):
@@ -405,6 +414,47 @@ async def register_device(
     )
     return DeviceRegisterV3Response(
         device_id=str(device.id), push_token_id=push_token_id
+    )
+
+
+async def _sign_out_previous_student(
+    session: AsyncSession, user_id: uuid.UUID, payload: DeviceRegisterV3Request, now: datetime
+) -> None:
+    """Sign out the student the device's anonymous registration is linked to,
+    whose own sign-out never arrived. `client_device_id` is the client's word,
+    so only the app that owns the registration does this, as only it moves
+    the link. A student who signed in later stays: a register the app sent
+    for the one before can arrive after it."""
+    anonymous = await session.get(DeviceRegistration, payload.client_device_id)
+    if (
+        anonymous is None
+        or anonymous.linked_user_id in (None, user_id)
+        or not _may_link(anonymous, payload)
+    ):
+        return
+    previous_id = anonymous.linked_user_id
+    await lock_accounts(session, user_id, previous_id)
+    rows = await session.scalars(
+        select(UserDevice)
+        .where(
+            UserDevice.client_device_id == payload.client_device_id,
+            in_array(UserDevice.user_id, [user_id, previous_id]),
+            UserDevice.deleted_at.is_(None),
+        )
+        .execution_options(populate_existing=True)
+    )
+    devices = {device.user_id: device for device in rows}
+    own, previous = devices.get(user_id), devices.get(previous_id)
+    if previous is None or own is None or own.last_login_at is None:
+        return
+    if previous.last_login_at is not None and previous.last_login_at >= own.last_login_at:
+        return
+    await sign_out_device(session, previous, now)
+    logger.info(
+        "device.taken_over",
+        old_user_id=str(previous_id),
+        old_device_id=str(previous.id),
+        new_user_id=str(user_id),
     )
 
 

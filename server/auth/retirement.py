@@ -84,6 +84,11 @@ async def _retire(
     announced = exists().where(
         DeviceRegistration.device_id == UserDevice.client_device_id,
         DeviceRegistration.updated_at > since,
+        # Linked to another student, the phone announces for them.
+        or_(
+            DeviceRegistration.linked_user_id.is_(None),
+            DeviceRegistration.linked_user_id == UserDevice.user_id,
+        ),
     )
     reached = exists().where(
         DevicePushToken.device_id == UserDevice.id,

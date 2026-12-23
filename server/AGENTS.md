@@ -498,7 +498,8 @@ into the backend container via `docker-compose.yml`.
   Class and homework reminders carry no collapse id: on iOS a shared one
   replaces the notification already on screen, so only one would show.
 - A device with no live session that for 7 days was not seen
-  (`last_seen_at`), did not announce itself and took no standard push is
+  (`last_seen_at`), did not announce itself (an announce of a phone linked to
+  another student is theirs) and took no standard push is
   deregistered by the `device_retirement` job, daily at 04:00 Taipei
   (`auth/retirement.py`), the way the portal's deregister does it:
   soft-deleted, its active push tokens invalidated, one `device.deregister`
@@ -512,6 +513,11 @@ into the backend container via `docker-compose.yml`.
   (`lock_contest`), and reads them without a lock until a read finds none:
   a locking read that waited on a refresh would miss the session it made.
   It takes only unexpired sessions, which no retention batch deletes.
+- A sign-in leaves another account's row of the `client_device_id` it names
+  alone. `POST /devices/register` signs out the student the device's
+  anonymous registration is linked to, once it proves the device as linking
+  does (`_may_link`) and only when that student signed in earlier
+  (`_sign_out_previous_student`).
 - Every accepted check of a Moodle token sets a new `verification_id` on the
   credential row, under the account's lock (`store_verified` in
   `auth/service.py`). A sign-in, `PATCH /auth/credentials` and a sync run
@@ -747,7 +753,8 @@ into the backend container via `docker-compose.yml`.
   line, metric or portal page carries either. `POST /devices/anonymous`
   binds the secret on create, changes a bound row only with it, and binds
   one to a row without one only with a push token the row stores (either
-  column) or when it has no token its pushes go to. A request without one
+  column) or when it has no token its pushes go to. A secret or token taken
+  without such proof clears the row's link. A request without a secret
   keeps that token, may not change `platform`, and is refused while
   `device_secret_required` is on. `POST /devices/register` links the row
   only by its secret, or, without one, by a token it stores. Every refusal

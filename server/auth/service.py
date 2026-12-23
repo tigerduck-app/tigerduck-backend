@@ -13,7 +13,7 @@ import uuid
 
 import structlog
 from fastapi import HTTPException, status
-from sqlalchemy import delete, exists, func, select, true, update
+from sqlalchemy import delete, exists, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
@@ -43,10 +43,6 @@ from server.db import in_array, session_scope
 from server.syncjobs.provisioning import ensure_sync_jobs
 
 logger = structlog.get_logger(__name__)
-
-# Namespace ("TDSI") of the per-device sign-in lock. Its two-int4 key form
-# cannot collide with the one-bigint advisory locks used elsewhere.
-_DEVICE_SIGN_IN_LOCK = 0x54445349
 
 PROVIDER_NTUST_SSO = "ntust_sso"
 
@@ -156,30 +152,11 @@ async def login(
 
     now = datetime.now(UTC)
     try:
-        # One sign-in per physical device at a time, so the owners read below
-        # are still its owners when `_upsert_device` takes it over.
-        await session.execute(
-            select(
-                func.pg_advisory_xact_lock(
-                    _DEVICE_SIGN_IN_LOCK, func.hashtext(device_info.client_device_id)
-                )
-            )
-        )
         user = await _find_or_create_user(session, student_id=student_id, now=now)
         # A change it made to the users row is written after the account lock,
         # the order a deregister takes them in (server/AGENTS.md).
         with session.no_autoflush:
-            # Also the accounts of other students on this device, whose rows
-            # `_upsert_device` deletes.
-            previous_owners = (
-                await session.execute(
-                    select(UserDevice.user_id).where(
-                        UserDevice.client_device_id == device_info.client_device_id,
-                        UserDevice.user_id != user.id,
-                    )
-                )
-            ).scalars().all()
-            await lock_accounts(session, user.id, *previous_owners)
+            await lock_accounts(session, user.id)
         account = await _upsert_external_account(
             session, user=user, student_id=student_id
         )
@@ -927,32 +904,9 @@ def store_verified(
 async def _upsert_device(
     session: AsyncSession, *, user: User, info: DeviceInfo, now: datetime
 ) -> UserDevice:
-    # Clean up stale device rows: if the same physical device
-    # (client_device_id) was previously registered under a different user,
-    # delete those rows. The CASCADE wipes tokens, sessions, and push
-    # deliveries tied to that old device entry.
-    old_devices = (
-        await session.execute(
-            select(UserDevice).where(
-                UserDevice.client_device_id == info.client_device_id,
-                UserDevice.user_id != user.id,
-            )
-        )
-    ).scalars().all()
-    for old in old_devices:
-        logger.info(
-            "auth.device.cross_user_cleanup",
-            client_device_id=info.client_device_id,
-            old_user_id=str(old.user_id),
-            old_device_id=str(old.id),
-            new_user_id=str(user.id),
-        )
-        await session.delete(old)
-    if old_devices:
-        await session.flush()
-    for old_user_id in {old.user_id for old in old_devices}:
-        await forget_credentials_once_signed_out(session, old_user_id)
-
+    """The account's own row of the device. `client_device_id` is the client's
+    word, so another account's row of it stays until `/devices/register`
+    proves the device (`_sign_out_previous_student`)."""
     device = (
         await session.execute(
             select(UserDevice).where(
