@@ -415,6 +415,8 @@ async def scan_assignment_reminders(
             select(PushJob.user_id, func.count())
             .where(
                 PushJob.channel == CHANNEL,
+                # Cancelled after its time, it was tried and may have asked Moodle.
+                or_(PushJob.cancelled_at.is_(None), PushJob.cancelled_at >= PushJob.fire_at),
                 came_due,
                 # Each arm names its status as an index of push_jobs does, to be read by it.
                 or_(

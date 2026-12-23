@@ -1009,9 +1009,19 @@ async def test_one_students_reminders_do_not_all_fire_at_once(
     assert len(await _jobs(db_session, user.id)) == 6
 
 
-@pytest.mark.parametrize("status", ["sent", "failed", "processing", "pending"])
+@pytest.mark.parametrize(
+    ("status", "cancelled_after", "left"),
+    [
+        ("sent", None, 1),
+        ("failed", None, 1),
+        ("processing", None, 1),
+        ("pending", None, 1),
+        ("cancelled", timedelta(seconds=5), 1),
+        ("cancelled", timedelta(minutes=-10), 2),
+    ],
+)
 async def test_reminders_that_came_due_this_hour_count_toward_the_hour(
-    db_session, prepared_engine, test_settings, monkeypatch, status
+    db_session, prepared_engine, test_settings, monkeypatch, status, cancelled_after, left
 ):
     five_past = datetime.now(UTC).replace(minute=5, second=0, microsecond=0)
 
@@ -1036,6 +1046,7 @@ async def test_reminders_that_came_due_this_hour_count_toward_the_hour(
                 user_id=user.id, dedupe_key=f"assignment:moodle:9:reminder_{minutes}h:1",
                 channel="assignment", scenario="reminder_24h", payload={}, status=status,
                 fire_at=fired, updated_at=fired,
+                cancelled_at=None if cancelled_after is None else fired + cancelled_after,
             )
         )
     due = five_past + timedelta(hours=24, minutes=30)
@@ -1044,5 +1055,6 @@ async def test_reminders_that_came_due_this_hour_count_toward_the_hour(
 
     await scan_assignment_reminders(build_session_factory(prepared_engine), test_settings)
 
-    # One of the two filed before came due this hour, so one place is left in it.
-    assert len([job for job in await _jobs(db_session, user.id) if job.fire_at > five_past]) == 1
+    # One of the two filed before came due this hour, and takes a place unless it was
+    # cancelled before its time.
+    assert len([job for job in await _jobs(db_session, user.id) if job.fire_at > five_past]) == left
