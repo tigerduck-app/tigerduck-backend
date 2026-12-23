@@ -528,8 +528,9 @@ into the backend container via `docker-compose.yml`.
   TigerSync on (`job_is_wanted` in `syncjobs/devices.py`; the portal's
   `_QUEUE_SQL` copies it): with course sync alone the assignments job
   refreshes `user_moodle_courses` and lists no assignment. A run whose
-  switches changed during the fetch stores nothing and goes again, and
-  turning assignments on makes the job due (`list_assignments_now`).
+  switches changed during the fetch stores nothing and goes again. A
+  preference update that turns assignments on makes the job due
+  (`list_assignments_now`); a device that signs in uploads its own list.
 - A user's `sync_trigger` jobs fire at least 20 minutes apart, Apple's
   budget for background pushes (`enqueue_sync_trigger` in
   `push/sync_trigger.py`, which every writer calls). A change while one has yet to go out rides on it, locked so the
