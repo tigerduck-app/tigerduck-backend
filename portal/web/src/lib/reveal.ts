@@ -1,12 +1,14 @@
 // Student ids and names stay dotted out until the eye reveals them. One state for
 // the whole tab, so every eye agrees and a page change keeps it; it locks again
-// after REVEAL_IDLE_MS without interaction, on the eye, or on reload. Client side
-// only: the server sends the ids either way.
+// after REVEAL_IDLE_MS without interaction, or on the eye. A reload of the tab
+// within that time keeps it. Client side only: the server sends the ids either way.
 
 import { useSyncExternalStore } from "react";
+import { readStored, writeStored } from "./storage";
 
 export const REVEAL_IDLE_MS = 60_000;
 
+const STORAGE_KEY = "tigerduck.portal.reveal-until";
 const EVENTS = ["pointermove", "pointerdown", "keydown", "wheel", "scroll", "touchstart"] as const;
 // Pointer moves come many times a second; re-arming at most twice a second keeps re-renders rare.
 const REARM_EVERY_MS = 500;
@@ -33,6 +35,7 @@ function arm() {
     document.addEventListener("visibilitychange", onVisibility);
   }
   deadline = Date.now() + REVEAL_IDLE_MS;
+  writeStored(STORAGE_KEY, String(deadline), "sessionStorage");
   clearTimeout(timer);
   timer = setTimeout(lock, REVEAL_IDLE_MS);
   emit();
@@ -40,11 +43,14 @@ function arm() {
 
 function lock() {
   deadline = 0;
+  writeStored(STORAGE_KEY, null, "sessionStorage");
   clearTimeout(timer);
   EVENTS.forEach((e) => window.removeEventListener(e, onActivity, OPTIONS));
   document.removeEventListener("visibilitychange", onVisibility);
   emit();
 }
+
+if (Number(readStored(STORAGE_KEY, "sessionStorage")) > Date.now()) arm();
 
 export const toggleReveal = () => (deadline ? lock() : arm());
 

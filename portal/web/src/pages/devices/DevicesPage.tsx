@@ -30,7 +30,7 @@ import {
 import { ErrorAlert, FormDialog, PageHeading, Pill } from "@/components/page";
 import { api, errorText } from "@/lib/api";
 import { ago, monthDayTime } from "@/lib/format";
-import { platformLabel } from "@/lib/platform";
+import { modelLabel, platformLabel } from "@/lib/platform";
 import { PageFrame } from "@/shell/Page";
 import type { DeregisterBody, DeviceListRow, DeviceQuery } from "./types";
 
@@ -58,7 +58,7 @@ function columns(shown: boolean): ListColumn<DeviceListRow>[] {
     { accessorKey: "student_id", header: "Student", cell: (c) => <Private value={c.row.original.student_id} shown={shown} /> },
     { accessorKey: "display_name", header: "Name", cell: (c) => <Private value={c.row.original.display_name} shown={shown} /> },
     { accessorKey: "platform", header: "Platform", cell: (c) => platformLabel(c.row.original.platform) },
-    { accessorKey: "model", header: "Model", cell: (c) => <span className="text-ink-2">{c.row.original.model}</span> },
+    { accessorKey: "model", header: "Model", cell: (c) => <span title={c.row.original.model} className="text-ink-2">{modelLabel(c.row.original.model)}</span> },
     {
       accessorKey: "app_version",
       header: "App",
@@ -119,6 +119,7 @@ export function DevicesPage() {
     // Rows kept from the previous query while the next loads are not what a bulk action would reach.
     onSelectionChange: devices.isPlaceholderData ? undefined : (ids) => setSelection({ kind: "ids", ids }),
     hidden: { model: false, created_at: false },
+    columnsKey: "devices",
   });
   const total = devices.data?.total ?? 0;
   const facets = devices.data?.facets ?? {};
