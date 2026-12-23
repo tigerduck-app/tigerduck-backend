@@ -327,8 +327,11 @@ async def store_result(
             ),
         )
         term, codes = announcement.term_code, list(announcement.course_codes)
-    # Apart, after the course locks are released: an operator's review locks
-    # an item before it takes its course's lock.
-    async with session_scope(extractor.session_factory) as session:
-        await refresh_contradictions(session, term, codes)
+        # With the result: an approval sees both or neither. One that holds an
+        # item by now waits for its course's lock, then finds the result and
+        # refuses (`lock_to_approve` in portal/app/routes/course_changes.py).
+        held = await refresh_contradictions(session, term, codes)
+    for item_id in held:
+        async with session_scope(extractor.session_factory) as session:
+            await refresh_contradictions(session, term, codes, held_item=item_id)
     return True

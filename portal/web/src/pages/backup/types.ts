@@ -21,7 +21,7 @@ export type BackupRun = {
   duration_s: number;
   state: "ok" | "failed";
   /** Where a failed run stopped, and its fixed error code. */
-  failed_stage: "dump" | "restic_r2" | "restic_offsite" | "encrypt" | "upload" | null;
+  failed_stage: "start" | "dump" | "restic_r2" | "restic_offsite" | "encrypt" | "upload" | null;
   error: string | null;
   dump_bytes: number | null;
   /** What restic stored after deduplication; the file size for a full or legacy run. */
@@ -45,6 +45,9 @@ export type RetentionRule = {
   counted_from: "created" | "term_end" | "expiry" | null;
   /** Null until the cleanup has run. */
   deleted_last_run: number | null;
+  last_at: string | null;
+  /** `partial`: its last run stopped early, and the next one goes on. */
+  state: BackupState | "partial";
 };
 
 export type BackupStatus = {

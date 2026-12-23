@@ -254,7 +254,7 @@ Thresholds, evaluated by the backend and written here, not on the page:
 
 | Light | Green | Amber | Red | Stale after |
 | --- | --- | --- | --- | --- |
-| Backend and jobs | every nightly job ran within 26 h; no due push waiting 5 min | a job's last run over 26 h ago | a job's last run over 50 h ago, or a due push waiting over 5 min, or a claimed one unsent over 10 min | counted at the request |
+| Backend and jobs | every nightly job finished within 26 h; no due push waiting 5 min | a job last finished over 26 h ago | a job last finished over 50 h ago, or a due push waiting over 5 min, or a claimed one unsent over 10 min | counted at the request |
 | Moodle sync queue | no claimable job over 10 min past its time | the oldest 10-60 min past | over 60 min, paused, or a job locked over 30 min | counted at the request |
 | Push, last 24 h | 99% or more accepted | 97-99% | under 97% | 30 min |
 | School servers | each answered 97%+ of 24 h's requests | any 90-97% | any under 90%, or one answering under half of the last hour's 10 or more | 30 min |
@@ -757,8 +757,8 @@ copies: [{ id, state, last_at, bytes, items }], r2_cap_bytes, checks: [{ id, sta
 due_at, duration_s, error }], runs: [{ id, kind, target, started_at, duration_s, state,
 failed_stage, error, dump_bytes, added_bytes }], deletion_log: { state, entries, since, last_at },
 disk: { budget_bytes, reserve_bytes, free_bytes, state, parts }, retention: { last_run_at, rules:
-[{ key, label, keep_days, counted_from, deleted_last_run }] } }`. States: `ok | stale | failed |
-not_configured`.
+[{ key, label, keep_days, counted_from, deleted_last_run, last_at, state }] } }`. States: `ok |
+stale | failed | not_configured`, and `partial` for a purge that stopped early.
 
 The host's backup script writes the rows (it already holds the database connection; restic and
 GPG secrets stay on the host, Q52): each kind's last success and failure in `ops.backup_status`,
@@ -767,8 +767,11 @@ numbers such as the full file's size or the host's free space) in `ops.backup_pa
 monitor-role creates beside the other two. A failed run's `error` is its exit status
 (`exit_1`), and `failed_stage` names the restic repository of an incremental run; the script
 does not tell a full file's stages apart, nor record dump sizes, so `dump_bytes` is null and the
-disk lists only Postgres. Each nightly purge records what it deleted in `retention_runs`; the
-rules are the backend's purges. The backend only reads. Thresholds, shared with the Overview:
+disk lists only Postgres. A run that ended before its first snapshot has only its `run_snapshot`
+row and is listed as an incremental run with `failed_stage` `start`. A repository the last run got
+through without is no longer in the host's settings: its copy is Not set up, and its failures,
+tests and checks count for nothing. Each nightly purge records what it deleted and how it ended in
+`retention_runs`; the rules are the backend's purges. The backend only reads. Thresholds, shared with the Overview:
 
 | Item | OK | Overdue | Failed |
 | --- | --- | --- | --- |
@@ -776,8 +779,9 @@ rules are the backend's purges. The backend only reads. Thresholds, shared with 
 | R2 usage | under 8.5 GB | 8.5 to 9.5 GB | over 9.5 GB |
 | Restore tests | passed within 8 days | older than 8 days | the last one failed |
 | restic check | within 35 days | older than 35 days | the last one failed |
-| Deletion log | written since the last full file | | the append failed |
-| Disk | free above the 20 GB reserve | | free at or below it |
+| Deletion log | copied within 8 h 30 min | older than 8 h 30 min | the last copy failed, or an account is missing from it |
+| Disk | free above the 20 GB reserve | measured over 8 h 30 min ago | free at or below it, or the check measured nothing |
+| Purge | ran within 26 h | older than 26 h, or it stopped early (Unfinished) | the last one failed |
 
 ## 3. iOS and Android work
 

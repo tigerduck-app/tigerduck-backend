@@ -18,6 +18,7 @@ from ..restore import logged_since, unlogged_deletions
 router = APIRouter(prefix="/api/backup")
 
 State = Literal["ok", "stale", "failed", "not_configured"]
+RuleState = Literal["ok", "partial", "stale", "failed", "not_configured"]
 TAIPEI = ZoneInfo("Asia/Taipei")
 GIB = 1024**3
 
@@ -29,6 +30,8 @@ SNAPSHOT_STALE, SNAPSHOT_FAILED = timedelta(hours=8, minutes=30), timedelta(hour
 LEGACY_STALE, LEGACY_FAILED = timedelta(hours=26), timedelta(hours=50)
 WEEKLY_STALE = timedelta(days=8)
 CHECK_STALE = timedelta(days=35)
+# The purges run nightly and as the backend starts.
+PURGE_STALE = timedelta(hours=26)
 R2_CAP, R2_WARN = 9_500_000_000, 8_500_000_000
 R2_DAYS = 30
 DISK_BUDGET, DISK_RESERVE = 100 * GIB, 20 * GIB
@@ -128,27 +131,37 @@ SNAPSHOT_RUN = "run_snapshot"
 
 
 def failed_twice(parts: dict, kind: str) -> bool:
-    latest = parts.get(kind, [])
+    latest = parts.get(kind, [])[:2]
     return len(latest) == 2 and all(p["exit_status"] != 0 for p in latest)
 
 
+def left_out(parts: dict, target: str) -> bool:
+    """Whether the last run that got through did so without `target`, a
+    repository the host's settings no longer name."""
+    through = next((r for r in parts.get(SNAPSHOT_RUN, []) if r["exit_status"] == 0), None)
+    latest = parts.get(target, [])[:1]
+    return bool(through and latest and latest[0]["started_at"] < through["started_at"])
+
+
 def run_state(row, parts: dict, now: datetime) -> State:
-    """The snapshot run's, which fails once its last two runs, or a
-    repository's last two, failed."""
-    two = any(failed_twice(parts, kind) for kind in (SNAPSHOT_RUN, *SNAPSHOT_TARGETS))
+    """The snapshot run's, which fails once its last two runs, or the last two
+    of a repository it still takes, failed."""
+    targets = [t for t in SNAPSHOT_TARGETS if not left_out(parts, t)]
+    two = any(failed_twice(parts, kind) for kind in (SNAPSHOT_RUN, *targets))
     return backup_state(row, now, SNAPSHOT_STALE, SNAPSHOT_FAILED, two_failed=two)
 
 
 async def latest_parts(conn) -> dict:
-    """Each kind's two latest parts."""
+    """Each kind's two latest parts, and its latest that succeeded."""
     if not await _table(conn, "ops.backup_parts"):
         return {}
     latest = await conn.fetch(
         """
         SELECT kind, started_at, finished_at, exit_status, detail
-        FROM (SELECT p.*, row_number() OVER (PARTITION BY kind ORDER BY started_at DESC) AS n
+        FROM (SELECT p.*, row_number() OVER (PARTITION BY kind ORDER BY started_at DESC) AS n,
+                     row_number() OVER (PARTITION BY kind, exit_status = 0 ORDER BY started_at DESC) AS alike
               FROM ops.backup_parts p) p
-        WHERE n <= 2
+        WHERE n <= 2 OR (exit_status = 0 AND alike = 1)
         ORDER BY kind, started_at DESC
         """
     )
@@ -174,6 +187,11 @@ async def _parts(conn) -> tuple[dict, list]:
             ORDER BY taken_at DESC LIMIT 1
         ) s ON true
         WHERE p.kind IN ('snapshot_r2', 'snapshot_offsite', 'full')
+           -- A run that ended before its first snapshot.
+           OR (p.kind = 'run_snapshot' AND p.exit_status <> 0 AND NOT EXISTS (
+               SELECT 1 FROM ops.backup_parts AS q
+               WHERE q.kind IN ('snapshot_r2', 'snapshot_offsite')
+                 AND q.started_at BETWEEN p.started_at AND p.finished_at))
         ORDER BY p.started_at DESC, p.id DESC
         LIMIT $1
         """,
@@ -190,14 +208,18 @@ def _run(r) -> dict:
     snapshot = r["kind"].startswith("snapshot_")
     ok = r["exit_status"] == 0
     detail = jsonb(r["detail"]) or {}
+    if ok or r["kind"] == "full":
+        failed_stage = None
+    else:
+        failed_stage = "start" if r["kind"] == SNAPSHOT_RUN else "restic_" + r["kind"].removeprefix("snapshot_")
     return {
         "id": r["id"],
-        "kind": "incremental" if snapshot else "full",
+        "kind": "full" if r["kind"] == "full" else "incremental",
         "target": r["kind"].removeprefix("snapshot_") if snapshot else None,
         "started_at": r["started_at"],
         "duration_s": _seconds(r),
         "state": "ok" if ok else "failed",
-        "failed_stage": None if ok or not snapshot else "restic_" + r["kind"].removeprefix("snapshot_"),
+        "failed_stage": failed_stage,
         "error": None if ok else f"exit_{r['exit_status']}",
         "dump_bytes": None,
         "added_bytes": (r["stored_bytes"] if snapshot else detail.get("bytes")) if ok else None,
@@ -247,7 +269,25 @@ def _check(id_: str, rows: list, parts: dict, now: datetime, stale: timedelta, m
     }
 
 
-async def _retention(conn) -> dict:
+def rule_state(row, now: datetime) -> RuleState:
+    """A purge's: overdue once a night passed without a run."""
+    if row is None:
+        return "not_configured"
+    if row["outcome"] != "failed" and now - row["ran_at"] > PURGE_STALE:
+        return "stale"
+    return "ok" if row["outcome"] == "done" else row["outcome"]
+
+
+def disk_state(part, free: int | None, now: datetime) -> State:
+    """The disk check's: failed when it measured nothing."""
+    if part is None:
+        return "not_configured"
+    if free is None or free * 1024 < DISK_RESERVE:
+        return "failed"
+    return "stale" if now - part["started_at"] > SNAPSHOT_STALE else "ok"
+
+
+async def _retention(conn, now: datetime) -> dict:
     if not await _table(conn, "retention_runs"):
         rows = {}
     else:
@@ -255,7 +295,7 @@ async def _retention(conn) -> dict:
             r["rule_key"]: r
             for r in await conn.fetch(
                 """
-                SELECT DISTINCT ON (rule_key) rule_key, ran_at, deleted, keep_days
+                SELECT DISTINCT ON (rule_key) rule_key, ran_at, deleted, keep_days, outcome
                 FROM retention_runs ORDER BY rule_key, ran_at DESC
                 """
             )
@@ -269,6 +309,8 @@ async def _retention(conn) -> dict:
                 "keep_days": rows[key]["keep_days"] if key in rows else None,
                 "counted_from": counted_from,
                 "deleted_last_run": rows[key]["deleted"] if key in rows else None,
+                "last_at": rows[key]["ran_at"] if key in rows else None,
+                "state": rule_state(rows.get(key), now),
             }
             for key, label, counted_from in RETENTION_RULES
         ],
@@ -286,9 +328,16 @@ async def status_at(conn, now: datetime) -> dict:
     parts, runs = await _parts(conn)
     snapshots = await _snapshots(conn, now)
     database_bytes = await conn.fetchval("SELECT pg_database_size(current_database())")
-    retention = await _retention(conn)
+    retention = await _retention(conn, now)
+    dropped = {t.removeprefix("snapshot_") for t in SNAPSHOT_TARGETS if left_out(parts, t)}
+
+    def of_targets(prefix: str) -> list:
+        """The rows of a part each repository has, of those still taken."""
+        return [(f"{prefix}{t}", status.get(f"{prefix}{t}")) for t in ("r2", "offsite") if t not in dropped]
 
     def copy_state(kind: str) -> State:
+        if kind.removeprefix("snapshot_") in dropped:
+            return "not_configured"
         return backup_state(
             status.get(kind), now, SNAPSHOT_STALE, SNAPSHOT_FAILED, two_failed=failed_twice(parts, kind)
         )
@@ -337,12 +386,13 @@ async def status_at(conn, now: datetime) -> dict:
         _check("restore_full", [("drill_full", status.get("drill_full"))], parts, now, WEEKLY_STALE, False),
         _check(
             "restore_snapshot",
-            [(k, status.get(k)) for k in ("drill_snapshot_r2", "drill_snapshot_offsite")],
+            of_targets("drill_snapshot_"),
             parts, now, WEEKLY_STALE, False,
         ),
-        _check("restic_check", [(k, status.get(k)) for k in ("check_r2", "check_offsite")], parts, now, CHECK_STALE, True),
+        _check("restic_check", of_targets("check_"), parts, now, CHECK_STALE, True),
     ]
-    deletion_rows = [status.get(k) for k in ("deletions_r2", "deletions_offsite") if status.get(k)]
+    # Copied after each snapshot that landed, so one that did not leaves it overdue.
+    deletion_copies = [check_state(row, now, SNAPSHOT_STALE) for _, row in of_targets("deletions_") if row]
     # The full file's database copy is taken as it starts.
     since = full_part["started_at"] if full_part else full["last_success_at"] if full else None
     entries, newest = logged_since(since)
@@ -364,11 +414,7 @@ async def status_at(conn, now: datetime) -> dict:
         "checks": checks,
         "runs": [_run(r) for r in runs],
         "deletion_log": {
-            "state": "failed" if unlogged else worst(*(
-                "failed" if r["last_failure_at"] and (not r["last_success_at"] or r["last_failure_at"] > r["last_success_at"])
-                else "ok"
-                for r in deletion_rows
-            )),
+            "state": "failed" if unlogged else worst(*deletion_copies),
             "entries": entries,
             "since": since,
             "last_at": newest,
@@ -377,7 +423,7 @@ async def status_at(conn, now: datetime) -> dict:
             "budget_bytes": DISK_BUDGET,
             "reserve_bytes": DISK_RESERVE,
             "free_bytes": free * 1024 if free is not None else None,
-            "state": "not_configured" if free is None else "ok" if free * 1024 >= DISK_RESERVE else "failed",
+            "state": disk_state(disk, free, now),
             "parts": [{"name": "Postgres", "bytes": database_bytes}],
         },
         "retention": retention,

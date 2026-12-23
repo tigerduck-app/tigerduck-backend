@@ -18,6 +18,8 @@ from server.auth.models import ActiveUsersDay, User, UserActivityBucket, Version
 from server.auth.retention import prune_device_history
 from server.config import Settings
 from server.db import build_session_factory
+from server.retention_runs import RetentionRun
+from server.scheduler.runtime import run_purge
 from server.tests.test_auth_refresh import LOGIN_BODY, _bearer, do_login
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -205,9 +207,10 @@ async def test_a_failed_daily_count_keeps_the_buckets_and_prunes_the_rest(
         retention, "_COUNT_ACTIVE_USERS", text("SELECT :tz, :before FROM no_such_table")
     )
 
-    await prune_device_history(build_session_factory(prepared_engine), settings)
+    await run_purge(build_session_factory(prepared_engine), settings, "device_history_retention", prune_device_history)
 
     async with build_session_factory(prepared_engine)() as session:
         buckets = (await session.execute(select(UserActivityBucket.bucket))).scalars().all()
         reports = (await session.execute(select(VersionReportingDay.day))).scalars().all()
-    assert (buckets, reports) == ([old], [])
+        outcome = await session.scalar(select(RetentionRun.outcome))
+    assert (buckets, reports, outcome) == ([old], [], "partial")

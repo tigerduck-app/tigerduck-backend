@@ -46,7 +46,7 @@ from server.auth.models import (
 from server.auth.service import REPLACED_REASONS
 from server.config import Settings
 from server.course_evaluations.models import REPORT_RETENTION_DAYS, CourseEvaluationReport
-from server.db import delete_in_batches, lift_timeouts, session_scope
+from server.db import delete_in_batches, lift_timeouts, note_stopped, session_scope
 from server.push.session_reauth import GIVE_UP_AFTER
 
 logger = structlog.get_logger(__name__)
@@ -147,6 +147,7 @@ async def prune_device_history(
             )
     except SQLAlchemyError:
         logger.exception("auth.devices.retention.active_users_failed")
+        note_stopped(UserActivityBucket.__tablename__)
         activity_purge = []
     purges = (
         (DeviceActiveDay, [DeviceActiveDay.day < days]),
