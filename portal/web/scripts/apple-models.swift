@@ -1,5 +1,5 @@
 // Writes src/lib/apple-models.json: Apple model identifiers ("iPhone18,1") to product names.
-// Run on a Mac with the newest Xcode after Apple ships a device: swift scripts/apple-models.swift
+// Run on a Mac with the newest Xcode after Apple ships a device (check-apple-models.sh says which are missing): swift scripts/apple-models.swift
 
 import Foundation
 import UniformTypeIdentifiers
