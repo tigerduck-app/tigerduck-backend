@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
@@ -38,10 +38,15 @@ subscriptions_v4_router = APIRouter(
 logger = structlog.get_logger(__name__)
 
 
+# Dispatch reads every device's rules for each bulletin.
+MAX_RULES = 100
+Codes = Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=200)]
+
+
 class SubscriptionCreate(BaseModel):
     name: str | None = Field(default=None, max_length=128)
-    orgs: list[str] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
+    orgs: Codes = Field(default_factory=list)
+    tags: Codes = Field(default_factory=list)
     mode: Literal["AND", "OR"] = "AND"
     enabled: bool = True
 
@@ -51,8 +56,8 @@ class SubscriptionPatch(BaseModel):
     # (https://github.com/tigerduck-app/tigerduck-app-android/issues/676).
     base_revision: int | None = Field(default=None, ge=1)
     name: str | None = Field(default=None, max_length=128)
-    orgs: list[str] | None = None
-    tags: list[str] | None = None
+    orgs: Codes | None = None
+    tags: Codes | None = None
     mode: Literal["AND", "OR"] | None = None
     enabled: bool | None = None
 
@@ -110,7 +115,7 @@ async def list_subscriptions(auth: CurrentAuthDep, session: SessionDep):
 
 
 class SubscriptionsPutBody(BaseModel):
-    rules: list[SubscriptionCreate]
+    rules: list[SubscriptionCreate] = Field(max_length=MAX_RULES)
 
 
 @subscriptions_router.put("")
@@ -120,6 +125,8 @@ async def replace_subscriptions(
     """Snapshot-style replacement of this device's rules: soft-delete all
     existing, then insert."""
     device_id = _device_id(auth)
+    # Two at once would each miss the other's rules, and both sets would stay.
+    await lock_sync_state(session, auth.user_id)
     existing = (
         (
             await session.execute(
@@ -161,7 +168,7 @@ class SubscriptionRuleV4(SubscriptionCreate):
 
 
 class SubscriptionsPutV4Body(BaseModel):
-    rules: list[SubscriptionRuleV4]
+    rules: list[SubscriptionRuleV4] = Field(max_length=MAX_RULES)
 
     @model_validator(mode="after")
     def _one_rule_per_client_id(self):
@@ -224,9 +231,19 @@ async def replace_subscriptions_v4(
 async def create_subscription(
     payload: SubscriptionCreate, auth: CurrentAuthDep, session: SessionDep
 ):
+    device_id = _device_id(auth)
+    await lock_sync_state(session, auth.user_id)
+    held = await session.scalar(
+        select(func.count()).where(
+            UserBulletinSubscription.device_id == device_id,
+            UserBulletinSubscription.deleted_at.is_(None),
+        )
+    )
+    if held >= MAX_RULES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="too_many_subscriptions")
     subscription = UserBulletinSubscription(
         user_id=auth.user_id,
-        device_id=_device_id(auth),
+        device_id=device_id,
         name=payload.name,
         orgs=payload.orgs,
         tags=payload.tags,

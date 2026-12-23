@@ -31,6 +31,8 @@ WITH latest AS (
     SELECT semester, course_no, schedule_json FROM term_courses
     WHERE semester = ANY(:terms)
       AND (CAST(:courses AS text[]) IS NULL OR course_no = ANY(:courses))
+      -- An array, which the planner applies before it weighs the term's every course.
+      AND course_no = ANY(ARRAY(SELECT course_no FROM course_changes WHERE term_code = ANY(:terms)))
 )
 SELECT c.*, course_class_days(c.term_code, l.schedule_json, c.start_date,
                               c.end_date, c.excluded_weekdays, c.periods) AS class_days,

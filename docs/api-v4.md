@@ -158,7 +158,7 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 | 405 | `method_not_allowed` (a route this method does not take) |
 | 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions), `sync_off`, `pen_pal_limit`, `pen_pal_unavailable`, `already_pen_pals`, `own_code`, `request_gone`, `paused` |
 | 410 | `api_retired` (+`current_api`), `app_version_retired` |
-| 422 | `invalid_request` (+`fields[{type, loc, msg}]`), `hlc_required`, `add_not_in_courses`, `activity_id_mismatch`, `unknown_namespace` |
+| 422 | `invalid_request` (+`fields[{type, loc, msg}]`), `hlc_required`, `add_not_in_courses`, `activity_id_mismatch`, `unknown_namespace`, `too_many_stored_courses`, `too_many_assignments` |
 | 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts`, `too_many_sync_reports`, `too_many_crash_reports`, `too_many_pen_pal_codes`, `too_many_captcha_reads`, `too_many_evaluation_reports` |
 | 500 | `internal_error` |
 | 503 | `auth_not_configured`, `moodle_unreachable` |

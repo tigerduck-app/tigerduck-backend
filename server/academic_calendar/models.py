@@ -304,17 +304,35 @@ AS $$
 $$
 """
 
-# Each course of each term as its students took it: of its enrolled rows, the
-# latest school row, else the latest row. A query about a course as a whole,
-# rather than one student's row of it, reads the course here.
+# Each course of each term as its students took it: of its enrolled rows, a school row before
+# others, then the class times and rooms a third student reported last, or while no three agree,
+# the ones the most have. A student's upload is their own word, so one alone must neither move a
+# course for everybody nor bring its old times back, and a real change must not wait for the
+# students who no longer open the app. A query about a course as a whole, rather than one
+# student's row of it, reads the course here.
 TERM_COURSES_SQL = """
 CREATE OR REPLACE VIEW term_courses AS
 SELECT DISTINCT ON (semester, course_no)
        semester, course_no, course_name, course_name_en, instructors, credits,
        classroom, classroom_map, schedule_json
-FROM user_courses
-WHERE course_no IS NOT NULL AND enrollment_status = 'enrolled'
-ORDER BY semester, course_no, (source = 'ntust_portal') DESC, updated_at DESC
+FROM (
+    SELECT semester, course_no, course_name, course_name_en, instructors, credits,
+           classroom, classroom_map, schedule_json, source, updated_at,
+           count(*) OVER version AS agreeing,
+           nth_value(updated_at, 3) OVER (
+               version ORDER BY updated_at DESC
+               ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+           ) AS third_at
+    FROM user_courses
+    WHERE course_no IS NOT NULL AND enrollment_status = 'enrolled'
+    WINDOW version AS (
+        PARTITION BY semester, course_no, source = 'ntust_portal',
+                     (SELECT jsonb_object_agg(weekday, periods) FROM course_meetings(schedule_json)),
+                     nullif(classroom, ''), classroom_map
+    )
+) AS taken
+ORDER BY semester, course_no, (source = 'ntust_portal') DESC,
+         third_at DESC NULLS LAST, agreeing DESC, updated_at DESC
 """
 
 # The rules a course change keeps against the course's class times and its

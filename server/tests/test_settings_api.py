@@ -280,3 +280,13 @@ async def test_a_notification_document_from_an_app_with_class_reminders_is_kept(
     v4 = await client.get("/v4/settings/notification", headers=bearer(login))
     assert v4.status_code == 200, v4.text
     assert v4.json()["document"] == document
+
+
+async def test_a_document_far_larger_than_the_apps_write_is_refused(client) -> None:
+    login = await do_login(client)
+    response = await client.put(
+        "/v3/settings/club_subscriptions",
+        json={"document": {"clubs": {"1": "x" * 200_000}}},
+        headers=bearer(login),
+    )
+    assert response.status_code == 422

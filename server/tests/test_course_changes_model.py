@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import text
@@ -403,3 +403,60 @@ async def test_a_course_nobody_takes_has_no_meetings(db_session) -> None:
         ("no_meetings", None, None, None),
     ]
     assert await _violations(db_session, None, kind=None) == []
+
+
+_TIMES = text(
+    "SELECT schedule_json, classroom FROM term_courses WHERE semester = '1151' AND course_no = :no"
+)
+
+
+async def _takes(db_session, student_id: str, schedule, *, minute: int = 0, room: str = "TR-313") -> None:
+    user = User(student_id=student_id)
+    db_session.add(user)
+    await db_session.flush()
+    db_session.add(
+        UserCourse(
+            user_id=user.id, semester="1151", course_key=f"client:1151:{_ROW['course_no']}",
+            course_no=_ROW["course_no"], course_name="x", source="ntust_portal",
+            enrollment_status="enrolled", schedule_json=schedule, classroom=room,
+            updated_at=datetime.now(UTC) + timedelta(minutes=minute),
+        )
+    )
+    await db_session.flush()
+
+
+async def _course(db_session) -> tuple:
+    return tuple((await db_session.execute(_TIMES, {"no": _ROW["course_no"]})).one())
+
+
+async def test_one_upload_does_not_move_a_course_for_its_other_students(db_session) -> None:
+    await _takes(db_session, "b99900011", {"1": ["1"]})
+    await _takes(db_session, "b99900012", {"1": ["1"]})
+    await _takes(db_session, "b99900013", {"5": ["9"]}, minute=1)
+    await _takes(db_session, "b99900014", {"1": ["1"]}, minute=2, room="nowhere")
+
+    assert await _course(db_session) == ({"1": ["1"]}, "TR-313")
+
+
+async def test_new_class_times_three_students_have_replace_the_older_majority(db_session) -> None:
+    for n in range(5):
+        await _takes(db_session, f"b9990002{n}", {"1": ["1"]})
+    for n in range(3):
+        await _takes(db_session, f"b9990003{n}", {"2": ["3"]}, minute=1)
+    assert await _course(db_session) == ({"2": ["3"]}, "TR-313")
+
+    # One upload of the old times afterwards does not bring them back.
+    await _takes(db_session, "b99900040", {"1": ["1"]}, minute=2)
+    assert await _course(db_session) == ({"2": ["3"]}, "TR-313")
+
+
+async def test_one_timetable_written_in_two_ways_counts_together(db_session) -> None:
+    for n in range(3):
+        await _takes(db_session, f"b9990005{n}", {"1": ["1"]})
+    for n, schedule in enumerate(
+        ({"2": ["3", "4"]}, {"2": [4, 3]}, [{"day": 2, "periods": ["3", "4"]}])
+    ):
+        await _takes(db_session, f"b9990006{n}", schedule, minute=n + 1)
+
+    meets = text("SELECT weekday, periods FROM term_courses, course_meetings(schedule_json) WHERE course_no = :no")
+    assert (await db_session.execute(meets, {"no": _ROW["course_no"]})).all() == [(2, ["3", "4"])]

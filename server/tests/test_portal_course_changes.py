@@ -116,7 +116,10 @@ async def term(db_session):
                 instructors=["陳教授"], credits=3, classroom="TR-412",
                 classroom_map={"2-3": "TR-412"}, schedule_json=_DS,
             ),
-            _course(second, "CS2001301", schedule_json=_DS, classroom="TR-412"),
+            _course(
+                second, "CS2001301", schedule_json=_DS, classroom="TR-412",
+                updated_at=datetime(2026, 9, 1, tzinfo=UTC),
+            ),
             _course(third, "CS2001301", semester="1152", schedule_json=_DS),
             _course(third, "EE2005701", course_name="電子學", schedule_json=_EL),
             _course(second, "MA1001703", enrollment_status="dropped", schedule_json=_DS),
@@ -169,6 +172,14 @@ async def test_the_courses_table_lists_each_course_of_the_term_once(term, pool) 
     }
     assert el["meetings"] == [{"day": 1, "periods": ["2", "6"]}]
     assert (el["students"], el["devices"], el["changes"]) == (1, 1, 0)
+
+
+async def test_a_students_odd_periods_do_not_break_the_courses_table(term, pool, db_session) -> None:
+    user = await _user(db_session, "b9")
+    db_session.add(_course(user, "XX1001701", schedule_json={"1": ["9" * 5000, "2"]}))
+    await db_session.commit()
+
+    assert (await list_courses("1151", pool=pool)).status_code == 200
 
 
 async def test_an_unknown_term_is_not_found(term, pool) -> None:
