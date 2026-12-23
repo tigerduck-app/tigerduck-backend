@@ -3,6 +3,7 @@
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/cn"
+import { readStored, writeStored } from "@/lib/storage"
 import { PanelLeftIcon } from "lucide-react"
 import { Slot } from "radix-ui"
 
@@ -77,12 +78,8 @@ function SidebarProvider({
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
   const [_open, _setOpen] = React.useState(() => {
-    try {
-      const collapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY)
-      return collapsed === null ? defaultOpen : collapsed !== "true"
-    } catch {
-      return defaultOpen
-    }
+    const collapsed = readStored(SIDEBAR_COLLAPSED_KEY)
+    return collapsed === null ? defaultOpen : collapsed !== "true"
   })
   const open = openProp ?? _open
   const setOpen = React.useCallback(
@@ -94,32 +91,19 @@ function SidebarProvider({
         _setOpen(openState)
       }
 
-      try {
-        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(!openState))
-      } catch {
-        // Private windows may refuse storage; the sidebar still toggles.
-      }
+      writeStored(SIDEBAR_COLLAPSED_KEY, String(!openState))
     },
     [setOpenProp, open]
   )
 
   const [width, _setWidth] = React.useState(() => {
-    try {
-      const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
-      return saved >= SIDEBAR_WIDTH_MIN && saved <= SIDEBAR_WIDTH_MAX ? saved : SIDEBAR_WIDTH
-    } catch {
-      return SIDEBAR_WIDTH
-    }
+    const saved = Number(readStored(SIDEBAR_WIDTH_KEY))
+    return saved >= SIDEBAR_WIDTH_MIN && saved <= SIDEBAR_WIDTH_MAX ? saved : SIDEBAR_WIDTH
   })
   const setWidth = React.useCallback((value: number | null) => {
     const next = value === null ? SIDEBAR_WIDTH : Math.round(Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, value)))
     _setWidth(next)
-    try {
-      if (value === null) localStorage.removeItem(SIDEBAR_WIDTH_KEY)
-      else localStorage.setItem(SIDEBAR_WIDTH_KEY, String(next))
-    } catch {
-      // Storage blocked: the width lasts for this page only.
-    }
+    writeStored(SIDEBAR_WIDTH_KEY, value === null ? null : String(next))
   }, [])
 
   // Helper to toggle the sidebar.

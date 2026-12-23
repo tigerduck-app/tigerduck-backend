@@ -105,8 +105,8 @@ Run it with `npm run dev:mock` in `portal/web`: every page answers from `src/moc
   `PiiToggle`; the owner, 2026-11-30). One reveal state serves the whole tab: every table's eye
   and the student page's eye show and change it, so a page change keeps it and its countdown. It
   locks again after `REVEAL_IDLE_MS` (60 s) without interaction (pointer move or press, key,
-  wheel, scroll, touch), when the eye is pressed again, or on reload. Each interaction restarts
-  the 60 s. Time with the tab hidden counts as idle, so a tab shown again after more than 60 s is
+  wheel, scroll, touch), or when the eye is pressed again. Each interaction restarts
+  the 60 s, and a reload of the tab within them keeps the names shown. Time with the tab hidden counts as idle, so a tab shown again after more than 60 s is
   locked. While revealed, a ring 4 px outside the eye's outline empties from 12 o'clock over the time left and refills
   on interaction; under reduced motion it moves in 5-second steps. The button has `aria-pressed`
   and the labels "Show student ids" and "Hide student ids"; the ring is `aria-hidden`, and a
@@ -270,25 +270,27 @@ push light counts only accepted and failed (never skipped or cancelled) and says
 Q59, Q66)
 
 One card per app family (Apple: iOS, iPadOS, macOS, watchOS; Android: phones, Wear OS). A bar with
-one segment per minor release, shaded newest (darkest) to oldest; every segment at least 6 px wide
-and a button. Below it the minor releases, the largest open by default, each listing its patch
-versions with build chips ("build 134 · 683") and platform counts, a Details button per version
-(dialog: platforms, builds, OS versions, models, feature switches, last seen), and a "Not reported"
-row. Then the adoption chart and, phase 2, the minimum versions.
+one segment per version, shaded newest (darkest) to oldest, among more than 8 every other one a
+step lighter; every segment at least 6 px wide, or less where
+they would not fit, and a button. Below it one row per version: its builds ("4.1.0 (134,
+135)"), devices, share and a Details button (dialog: platforms, builds, OS versions, models by
+product name, feature switches, last seen; a segment opens the same dialog), and a "Not reported"
+row. Then the adoption chart and, phase 2, the minimum versions. By version since 2026-12-23 (the owner);
+minor releases grouped them before.
 
-- `GET /api/analytics/app-versions` (new) → `VersionsResponse`: families → minors → versions →
+- `GET /api/analytics/app-versions` (new) → `VersionsResponse`: families → versions →
   builds and platforms, plus `not_reported`. Counts signed-in, non-deleted devices by the version
-  stored on `user_devices`. An F-Droid build ("4.1.0-fdroid") is its own version row under its
-  minor. A build of `null` is "unknown" (Q15).
+  stored on `user_devices`. An F-Droid build ("4.1.0-fdroid") is its own version row.
+  A build of `null` is "unknown" (Q15).
 - `GET /api/analytics/app-versions/{family}/{version}` (new; replaces today's per-platform detail)
   → `VersionDetail`. Every share is out of the version's devices.
 - `GET /api/analytics/app-versions/daily?family=&days=7|30|90` (new) → `{ family, since, days: [{
   day,
-  minors: { "4.1": 812, ... } }] }`. "Active" is a sign-in, refresh or sync that Taipei day (Q66),
+  versions: { "4.2.10": 812, ... } }] }`. "Active" is a sign-in, refresh or sync that Taipei day (Q66),
   read from `device_active_days`, which keeps each device's day with its version and channel
   (see 4). `since` is the first recorded day with a version; the chart shows "Since <date>" and
   draws only the days from then on: every day of the range, one with no active device at 0, and
-  every minor of the range on each day.
+  every version of the range on each day.
 Minimum versions (phase 2) is one table with a row per channel the backend lists: icon, name,
 current minimum (who set it and when on hover), the newest version seen in 14 days, a readiness bar
 and a select with Save. Every option of the select reads "version · blocked · share", for example
@@ -941,7 +943,7 @@ R11, R12 and R24's daily aggregate tables (the phase 2 trend cards) come from
   10-minute point; an account on two families counts once overall; repeated requests in one bucket
   write one row; deleted accounts leave `total` from their deletion on; 422 for interval 20. Review
   stats: rates from the decisions of the last 30 days only.
-- Versions (2.2): grouping by family and minor with F-Droid rows; `null` builds; Watch and Wear OS
+- Versions (2.2): grouping by family and version with F-Droid rows; `null` builds; Watch and Wear OS
   in their family; the daily table is written once per device per Taipei day; R9 counts per route.
 - Minimum versions: an option's `blocked` equals the active devices the gate then refuses; a new
   channel in the list needs no other change; 422 without a reason; 409 when the minimum is not

@@ -1,6 +1,6 @@
 """The portal's App versions page (docs/portal/MOCK-SPEC.md 2.2): signed-in
 devices by stored version, one version's split, and the active devices per
-Taipei day by minor release, run against the server's tables. In the server
+Taipei day by version, run against the server's tables. In the server
 suite for the reason test_portal_sync_job_retry.py gives."""
 
 from __future__ import annotations
@@ -54,9 +54,6 @@ async def test_versions_order_numerically_with_fdroid_after_play() -> None:
     assert sorted(versions, key=routes.version_key, reverse=True) == [
         "4.10.0", "4.9.2", "4.2", "4.1.0-fdroid", "4.1.0", "4.\u00b2", "beta",
     ]
-    assert [routes.minor_of(v) for v in ("4.1.0-fdroid", "4.10.3", "beta", "\u0664.\u0661")] == [
-        "4.1", "4.10", "beta", "\u0664.\u0661",
-    ]
 
 
 async def test_families_are_the_servers(pool) -> None:
@@ -77,7 +74,7 @@ async def test_families_are_the_servers(pool) -> None:
     assert {r["channel"]: r["family"] for r in rows} == channels
 
 
-async def test_signed_in_devices_by_family_minor_version_and_build(pool, db_session) -> None:
+async def test_signed_in_devices_by_family_version_and_build(pool, db_session) -> None:
     await _devices(
         db_session,
         {"platform": "ios", "app_version": "4.1.0", "app_build": "134"},
@@ -98,17 +95,15 @@ async def test_signed_in_devices_by_family_minor_version_and_build(pool, db_sess
     body = await routes.app_versions(pool)
     apple, android = body["families"]
     assert (apple["family"], apple["devices"], apple["not_reported"]) == ("apple", 5, 1)
-    assert [m["minor"] for m in apple["minors"]] == ["4.10", "4.1"]
-    [v410] = apple["minors"][0]["versions"]
+    v410, v41 = apple["versions"]
     assert (v410["version"], v410["devices"]) == ("4.10.0", 1)
-    [v41] = apple["minors"][1]["versions"]
+    assert (v41["version"], v41["devices"]) == ("4.1.0", 3)
     assert v41["builds"] == [{"build": "134", "devices": 2}, {"build": None, "devices": 1}]
     assert v41["platforms"] == [
         {"platform": "ios", "devices": 2}, {"platform": "watchos", "devices": 1},
     ]
     assert (android["devices"], android["not_reported"]) == (3, 0)
-    assert [m["minor"] for m in android["minors"]] == ["4.1", "4.0"]
-    assert [v["version"] for v in android["minors"][0]["versions"]] == ["4.1.0-fdroid", "4.1.0"]
+    assert [v["version"] for v in android["versions"]] == ["4.1.0-fdroid", "4.1.0", "4.0.3"]
 
 
 async def test_one_version_split(pool, db_session) -> None:
@@ -146,7 +141,7 @@ async def test_a_version_no_device_has_is_not_found(pool, db_session) -> None:
     assert missing.value.status_code == 404
 
 
-async def test_daily_active_devices_by_minor_since_the_record_began(pool, db_session) -> None:
+async def test_daily_active_devices_by_version_since_the_record_began(pool, db_session) -> None:
     phone, watch, pixel, old = await _devices(
         db_session,
         {"platform": "ios"}, {"platform": "watchos"}, {"platform": "android"}, {"platform": "ios"},
@@ -168,20 +163,22 @@ async def test_daily_active_devices_by_minor_since_the_record_began(pool, db_ses
 
     body = await routes.daily(pool, "apple", 7)
     assert body["since"] == TODAY - timedelta(days=20)
-    # Every day of the week, and 4.1, first seen today, has a series from the first day on.
+    # Every day of the week, and 4.1.0, first seen today, has a series from the first day on.
     assert [d["day"] for d in body["days"]] == [TODAY - timedelta(days=n) for n in range(6, -1, -1)]
-    assert body["days"][0] == {"day": TODAY - timedelta(days=6), "minors": {"4.1": 0, "4.0": 0}}
+    assert body["days"][0] == {"day": TODAY - timedelta(days=6), "versions": {"4.1.0": 0, "4.0.3": 0}}
     assert body["days"][-2:] == [
-        {"day": TODAY - timedelta(days=1), "minors": {"4.1": 0, "4.0": 1}},
-        {"day": TODAY, "minors": {"4.1": 1, "4.0": 1}},
+        {"day": TODAY - timedelta(days=1), "versions": {"4.1.0": 0, "4.0.3": 1}},
+        {"day": TODAY, "versions": {"4.1.0": 1, "4.0.3": 1}},
     ]
-    assert list(body["days"][0]["minors"]) == ["4.1", "4.0"]
+    assert list(body["days"][0]["versions"]) == ["4.1.0", "4.0.3"]
     month = await routes.daily(pool, "apple", 30)
     # From the day the record began, not 30 days back.
     assert len(month["days"]) == 21
-    assert month["days"][0] == {"day": TODAY - timedelta(days=20), "minors": {"4.1": 0, "4.0": 1}}
+    assert month["days"][0] == {
+        "day": TODAY - timedelta(days=20), "versions": {"4.1.0": 0, "4.0.3": 0, "4.0.0": 1},
+    }
     android = await routes.daily(pool, "android", 7)
-    assert android["days"] == [{"day": TODAY, "minors": {"4.1": 1}}]
+    assert android["days"] == [{"day": TODAY, "versions": {"4.1.0-fdroid": 1}}]
 
 
 async def test_a_range_with_no_active_device_still_has_its_days(pool, db_session) -> None:
@@ -193,7 +190,7 @@ async def test_a_range_with_no_active_device_still_has_its_days(pool, db_session
     body = await routes.daily(pool, "apple", 7)
 
     assert body["days"] == [
-        {"day": TODAY - timedelta(days=n), "minors": {}} for n in range(6, -1, -1)
+        {"day": TODAY - timedelta(days=n), "versions": {}} for n in range(6, -1, -1)
     ]
     assert (await routes.daily(pool, "android", 7))["days"] == []
 

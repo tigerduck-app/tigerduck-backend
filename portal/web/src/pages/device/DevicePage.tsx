@@ -12,7 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState, ErrorAlert, FormDialog, PageHeading, Panel } from "@/components/page";
 import { api, ApiError, errorText } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
-import { platformLabel } from "@/lib/platform";
+import { modelLabel, platformLabel } from "@/lib/platform";
 import { PageFrame } from "@/shell/Page";
 import { deviceName, when } from "@/pages/student/format";
 import { Timeline } from "@/pages/student/Timeline";
@@ -59,7 +59,7 @@ export function DevicePage() {
             <Panel title="Device" className="flex-[2_1_420px]">
               <dl className="grid grid-cols-[140px_1fr] gap-x-4 gap-y-2 px-6 py-5 text-[13px] phone:grid-cols-[110px_1fr] phone:px-4">
                 <dt className="text-ink-3">Model</dt>
-                <dd>{d.model}</dd>
+                <dd title={d.model}>{modelLabel(d.model)}</dd>
                 <dt className="text-ink-3">App</dt>
                 <dd className="tabular-nums">
                   {d.app_version ?? "Not reported"} <span className="text-ink-3">({d.app_build ?? "unknown"})</span>

@@ -1,5 +1,5 @@
 """App versions: signed-in devices by the app version stored for each, one
-version's split, and the active devices per Taipei day by minor release
+version's split, and the active devices per Taipei day by version
 (docs/portal/MOCK-SPEC.md 2.2).
 """
 from __future__ import annotations
@@ -63,8 +63,7 @@ SELECT count(*) {ACCOUNT_DEVICES} WHERE ud.deleted_at IS NULL AND {FAMILY_SQL} =
 # had (server/auth/activity.py); a day from before versions were kept has none.
 _DAILY_FAMILY = "CASE WHEN d.channel = 'apple' THEN 'apple' WHEN d.channel LIKE 'android%' THEN 'android' END"
 _DAILY_SQL = f"""
-SELECT d.day, COALESCE(substring(d.app_version FROM '^[0-9]+(?:\\.[0-9]+)?'), d.app_version) AS minor,
-       count(*) AS devices
+SELECT d.day, d.app_version AS version, count(*) AS devices
 FROM device_active_days d
 WHERE d.app_version IS NOT NULL AND {_DAILY_FAMILY} = $1 AND d.day > $2
 GROUP BY 1, 2
@@ -87,38 +86,19 @@ def version_key(version: str) -> tuple:
     return tuple(int(p) if p.isascii() and p.isdigit() else 0 for p in parts), version
 
 
-def minor_of(version: str) -> str:
-    """ "4.1.0-fdroid" -> "4.1", as `minorOf` in portal/web/src/lib/version.ts."""
-    match = re.match(r"\d+(\.\d+)?", version, re.ASCII)
-    return match.group(0) if match else version
-
-
 def _counted(counter: Counter, name: str) -> list[dict]:
     return [{name: key, "devices": n} for key, n in counter.most_common()]
 
 
 def _family_tree(rows: list) -> dict[str, dict]:
-    """families -> minors -> versions -> builds and platforms, newest first."""
+    """families -> versions -> builds and platforms, newest first."""
     out = {}
     for family in FAMILIES:
         own = [r for r in rows if r["family"] == family]
-        reported = [r for r in own if r["version"]]
-        minors = {}
-        for r in reported:
-            minors.setdefault(minor_of(r["version"]), []).append(r)
         out[family] = {
             "family": family,
             "devices": sum(r["devices"] for r in own),
-            "minors": [
-                {
-                    "minor": minor,
-                    "devices": sum(r["devices"] for r in minor_rows),
-                    "versions": _versions(minor_rows),
-                }
-                for minor, minor_rows in sorted(
-                    minors.items(), key=lambda kv: version_key(kv[0]), reverse=True
-                )
-            ],
+            "versions": _versions([r for r in own if r["version"]]),
             "not_reported": sum(r["devices"] for r in own if not r["version"]),
         }
     return out
@@ -165,17 +145,17 @@ async def daily(
         since = await conn.fetchval(_SINCE_SQL, family)
     by_day: dict = {}
     for r in rows:
-        by_day.setdefault(r["day"], {})[r["minor"]] = r["devices"]
-    # Every day of the range since the record began names every minor of the
+        by_day.setdefault(r["day"], {})[r["version"]] = r["devices"]
+    # Every day of the range since the record began names every version of the
     # range, as the chart takes its series from the first day and draws each
     # day it is given.
-    minors = sorted({r["minor"] for r in rows}, key=version_key, reverse=True)
+    versions = sorted({r["version"] for r in rows}, key=version_key, reverse=True)
     first = max(today - timedelta(days=days - 1), since or today)
     return {
         "family": family,
         "since": since or today,
         "days": [
-            {"day": day, "minors": {m: by_day.get(day, {}).get(m, 0) for m in minors}}
+            {"day": day, "versions": {v: by_day.get(day, {}).get(v, 0) for v in versions}}
             for day in (first + timedelta(days=n) for n in range((today - first).days + 1))
         ]
         if since

@@ -8,7 +8,7 @@ import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import { DialogIcon, ErrorAlert, FormDialog } from "@/components/page";
 import type { ListPage } from "@/components/list-table";
-import { platformLabel } from "@/lib/platform";
+import { modelLabel, platformLabel } from "@/lib/platform";
 import type { DeviceListRow, DeviceQuery } from "@/pages/devices/types";
 import { errorText } from "./format";
 
@@ -190,7 +190,7 @@ export function AddMembersDialog({
                               <td className="px-3 py-2.5 font-mono text-[13px]">{d.student_id ?? "—"}</td>
                               <td className="whitespace-nowrap px-3 py-2.5 font-medium">{d.display_name ?? "—"}</td>
                               <td className="py-2.5 pl-3 pr-3.5 text-ink-2 max-[720px]:hidden">
-                                {d.model || platformLabel(d.platform)}
+                                {modelLabel(d.model) || platformLabel(d.platform)}
                               </td>
                             </tr>
                           );

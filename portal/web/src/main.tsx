@@ -5,6 +5,8 @@ import { BrowserRouter } from "react-router-dom";
 import { Check, Info, TriangleAlert, X } from "lucide-react";
 import { Toaster } from "sonner";
 import { App } from "./App";
+// Counts the reveal down on every page, after a reload too.
+import "./lib/reveal";
 import "./index.css";
 
 // A tab open across a deploy asks for page chunks the deploy removed; a reload

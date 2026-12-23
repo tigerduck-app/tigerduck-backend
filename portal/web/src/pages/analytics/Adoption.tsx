@@ -1,4 +1,4 @@
-// Daily adoption by minor release (Q14, Q66): devices that made a signed-in
+// Daily adoption by version (Q14, Q66): devices that made a signed-in
 // request on each Taipei day, stacked newest on top. History starts when the
 // record did; the chart says so.
 
@@ -11,10 +11,10 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ErrorAlert } from "@/components/page";
 import { useTheme } from "@/hooks/use-theme";
 import { api, errorText } from "@/lib/api";
-import { compareVersions } from "@/lib/version";
+import { compareVersions, versionLabel } from "@/lib/version";
 import { fullDate, monthDay } from "@/lib/format";
 import { Card } from "@/pages/status/Card";
-import { minorColor } from "./VersionsPage";
+import { versionColor } from "./VersionsPage";
 import { FAMILY_NAME } from "./VersionDialog";
 import type { AppFamily, VersionsDaily } from "./types";
 
@@ -30,13 +30,13 @@ export function Adoption() {
     placeholderData: keepPreviousData,
   });
   const d = daily.data;
-  const minors = d ? Object.keys(d.days[0]?.minors ?? {}).sort((a, b) => compareVersions(b, a)) : [];
-  // Keyed by position: a minor is whatever an app reported.
-  const key = (i: number) => `m${i}`;
-  const config = Object.fromEntries(minors.map((m, i) => [key(i), { label: m, color: minorColor(family, i, minors.length, dark) }])) satisfies ChartConfig;
-  const data = d?.days.map((x) => ({ day: x.day, ...Object.fromEntries(minors.map((m, i) => [key(i), x.minors[m] ?? 0])) })) ?? [];
+  const versions = d ? Object.keys(d.days[0]?.versions ?? {}).sort((a, b) => compareVersions(b, a)) : [];
+  // Keyed by position: a version is whatever an app reported.
+  const key = (i: number) => `v${i}`;
+  const config = Object.fromEntries(versions.map((v, i) => [key(i), { label: versionLabel(v), color: versionColor(family, i, versions.length, dark) }])) satisfies ChartConfig;
+  const data = d?.days.map((x) => ({ day: x.day, ...Object.fromEntries(versions.map((v, i) => [key(i), x.versions[v] ?? 0])) })) ?? [];
   const last = d?.days.at(-1);
-  const total = last ? Object.values(last.minors).reduce((s, n) => s + n, 0) : 0;
+  const total = last ? Object.values(last.versions).reduce((s, n) => s + n, 0) : 0;
 
   return (
     <Card
@@ -66,14 +66,14 @@ export function Adoption() {
           config={config}
           className="aspect-auto h-[280px] w-full"
           role="img"
-          aria-label={`${FAMILY_NAME[family]} active devices per day by minor release since ${d.since}; ${total} on ${last?.day}`}
+          aria-label={`${FAMILY_NAME[family]} active devices per day by version since ${d.since}; ${total} on ${last?.day}`}
         >
           <AreaChart data={data} margin={{ left: 0, right: 8, top: 8 }}>
             <CartesianGrid vertical={false} />
             <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={32} tickFormatter={(v: string) => monthDay(v, true)} />
             <YAxis tickLine={false} axisLine={false} width={40} />
             <ChartTooltip content={<ChartTooltipContent indicator="dot" labelFormatter={(v) => monthDay(String(v), true)} />} />
-            {minors.map((_, i) => key(i)).reverse().map((k) => (
+            {versions.map((_, i) => key(i)).reverse().map((k) => (
               <Area key={k} dataKey={k} stackId="v" type="monotone" fill={config[k].color} stroke={config[k].color} fillOpacity={0.85} isAnimationActive={false} />
             ))}
           </AreaChart>
@@ -83,11 +83,11 @@ export function Adoption() {
       )}
       {d && (
         <ul aria-label="Legend" className="flex flex-wrap gap-x-3.5 gap-y-1.5 text-xs text-ink-2">
-          {minors.map((m, i) => (
-            <li key={m} className="flex items-center gap-1.5">
+          {versions.map((v, i) => (
+            <li key={v} className="flex items-center gap-1.5">
               <span aria-hidden="true" className="size-3 rounded-[3px]" style={{ background: config[key(i)].color }} />
-              {m}
-              <span className="tabular-nums text-ink-3">{last?.minors[m]?.toLocaleString("en-US")}</span>
+              {versionLabel(v)}
+              <span className="tabular-nums text-ink-3">{last?.versions[v]?.toLocaleString("en-US")}</span>
             </li>
           ))}
         </ul>
