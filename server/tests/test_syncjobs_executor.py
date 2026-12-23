@@ -61,7 +61,7 @@ from server.syncjobs.moodle_client import (
 )
 from server.tests.conftest import PRODUCTION_SECRETS
 from server.syncjobs.policies import DEFAULT_POLICIES, ensure_default_policies
-from server.syncjobs.provisioning import list_assignments_now, lock_assignments_job
+from server.syncjobs.provisioning import list_assignments_now
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -1994,8 +1994,7 @@ async def test_assignments_turned_on_during_the_probe_are_listed_again_at_once(
         nonlocal probes
         probes += 1
         if probes == 1:
-            held = await lock_assignments_job(db_session, job.user_id)
-            list_assignments_now(held, datetime.now(UTC))
+            await list_assignments_now(db_session, job.user_id)
             await db_session.commit()
         return {}
 

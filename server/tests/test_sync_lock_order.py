@@ -38,12 +38,17 @@ async def _statements(client, request) -> list[str]:
     def record(_conn, _cursor, statement, *_args) -> None:
         seen.append(statement)
 
+    def committed(_conn) -> None:
+        seen.append("COMMIT")
+
     engine = client.app.state.engine.sync_engine
     event.listen(engine, "before_cursor_execute", record)
+    event.listen(engine, "commit", committed)
     try:
         response = await request()
     finally:
         event.remove(engine, "before_cursor_execute", record)
+        event.remove(engine, "commit", committed)
     assert response.status_code in (200, 204), response.text
     return seen
 
@@ -121,18 +126,18 @@ async def test_a_preference_update_takes_the_sync_lock_before_the_device_row(cli
     assert lock < device
 
 
-async def test_a_preference_update_locks_the_user_the_job_and_the_sync_state_in_order(client) -> None:
-    """A job run holds its job row while it waits for the sync lock, and an
-    account's deletion holds the user's row while it waits for the job."""
+async def test_turning_assignments_on_locks_the_job_with_nothing_else_held(client) -> None:
+    """A job run locks its job before the sync state, and an assignment
+    upload after it."""
     headers = bearer(await _seeded(client))
+    off = {"sync_assignments": False, "sync_assignment_reminders": False}
+    url = "/v3/devices/iphone-abc/preferences"
+    await client.patch(url, headers=headers, json=off)
     statements = await _statements(
-        client,
-        lambda: client.patch(
-            "/v3/devices/iphone-abc/preferences", headers=headers, json={"sync_assignments": True}
-        ),
+        client, lambda: client.patch(url, headers=headers, json={"sync_assignments": True})
     )
-    locks = [re.search(r"FROM (\w+)", s).group(1) for s in statements if "FOR UPDATE" in s or "FOR KEY SHARE" in s]
-    assert locks[:3] == ["users", "sync_jobs", "user_sync_state"]
+    job = next(i for i, s in enumerate(statements) if "FROM sync_jobs" in s and "FOR UPDATE" in s)
+    assert statements[job - 1] == "COMMIT"
 
 
 async def test_a_sign_in_takes_the_sync_jobs_before_the_device_row(client) -> None:
