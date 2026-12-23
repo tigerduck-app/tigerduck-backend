@@ -14,7 +14,7 @@ from server.db import SessionDep
 from server.push.sync_trigger import enqueue_sync_trigger
 from server.sync.changelog import append_change, lock_sync_state
 from server.sync.sizes import CourseJson, CourseMap, Instructors
-from server.sync import membership, next_term_copies
+from server.sync import membership, next_term_copies, withdrawn_courses
 from server.sync.merge import (
     OLDEST,
     ArrivalDep,
@@ -85,6 +85,9 @@ class CourseUploadRequest(BaseModel):
     roster_terms: list[Annotated[str, Field(max_length=16)]] = Field(
         default_factory=list, max_length=8
     )
+    # The courses the school's list marks as withdrawn from in the second
+    # round, which are not in `courses`. None from an app that cannot tell.
+    withdrawn_courses: list[CourseUploadItem] | None = Field(default=None, max_length=500)
 
 
 class CourseUploadV4Request(BaseModel):
@@ -96,6 +99,7 @@ class CourseUploadV4Request(BaseModel):
     roster_terms: list[Annotated[str, Field(max_length=16)]] = Field(
         default_factory=list, max_length=8
     )
+    withdrawn_courses: list[CourseUploadItem] | None = Field(default=None, max_length=500)
 
     @model_validator(mode="before")
     @classmethod
@@ -128,10 +132,16 @@ async def upload_courses(
         adds[add.course_key] = max(stamp, adds.get(add.course_key, stamp))
     # Before any row: the override writes take it first too.
     state = await lock_sync_state(session, auth.user_id)
+    # A course the upload lists as taken is one, whatever else it says of it.
+    withdrawn = [
+        c for c in payload.withdrawn_courses or ()
+        if f"client:{c.semester}:{c.course_no}" not in payload_keys
+    ]
     revision_before_refusal = state.current_revision
     copies = await next_term_copies.refuse(
         session, auth.user_id, payload.courses,
         by_hand={a.course_key for a in payload.adds} | set(payload.force_keys), now=now, state=state,
+        withdrawn=withdrawn,
     )
     if copies:
         payload.courses = [
@@ -140,13 +150,17 @@ async def upload_courses(
         payload_keys -= copies
 
     existing_rows = (await session.execute(
-        select(UserCourse.course_key, UserCourse.source, UserCourse.enrollment_status).where(
+        select(
+            UserCourse.course_key, UserCourse.source, UserCourse.enrollment_status,
+            withdrawn_courses.withdrawn_rows().label("withdrawn"),
+        ).where(
             UserCourse.user_id == auth.user_id
         )
     )).all()
     existing_sources = {r.course_key: r.source for r in existing_rows}
     existing_keys = set(existing_sources)
-    if payload_keys - existing_keys and len(existing_keys | payload_keys) > MAX_COURSES:
+    sent_keys = payload_keys | {f"client:{c.semester}:{c.course_no}" for c in withdrawn}
+    if sent_keys - existing_keys and len(existing_keys | sent_keys) > MAX_COURSES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="too_many_stored_courses")
 
     added_at: dict[str, datetime] = {}
@@ -233,9 +247,14 @@ async def upload_courses(
     # Only a roster or a hand-add sets a course's enrollment: other lists can
     # be stale or partial, and would bring back a dropped course.
     roster_terms = set(payload.roster_terms)
-    enrol = set(added_at) | {
+    enrol = {
         f"client:{c.semester}:{c.course_no}" for c in payload.courses if c.semester in roster_terms
     }
+    if payload.withdrawn_courses is None:
+        # An app that cannot tell lists a withdrawn course as any other, so
+        # its roster takes no mark back.
+        enrol -= {r.course_key for r in existing_rows if r.withdrawn}
+    enrol |= set(added_at)
     upserted = 0
     skipped = len(copies)
     uploaded_keys: set[str] = set()
@@ -273,6 +292,7 @@ async def upload_courses(
                 if course_key in enrol
                 else stored.enrollment_status
             ),
+            "withdrawn": False if course_key in enrol else stored.withdrawn,
         }
         stmt = (
             pg_insert(UserCourse)
@@ -311,6 +331,8 @@ async def upload_courses(
         await session.execute(stmt)
         upserted += 1
 
+    # Before the roster below, which would take these as dropped alone.
+    withdrawn_keys = await withdrawn_courses.store(session, auth.user_id, auth.device_id, withdrawn, now)
     # A roster leaves out the term's courses the student dropped or withdrew
     # from. A course added by hand, hidden or reset stays, and a term
     # the upload lists no school course of is no roster.
@@ -371,13 +393,14 @@ async def upload_courses(
         }
         new_keys |= (set(added_at) | by_school) & uploaded_keys
     # A change of enrollment changes it too: the apps read the status there.
-    new_keys |= dropped_keys | re_enrolled
+    new_keys |= dropped_keys | re_enrolled | withdrawn_keys
     logger.info(
         "sync.upload_courses",
         user_id=str(auth.user_id),
         device_id=str(auth.device_id) if auth.device_id else None,
         upserted=upserted,
         dropped=len(dropped_keys),
+        withdrawn=len(withdrawn_keys),
         new=len(new_keys),
         uploaded=len(uploaded_keys),
     )
@@ -533,6 +556,7 @@ async def upload_courses_v4(
         courses=payload.courses,
         adds=payload.adds,
         roster_terms=payload.roster_terms,
+        withdrawn_courses=payload.withdrawn_courses,
     )
     answer = await upload_courses(
         shared, auth, session, request, background_tasks, speaks_clock=True, now=now

@@ -18,6 +18,7 @@ from server.sync.models import (
     UserCourseOverride,
     UserSettingsDocument,
 )
+from server.sync.withdrawn_courses import is_withdrawn
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -47,6 +48,7 @@ def course_to_dict(c: UserCourse) -> dict:
         "schedule_json": c.schedule_json,
         "classroom_map": c.classroom_map,
         "enrollment_status": c.enrollment_status,
+        "withdrawn": is_withdrawn(c),
         "fetched_at": _iso(c.fetched_at),
         "updated_at": _iso(c.updated_at),
         "version": c.version,

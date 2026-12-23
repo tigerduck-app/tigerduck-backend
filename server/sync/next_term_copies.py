@@ -33,6 +33,7 @@ from server.sync.models import (
     UserCourseTombstone,
     UserSyncState,
 )
+from server.sync.withdrawn_courses import withdrawn_rows
 
 
 def next_regular_term(code: str) -> str | None:
@@ -52,11 +53,14 @@ async def refuse(
     by_hand: set[str],
     now: datetime,
     state: UserSyncState,
+    withdrawn: Iterable = (),
 ) -> set[str]:
     """The keys of `courses` that copy the term in session into the next
     term, each tombstoned and its stored row, if any, deleted. `courses`
     are upload items (`semester`, `course_no`); keys in `by_hand`, and
-    courses stored as added by hand, stay."""
+    courses stored as added by hand, stay. So does a course the student
+    withdrew from this term, by its row or `withdrawn`, upload items too: they
+    may take it again next term."""
     current = await current_term_code(session, now)
     upcoming = next_regular_term(current) if current else None
     if upcoming is None:
@@ -77,6 +81,12 @@ async def refuse(
                 model.user_id == user_id, model.semester == current, model.course_no.in_(asked)
             )
         )).all())
+    held -= {c.course_no for c in withdrawn if c.semester == current}
+    held -= set((await session.scalars(
+        select(UserCourse.course_no).where(
+            UserCourse.user_id == user_id, UserCourse.semester == current, withdrawn_rows()
+        )
+    )).all())
     held -= set((await session.scalars(
         select(UserCourse.course_no).where(
             UserCourse.user_id == user_id,
