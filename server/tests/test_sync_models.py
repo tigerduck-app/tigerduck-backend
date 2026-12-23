@@ -14,7 +14,6 @@ from server.sync.models import (
     UserAssignmentOverride,
     UserCourse,
     UserCourseOverride,
-    UserCourseSkippedDate,
 )
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -27,7 +26,7 @@ async def make_user(db_session) -> User:
     return user
 
 
-async def test_course_with_override_and_skipped_date_round_trip(db_session) -> None:
+async def test_course_with_override_round_trip(db_session) -> None:
     user = await make_user(db_session)
     course = UserCourse(
         user_id=user.id,
@@ -47,13 +46,6 @@ async def test_course_with_override_and_skipped_date_round_trip(db_session) -> N
             user_course_id=course.id,
             color_hex="#FF8800",
             color_hex_updated_at=datetime.now(UTC),
-        )
-    )
-    db_session.add(
-        UserCourseSkippedDate(
-            user_id=user.id,
-            user_course_id=course.id,
-            skipped_on=date(2026, 6, 12),
         )
     )
     await db_session.commit()

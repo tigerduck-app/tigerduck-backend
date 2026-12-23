@@ -28,7 +28,7 @@ export type Snapshot = {
 
 const GROUPS: [string, string[]][] = [
   ["Sync", ["sync_log_entries", "sync_jobs", "sync_runs", "user_sync_state", "user_change_log"]],
-  ["Bulletins", ["user_bulletin_states", "user_bulletin_subscriptions", "bulletin_user_matches"]],
+  ["Bulletins", ["user_bulletin_subscriptions", "bulletin_user_matches"]],
   ["Push", ["push_jobs", "push_deliveries", "device_push_tokens"]],
   ["Assignments", ["user_assignments", "user_assignment_overrides"]],
   [
@@ -36,7 +36,6 @@ const GROUPS: [string, string[]][] = [
     [
       "user_courses",
       "user_course_overrides",
-      "user_course_skipped_dates",
       "user_course_tombstones",
       "user_course_rosters",
       "user_semester_resets",

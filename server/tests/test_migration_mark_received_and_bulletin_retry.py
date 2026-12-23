@@ -13,6 +13,8 @@ from server.tests.conftest import _alembic
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 BEFORE = "cc54925b7852"
+# The next revision drops tables that running the ones since BEFORE again needs.
+AFTER = "d7a3c9e1f5b8"
 PREVIOUS_RELEASE = "ddf188f91a15"
 
 _DONE_MARK = """
@@ -64,7 +66,7 @@ async def test_upgrade_backfills_marks_again_after_a_rollback_and_downgrade_drop
         async with engine.begin() as conn:
             await conn.execute(text(_DONE_MARK))
 
-        _alembic(migration_db_url, "upgrade", "head")
+        _alembic(migration_db_url, "upgrade", AFTER)
         async with engine.begin() as conn:
             for table, columns in _NEW_COLUMNS.items():
                 assert columns <= await _columns(conn, table)
@@ -80,7 +82,7 @@ async def test_upgrade_backfills_marks_again_after_a_rollback_and_downgrade_drop
             assert await _received_lags(conn)
 
         _alembic(migration_db_url, "stamp", PREVIOUS_RELEASE)
-        _alembic(migration_db_url, "upgrade", "head")
+        _alembic(migration_db_url, "upgrade", AFTER)
         async with engine.begin() as conn:
             assert not await _received_lags(conn)
 

@@ -87,7 +87,6 @@ async def test_sync_job_roundtrip_and_unique_per_user_type(db_session):
     assert job.status == SyncJobStatus.pending.value
     assert job.priority == 100
     assert job.attempts == 0
-    assert job.cursor == {}
     assert job.run_after is not None
 
     db_session.add(

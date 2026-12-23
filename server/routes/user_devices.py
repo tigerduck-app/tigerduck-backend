@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import uuid
 from datetime import UTC, datetime
 from typing import NoReturn
 
@@ -134,9 +135,11 @@ async def register_anonymous_device(
     as the device's last announce.
 
     Scope is kept narrow: this endpoint may create a row, refresh its token,
-    and carry its owner's push preference. It never rewrites `user_id` and
-    never touches `linked_user_id` — the signed-in path owns that, and
-    clearing it would double-push every bulletin.
+    and carry its owner's push preference. It never rewrites `user_id`, and
+    clears `linked_user_id` only when it takes a secret or a token without
+    the secret or a stored token to show for it — the signed-in path owns the
+    link, and until its next register sets it again every bulletin is pushed
+    twice.
 
     `server_push_enabled` is honoured in both directions. The app is the
     only thing that knows the setting while signed out, so it has to be able
@@ -212,13 +215,17 @@ async def register_anonymous_device(
         access = _anonymous_access(existing, payload, token, required=required)
         if access not in _ANONYMOUS_GRANTS:
             refuse_secret(payload.device_id, access)
+        proven = access == "owner" or (token is not None and _holds_token(existing, token))
+        takes_token = bool(token) and (access != "limited" or not _delivery_token(existing))
+        if not proven and (access == "claim" or takes_token):
+            existing.linked_user_id = None
         if access == "claim":
             existing.secret_hash = _secret_hash(secret)
             logger.info("device.secret_bound", device_id=payload.device_id, reason="claimed")
         # An absent token means "nothing new to report", not "drop the one you
         # have": FCM only hands over a token once it is ready. Without a
         # secret, only a row with no delivery token takes one.
-        if token and (access != "limited" or not _delivery_token(existing)):
+        if takes_token:
             if is_android:
                 existing.pts_token_hex = token
             else:
@@ -318,6 +325,7 @@ async def register_device(
     """Upsert the calling user's device (and optionally one push token).
     Idempotent — called on every app launch."""
     now = datetime.now(UTC)
+    await _sign_out_previous_student(session, auth.user_id, payload, now)
     find = select(UserDevice).where(
         UserDevice.user_id == auth.user_id,
         UserDevice.client_device_id == payload.client_device_id,
@@ -382,15 +390,22 @@ async def register_device(
     # (same client device id), mark it as linked so the anonymous bulletin
     # fan-out stops double-pushing to it. `client_device_id` is the
     # client's word, so the row is linked only for the app that owns it:
-    # by its secret, or by a token it stores when it has no secret.
+    # by its secret, or by a token it stores when it has no secret. A link
+    # another student still has is `_sign_out_previous_student`'s to clear;
+    # one set since is taken over by the next register.
     anonymous = (
         await session.execute(
             select(DeviceRegistration)
             .where(DeviceRegistration.device_id == payload.client_device_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
-    if anonymous is not None and _may_link(anonymous, payload):
+    if (
+        anonymous is not None
+        and anonymous.linked_user_id in (None, auth.user_id)
+        and _may_link(anonymous, payload)
+    ):
         anonymous.linked_user_id = auth.user_id
 
     logger.info(
@@ -406,6 +421,62 @@ async def register_device(
     return DeviceRegisterV3Response(
         device_id=str(device.id), push_token_id=push_token_id
     )
+
+
+async def _sign_out_previous_student(
+    session: AsyncSession, user_id: uuid.UUID, payload: DeviceRegisterV3Request, now: datetime
+) -> None:
+    """Sign out the student the device's anonymous registration is linked to,
+    whose own sign-out never arrived, and clear the link. `client_device_id`
+    is the client's word, so only the app that owns the registration does
+    this, as only it sets the link. A student who signed in later stays, link
+    included: a register the app sent for the one before can arrive after."""
+    while (previous_id := await _other_student_linked(session, user_id, payload)) is not None:
+        locking = await session.begin_nested()
+        await lock_accounts(session, user_id, previous_id)
+        if await _other_student_linked(session, user_id, payload) == previous_id:
+            await locking.commit()
+            break
+        # Taken over while this waited. Lets the accounts go, so that the
+        # next round locks its own in `lock_accounts`'s order.
+        await locking.rollback()
+    if previous_id is None:
+        return
+    rows = await session.scalars(
+        select(UserDevice)
+        .where(
+            UserDevice.client_device_id == payload.client_device_id,
+            in_array(UserDevice.user_id, [user_id, previous_id]),
+        )
+        .execution_options(populate_existing=True)
+    )
+    devices = {device.user_id: device for device in rows}
+    own, previous = devices.get(user_id), devices.get(previous_id)
+    if previous is None or previous.deleted_at is not None:
+        await _unlink(session, payload.client_device_id, previous_id)
+        return
+    if own is None or own.last_login_at is None:
+        return
+    if previous.last_login_at is not None and previous.last_login_at >= own.last_login_at:
+        return
+    await sign_out_device(session, previous, now)
+    logger.info(
+        "device.taken_over",
+        old_user_id=str(previous_id),
+        old_device_id=str(previous.id),
+        new_user_id=str(user_id),
+    )
+
+
+async def _other_student_linked(
+    session: AsyncSession, user_id: uuid.UUID, payload: DeviceRegisterV3Request
+) -> uuid.UUID | None:
+    anonymous = await session.get(
+        DeviceRegistration, payload.client_device_id, populate_existing=True
+    )
+    if anonymous is None or anonymous.linked_user_id == user_id or not _may_link(anonymous, payload):
+        return None
+    return anonymous.linked_user_id
 
 
 async def _upsert_push_token(
@@ -566,11 +637,15 @@ async def sign_out_device(session: AsyncSession, device: UserDevice, now: dateti
 
     # Unlink the matching anonymous registration (if any) so the device
     # falls back to the anonymous bulletin pipeline after sign-out.
+    await _unlink(session, device.client_device_id, device.user_id)
+
+
+async def _unlink(session: AsyncSession, client_device_id: str, user_id: uuid.UUID) -> None:
     await session.execute(
         update(DeviceRegistration)
         .where(
-            DeviceRegistration.device_id == device.client_device_id,
-            DeviceRegistration.linked_user_id == device.user_id,
+            DeviceRegistration.device_id == client_device_id,
+            DeviceRegistration.linked_user_id == user_id,
         )
         .values(linked_user_id=None)
     )

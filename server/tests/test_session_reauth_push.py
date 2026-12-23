@@ -840,7 +840,7 @@ async def test_a_push_whose_device_row_went_before_it_was_sent_is_cancelled(
     assert await _scan(prepared_engine, test_settings) == 1
     [job] = (await _jobs(db_session))["iphone"]
 
-    # Another account signs in on the iPhone (`auth.service._upsert_device`).
+    # The row is deleted, as with its account.
     await db_session.delete(iphone)
     await db_session.commit()
     apple, android = await _tick(db_session, prepared_engine, test_settings)
@@ -866,9 +866,7 @@ async def test_a_push_whose_device_is_gone_reaches_no_other_device(
     assert await _scan(prepared_engine, test_settings) == 1
     [job] = (await _jobs(db_session))["iphone"]
 
-    # The first round fails, then another account signs in on the iPhone,
-    # and its login deletes this account's row of it
-    # (`auth.service._upsert_device`).
+    # The first round fails, then the row is deleted, as with its account.
     apple = ScriptedSender(SendResult(success=False, status="500"))
     await _tick(db_session, prepared_engine, test_settings, apple=apple)
     await db_session.delete(iphone)
