@@ -19,7 +19,7 @@ On every Bearer endpoint: 401 `missing_bearer_token`, `invalid_access_token` or 
 | 7 | PATCH `/devices/{client_device_id}/preferences` | Bearer | any of nine `sync_*`/`*_enabled` flags, `locale?` | `device_id` + all flags | 404 `device_not_found` | iOS, Mac |
 | 8 | GET `/sync/revision` | Bearer | | `revision` | | iOS, Mac |
 | 9 | GET `/sync?since_revision&limit` | Bearer | | `current_revision, returned_until_revision, has_more, changes[{revision, entity_type, entity_id, operation, payload}]` | 410 `{error:"sync_revision_expired", min_available_revision, current_revision, full_sync_required}` | iOS, Mac |
-| 10 | GET `/sync/full` | Bearer | | revision, `server_hlc`, resets, tombstones, courses, overrides, skipped dates, assignments, settings documents, holidays, `roster_requests`; without the protocol header (iOS today) 30 days of tombstones with `deleted_by_reset, deleted_by_this_device` | | iOS, Mac |
+| 10 | GET `/sync/full` | Bearer | | revision, `server_hlc`, resets, tombstones, courses, overrides, skipped dates (always empty), assignments, settings documents, holidays, `roster_requests`; without the protocol header (iOS today) 30 days of tombstones with `deleted_by_reset, deleted_by_this_device` | | iOS, Mac |
 | 11 | POST `/sync/courses/upload` | Bearer; protocol 2 with `adds` | `courses[{semester, course_no, course_name, moodle_id?, credits?, classroom?, instructors, schedule_json, classroom_map, …}], course_overrides[{course_key, color_hex}], force_keys, adds?[{course_key, age_ms or hlc}], roster_terms?` | `upserted, skipped_tombstoned, overrides_applied, accepted_keys, adds?` | 409 `clock_ahead`, 422 `add_not_in_courses` | iOS; Mac with course sync |
 | 12 | DELETE `/sync/courses?semester&age_ms&hlc` | Bearer | | `deleted, reset_hlc, applied?` | 400 `device_id_required`, 409 | iOS, Mac |
 | 13 | DELETE `/sync/courses/{course_key}?age_ms&hlc&kind` | Bearer | | `deleted, applied, hlc` | 409 | iOS, Mac |
@@ -205,7 +205,7 @@ They are identical, and the backend does not track a device's API version. No v4
 ## 4. Decisions
 
 1. **Subscriptions.** Settled: one `client_id` PUT. Android moves to it on `/v4` and stores a `client_id` per rule.
-2. **Which routes `/v4` mounts.** Settled: those above, which cover every route Android calls. Left out: the per-rule subscription routes, `initial-upload`, `academics.py`, `bulletin-states`, `GET /devices`, `/auth/logout`, `DELETE /schedule/{id}`, `GET /sync/holiday-overrides` and `/sync-jobs/run-now`.
+2. **Which routes `/v4` mounts.** Settled: those above, which cover every route Android calls. Left out: the per-rule subscription routes, `GET /devices`, `/auth/logout`, `DELETE /schedule/{id}` and `GET /sync/holiday-overrides`.
 3. **`sync_revision_expired` is 409**, so every 410 means "update the app" even when the body is unreadable.
 4. **No server-side schedule digest.** The client skip is enough, and a resend is already a no-op.
 5. **`course_key` in the override path.** Settled: Android builds the key already.

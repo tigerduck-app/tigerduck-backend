@@ -18,7 +18,6 @@ from server.sync.merge import (
     clamp_ts,
     edit_time,
     from_clock,
-    set_locale_less_name,
     to_clock,
 )
 
@@ -218,15 +217,3 @@ def test_each_locale_name_resolves_on_its_own() -> None:
         override, "zh", "OS", client_ts=earlier, device_id=DEVICE, now=NOW
     )
     assert override.custom_names["zh"] == "作業系統"
-
-
-def test_a_name_without_a_locale_is_both_locales() -> None:
-    override = FakeCourseOverride()
-    assert set_locale_less_name(
-        override, "作業系統", client_ts=NOW, device_id=DEVICE, now=NOW
-    )
-    assert override.custom_names == {"zh": "作業系統", "en": "作業系統"}
-    assert set_locale_less_name(
-        override, None, client_ts=NOW + timedelta(seconds=1), device_id=DEVICE, now=NOW
-    )
-    assert override.custom_names == {"zh": "", "en": ""}

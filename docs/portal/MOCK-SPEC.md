@@ -546,7 +546,7 @@ Behaviour the backend must keep:
   override is released. It never runs the shared-data cleanup and never counts in "does any device
   still need this data". Only this action has undo, refused once released or changed.
 - `delete_sync_data` is separate; its preview counts what it deletes (courses, colours, custom
-  names, assignments, skipped dates, tombstones) live.
+  names, assignments, tombstones) live.
 - `end_session` revokes the refresh token; `deregister_device` is today's soft delete.
 - `end_pen_pal` ends one pairing for both students, as either student's own ending does. Its
   preview and history row name the pairing by its id and date, never the other student, whose

@@ -32,7 +32,6 @@ export type Week = {
     name: string;
     classroom: string | null;
     schedule: { day?: number; periods?: string[] }[];
-    skipped: string[];
   }[];
   changes: CourseChange[];
 };
@@ -121,11 +120,10 @@ function blocks({ courses, changes, week_start: weekStart }: Week): Block[] {
         .filter((i) => i >= 0)
         .sort((a, b) => a - b);
       const date = isoDate(weekStart, day - 1);
-      const skipped = c.skipped.includes(date);
       rows.forEach((row, i) => {
         // Period by period, since a change may cover only some of a meeting's periods.
         const one = { code, day, from: row, to: row };
-        const cancelled = skipped || changeFor(one, cancels)?.date === date;
+        const cancelled = changeFor(one, cancels)?.date === date;
         const labels = [changeFor(one, assessments)?.label, changeFor(one, places)?.label];
         const tags = cancelled ? [] : labels.filter((label): label is string => Boolean(label));
         const last = out[out.length - 1];

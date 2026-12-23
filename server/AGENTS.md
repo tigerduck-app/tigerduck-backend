@@ -92,8 +92,7 @@ server/
 │   ├── auth.py                # /v3/auth/*
 │   ├── user_devices.py        # /v3/devices/*
 │   ├── sync/                  # /v3/sync/*
-│   ├── sync_jobs.py           # /v3/sync-jobs/* (+ admin router)
-│   ├── academics.py           # /v3/courses, /v3/assignments
+│   ├── sync_jobs.py           # /v3/admin/sync-policies
 │   ├── overrides.py           # /v3/sync/{courses,assignments}/{id}/override
 │   ├── holiday_overrides.py   # /v3/sync/holiday-overrides
 │   ├── academic_calendar.py   # /v3/calendar/*: semesters, course-changes (GET whole term, POST by course)
@@ -101,7 +100,7 @@ server/
 │   ├── links.py               # /links/{name} (public, unversioned) + admin router
 │   ├── custom_push.py         # /admin/custom-push: the portal's custom push
 │   ├── bulletins_feed.py      # /v3/bulletins/*
-│   ├── bulletins_v3.py        # subscriptions + read-state
+│   ├── bulletins_v3.py        # subscriptions
 │   ├── schedule_v3.py         # /v3/schedule/*
 │   ├── live_activities_v3.py  # /v3/live-activities/register
 │   ├── course_evaluations.py  # /v4/course-evaluations/captcha
@@ -438,7 +437,7 @@ into the backend container via `docker-compose.yml`.
   again and turns every switch off (`replay_endings`,
   `portal/app/restore.py`), and the backend ends them again as it starts
   (`pen_pals/endings.py`). A pairing the two make later has an id of its
-  own, so a replay never ends it. Every write of that document (`settings_docs.py`, `sync/upload.py`) keeps
+  own, so a replay never ends it. Every write of that document (`settings_docs.py`) keeps
   only the writer's pairings (`pairings.kept`), so a device that was offline
   cannot put an ended one back. Locks, in this order: the code's row or the
   pairing's, then each student's sync lock in id order
@@ -523,16 +522,14 @@ into the backend container via `docker-compose.yml`.
 - A user's sync jobs are claimed only while a device with TigerSync on was
   seen within `sync_job_device_active_days` (90, the refresh token's
   lifetime, so a device that can still sign in counts) or took a standard
-  push within `sync_job_device_push_days` (14); a run-now marks its device
-  seen. Until then they stay pending, and the first tick after a device
-  comes back runs one already due.
+  push within `sync_job_device_push_days` (14). Until then they stay
+  pending, and the first tick after a device comes back runs one already
+  due.
 - A user's `sync_trigger` jobs fire at least 20 minutes apart, Apple's
   budget for background pushes (`enqueue_sync_trigger` in
-  `push/sync_trigger.py`, which every writer but the portal's forced one
-  calls). A change while one has yet to go out rides on it, locked so the
+  `push/sync_trigger.py`, which every writer calls). A change while one has yet to go out rides on it, locked so the
   claim skips it until the change commits; a change after it waits for
-  the next. Before each round the pipeline puts a trigger, except the
-  portal's forced one, back until 20 minutes after the user's last
+  the next. Before each round the pipeline puts a trigger back until 20 minutes after the user's last
   recorded sync trigger send (`_last_sync_trigger_sent`), so downtime or
   a retry cannot bunch them.
   The check sees only committed sends: a forced tick and the scheduler's
@@ -688,8 +685,7 @@ into the backend container via `docker-compose.yml`.
   in `users.courses_reset_at`. A delete or an upload's add wins only when
   later than the key's add, tombstone and covering resets. A reset wins
   only when later than the one it replaces; a released app's reset is
-  recorded too, never moving a stored one back. A hand-added course the
-  initial upload brings is stamped when it arrives. Turning course sync
+  recorded too, never moving a stored one back. Turning course sync
   off everywhere drops tombstones and term resets together.
 - With `X-TigerSync-Protocol: 2`: a delete takes a stamp and `kind` and
   writes the tombstone even for a course the server lacks; a removal of a
@@ -705,10 +701,9 @@ into the backend container via `docker-compose.yml`.
   older choices emptied and stamped at the reset (a name as ""), so every
   writer refuses an older value. After a term
   reset each row that goes, and each key with an older tombstone and no
-  row left, has a reset tombstone. The course override PATCH and the
-  academics PUT refuse edits stamped at or before the term's reset, and
-  so do the initial upload and the roster's colour fill on the rows the
-  server already had. Of two adds of one key, the later counts.
+  row left, has a reset tombstone. The course override PATCH refuses
+  edits stamped at or before the term's reset, and so does the roster's
+  colour fill on the rows the server already had. Of two adds of one key, the later counts.
   `/sync/full` returns every tombstone with `hlc` and `kind`.
 - Without the header, released apps get today's rules. `/sync/full`
   sends the last 30 days of tombstones, each tagged `deleted_by_reset`

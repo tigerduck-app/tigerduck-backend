@@ -50,7 +50,6 @@ from server.academic_calendar.models import (  # noqa: F401
 from server.course_announcements import models as _course_announcement_models  # noqa: F401
 from server.course_announcements import routes as course_announcement_routes
 from server.push.router import build_router
-from server.routes import academics as academics_routes
 from server.routes import auth as auth_routes
 from server.routes import academic_calendar as academic_calendar_routes
 from server.routes import bulletins_feed as bulletins_feed_routes
@@ -732,16 +731,12 @@ def _mount_api_v3(app: FastAPI, prefix: str) -> None:
     app.include_router(user_devices_routes.router, prefix=prefix)
     app.include_router(sync_routes.router, prefix=prefix)
     app.include_router(overrides_routes.router, prefix=f"{prefix}/sync")
-    app.include_router(sync_jobs_routes.router, prefix=prefix)
-    app.include_router(academics_routes.courses_router, prefix=prefix)
-    app.include_router(academics_routes.assignments_router, prefix=prefix)
     app.include_router(settings_docs_routes.router, prefix=prefix)
     app.include_router(academic_calendar_routes.router, prefix=prefix)
     app.include_router(course_catalog_routes.router, prefix=prefix)
     app.include_router(bulletins_feed_routes.router, prefix=prefix)
     app.include_router(holiday_overrides_routes.router, prefix=f"{prefix}/sync")
     app.include_router(bulletins_v3_routes.subscriptions_router, prefix=prefix)
-    app.include_router(bulletins_v3_routes.states_router, prefix=prefix)
     app.include_router(schedule_v3_routes.router, prefix=prefix)
     app.include_router(live_activities_v3_routes.router, prefix=prefix)
 

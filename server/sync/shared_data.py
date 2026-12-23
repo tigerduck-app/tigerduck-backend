@@ -16,7 +16,6 @@ from server.sync.models import (
     UserCourse,
     UserCourseOverride,
     UserCourseRoster,
-    UserCourseSkippedDate,
     UserCourseTombstone,
     UserSemesterReset,
 )
@@ -34,10 +33,10 @@ async def delete_shared_data(
 
     Each deleted course and assignment gets a `delete` changelog entry (the
     shape of DELETE /sync/courses), so clients that later poll /changes drop
-    their copies. Course overrides and skipped dates go with their courses by
-    ON DELETE CASCADE; tombstones are server-side bookkeeping with no
-    changelog type. Assignment marks dropped on their own get no entry: both
-    apps read marks from /sync/full only."""
+    their copies. Course overrides go with their courses by ON DELETE
+    CASCADE; tombstones are server-side bookkeeping with no changelog type.
+    Assignment marks dropped on their own get no entry: both apps read marks
+    from /sync/full only."""
     if not (courses or assignment_marks or assignments):
         return
     # Before any row it deletes, as every writer of the user's sync data
@@ -92,7 +91,6 @@ async def count_shared_data(session: AsyncSession, user_id: uuid.UUID) -> list[t
         ("Course colors", count(UserCourseOverride, UserCourseOverride.color_hex.is_not(None))),
         ("Custom course names", count(UserCourseOverride, UserCourseOverride.custom_names.is_not(None), named)),
         ("Assignments", count(UserAssignment)),
-        ("Skipped class dates", count(UserCourseSkippedDate, UserCourseSkippedDate.deleted_at.is_(None))),
         ("Tombstones", count(UserCourseTombstone)),
     )
     return [(label, (await session.execute(q)).scalar_one()) for label, q in queries]

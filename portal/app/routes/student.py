@@ -528,7 +528,7 @@ async def timetable(
         await _account(conn, request, user_id)
         term = await conn.fetchval(TERM_SQL, user_id)
         week_start = await conn.fetchval(WEEK_SQL)
-        courses = await conn.fetch(COURSES_SQL, user_id, term, week_start) if term else []
+        courses = await conn.fetch(COURSES_SQL, user_id, term) if term else []
         changes = await conn.fetch(CHANGES_SQL, user_id, term, week_start) if term else []
     return {
         "term": term,

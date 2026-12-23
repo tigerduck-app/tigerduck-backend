@@ -1438,10 +1438,9 @@ async def test_an_outage_longer_than_the_retries_never_fails_the_job_for_good(
 ):
     """An outage that outlasts the retries, about 15 minutes with the
     default backoff, left the job failed, and a failed job waits for an
-    operator: no released app calls run-now, and re-login revives only a
-    disabled job. Past its attempts the job runs again at its policy
+    operator: re-login revives only a disabled job. Past its attempts the job runs again at its policy
     interval, with its attempts reset, so the next error gets every retry
-    again, and at its policy's priority rather than the 1 a run-now gave
+    again, and at its policy's priority rather than the 1 an operator gave
     it."""
     _, _, job = await _setup_user_job(db_session, job_kwargs={"priority": 1})
     fetcher = StubFetcher(errors=[outage] * (job.max_attempts + 1))
@@ -1770,10 +1769,9 @@ async def test_an_answer_without_the_courses_never_fails_the_job_for_good(
 ):
     """Its cause, such as a site policy the user has not accepted, can last
     until the user acts on the Moodle site. A failed job waits for an
-    operator: no released app calls run-now, and re-login revives only a
-    disabled job. Past its attempts the job runs at its policy interval,
+    operator: re-login revives only a disabled job. Past its attempts the job runs at its policy interval,
     with its attempts reset for the errors that may come next, and at its
-    policy's priority rather than the 1 a run-now gave it."""
+    policy's priority rather than the 1 an operator gave it."""
     user, _, job = await _setup_user_job(db_session, job_kwargs={"priority": 1})
     answers = [body] * job.max_attempts + [503, {"courses": [], "warnings": []}]
 
@@ -2465,7 +2463,7 @@ async def test_a_sync_reminds_from_the_students_extension_and_keeps_it_when_the_
 async def test_a_date_the_list_moves_back_is_probed_and_the_answer_decides(
     db_session, prepared_engine, test_settings, monkeypatch, answer, kept
 ):
-    """An app's initial upload stored the student's later date on a row with
+    """An app's upload stored the student's later date on a row with
     a real course id, or a teacher moved the due date earlier. Both are past
     the probe window, and the probe is asked anyway: an extension it gives
     keeps the later date, and without one Moodle's date stands."""

@@ -46,7 +46,6 @@ TigerDuck Backend 是 [TigerDuck](https://github.com/tigerduck-app/tigerduck-app
 - **作業鏡像** — 抓 Moodle 作業權威 upsert / 軟刪除，寫入 changelog 讓所有裝置同步
 - **助教課程** — 只抓使用者能繳交作業的課程（`mod/assign:submit`）：擔任助教的課程不抓，下次代抓會軟刪除已存的作業並撤回其提醒
 - **繳交狀態** — 每次作業同步後，向 Moodle 查詢時間窗內（預設 48 小時）到期作業的繳交狀態；新繳交的作業撤回待送提醒、結束倒數中的即時動態
-- **Pull-to-refresh** — `POST /v3/sync-jobs/run-now`（per-user cooldown，policy 停用時拒絕）
 
 ### 📣 公告（`server/bulletins/`）
 - **scraper** — 從 NTUST 公告列表抓 HTML、解 metadata；NTUST 送的 TLS chain 常缺中繼憑證，所以用 certifi 的根憑證加上 repo 內附的 NTUST 中繼憑證驗證，其他缺的中繼憑證經 AIA 補上
@@ -282,7 +281,6 @@ TIGERDUCK_LLM_MODEL=qwen3.5-9b
 
 | Method | Path | 用途 | 認證 |
 |---|---|---|---|
-| `POST` | `/v3/sync/initial-upload` | 初始上傳本機資料（課表 / 作業 / 覆寫 / 設定） | JWT |
 | `GET` | `/v3/sync?since_revision=N` | changelog 增量同步（過舊回 410） | JWT |
 | `GET` | `/v3/sync/full` | 全量快照 | JWT |
 | `GET` | `/v3/sync/revision` | 目前 revision 數字 | JWT |
@@ -292,17 +290,6 @@ TIGERDUCK_LLM_MODEL=qwen3.5-9b
 | `POST` | `/v3/sync/assignments/upload` | 上傳作業 | JWT |
 | `PATCH` | `/v3/sync/courses/{moodle_id}/override` | 課程顏色 / 名稱 / 忽略作業覆寫（outbox drain；伺服器沒有該課程回 404 `course_not_found`） | JWT |
 | `PATCH` | `/v3/sync/assignments/{moodle_id}/override` | 作業狀態覆寫（outbox drain；伺服器沒有該作業回 404 `assignment_not_found`） | JWT |
-
-### 課表 / 作業
-
-| Method | Path | 用途 | 認證 |
-|---|---|---|---|
-| `GET` | `/v3/courses` | 課表列表 | JWT |
-| `PUT` | `/v3/courses/{id}/override` | 課程覆寫（authoritative） | JWT |
-| `PUT` | `/v3/courses/{id}/skipped-dates/{date}` | 新增停課日 | JWT |
-| `DELETE` | `/v3/courses/{id}/skipped-dates/{date}` | 移除停課日 | JWT |
-| `GET` | `/v3/assignments` | 作業列表 | JWT |
-| `PUT` | `/v3/assignments/{id}/override` | 作業狀態覆寫（authoritative） | JWT |
 
 ### 設定
 
@@ -324,8 +311,6 @@ TIGERDUCK_LLM_MODEL=qwen3.5-9b
 | `POST` | `/v3/bulletin-subscriptions` | 新增此裝置的訂閱規則 | JWT |
 | `PATCH` | `/v3/bulletin-subscriptions/{id}` | 更新訂閱規則（base_revision） | JWT |
 | `DELETE` | `/v3/bulletin-subscriptions/{id}` | 刪除訂閱規則（base_revision） | JWT |
-| `GET` | `/v3/bulletin-states` | 公告已讀 / 星號 / 隱藏狀態 | JWT |
-| `PUT` | `/v3/bulletin-states/{id}` | 設定單一公告狀態 | JWT |
 
 ### 校曆
 
@@ -355,7 +340,6 @@ TIGERDUCK_LLM_MODEL=qwen3.5-9b
 
 | Method | Path | 用途 | 認證 |
 |---|---|---|---|
-| `POST` | `/v3/sync-jobs/run-now` | Pull-to-refresh 觸發伺服器代抓（cooldown） | JWT |
 | `GET` | `/v3/admin/sync-policies` | 列出同步策略（只在 admin port） | shared secret |
 | `PATCH` | `/v3/admin/sync-policies/{job_type}` | 更新同步策略（只在 admin port） | shared secret |
 | `POST` | `/push-tick` | 立刻跑一次推播 tick（只在 admin port，portal 呼叫） | shared secret |
@@ -407,7 +391,7 @@ tigerduck-backend/
 │   ├── auth/                    # v3 身分層：crypto（憑證加密）/ tokens / service / rate_limit / moodle / models
 │   ├── sync/                    # v3 使用者同步：upload / changelog / serializers / retention / models
 │   ├── syncjobs/                # 伺服器代抓：executor / credentials（Moodle token、失效處理）/ moodle_client / assignments / provisioning
-│   ├── routes/                  # v3：auth / user_devices / sync / academics / overrides / settings_docs / bulletins_feed / bulletins_v3 / sync_jobs / schedule_v3 / live_activities_v3
+│   ├── routes/                  # v3：auth / user_devices / sync / overrides / settings_docs / bulletins_feed / bulletins_v3 / sync_jobs / schedule_v3 / live_activities_v3
 │   ├── push/                    # apns_client / fcm_client / router / pipeline（兩階段投遞）/ reminders / class_starts / job_payloads
 │   ├── scheduler/               # APScheduler runtime、dispatch、retention
 │   ├── bulletins/               # scraper / dedup / matcher / dispatcher（匿名）/ user_dispatch（登入使用者）/ taxonomy

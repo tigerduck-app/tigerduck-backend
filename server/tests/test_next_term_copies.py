@@ -152,28 +152,6 @@ async def test_a_reset_tombstone_of_a_copy_becomes_one_that_hides_it(client) -> 
     assert after > before
 
 
-async def test_a_first_import_leaves_out_copies_and_keeps_hand_adds(client) -> None:
-    factory = await _with_term_in_session(client)
-    headers, user_id = await _sign_in(client)
-
-    answer = await client.post("/v3/sync/initial-upload", headers=headers, json={"courses": [
-        {"semester": t, "course_key": f"client:{t}:{no}", "course_no": no, "course_name": no, "source": s}
-        for t, no, s in [
-            ("1151", "CS1", "ntust_portal"), ("1151", "CS2", "ntust_portal"),
-            ("1152", "CS1", "ntust_portal"), ("1152", "CS2", "user_added"),
-        ]
-    ] + [
-        {"semester": "1152", "course_key": "portal-1152-CS1", "course_no": "CS1", "course_name": "CS1"},
-        {"semester": "1152", "course_key": "mine-1152-CS2", "course_no": "CS2", "course_name": "CS2",
-         "source": "user_added"},
-    ]})
-
-    assert answer.status_code == 200
-    courses, tombstones = await _rows(factory, user_id)
-    assert [c for c in courses if c[0] == "1152"] == [("1152", "CS2", "user_added")] * 2
-    assert tombstones == [("client:1152:CS1", False, False, None)]
-
-
 async def test_a_copy_brings_a_month_old_tombstone_back_to_the_released_apps(client) -> None:
     factory = await _with_term_in_session(client)
     headers, user_id = await _sign_in(client)

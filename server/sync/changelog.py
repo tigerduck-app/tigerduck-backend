@@ -68,7 +68,7 @@ async def lock_sync_state(
     """Ensure the user's sync-state row exists and lock it (FOR UPDATE).
 
     The lock is held until the transaction commits, serializing all of the
-    user's changelog appends. Bulk writers (initial upload) call this once
+    user's changelog appends. Bulk writers (a course upload) call this once
     and pass the row to `append_change` to avoid re-locking per entity.
     """
     await session.execute(

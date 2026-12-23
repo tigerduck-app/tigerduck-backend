@@ -1,8 +1,6 @@
-"""Manual push-pipeline controls: force a tick, clear the queue, or
-trigger a client sync."""
+"""Calls to the backend's admin listener, and clearing a student's push queue."""
 
 from __future__ import annotations
-import time
 from typing import Annotated
 import httpx
 from fastapi import APIRouter, Depends, Query, Request
@@ -22,7 +20,7 @@ router = APIRouter(prefix="/api/moodle")
 BACKEND_ADMIN_URL = "http://tigerduck-internal-admin:9001"
 
 
-def _internal_headers(request: Request | None) -> dict[str, str]:
+def _internal_headers(request: Request) -> dict[str, str]:
     """Auth header for the backend's admin endpoints.
 
     `/push-tick` is also behind `require_shared_secret`, which reads
@@ -30,10 +28,6 @@ def _internal_headers(request: Request | None) -> dict[str, str]:
     where the dependency short-circuits on an empty secret — keeps working
     without one.
     """
-    # `force_sync_trigger` declares `request: Request = None`; FastAPI always
-    # injects it, but the annotation permits None so this stays total.
-    if request is None:
-        return {}
     settings = getattr(request.app.state, "settings", None)
     token = getattr(settings, "api_shared_secret", "") if settings else ""
     return {"X-Push-Token": token} if token else {}
@@ -64,7 +58,7 @@ async def forward_to_backend(
     return JSONResponse(payload, status_code=resp.status_code)
 
 
-async def run_pipeline_now(request: Request | None, *, what: str) -> None:
+async def run_pipeline_now(request: Request, *, what: str) -> None:
     """Run a push tick now, for a job the caller has just written.
 
     Logged rather than swallowed: the job row is already written, so a
@@ -87,13 +81,6 @@ async def run_pipeline_now(request: Request | None, *, what: str) -> None:
             )
     except Exception:
         logger.exception("%s follow-up tick failed", what)
-
-
-@router.post("/push-tick")
-async def force_push_tick(request: Request) -> JSONResponse:
-    """Run a push tick now. The backend records it under the operator in
-    admin_audit_log before it starts, and its result when it ends."""
-    return await forward_to_backend(request, "POST", "/push-tick")
 
 
 class ClearRequest(BaseModel):
@@ -154,43 +141,4 @@ async def clear_push_queue(
         "ok": True,
         "cancelled": len(cancelled),
         **{key: len(ids) for key, ids in left.items()},
-    })
-
-
-@router.post("/push-sync-trigger")
-async def force_sync_trigger(
-    student_id: str = Query(..., min_length=1),
-    pool=Depends(get_pool),
-    request: Request = None,
-) -> JSONResponse:
-    """Create a fresh sync_trigger push job and execute immediately."""
-    async with pool.acquire() as conn, conn.transaction():
-        user = await conn.fetchrow(
-            "SELECT id FROM users WHERE student_id = $1", student_id_key(student_id)
-        )
-        if not user:
-            return JSONResponse({"ok": False, "error": "user not found"}, 404)
-        uid = user["id"]
-        ts = int(time.time())
-        row = await conn.fetchrow(
-            "INSERT INTO push_jobs (user_id, dedupe_key, channel, scenario, fire_at, payload) "
-            "VALUES ($1, $2, 'system', 'sync_trigger', now(), $3::jsonb) "
-            "ON CONFLICT DO NOTHING RETURNING id",
-            uid,
-            f"sync_trigger:{uid}:{ts}",
-            '{"kind":"sync_trigger","source":"portal_force"}',
-        )
-        job_id = row["id"] if row else None
-        await audit(
-            conn, request, "push.sync_trigger",
-            user_id=uid, deduplicated=job_id is None,
-        )
-
-    if job_id:
-        await run_pipeline_now(request, what="sync-trigger")
-
-    return JSONResponse({
-        "ok": True,
-        "push_job_id": job_id,
-        "deduplicated": job_id is None,
     })

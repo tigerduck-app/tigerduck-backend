@@ -13,7 +13,6 @@ from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
 from server.push.sync_trigger import enqueue_sync_trigger
 from server.sync.changelog import append_change, lock_sync_state
-from server.sync.upload import InitialUploadRequest, process_initial_upload
 from server.sync import membership, next_term_copies
 from server.sync.merge import (
     OLDEST,
@@ -41,30 +40,6 @@ router = APIRouter(prefix="/sync", tags=["sync"])
 v4_router = APIRouter(prefix="/sync", tags=["sync"])
 
 
-@router.post("/initial-upload")
-async def initial_upload(
-    payload: InitialUploadRequest, auth: CurrentAuthDep, session: SessionDep
-):
-    """First-login import of the device's local data. Idempotent — safe to
-    re-send the whole body after a crash."""
-    result = await process_initial_upload(
-        session,
-        user_id=auth.user_id,
-        device_id=auth.device_id,
-        payload=payload,
-    )
-    await log_sync(
-        session,
-        user_id=auth.user_id,
-        source="sync",
-        message=f"Initial upload: {result.counts}",
-        device_id=auth.device_id,
-        detail=result.counts,
-    )
-    return {
-        "counts": result.counts,
-        "current_revision": result.current_revision,
-    }
 class CourseUploadItem(BaseModel):
     # The columns' lengths, so a longer value gets a 422, not a 500 from the database.
     # A course number stops at 48, so the moodle_id an upload without one derives,
