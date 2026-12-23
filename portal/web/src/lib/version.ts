@@ -10,9 +10,6 @@ export function compareVersions(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
-/** "4.1.0-fdroid" -> "4.1" */
-export const minorOf = (v: string) => v.match(/^\d+(\.\d+)?/)?.[0] ?? v;
-
 /** "4.1.0-fdroid" -> "4.1.0 F-Droid" */
 export const versionLabel = (v: string) => v.replace(/-fdroid$/, " F-Droid");
 

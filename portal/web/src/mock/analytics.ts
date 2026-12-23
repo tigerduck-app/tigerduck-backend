@@ -1,9 +1,9 @@
 // Analytics fixtures over the shared population (./people): app versions by
-// minor release, one version's split, daily adoption since the record began,
+// version, one version's split, daily adoption since the record began,
 // and the minimum versions per channel.
 
 import { addDays, todayIso } from "@/lib/academic";
-import { compareVersions, familyOf, minorOf } from "@/lib/version";
+import { compareVersions, familyOf } from "@/lib/version";
 import type { AppFamily, MinimumChannel, MinimumsResponse, VersionDetail, VersionsDaily, VersionsResponse } from "@/pages/analytics/types";
 import type { FeatureKey } from "@/types/api";
 import { allDevices, type Device } from "./people";
@@ -28,21 +28,15 @@ function versions(): VersionsResponse {
     families: (["apple", "android"] as const).map((family) => {
       const devices = byFamily.get(family) ?? [];
       const reported = devices.filter((d) => d.app_version);
-      const minors = [...groupCount(reported, (d) => minorOf(d.app_version!))]
+      const versions = [...groupCount(reported, (d) => d.app_version!)]
         .sort(([a], [b]) => compareVersions(b, a))
-        .map(([minor, own]) => ({
-          minor,
-          devices: own.length,
-          versions: [...groupCount(own, (d) => d.app_version!)]
-            .sort(([a], [b]) => compareVersions(b, a))
-            .map(([version, vs]) => ({
-              version,
-              devices: vs.length,
-              builds: counts(vs, (d) => d.app_build ?? "").map(([build, n]) => ({ build: build || null, devices: n })),
-              platforms: counts(vs, (d) => d.platform).map(([platform, n]) => ({ platform, devices: n })),
-            })),
+        .map(([version, vs]) => ({
+          version,
+          devices: vs.length,
+          builds: counts(vs, (d) => d.app_build ?? "").map(([build, n]) => ({ build: build || null, devices: n })),
+          platforms: counts(vs, (d) => d.platform).map(([platform, n]) => ({ platform, devices: n })),
         }));
-      return { family, devices: devices.length, minors, not_reported: devices.length - reported.length };
+      return { family, devices: devices.length, versions, not_reported: devices.length - reported.length };
     }),
   };
 }
@@ -87,7 +81,7 @@ function detail(family: string, version: string): VersionDetail {
 
 /** The record started this many days ago (Q14); the range buttons reach further. */
 const RECORDED_DAYS = 45;
-/** Days before today each minor shipped; older ones shipped before the record began. */
+/** Days before today each version shipped, by its minor; older ones shipped before the record began. */
 const RELEASED: Record<AppFamily, Record<string, number>> = {
   apple: { "4.2": 3, "4.1": 12, "4.0": 41, "2.9": 75 },
   android: { "4.1": 9, "4.0": 38, "2.6": 80 },
@@ -95,14 +89,14 @@ const RELEASED: Record<AppFamily, Record<string, number>> = {
 
 function daily(family: AppFamily, days: number): VersionsDaily {
   const fam = versions().families.find((f) => f.family === family)!;
-  const minors = fam.minors.map((m) => m.minor);
+  const names = fam.versions.map((v) => v.version);
   const rand = seeded(hash(`daily ${family}`));
   const today = todayIso();
   const since = addDays(today, -(RECORDED_DAYS - 1));
   const shown = Math.min(days, RECORDED_DAYS);
-  // Each device group upgrades from the minor before its own once its own ships.
-  const adopted = (minor: string, ago: number) => {
-    const released = RELEASED[family][minor];
+  // Each device group upgrades from the version before its own once its own ships.
+  const adopted = (version: string, ago: number) => {
+    const released = RELEASED[family][version.split(".").slice(0, 2).join(".")];
     if (released === undefined) return 1;
     const t = released - ago;
     return t < 0 ? 0 : 1 / (1 + Math.exp(-(t - 4) / 2.2));
@@ -114,19 +108,19 @@ function daily(family: AppFamily, days: number): VersionsDaily {
       const ago = shown - 1 - i;
       const day = addDays(today, -ago);
       const on = new Map<string, number>();
-      fam.minors.forEach((m, idx) => {
-        // The group on `m` today: some share still sits on older minors.
-        let left = m.devices;
-        for (let j = idx; j < minors.length && left > 0; j++) {
-          const a = j === minors.length - 1 ? 1 : adopted(minors[j], ago);
+      fam.versions.forEach((v, idx) => {
+        // The group on `v` today: some share still sits on older versions.
+        let left = v.devices;
+        for (let j = idx; j < names.length && left > 0; j++) {
+          const a = j === names.length - 1 ? 1 : adopted(names[j], ago);
           const here = Math.round(left * a);
-          on.set(minors[j], (on.get(minors[j]) ?? 0) + here);
+          on.set(names[j], (on.get(names[j]) ?? 0) + here);
           left -= here;
         }
       });
       const weekend = [0, 6].includes(new Date(`${day}T00:00:00Z`).getUTCDay());
       const activity = (weekend ? 0.52 : 0.71) + rand() * 0.06;
-      return { day, minors: Object.fromEntries(minors.map((m) => [m, Math.round((on.get(m) ?? 0) * activity)])) };
+      return { day, versions: Object.fromEntries(names.map((v) => [v, Math.round((on.get(v) ?? 0) * activity)])) };
     }),
   };
 }
