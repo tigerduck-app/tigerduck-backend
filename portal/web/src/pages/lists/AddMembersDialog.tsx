@@ -7,8 +7,9 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import { DialogIcon, ErrorAlert, FormDialog } from "@/components/page";
-import type { DevicesPayload } from "@/types/api";
-import { classLabel } from "@/pages/devices/format";
+import type { ListPage } from "@/components/list-table";
+import { platformLabel } from "@/lib/platform";
+import type { DeviceListRow, DeviceQuery } from "@/pages/devices/types";
 import { errorText } from "./format";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -33,10 +34,14 @@ export function AddMembersDialog({
   const [pasted, setPasted] = useState("");
 
   const term = query.trim();
-  const searchQ = useQuery<DevicesPayload>({
+  const searchQ = useQuery<ListPage<DeviceListRow>>({
     queryKey: ["device-search", term],
     queryFn: () =>
-      api<DevicesPayload>(`/api/devices?limit=100&search=${encodeURIComponent(term)}`),
+      api<ListPage<DeviceListRow>>("/api/devices/query", {
+        method: "POST",
+        // A list holds signed-in devices only.
+        json: { page: 1, per_page: 100, sort: "-last_seen_at", filters: { account: ["signed_in"] }, q: term } satisfies DeviceQuery,
+      }),
     enabled: term.length >= 2,
     placeholderData: keepPreviousData,
   });
@@ -161,7 +166,7 @@ export function AddMembersDialog({
                           <th scope="col" className="px-3 py-2 font-medium max-[720px]:hidden">Device</th>
                           <th scope="col" className="px-3 py-2 font-medium">Student ID</th>
                           <th scope="col" className="px-3 py-2 font-medium">Name</th>
-                          <th scope="col" className="py-2 pl-3 pr-3.5 font-medium max-[720px]:hidden">Class</th>
+                          <th scope="col" className="py-2 pl-3 pr-3.5 font-medium max-[720px]:hidden">Model</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -185,7 +190,7 @@ export function AddMembersDialog({
                               <td className="px-3 py-2.5 font-mono text-[13px]">{d.student_id ?? "—"}</td>
                               <td className="whitespace-nowrap px-3 py-2.5 font-medium">{d.display_name ?? "—"}</td>
                               <td className="py-2.5 pl-3 pr-3.5 text-ink-2 max-[720px]:hidden">
-                                {classLabel(d.device_class)}
+                                {d.model || platformLabel(d.platform)}
                               </td>
                             </tr>
                           );

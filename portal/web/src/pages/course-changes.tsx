@@ -209,7 +209,7 @@ export function CourseChangesPage() {
                   {courses.length} {courses.length === 1 ? "course" : "courses"}
                 </span>
               </div>
-              <label className="flex h-10 items-center gap-2 rounded-[9px] border border-field px-3 text-ink-3">
+              <label className="flex h-10 items-center gap-2 rounded-[9px] border border-field px-3 text-ink-3 outline-link focus-within:outline-2">
                 <Search className="h-[15px] w-[15px] shrink-0" />
                 <input
                   type="search"

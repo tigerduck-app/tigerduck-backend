@@ -206,7 +206,10 @@ export function ListsPage() {
       cell: (l) => (
         <Link to={`/lists/${l.id}`} className="flex min-w-0 flex-col text-ink hover:text-ink">
           <span className="truncate font-mono text-[13px] font-semibold">{l.name}</span>
-          <span className="truncate text-xs text-ink-3">{l.description || "—"}</span>
+          <span className="truncate text-xs text-ink-3 phone:hidden">{l.description || "—"}</span>
+          <span className="hidden truncate text-xs text-ink-3 tabular-nums phone:inline">
+            {[`${l.member_count} ${l.member_count === 1 ? "device" : "devices"}`, l.description].filter(Boolean).join(" · ")}
+          </span>
         </Link>
       ),
     },
@@ -214,10 +217,11 @@ export function ListsPage() {
       key: "members",
       label: "Members",
       align: "right",
+      hide: "phone",
       sortValue: (l) => l.member_count,
       cell: (l) => (
         <div className="flex items-center justify-end gap-2.5">
-          <div aria-hidden="true" className="h-1.5 w-20 rounded-full bg-divider phone:hidden">
+          <div aria-hidden="true" className="h-1.5 w-20 rounded-full bg-divider">
             <div
               className="h-1.5 rounded-full bg-chart-1"
               style={{ width: `${(l.member_count / most) * 100}%` }}

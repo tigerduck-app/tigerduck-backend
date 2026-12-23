@@ -3,7 +3,7 @@
 // PageFrame; the split views fill the column themselves.
 
 import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AppSidebar } from "@/shell/AppSidebar";
@@ -43,6 +43,12 @@ const ListDetailPage = page(() => import("@/pages/lists"), "ListDetailPage");
 const ListsPage = page(() => import("@/pages/lists"), "ListsPage");
 
 const framed = (content: ReactNode) => <PageFrame>{content}</PageFrame>;
+
+/** An old student link opens the list with that student searched for. */
+function FindStudent() {
+  const [params] = useSearchParams();
+  return <Navigate to="/students" state={{ q: params.get("student") ?? "" }} replace />;
+}
 
 export function App() {
   const { pathname } = useLocation();
@@ -100,7 +106,7 @@ export function App() {
 
                   {/* Old addresses: one student page replaces both (Q19). */}
                   <Route path="users/:id" element={<Navigate to="/students" replace />} />
-                  <Route path="inspect" element={<Navigate to="/students" replace />} />
+                  <Route path="inspect" element={<FindStudent />} />
                   <Route path="announcement" element={<Navigate to="/bulletins" replace />} />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>

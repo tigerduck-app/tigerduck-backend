@@ -331,14 +331,15 @@ function Month({
   markClass: string;
   onPick: (day: string) => void;
 }) {
-  const lead = new Date(Date.UTC(y, m, 1)).getUTCDay();
+  // Weeks start on Monday, as on Course changes.
+  const lead = (new Date(Date.UTC(y, m, 1)).getUTCDay() + 6) % 7;
   const count = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
   const title = `${MONTH_NAMES[m]} ${y}`;
   return (
     <div className="min-w-0 flex-[1_1_260px]">
       <div className="mb-1.5 text-center text-sm font-semibold">{title}</div>
       <div role="group" aria-label={title} className="grid grid-cols-7 gap-y-0.5">
-        {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((w) => (
+        {["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((w) => (
           <span key={w} className="py-1 text-center text-[11px] text-ink-3">
             {w}
           </span>

@@ -7,15 +7,6 @@ import { useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Trash2 } from "lucide-react";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { PiiToggle } from "@/components/data-table";
 import { useReveal } from "@/lib/reveal";
@@ -36,7 +27,7 @@ import {
   type ListPage,
   type Selection,
 } from "@/components/list-table";
-import { ErrorAlert, PageHeading, Pill } from "@/components/page";
+import { ErrorAlert, FormDialog, PageHeading, Pill } from "@/components/page";
 import { api, errorText } from "@/lib/api";
 import { ago, monthDayTime } from "@/lib/format";
 import { platformLabel } from "@/lib/platform";
@@ -215,34 +206,35 @@ function DeregisterButton({ selection, body, onDone }: { selection: Selection; b
       await qc.invalidateQueries({ queryKey: ["devices"] });
     },
   });
+  const close = () => {
+    mutation.reset();
+    setOpen(false);
+  };
   return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(o) => {
-        if (mutation.isPending) return;
-        mutation.reset();
-        setOpen(o);
-      }}
-    >
+    <>
       <Button variant="danger" size="sm" onClick={() => setOpen(true)}>
         <Trash2 />
         Deregister
       </Button>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Deregister {plural(n)}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Devices are signed out and their push tokens invalidated.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
+      <FormDialog
+        open={open}
+        onOpenChange={(o) => !o && !mutation.isPending && close()}
+        title={`Deregister ${plural(n)}?`}
+        meta="Devices are signed out and their push tokens invalidated."
+        width={480}
+        footer={
+          <>
+            <Button variant="line" size="form" disabled={mutation.isPending} onClick={close}>
+              Cancel
+            </Button>
+            <Button variant="danger" size="form" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
+              {mutation.isPending ? "Deregistering…" : `Deregister ${plural(n)}`}
+            </Button>
+          </>
+        }
+      >
         {mutation.isError && <ErrorAlert>{errorText(mutation.error)}</ErrorAlert>}
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={mutation.isPending}>Cancel</AlertDialogCancel>
-          <Button variant="danger" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
-            {mutation.isPending ? "Deregistering…" : `Deregister ${plural(n)}`}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      </FormDialog>
+    </>
   );
 }

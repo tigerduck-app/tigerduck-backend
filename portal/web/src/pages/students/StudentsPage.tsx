@@ -3,6 +3,7 @@
 // device id and travels in the POST body; page, sort and filters live in the URL.
 
 import { useState } from "react";
+import { useLocation } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { PiiToggle } from "@/components/data-table";
 import { useReveal } from "@/lib/reveal";
@@ -87,7 +88,9 @@ function columns(shown: boolean): ListColumn<StudentRow>[] {
 
 export function StudentsPage() {
   const list = useListQuery(FILTERS, "-last_active_at");
-  const [q, setQ] = useState("");
+  // Another page's link names the student to look for in the history entry, not the address.
+  const linked = (useLocation().state as { q?: string } | null)?.q ?? "";
+  const [q, setQ] = useState(linked);
   const shown = useReveal();
   const body = { ...list.query, q };
   const students = useQuery({
@@ -113,6 +116,7 @@ export function StudentsPage() {
           <ListSearch
             label="Find a student"
             placeholder="Student ID, name or device ID"
+            initial={linked}
             onSearch={(text) => {
               setQ(text);
               list.setPage(1);

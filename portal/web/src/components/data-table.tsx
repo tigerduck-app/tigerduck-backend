@@ -264,6 +264,7 @@ export function DataTable<R>({
                           c.hide && HIDE[c.hide],
                           c.className,
                           c.pii && "px-0",
+                          c.key === "actions" && "phone:sticky phone:right-0 phone:bg-surface phone:pl-1 phone:last:pr-4",
                         )}
                       >
                         {c.pii ? (
