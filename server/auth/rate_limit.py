@@ -57,15 +57,17 @@ class SlidingWindowLimiter:
         for key in [k for k, b in self._attempts.items() if not b or b[-1] <= cutoff]:
             del self._attempts[key]
 
-    def record(self, key: str) -> None:
+    def record(self, key: str) -> float:
+        """Count an attempt, and return what `forgive` takes it back by."""
         now = self._clock()
         self._sweep(now)
         self._attempts.setdefault(key, deque()).append(now)
+        return now
 
     def reset(self, key: str) -> None:
         self._attempts.pop(key, None)
 
-    def forgive(self, key: str) -> None:
-        """Take back the latest attempt."""
-        if bucket := self._attempts.get(key):
-            bucket.pop()
+    def forgive(self, key: str, attempt: float) -> None:
+        """Take back one attempt, others made since staying counted."""
+        if attempt in (bucket := self._attempts.get(key, deque())):
+            bucket.remove(attempt)
