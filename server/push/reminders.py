@@ -30,7 +30,18 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import structlog
-from sqlalchemy import ColumnElement, Float, func, literal, literal_column, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Float,
+    and_,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -399,21 +410,25 @@ async def scan_assignment_reminders(
         valid_keys: set[tuple[uuid.UUID, str]] = set()
         values: list[dict] = []
         this_hour = now.replace(minute=0, second=0, microsecond=0)
-        # What fired earlier this hour counts toward the hour as well.
-        kept = Counter[tuple[uuid.UUID, datetime | None]](
-            (job.user_id, this_hour) for job in pending_jobs if this_hour <= job.fire_at <= now
-        )
-        fired = await session.execute(
+        came_due = PushJob.fire_at.between(this_hour, now)
+        due = await session.execute(
             select(PushJob.user_id, func.count())
             .where(
-                PUSH_JOB_FINISHED_WHERE,
-                PushJob.updated_at >= this_hour,
                 PushJob.channel == CHANNEL,
-                PushJob.fire_at.between(this_hour, now),
+                came_due,
+                # Each arm names its status as an index of push_jobs does, to be read by it.
+                or_(
+                    and_(PUSH_JOB_PENDING_WHERE, came_due),
+                    text("status = 'processing'"),
+                    and_(PUSH_JOB_FINISHED_WHERE, PushJob.updated_at >= this_hour),
+                ),
             )
             .group_by(PushJob.user_id)
         )
-        kept.update({(user_id, this_hour): jobs for user_id, jobs in fired})
+        # What came due earlier this hour counts toward the hour as well.
+        kept = Counter[tuple[uuid.UUID, datetime | None]](
+            {(user_id, this_hour): jobs for user_id, jobs in due}
+        )
         for assignment in eligible:
             enabled, offsets = prefs[assignment.user_id]
             # No device could ever receive it (Android only, sync or
