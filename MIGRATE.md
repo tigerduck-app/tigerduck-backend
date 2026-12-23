@@ -32,6 +32,39 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.20.0
+
+- Three migrations run on start, each safe to run again:
+  - `b3f8d1c6a2e9` gives each stored Moodle credential a `verification_id`, so the
+    latest check of a token stands.
+  - `a4f7c2d9e6b3` drops what nothing has used since 4.15.0: `raw_payload` on
+    `user_courses` and `user_assignments`, `last_used_at` on
+    `external_account_credentials`, the `custom_push_dispatches` table and four
+    indexes. The `raw_payload` columns are empty; `last_used_at` holds times from
+    before 4.15.0, and the backup taken before the upgrade keeps them.
+  - `d7a3c9e1f5b8` replaces the `term_courses` view: a course's class times and
+    rooms are the ones a third student reported last, or while no three agree, the
+    ones the most have.
+- Routes no released app calls are gone and answer 404: `/v3/courses*`,
+  `/v3/assignments*`, `/v3/bulletin-states*`, `/v3/sync/initial-upload` and
+  `/v3/sync-jobs/run-now`. `/sync/full` still sends `course_skipped_dates`, always
+  empty. `user_bulletin_states`, `user_course_skipped_dates` and
+  `sync_jobs.cursor` stay unused in this release and go in the next.
+- `TIGERDUCK_SYNC_JOB_MANUAL_COOLDOWN_SECONDS` and
+  `TIGERDUCK_SYNC_MAINTENANCE_WINDOW` are no longer read. Sign-ins from one address
+  have a limit of their own, `TIGERDUCK_AUTH_LOGIN_MAX_ATTEMPTS_PER_ADDRESS`
+  (default 100 per window); `TIGERDUCK_AUTH_LOGIN_MAX_ATTEMPTS` counts per account.
+- Uploads, settings documents and bulletin rules have size and count limits far
+  above what the apps send; more is a 422.
+- A student gets at most 400 assignment reminders in the scan's window and 60 in
+  one hour.
+- The portal's old Moodle and device pages are gone, replaced by the student page.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  15281b3a4f51`, check out 4.19.1 and run `./start.sh`. The new column and view
+  stay, and 4.19.1 works with both. For a release before 4.15.0, run `alembic
+  downgrade 15281b3a4f51` with 4.20.0 first, which brings the dropped columns and
+  table back empty.
+
 ## Upgrading to 4.19.1
 
 - One migration, `15281b3a4f51`, runs on start. It deletes the school course rows
