@@ -131,7 +131,7 @@ SNAPSHOT_RUN = "run_snapshot"
 
 
 def failed_twice(parts: dict, kind: str) -> bool:
-    latest = parts.get(kind, [])
+    latest = parts.get(kind, [])[:2]
     return len(latest) == 2 and all(p["exit_status"] != 0 for p in latest)
 
 
@@ -152,15 +152,16 @@ def run_state(row, parts: dict, now: datetime) -> State:
 
 
 async def latest_parts(conn) -> dict:
-    """Each kind's two latest parts."""
+    """Each kind's two latest parts, and its latest that succeeded."""
     if not await _table(conn, "ops.backup_parts"):
         return {}
     latest = await conn.fetch(
         """
         SELECT kind, started_at, finished_at, exit_status, detail
-        FROM (SELECT p.*, row_number() OVER (PARTITION BY kind ORDER BY started_at DESC) AS n
+        FROM (SELECT p.*, row_number() OVER (PARTITION BY kind ORDER BY started_at DESC) AS n,
+                     row_number() OVER (PARTITION BY kind, exit_status = 0 ORDER BY started_at DESC) AS alike
               FROM ops.backup_parts p) p
-        WHERE n <= 2
+        WHERE n <= 2 OR (exit_status = 0 AND alike = 1)
         ORDER BY kind, started_at DESC
         """
     )

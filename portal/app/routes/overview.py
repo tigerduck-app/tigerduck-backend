@@ -232,7 +232,7 @@ def _reviews(stats: dict, now: datetime) -> dict:
 
 _JOBS_SQL = """
 SELECT rule_key, max(ran_at) AS ran_at FROM retention_runs
-WHERE rule_key = ANY($1::text[]) AND outcome <> 'failed' GROUP BY rule_key
+WHERE rule_key = ANY($1::text[]) AND outcome = 'done' GROUP BY rule_key
 """
 
 _PUSH_DUE_SQL = """

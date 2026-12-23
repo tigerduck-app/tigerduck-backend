@@ -412,11 +412,12 @@ async def test_backend_counts_the_nightly_jobs_that_ran_and_names_the_latest(
     assert light["as_of"] == NOW - timedelta(hours=3)
 
 
-async def test_backend_counts_no_run_that_failed(pool, db_session) -> None:
+@pytest.mark.parametrize("outcome", ["failed", "partial"])
+async def test_backend_counts_no_run_that_did_not_finish(pool, db_session, outcome) -> None:
     await _ran(pool, timedelta(hours=3), push_job_retention=timedelta(hours=51))
     await pool.execute(
-        "INSERT INTO retention_runs (rule_key, ran_at, deleted, outcome) VALUES ('push_job_retention', $1, 0, 'failed')",
-        NOW - timedelta(hours=3),
+        "INSERT INTO retention_runs (rule_key, ran_at, deleted, outcome) VALUES ('push_job_retention', $1, 0, $2)",
+        NOW - timedelta(hours=3), outcome,
     )
     light = await _light(pool, routes._backend)
     assert (light["state"], light["detail"]) == ("bad", "push_job_retention has not finished for 2 d")

@@ -114,8 +114,10 @@ async def _part(pool, kind: str, ago: timedelta, status: int = 0, detail: str | 
     )
 
 
-@pytest.mark.parametrize("then_failed", [False, True])
-async def test_a_repository_taken_off_the_settings_counts_for_nothing(pool, db_session, ops, then_failed):
+@pytest.mark.parametrize(("then_failed", "last_state"), [((), "ok"), ((H / 2,), "ok"), ((H / 2, H / 3), "failed")])
+async def test_a_repository_taken_off_the_settings_counts_for_nothing(
+    pool, db_session, ops, then_failed, last_state
+):
     for kind, success, failure in (
         ("snapshot", H, 9 * H), ("snapshot_r2", H, None), ("deletions_r2", H, None),
         ("snapshot_offsite", 40 * H, 9 * H), ("deletions_offsite", 40 * H, 9 * H),
@@ -125,14 +127,14 @@ async def test_a_repository_taken_off_the_settings_counts_for_nothing(pool, db_s
         await pool.execute(
             "INSERT INTO ops.backup_status VALUES ($1, $2, $3)", kind, NOW - success, failure and NOW - failure
         )
-    for ago, status in ((17 * H, 1), (9 * H, 1), (H, 0), *([(H / 2, 1)] if then_failed else [])):
+    for ago, status in ((17 * H, 1), (9 * H, 1), (H, 0), *((ago, 1) for ago in then_failed)):
         await _part(pool, "run_snapshot", ago, status)
     for ago in (17 * H, 9 * H):
         await _part(pool, "snapshot_offsite", ago, 1)
 
     body = await _status(pool)
 
-    assert body["last_state"] == "ok"
+    assert body["last_state"] == last_state
     assert {c["id"]: c["state"] for c in body["copies"]}["offsite"] == "not_configured"
     checks = {c["id"]: c["state"] for c in body["checks"]}
     assert (checks["restore_snapshot"], checks["restic_check"]) == ("ok", "ok")
