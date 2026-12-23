@@ -200,6 +200,12 @@ async def _add_extension_column(conn: AsyncConnection) -> None:
             " ADD COLUMN IF NOT EXISTS moodle_cutoff_at TIMESTAMP WITH TIME ZONE"
         )
     )
+    await conn.execute(
+        text(
+            "ALTER TABLE user_courses"
+            " ADD COLUMN IF NOT EXISTS withdrawn BOOLEAN NOT NULL DEFAULT false"
+        )
+    )
 
 
 async def _shown(engine, user: uuid.UUID) -> set[tuple[int, str]]:

@@ -734,6 +734,17 @@ into the backend container via `docker-compose.yml`.
   `roster_requests` once that is `sync_roster_request_days` old. Every job
   that reads a student's courses for course changes or a class table reads
   `enrolled` rows only.
+- A course withdrawn from in the second round (二次退選) is a `dropped` row
+  with `withdrawn` set (`sync/withdrawn_courses.py`), never a status of its
+  own: released apps read a status they do not know as enrolled. Apps send
+  these in an upload's `withdrawn_courses`, apart from `courses`. A roster
+  without that field, from an app that lists one as any other course,
+  takes no mark back; one with it, or a hand-add, enrolls the course again.
+  Read it with `is_withdrawn` or `withdrawn_rows`, which check both columns:
+  a rollback's release enrolls a row without clearing the mark. Such a
+  course counts as not held in `sync/next_term_copies.py`, its assignments
+  as ignored in `push/reminders.ignored_courses`, and a pen pal reads it
+  under `withdrawn`.
 - An anonymous registration (`device_registrations`) belongs to the
   `device_secret` its app mints, since its `device_id` is shown in the
   apps' settings. The row keeps only the secret's SHA-256 hash
