@@ -95,7 +95,7 @@ async def record_items(
     listed = await listed_rooms(session, term)
     statements = await course_statements(session, term, codes, listed)
     earlier = await _earlier_changes(session, extraction, listed, term_days)
-    edits, deletions = await _hand_changes(session, announcement.id)
+    edits, deletions, moved_from = await _hand_changes(session, announcement.id)
     output = normalize_rooms(output, listed)
     facts = _unique(
         (within_term(change_payload(fact), term_days), fact["evidence"])
@@ -148,7 +148,7 @@ async def record_items(
         stated = facts + _unique((exam_payload(exam), exam["evidence"]) for exam in exams)
         sourced = [(change, posted_at) for change, posted_at in stored if posted_at is not None]
         own = [change for change, _ in sourced if change.source_announcement_id == announcement.id]
-        replaced = _pair(own, [payload for payload, _ in stated])
+        replaced = _pair(own, [payload for payload, _ in stated], moved_from)
         for (payload, evidence), current in zip(stated, replaced, strict=True):
             if current is None and payload["kind"] == "cancelled" and payload["note_zh"]:
                 # A recorded lecture another post or an operator has as a cancellation.
@@ -492,11 +492,16 @@ _WROTE = (ItemState.applied.value, ItemState.approved.value, ItemState.edited.va
 
 async def _hand_changes(
     session: AsyncSession, announcement_id: str
-) -> tuple[dict[int, tuple[str, datetime]], list[tuple[str, dict[str, Any], int]]]:
+) -> tuple[
+    dict[int, tuple[str, datetime]],
+    list[tuple[str, dict[str, Any], int]],
+    dict[int, list[dict[str, Any]]],
+]:
     """What operators did by hand to the changes the announcement's items
-    wrote, or that they added from it: who last edited each and when, and each
+    wrote, or that they added from it: who last edited each and when, each
     deleted change's course, values and id (portal/app/routes/course_changes.py),
-    as its item stated it and as it was when deleted."""
+    as its item stated it and as it was when deleted, and the values each
+    edited change had before each edit."""
     of_announcement = select(CourseAnnouncementExtraction.id).where(
         CourseAnnouncementExtraction.announcement_id == announcement_id
     )
@@ -550,14 +555,13 @@ async def _hand_changes(
             CourseChangeHistory.changed_by,
             CourseChangeHistory.changed_at,
             CourseChangeHistory.before,
+            written.label("written"),
         )
-        .where(
-            CourseChangeHistory.before["source_announcement_id"].astext == announcement_id,
-            ~written,
-        )
+        .where(CourseChangeHistory.before["source_announcement_id"].astext == announcement_id)
         .order_by(CourseChangeHistory.id)
     )
-    rows = history.all()
+    every = history.all()
+    rows = [h for h in every if not h.written]
     # A deleted change counts as each of the values it had before each write.
     deleted = {h.change_id for h in rows if h.action == "deleted"}
     for h in rows:
@@ -565,7 +569,11 @@ async def _hand_changes(
             deletions.append((h.before["course_no"], _kept_payload(h.before), h.change_id))
         else:
             edits[h.change_id] = (h.changed_by, h.changed_at)
-    return edits, deletions
+    moved_from: dict[int, list[dict[str, Any]]] = {}
+    for h in every:
+        if h.change_id in edits:
+            moved_from.setdefault(h.change_id, []).append(_kept_payload(h.before))
+    return edits, deletions, moved_from
 
 
 def _kept_payload(before: Mapping[str, Any]) -> dict[str, Any]:
@@ -612,27 +620,31 @@ async def _course_changes(
 
 
 def _pair(
-    changes: Sequence[CourseChange], facts: Sequence[Mapping[str, Any]]
+    changes: Sequence[CourseChange],
+    facts: Sequence[Mapping[str, Any]],
+    moved_from: Mapping[int, Sequence[Mapping[str, Any]]],
 ) -> list[CourseChange | None]:
     """The applied change each fact restates or replaces, None for one it
     adds: a change of its kind at a class time it reaches, the same change
-    first, and none paired twice."""
+    first and one an operator moved from that class time last, and none
+    paired twice."""
+
+    def reaches(value: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
+        return value["kind"] == payload["kind"] and same_class_time(value, payload)
+
+    ways = (
+        lambda change, payload: reaches(stored_payload(change), payload)
+        and _same(stored_payload(change), payload),
+        lambda change, payload: reaches(stored_payload(change), payload),
+        lambda change, payload: any(reaches(v, payload) for v in moved_from.get(change.id, ())),
+    )
     left = list(changes)
     pairs: list[CourseChange | None] = [None] * len(facts)
-    for identical in (True, False):
+    for restates in ways:
         for n, payload in enumerate(facts):
             if pairs[n] is not None:
                 continue
-            pairs[n] = next(
-                (
-                    change
-                    for change in left
-                    if change.kind == payload["kind"]
-                    and same_class_time(stored_payload(change), payload)
-                    and (not identical or _same(stored_payload(change), payload))
-                ),
-                None,
-            )
+            pairs[n] = next((change for change in left if restates(change, payload)), None)
             if pairs[n] is not None:
                 left.remove(pairs[n])
     return pairs
