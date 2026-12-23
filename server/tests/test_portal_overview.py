@@ -391,14 +391,14 @@ async def test_the_nightly_jobs_are_the_ones_the_scheduler_runs() -> None:
         ({"push_job_retention": timedelta(hours=26)}, "ok", "12 / 12", None),
         (
             {"push_job_retention": timedelta(hours=26, minutes=1)},
-            "warn", "11 / 12", "push_job_retention has not run for 1 d",
+            "warn", "11 / 12", "push_job_retention has not finished for 1 d",
         ),
-        ({"push_job_retention": timedelta(hours=50)}, "warn", "11 / 12", "push_job_retention has not run for 2 d"),
+        ({"push_job_retention": timedelta(hours=50)}, "warn", "11 / 12", "push_job_retention has not finished for 2 d"),
         (
             {"bulletin_retention": timedelta(hours=27), "sync_history_retention": timedelta(hours=50, minutes=1)},
-            "bad", "10 / 12", "sync_history_retention has not run for 2 d",
+            "bad", "10 / 12", "sync_history_retention has not finished for 2 d",
         ),
-        ({"pen_pal_code_retention": None}, "bad", "11 / 12", "pen_pal_code_retention has never run"),
+        ({"pen_pal_code_retention": None}, "bad", "11 / 12", "pen_pal_code_retention has never finished"),
         # A job the scheduler no longer runs.
         ({"retired_retention": timedelta(days=9)}, "ok", "12 / 12", None),
     ],
@@ -410,6 +410,16 @@ async def test_backend_counts_the_nightly_jobs_that_ran_and_names_the_latest(
     light = await _light(pool, routes._backend)
     assert (light["state"], light["value"], light["detail"]) == (state, value, detail)
     assert light["as_of"] == NOW - timedelta(hours=3)
+
+
+async def test_backend_counts_no_run_that_failed(pool, db_session) -> None:
+    await _ran(pool, timedelta(hours=3), push_job_retention=timedelta(hours=51))
+    await pool.execute(
+        "INSERT INTO retention_runs (rule_key, ran_at, deleted, outcome) VALUES ('push_job_retention', $1, 0, 'failed')",
+        NOW - timedelta(hours=3),
+    )
+    light = await _light(pool, routes._backend)
+    assert (light["state"], light["detail"]) == ("bad", "push_job_retention has not finished for 2 d")
 
 
 async def test_backend_without_a_recorded_run_has_no_data(pool, db_session) -> None:

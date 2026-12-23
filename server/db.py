@@ -7,6 +7,7 @@ import random
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Annotated, Any
 
 import structlog
@@ -133,6 +134,14 @@ PRUNE_BATCH_ROWS = 5000
 #: Tries of one purge batch that Postgres aborts as a deadlock before the run ends.
 PRUNE_BATCH_ATTEMPTS = 3
 _DEADLOCK = "40P01"
+#: Where a purge's caller hears of the tables whose delete stopped early.
+stopped_tables: ContextVar[list[str] | None] = ContextVar("stopped_tables", default=None)
+
+
+def note_stopped(table: str) -> None:
+    """Tells the purge's caller that the rows of `table` due to go are left."""
+    if (stopped := stopped_tables.get()) is not None:
+        stopped.append(table)
 
 
 def is_deadlock(exc: DBAPIError) -> bool:
@@ -186,6 +195,7 @@ async def delete_in_batches(
                 after_key=str(after),
                 deleted=deleted,
             )
+            note_stopped(model.__tablename__)
             return deleted, True
         deleted += len(rows)
         if len(batch) < PRUNE_BATCH_ROWS:

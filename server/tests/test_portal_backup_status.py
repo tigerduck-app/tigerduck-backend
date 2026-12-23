@@ -106,6 +106,93 @@ async def test_two_runs_that_could_not_start_fail_the_last_backup(pool, db_sessi
     assert body["last_state"] == "failed"
 
 
+async def _part(pool, kind: str, ago: timedelta, status: int = 0, detail: str | None = None) -> None:
+    await pool.execute(
+        "INSERT INTO ops.backup_parts (kind, started_at, finished_at, exit_status, detail)"
+        " VALUES ($1, $2, $3, $4, $5::jsonb)",
+        kind, NOW - ago, NOW - ago + timedelta(minutes=3), status, detail,
+    )
+
+
+@pytest.mark.parametrize("then_failed", [False, True])
+async def test_a_repository_taken_off_the_settings_counts_for_nothing(pool, db_session, ops, then_failed):
+    for kind, success, failure in (
+        ("snapshot", H, 9 * H), ("snapshot_r2", H, None), ("deletions_r2", H, None),
+        ("snapshot_offsite", 40 * H, 9 * H), ("deletions_offsite", 40 * H, 9 * H),
+        ("drill_snapshot_r2", H, None), ("drill_snapshot_offsite", 400 * H, 9 * H),
+        ("check_r2", H, None), ("check_offsite", 4000 * H, None),
+    ):
+        await pool.execute(
+            "INSERT INTO ops.backup_status VALUES ($1, $2, $3)", kind, NOW - success, failure and NOW - failure
+        )
+    for ago, status in ((17 * H, 1), (9 * H, 1), (H, 0), *([(H / 2, 1)] if then_failed else [])):
+        await _part(pool, "run_snapshot", ago, status)
+    for ago in (17 * H, 9 * H):
+        await _part(pool, "snapshot_offsite", ago, 1)
+
+    body = await _status(pool)
+
+    assert body["last_state"] == "ok"
+    assert {c["id"]: c["state"] for c in body["copies"]}["offsite"] == "not_configured"
+    checks = {c["id"]: c["state"] for c in body["checks"]}
+    assert (checks["restore_snapshot"], checks["restic_check"]) == ("ok", "ok")
+    assert body["deletion_log"]["state"] == "ok"
+
+
+async def test_a_deletion_log_no_run_copied_is_overdue(pool, db_session, ops):
+    """The dump fails first, so the copy is never tried and has no failure."""
+    await pool.execute("INSERT INTO ops.backup_status VALUES ('deletions_r2', $1, NULL)", NOW - 9 * H)
+
+    assert (await _status(pool))["deletion_log"]["state"] == "stale"
+
+
+@pytest.mark.parametrize(
+    ("ago", "status", "detail", "state"),
+    [
+        (H, 0, '{"host_free_kb": 104857600, "db_free_kb": 104857600}', "ok"),
+        (9 * H, 0, '{"host_free_kb": 104857600, "db_free_kb": 104857600}', "stale"),
+        (H, 1, None, "failed"),
+    ],
+    ids=["measured", "measured long ago", "died before measuring"],
+)
+async def test_the_disk_turns_on_its_last_check(pool, db_session, ops, ago, status, detail, state):
+    await _part(pool, "disk", ago, status, detail)
+
+    assert (await _status(pool))["disk"]["state"] == state
+
+
+async def test_a_run_that_could_not_start_is_listed(pool, db_session, ops):
+    await _part(pool, "run_snapshot", 9 * H, 1)
+    await _part(pool, "snapshot_r2", 9 * H - timedelta(minutes=1), 1)
+    await _part(pool, "run_snapshot", H, 1)
+
+    runs = (await _status(pool))["runs"]
+
+    assert [(r["kind"], r["target"], r["state"], r["failed_stage"]) for r in runs] == [
+        ("incremental", None, "failed", "start"), ("incremental", "r2", "failed", "restic_r2"),
+    ]
+
+
+async def test_a_purge_turns_on_its_last_run(pool, db_session):
+    await pool.executemany(
+        "INSERT INTO retention_runs (rule_key, ran_at, deleted, outcome) VALUES ($1, $2, $3, $4)",
+        [
+            ("push_job_retention", NOW - 30 * H, 5, "done"),
+            ("push_job_retention", NOW - 6 * H, 0, "failed"),
+            ("sync_history_retention", NOW - 6 * H, 9, "partial"),
+            ("auth_session_retention", NOW - 27 * H, 7, "done"),
+            ("admin_audit_retention", NOW - 6 * H, 1, "done"),
+        ],
+    )
+
+    rules = {r["key"]: r["state"] for r in (await _status(pool))["retention"]["rules"]}
+
+    assert {k: rules[f"{k}_retention"] for k in ("push_job", "sync_history", "auth_session", "admin_audit", "bulletin")} == {
+        "push_job": "failed", "sync_history": "partial", "auth_session": "stale", "admin_audit": "ok",
+        "bulletin": "not_configured",
+    }
+
+
 async def test_every_nightly_purge_has_a_row():
     from server.scheduler.runtime import RETENTION_PURGES
 

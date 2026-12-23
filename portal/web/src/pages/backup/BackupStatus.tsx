@@ -10,13 +10,19 @@ import { dayDate } from "@/lib/academic";
 import { api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { ago, fileSize } from "@/lib/format";
-import type { BackupCheck, BackupCopy, BackupRun, BackupState, BackupStatus as Status } from "./types";
+import type { BackupCheck, BackupCopy, BackupRun, BackupState, BackupStatus as Status, RetentionRule } from "./types";
 
 const STATE: Record<BackupState, [label: string, tone: Tone, dot: DotTone]> = {
   ok: ["OK", "success", "ok"],
   stale: ["Overdue", "warning", "warn"],
   failed: ["Failed", "danger", "bad"],
   not_configured: ["Not set up", "neutral", "off"],
+};
+/** What a purge's last night left to look at; a clean one shows only its count. */
+const PURGE: Partial<Record<RetentionRule["state"], [label: string, tone: Tone]>> = {
+  partial: ["Unfinished", "warning"],
+  stale: ["Overdue", "warning"],
+  failed: ["Failed", "danger"],
 };
 const COPY: Record<BackupCopy["id"], [name: string, format: string, keeps: string]> = {
   offsite: ["Off-site restic", "Plain dump · append-only", "Every snapshot, 3 years"],
@@ -31,6 +37,7 @@ const CHECK: Record<BackupCheck["id"], [name: string, every: string]> = {
 };
 const KIND: Record<BackupRun["kind"], string> = { incremental: "Incremental", full: "Full file", legacy: "Old daily" };
 const STAGE: Record<NonNullable<BackupRun["failed_stage"]>, string> = {
+  start: "start",
   dump: "pg_dump",
   restic_r2: "restic to R2",
   restic_offsite: "restic off-site",
@@ -244,11 +251,16 @@ function Body({ s }: { s: Status }) {
                 {s.retention.rules.map((r) => (
                   <tr key={r.key} className="border-t border-divider">
                     <th scope="row" className={cn("py-2 pr-3 pl-6 text-left font-normal phone:pl-4", r.key === "user_change_log" && "font-mono text-xs")}>
-                      {r.label}
+                      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        {r.label}
+                        {PURGE[r.state] && <Pill tone={PURGE[r.state]![1]}>{PURGE[r.state]![0]}</Pill>}
+                      </span>
                     </th>
                     <td className="py-2 pr-3 whitespace-nowrap tabular-nums">{r.deleted_last_run === null ? "—" : kept(r.keep_days)}</td>
                     <td className="py-2 pr-3 text-ink-2">{r.counted_from ? FROM[r.counted_from] : "—"}</td>
-                    <td className="py-2 pr-6 text-right tabular-nums phone:pr-4">{r.deleted_last_run === null ? "—" : r.deleted_last_run.toLocaleString("en-US")}</td>
+                    <td className="py-2 pr-6 text-right tabular-nums phone:pr-4">
+                      {r.deleted_last_run === null || r.state === "failed" ? "—" : r.deleted_last_run.toLocaleString("en-US")}
+                    </td>
                   </tr>
                 ))}
               </tbody>
