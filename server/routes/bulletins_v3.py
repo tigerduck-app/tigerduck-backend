@@ -1,10 +1,10 @@
 """/v3 bulletin subscriptions (per-rule CRUD with revision optimistic
-concurrency) and read/starred/hidden states (per-field merge).
+concurrency).
 
 Subscriptions belong to the calling device, not the account: each device
 keeps its own rules, and a rule is only ever read or changed by the device
-that owns it. Neither subscriptions nor states are part of TigerSync -- no
-change-log entries, nothing in /sync/full.
+that owns it. They are not part of TigerSync -- no change-log entries,
+nothing in /sync/full.
 
 Anonymous devices keep using /v2/devices/{id}/subscriptions; this router is
 for logged-in users only.
@@ -19,22 +19,18 @@ from typing import Literal
 import structlog
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import JSONResponse
-from pydantic import AwareDatetime, BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from server.auth.dependencies import CurrentAuthDep
-from server.bulletins.models import PUBLIC_BULLETIN, Bulletin
 from server.db import SessionDep
 from server.sync import serializers
 from server.sync.changelog import lock_sync_state
-from server.sync.merge import clamp_ts
-from server.sync.models import UserBulletinState, UserBulletinSubscription
+from server.sync.models import UserBulletinSubscription
 
 subscriptions_router = APIRouter(
     prefix="/bulletin-subscriptions", tags=["bulletin-subscriptions"]
 )
-states_router = APIRouter(prefix="/bulletin-states", tags=["bulletin-states"])
 # /v4 keeps each rule by the id its client made (docs/api-v4.md).
 subscriptions_v4_router = APIRouter(
     prefix="/bulletin-subscriptions", tags=["bulletin-subscriptions"]
@@ -59,17 +55,6 @@ class SubscriptionPatch(BaseModel):
     tags: list[str] | None = None
     mode: Literal["AND", "OR"] | None = None
     enabled: bool | None = None
-
-
-class BulletinStatePut(BaseModel):
-    """Per-field triplets; `<field>_updated_at` present == edited."""
-
-    is_read: bool | None = None
-    read_updated_at: AwareDatetime | None = None
-    is_starred: bool | None = None
-    starred_updated_at: AwareDatetime | None = None
-    is_hidden: bool | None = None
-    hidden_updated_at: AwareDatetime | None = None
 
 
 def _device_id(auth) -> uuid.UUID:
@@ -340,103 +325,3 @@ async def delete_subscription(
     subscription.updated_by_device_id = auth.device_id
 
 
-@states_router.get("")
-async def get_states(
-    auth: CurrentAuthDep,
-    session: SessionDep,
-    bulletin_ids: str = Query(min_length=1, max_length=4096),
-):
-    try:
-        ids = [int(x) for x in bulletin_ids.split(",") if x.strip()]
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="bulletin_ids must be comma-separated integers",
-        )
-    if len(ids) > 200:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="too many bulletin_ids (max 200)",
-        )
-    rows = (
-        (
-            await session.execute(
-                select(UserBulletinState).where(
-                    UserBulletinState.user_id == auth.user_id,
-                    UserBulletinState.bulletin_id.in_(ids),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    return {"items": [serializers.bulletin_state_to_dict(s) for s in rows]}
-
-
-@states_router.put("/{bulletin_id}")
-async def put_state(
-    bulletin_id: int,
-    payload: BulletinStatePut,
-    auth: CurrentAuthDep,
-    session: SessionDep,
-):
-    found = await session.scalar(
-        select(Bulletin.id).where(Bulletin.id == bulletin_id, PUBLIC_BULLETIN)
-    )
-    if found is None:
-        raise HTTPException(status_code=404, detail="bulletin not found")
-
-    # INSERT ... ON CONFLICT DO NOTHING to atomically ensure the row
-    # exists without racing a concurrent PUT for the same (user, bulletin).
-    await session.execute(
-        pg_insert(UserBulletinState)
-        .values(user_id=auth.user_id, bulletin_id=bulletin_id)
-        .on_conflict_do_nothing(index_elements=["user_id", "bulletin_id"])
-    )
-    await session.flush()
-    state = (
-        await session.execute(
-            select(UserBulletinState).where(
-                UserBulletinState.user_id == auth.user_id,
-                UserBulletinState.bulletin_id == bulletin_id,
-            )
-        )
-    ).scalar_one()
-
-    now = datetime.now(UTC)
-    for field_name, merge_field, value, ts in (
-        ("is_read", "read", payload.is_read, payload.read_updated_at),
-        ("is_starred", "starred", payload.is_starred, payload.starred_updated_at),
-        ("is_hidden", "hidden", payload.is_hidden, payload.hidden_updated_at),
-    ):
-        if ts is None:
-            continue
-        if value is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{field_name} cannot be null",
-            )
-        # Column triplet is (is_read, read_updated_at, read_device_id) — the
-        # merge helper needs the timestamp/device prefix, not the bool name.
-        apply_field_boolean(
-            state, field_name, merge_field, value, ts, auth.device_id, now
-        )
-        if field_name == "is_read" and state.is_read and state.first_read_at is None:
-            state.first_read_at = now
-
-    return serializers.bulletin_state_to_dict(state)
-
-
-def apply_field_boolean(
-    state, value_field: str, ts_prefix: str, value, ts, device_id, now
-) -> bool:
-    """Adapter for the spec's asymmetric column names (is_read vs
-    read_updated_at): same clamp + newer-wins semantics as merge.apply_field."""
-    effective_ts = clamp_ts(ts, now)
-    stored_ts = getattr(state, f"{ts_prefix}_updated_at")
-    if stored_ts is not None and effective_ts <= stored_ts:
-        return False
-    setattr(state, value_field, value)
-    setattr(state, f"{ts_prefix}_updated_at", effective_ts)
-    setattr(state, f"{ts_prefix}_device_id", device_id)
-    return True

@@ -182,7 +182,7 @@ async def test_clearing_a_mark_clears_every_row_of_the_assignment(client) -> Non
 
 
 async def test_clearing_a_mark_keeps_the_notes_of_the_assignment(client) -> None:
-    """An override can also hold a note, which the initial upload sets. A
+    """An override can also hold a note. A
     clear takes the mark off every row and keeps the rows, so the clear's
     stamp outranks a mark made before it."""
     login = await do_login(client)
@@ -954,26 +954,16 @@ async def test_two_devices_writing_at_once_keep_the_later_stamp(client) -> None:
         ), round_no
 
 
-async def put_row_mark(client, login: dict, row_id: int, status: str, at: datetime) -> None:
-    """A mark sent to one row of the assignment, as the academics PUT does."""
-    response = await client.put(
-        f"/v3/assignments/{row_id}/override",
-        headers=bearer(login),
-        json={"local_status": status, "local_status_updated_at": at.isoformat()},
-    )
-    assert response.status_code == 200, response.text
-
-
 async def test_a_clear_stamps_every_row_of_the_assignment(client) -> None:
     """Rows without an override get a stamped `none` too, so a mark made
-    before the clear and sent to another row afterwards loses."""
+    before the clear and sent afterwards loses on every row."""
     login = await do_login(client)
     await seed_assignment(client, login["user"]["id"], moodle_course_id=101)
-    placeholder_id = await seed_assignment(client, login["user"]["id"], moodle_course_id=0)
+    await seed_assignment(client, login["user"]["id"], moodle_course_id=0)
     t = datetime.now(UTC) - timedelta(hours=1)
 
     await mark(client, login, "none", t + timedelta(minutes=10))
-    await put_row_mark(client, login, placeholder_id, "ignored", t + timedelta(minutes=5))
+    await mark(client, login, "ignored", t + timedelta(minutes=5))
 
     assert {status for _, status in await assignment_marks(client)} == {"none"}
 
@@ -986,13 +976,22 @@ async def test_a_refused_clear_logs_the_mark_that_stays(client) -> None:
     await seed_assignment(client, login["user"]["id"], moodle_course_id=101)
     placeholder_id = await seed_assignment(client, login["user"]["id"], moodle_course_id=0)
     t = datetime.now(UTC) - timedelta(hours=1)
-    await put_row_mark(client, login, placeholder_id, "ignored", t)
+    factory = build_session_factory(client.app.state.engine)
+    async with factory() as session:
+        session.add(
+            UserAssignmentOverride(
+                user_id=uuid.UUID(login["user"]["id"]),
+                user_assignment_id=placeholder_id,
+                local_status="ignored",
+                local_status_updated_at=t,
+            )
+        )
+        await session.commit()
     await mark(client, login, "locally_completed", t + timedelta(minutes=20))
 
     cleared = await mark(client, login, "none", t + timedelta(minutes=10))
 
     assert (cleared["applied"], cleared["local_status"]) == (False, "locally_completed")
-    factory = build_session_factory(client.app.state.engine)
     async with factory() as session:
         last = (
             await session.execute(

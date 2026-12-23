@@ -292,17 +292,9 @@ COURSES_SQL = """
 SELECT c.id, c.course_no, c.course_name AS name, c.classroom,
        (SELECT coalesce(jsonb_agg(jsonb_build_object('day', weekday, 'periods', periods)
                                  ORDER BY weekday), '[]')
-        FROM course_meetings(c.schedule_json)) AS schedule,
-       COALESCE(
-           array_agg(s.skipped_on ORDER BY s.skipped_on) FILTER (WHERE s.id IS NOT NULL),
-           '{}'
-       ) AS skipped
+        FROM course_meetings(c.schedule_json)) AS schedule
 FROM user_courses c
-LEFT JOIN user_course_skipped_dates s
-    ON s.user_course_id = c.id AND s.deleted_at IS NULL
-   AND s.skipped_on BETWEEN $3 AND $3 + 6
 WHERE c.user_id = $1 AND c.semester = $2 AND c.enrollment_status = 'enrolled'
-GROUP BY c.id
 ORDER BY c.course_name, c.id
 """
 

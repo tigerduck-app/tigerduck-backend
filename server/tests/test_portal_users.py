@@ -35,7 +35,6 @@ from server.bulletins.models import Bulletin, BulletinDispatch  # noqa: E402
 from server.models import DeviceRegistration  # noqa: E402
 from server.sync.models import (  # noqa: E402
     UserCourse,
-    UserCourseSkippedDate,
     UserSettingsDocument,
 )
 from server.syncjobs.models import SyncJob  # noqa: E402
@@ -288,9 +287,7 @@ async def test_pushes_count_sent_and_failed_by_channel(db_session, portal_pool):
     assert sum(d["sent"] for d in daily) == 4
 
 
-async def test_the_students_week_has_the_terms_courses_and_this_weeks_skipped_dates(
-    db_session, portal_pool
-):
+async def test_the_students_week_has_the_terms_courses(db_session, portal_pool):
     today = _today()
     monday = today - timedelta(days=today.isoweekday() - 1)
     user = await _user(db_session, "u1")
@@ -310,11 +307,6 @@ async def test_the_students_week_has_the_terms_courses_and_this_weeks_skipped_da
             enrollment_status="dropped",
         ),
     ])
-    await db_session.flush()
-    db_session.add_all(
-        UserCourseSkippedDate(user_id=user.id, user_course_id=course.id, skipped_on=monday + timedelta(days=d))
-        for d in (1, -6)
-    )
     await db_session.commit()
 
     week = await timetable(user.id, _REQUEST, pool=portal_pool)
@@ -323,7 +315,7 @@ async def test_the_students_week_has_the_terms_courses_and_this_weeks_skipped_da
     assert week["courses"] == [
         {
             "id": course.id, "course_no": "CS1", "name": "資料結構", "classroom": "TR-412",
-            "schedule": [{"day": 2, "periods": ["3", "4"]}], "skipped": [monday + timedelta(days=1)],
+            "schedule": [{"day": 2, "periods": ["3", "4"]}],
         }
     ]
 

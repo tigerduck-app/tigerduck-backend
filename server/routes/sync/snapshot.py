@@ -23,7 +23,6 @@ from server.sync.models import (
     UserCourse,
     UserCourseOverride,
     UserCourseRoster,
-    UserCourseSkippedDate,
     UserCourseTombstone,
     UserSettingsDocument,
     UserSyncState,
@@ -197,12 +196,6 @@ async def _read_full_snapshot(session, user_id, device_id, *, speaks_clock=False
         .where(UserCourseOverride.user_id == user_id)
         .order_by(UserCourseOverride.id)
     )
-    skipped = await rows(
-        select(UserCourseSkippedDate).where(
-            UserCourseSkippedDate.user_id == user_id,
-            UserCourseSkippedDate.deleted_at.is_(None),
-        )
-    )
     assignments = await rows(
         select(UserAssignment).where(
             UserAssignment.user_id == user_id,
@@ -284,9 +277,8 @@ async def _read_full_snapshot(session, user_id, device_id, *, speaks_clock=False
             )
             for o in course_overrides
         ],
-        "course_skipped_dates": [
-            serializers.skipped_date_to_dict(s) for s in skipped
-        ],
+        # Always empty; released clients may expect the field.
+        "course_skipped_dates": [],
         "assignments": [serializers.assignment_to_dict(a) for a in assignments],
         "assignment_overrides": [
             serializers.assignment_override_to_dict(

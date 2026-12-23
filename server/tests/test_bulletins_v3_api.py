@@ -1,4 +1,4 @@
-"""End-to-end tests for /v3/bulletin-subscriptions and /v3/bulletin-states."""
+"""End-to-end tests for /v3/bulletin-subscriptions."""
 
 from __future__ import annotations
 
@@ -29,19 +29,6 @@ async def do_login(client) -> dict:
 
 def bearer(login: dict) -> dict:
     return {"Authorization": f"Bearer {login['access_token']}"}
-
-
-async def seed_bulletin(client) -> int:
-    factory = build_session_factory(client.app.state.engine)
-    async with factory() as session:
-        bulletin = Bulletin(
-            external_id="ext-1",
-            title="期末考公告",
-            source_url="https://bulletin.ntust.edu.tw/x",
-        )
-        session.add(bulletin)
-        await session.commit()
-        return bulletin.id
 
 
 async def test_subscription_crud_lifecycle(client) -> None:
@@ -209,80 +196,6 @@ async def test_patch_without_base_revision_edits_the_current_row(client) -> None
     assert (await client.delete(url, headers=bearer(login))).status_code == 204
     gone = await client.patch(url, headers=bearer(login), json={"enabled": True})
     assert gone.status_code == 404
-
-
-async def test_bulletin_state_put_and_get(client) -> None:
-    login = await do_login(client)
-    bulletin_id = await seed_bulletin(client)
-
-    put = await client.put(
-        f"/v3/bulletin-states/{bulletin_id}",
-        headers=bearer(login),
-        json={
-            "is_read": True,
-            "read_updated_at": "2026-06-08T10:00:00Z",
-            "is_starred": True,
-            "starred_updated_at": "2026-06-08T10:00:00Z",
-        },
-    )
-    assert put.status_code == 200, put.text
-    state = put.json()
-    assert state["is_read"] is True
-    assert state["is_starred"] is True
-    assert state["first_read_at"] is not None
-
-    # Older un-star loses; newer un-read wins.
-    merge = await client.put(
-        f"/v3/bulletin-states/{bulletin_id}",
-        headers=bearer(login),
-        json={
-            "is_starred": False,
-            "starred_updated_at": "2026-06-08T09:00:00Z",
-            "is_read": False,
-            "read_updated_at": "2026-06-08T11:00:00Z",
-        },
-    )
-    assert merge.status_code == 200
-    merged = merge.json()
-    assert merged["is_starred"] is True
-    assert merged["is_read"] is False
-    # first_read_at is a high-water mark — unread doesn't erase it.
-    assert merged["first_read_at"] is not None
-
-    get = await client.get(
-        f"/v3/bulletin-states?bulletin_ids={bulletin_id}", headers=bearer(login)
-    )
-    assert get.status_code == 200
-    assert len(get.json()["items"]) == 1
-
-
-@pytest.mark.parametrize("field", ["read", "starred", "hidden"])
-async def test_bulletin_state_refuses_a_time_without_a_zone(client, field) -> None:
-    """An edit's time is compared with the server's clock, which has a zone,
-    so a time without one cannot be placed against it."""
-    login = await do_login(client)
-    bulletin_id = await seed_bulletin(client)
-
-    response = await client.put(
-        f"/v3/bulletin-states/{bulletin_id}",
-        headers=bearer(login),
-        json={f"is_{field}": True, f"{field}_updated_at": "2026-06-08T10:00:00"},
-    )
-    assert response.status_code == 422
-    listing = await client.get(
-        f"/v3/bulletin-states?bulletin_ids={bulletin_id}", headers=bearer(login)
-    )
-    assert listing.json()["items"] == []
-
-
-async def test_bulletin_state_unknown_bulletin_404(client) -> None:
-    login = await do_login(client)
-    response = await client.put(
-        "/v3/bulletin-states/999999",
-        headers=bearer(login),
-        json={"is_read": True, "read_updated_at": "2026-06-08T10:00:00Z"},
-    )
-    assert response.status_code == 404
 
 
 async def test_delete_with_base_revision_cas(client) -> None:

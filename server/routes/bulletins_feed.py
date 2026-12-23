@@ -5,8 +5,8 @@ GET-only: taxonomy, paginated list, and detail. They need a session once
 docs/decisions/0033); until then a request without one is served, for the
 apps released before they sent it.
 
-Subscription rules and read/starred/hidden state live in the separate
-`/bulletin-subscriptions` and `/bulletin-states` routers (JWT-scoped).
+Subscription rules live in the separate `/bulletin-subscriptions` router
+(JWT-scoped).
 
 Restored at the `/v3` prefix after the v2 surface was sunset — the app's
 base URL moved to /v3 but these read endpoints had not been ported.

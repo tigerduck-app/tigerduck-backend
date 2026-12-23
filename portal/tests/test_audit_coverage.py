@@ -28,7 +28,6 @@ READ_ONLY_WRITES = {
 BACKEND_AUDITED_WRITES = {
     ("course_announcements.py", "reextract"),
     ("custom_push.py", "send"),
-    ("moodle/push.py", "force_push_tick"),
     ("links.py", "create_link"),
     ("links.py", "test_link"),
     ("links.py", "update_link"),

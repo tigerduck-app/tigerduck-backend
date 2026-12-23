@@ -201,7 +201,7 @@ async def test_a_retry_takes_the_previewed_jobs_still_in_its_scope(
 
 async def test_a_retry_keeps_each_jobs_last_error(db_session, make_job, portal_pool):
     """The error stays until a run succeeds. A failed job starts its
-    attempts over, as run-now revives one; a pending job keeps its count."""
+    attempts over; a pending job keeps its count."""
     jobs = await _queue(make_job)
 
     await retry_jobs(
@@ -366,8 +366,8 @@ async def test_the_job_list_is_under_the_key_the_jobs_table_reads(
 
 
 async def test_a_retry_never_moves_a_pending_job_later(db_session, make_job, portal_pool):
-    """A retry of all jobs paces them from now; a job already due, or a
-    run-now one, keeps its earlier start."""
+    """A retry of all jobs paces them from now; a job already due, or
+    one an operator queued, keeps its earlier start."""
     paced = [await make_job(f"d{i}", status="failed", attempts=3) for i in range(3)]
     due = await make_job("d9", status="pending", run_after=datetime.now(UTC) - timedelta(minutes=1))
     before = (await _reload(db_session, due)).run_after

@@ -760,7 +760,7 @@ async def test_a_placeholder_with_moodles_date_or_earlier_has_no_extension(db_se
 
 @pytest.mark.parametrize("moodle_moves", [-48, 48], ids=["earlier", "later"])
 async def test_a_due_date_moved_back_is_handed_to_the_probe(db_session, moodle_moves):
-    """An app's initial upload stores the student's date on a row with a
+    """An app's upload stores the student's date on a row with a
     real course id, and a teacher can move a due date earlier: a row whose
     stored date the list moves back is probed, whose answer may move it
     forward again. Moodle's date stands meanwhile."""

@@ -35,11 +35,11 @@ Failure taxonomy → outcome:
 Past max_attempts, the school's errors (`MoodleRateLimited`,
 `MoodleUnreachable`, `SsoUnavailable`) put the job back on its policy
 interval with its attempts and priority reset: they end without us, and a
-failed job waits for an operator, since no released app calls
-`POST /v3/sync-jobs/run-now` and re-login revives only a 'disabled' job.
+failed job waits for an operator, since re-login revives only a
+'disabled' job.
 Our own errors (the submission-status database error, an unexpected
 exception, a stale lock) can come back on every run, so they leave the job
-'failed' until run-now or the portal's retry revives it.
+'failed' until the portal's retry revives it.
 """
 
 from __future__ import annotations
@@ -916,7 +916,7 @@ async def _record_failure(
     With `keep_retrying`, a job past its max_attempts is not left 'failed'
     but runs again after its policy interval, with its attempts and
     priority reset as after a success: a later transient error gets its
-    full retries, and a run-now's priority does not outlast it."""
+    full retries, and an operator's priority does not outlast it."""
     async with session_scope(worker.session_factory) as session:
         if disable:
             # Before the job, the order PATCH /auth/credentials takes them in.

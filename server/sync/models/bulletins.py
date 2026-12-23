@@ -101,7 +101,11 @@ class UserBulletinSubscription(Base):
         foreign_key_index("user_bulletin_subscriptions", "updated_by_device_id"),
     )
 class UserBulletinState(Base):
-    """Per-field merged read/starred/hidden flags for one (user, bulletin)."""
+    """Per-field merged read/starred/hidden flags for one (user, bulletin).
+
+    Nothing reads or writes these rows any more; the table goes in the
+    release after 4.20.0.
+    """
 
     __tablename__ = "user_bulletin_states"
 

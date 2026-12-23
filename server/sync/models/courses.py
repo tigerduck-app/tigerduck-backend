@@ -174,17 +174,6 @@ class UserCourseOverride(Base):
         JSONB, default=dict, server_default="{}"
     )
 
-    # One name for readers without a locale. The
-    # academics PUT and the initial upload still send a locale-less
-    # `custom_name`, which feeds both 'zh' and 'en' with the a1b2c3d4e5f6
-    # backfill convention (`merge.set_locale_less_name`). A cleared name
-    # stays as "" in both, as the override PATCH keeps a cleared locale, so
-    # a snapshot carries the clear.
-    @property
-    def custom_name(self) -> str | None:
-        names = self.custom_names or {}
-        return names.get("zh") or names.get("en") or None
-
     color_hex: Mapped[str | None] = mapped_column(String(16), nullable=True)
     color_hex_updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -254,6 +243,9 @@ class UserCourseRoster(Base):
     semester: Mapped[str] = mapped_column(String(16), primary_key=True)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 class UserCourseSkippedDate(Base):
+    """Nothing reads or writes these rows any more; the table goes in the
+    release after 4.20.0."""
+
     __tablename__ = "user_course_skipped_dates"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)

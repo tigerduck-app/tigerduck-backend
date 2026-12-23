@@ -134,17 +134,17 @@ async def test_a_session_refreshed_while_its_check_waits_still_stores(client) ->
     assert await _state(client, "tok-2") == (True, "active", {"pending"}, "Second")
 
 
-async def test_a_check_and_a_run_now_do_not_deadlock(client, prepared_engine) -> None:
-    """A run-now holds its job while it marks the device seen; the check that
-    brings that job back must not hold the device while it waits."""
+async def test_a_check_and_a_sign_in_do_not_deadlock(client, prepared_engine) -> None:
+    """A sign-in holds the jobs while it marks the device seen; the check that
+    brings a job back must not hold the device while it waits."""
     login = await _sign_in(client, "iphone", "tok-1", "First")
     await _refuse_stored(client)
-    async with client.app.state.session_factory() as run_now:
-        await run_now.execute(select(SyncJob).with_for_update())
+    async with client.app.state.session_factory() as sign_in:
+        await sign_in.execute(select(SyncJob).with_for_update())
         waiting = asyncio.create_task(_send(client, login, "tok-2", "Second"))
         await _until(prepared_engine, waiting.done)
-        await run_now.execute(update(UserDevice).values(last_seen_at=text("now()")))
-        await run_now.commit()
+        await sign_in.execute(update(UserDevice).values(last_seen_at=text("now()")))
+        await sign_in.commit()
 
         assert await waiting
     assert await _state(client, "tok-2") == (True, "active", {"pending"}, "Second")

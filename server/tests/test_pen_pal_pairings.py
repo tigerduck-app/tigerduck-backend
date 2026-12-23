@@ -186,20 +186,6 @@ async def test_a_document_of_another_shape_is_stored_without_an_error(client, se
     assert created.json()["document"] == stored_as
 
 
-async def test_a_first_upload_stores_nothing_of_a_pairing_that_is_not_the_writers(client) -> None:
-    a, b, c = await three(client)
-    ended, kept = await pair(client, a, b), await pair(client, a, c)
-    await client.delete(f"{PEN_PALS}/{ended}", headers=a)
-
-    await client.post(
-        "/v3/sync/initial-upload",
-        headers=a,
-        json={"settings_documents": [{"namespace": "pen_pals", "document": document(ended, kept)}]},
-    )
-
-    assert (await stored(client, a))["document"] == document(kept)
-
-
 async def test_a_first_write_that_races_an_ending_keeps_no_entry(client) -> None:
     a, b, _ = await three(client)
     pairing = await pair(client, a, b)

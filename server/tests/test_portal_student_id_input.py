@@ -94,10 +94,6 @@ async def _deregister(pool):
             _viewed,
         ),
         (
-            lambda p: push_routes.force_sync_trigger(student_id=TYPED, pool=p, request=_request()),
-            _viewed,
-        ),
-        (
             lambda p: manual_tests.send_test_reauth_push(_request(), student_id=TYPED, pool=p),
             _viewed,
         ),
@@ -106,7 +102,6 @@ async def _deregister(pool):
     ],
     ids=[
         "clear push queue",
-        "sync trigger",
         "reauth push",
         "deregister preview",
         "deregister",
