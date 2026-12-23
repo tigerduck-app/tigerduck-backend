@@ -48,8 +48,6 @@ function snapshot(s: Student) {
       user_assignment_overrides: n(5),
       user_settings_documents: devices.length ? 1 : 0,
       user_bulletin_subscriptions: n(4),
-      user_bulletin_states: n(120),
-      user_course_skipped_dates: n(1),
       user_moodle_courses: signedIn ? 6 + n(3) : 0,
       auth_sessions: devices.length + n(2),
       device_push_tokens: devices.filter((d) => d.push_token).length + devices.filter((d) => d.has_pts_token).length,

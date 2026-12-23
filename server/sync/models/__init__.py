@@ -18,7 +18,6 @@ from .courses import (
     UserCourse,
     UserCourseOverride,
     UserCourseRoster,
-    UserCourseSkippedDate,
     UserCourseTombstone,
     UserSemesterReset,
 )
@@ -32,7 +31,6 @@ from .settings import (
 from .bulletins import (
     BulletinUserMatch,
     BulletinUserMatchRun,
-    UserBulletinState,
     UserBulletinSubscription,
 )
 from .state import (
@@ -52,13 +50,11 @@ __all__ = [
     "SubscriptionMode",
     "UserAssignment",
     "UserAssignmentOverride",
-    "UserBulletinState",
     "UserBulletinSubscription",
     "UserChangeLog",
     "UserCourse",
     "UserCourseOverride",
     "UserCourseRoster",
-    "UserCourseSkippedDate",
     "UserCourseTombstone",
     "UserSemesterReset",
     "UserSettingsDocument",

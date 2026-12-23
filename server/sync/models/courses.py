@@ -3,13 +3,12 @@ deletion tombstones, and the dates they marked as skipped."""
 
 from __future__ import annotations
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
-    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -242,49 +241,3 @@ class UserCourseRoster(Base):
     )
     semester: Mapped[str] = mapped_column(String(16), primary_key=True)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-class UserCourseSkippedDate(Base):
-    """Nothing reads or writes these rows any more; the table goes in the
-    release after 4.20.0."""
-
-    __tablename__ = "user_course_skipped_dates"
-
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
-    )
-    user_course_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("user_courses.id", ondelete="CASCADE")
-    )
-    skipped_on: Mapped[date] = mapped_column(Date)
-    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_by_device_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("user_devices.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    deleted_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    deleted_by_device_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("user_devices.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
-
-    __table_args__ = (
-        UniqueConstraint("user_id", "user_course_id", "skipped_on"),
-        Index(
-            "idx_course_skipped_dates_active",
-            "user_id",
-            "skipped_on",
-            postgresql_where=sa.text("deleted_at IS NULL"),
-        ),
-        foreign_key_index("user_course_skipped_dates", "created_by_device_id"),
-        foreign_key_index("user_course_skipped_dates", "deleted_by_device_id"),
-    )
