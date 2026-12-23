@@ -6,7 +6,9 @@ Each rule is a tuple of `(orgs, tags, mode)`:
 * Empty `orgs` = wildcard on the publisher dimension.
 * Empty `tags` = wildcard on the content-tag dimension.
 * `mode="AND"` — both dimensions must pass.
-* `mode="OR"`  — either dimension is enough.
+* `mode="OR"`  — either dimension is enough. An empty one does not count
+  beside one with picks: as a wildcard it would let every bulletin through,
+  whatever the other holds.
 
 `rule_hits` is a pure function so unit tests don't need the DB; the SQL
 side in `match_device_ids` restricts to enabled rows and joins against
@@ -47,7 +49,7 @@ def rule_hits(
     orgs_ok = not rule.orgs or (canonical_org is not None and canonical_org in rule.orgs)
     tags_ok = not rule.tags or bool(rule.tags.intersection(content_tags))
 
-    if rule.mode is SubscriptionMode.AND:
+    if rule.mode is SubscriptionMode.AND or not rule.orgs or not rule.tags:
         return orgs_ok and tags_ok
     return orgs_ok or tags_ok
 

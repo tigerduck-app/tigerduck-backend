@@ -481,7 +481,7 @@ async def test_the_queue_counts_by_the_workers_configured_windows(pool, db_sessi
 
 async def _sync_job(
     db_session, student: str, *, late: timedelta, syncing: bool = True, status: str = "pending",
-    seen: timedelta = timedelta(days=1),
+    seen: timedelta = timedelta(days=1), **switches: bool,
 ) -> None:
     user = User(student_id=student)
     db_session.add(user)
@@ -490,7 +490,7 @@ async def _sync_job(
     db_session.add_all([
         account,
         UserDevice(user_id=user.id, client_device_id=student, platform="ios", cloud_sync_enabled=syncing,
-                   last_seen_at=NOW - seen),
+                   last_seen_at=NOW - seen, **switches),
     ])
     await db_session.flush()
     db_session.add(SyncJob(user_id=user.id, external_account_id=account.id, job_type="moodle_assignments",
@@ -514,6 +514,10 @@ async def test_the_queue_turns_on_the_jobs_the_worker_would_claim(pool, db_sessi
     await _sync_job(db_session, "b3", late=timedelta(hours=5), status="running")
     # A device the worker no longer serves: unseen for 90 days, with no push.
     await _sync_job(db_session, "b6", late=timedelta(hours=5), seen=timedelta(days=91))
+    await _sync_job(
+        db_session, "b7", late=timedelta(hours=5),
+        sync_courses=False, sync_assignments=False, sync_assignment_reminders=False,
+    )
     # The worker runs one job of a user at a time.
     await pool.execute(
         "INSERT INTO sync_policies (job_type, enabled, default_interval_seconds)"

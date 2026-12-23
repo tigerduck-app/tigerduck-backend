@@ -634,12 +634,16 @@ async def update_device_preferences(
     ).scalar_one_or_none()
     if device is None:
         raise HTTPException(status_code=404, detail="device_not_found")
+    from server.sync.changelog import lock_sync_state
+    from server.syncjobs.devices import assignments_are_wanted
+    from server.syncjobs.provisioning import list_assignments_now
+
+    now = datetime.now(UTC)
     # Before the device row changes, since a query autoflushes it: a sync
     # writer holds the lock while it updates this row's `last_seen_at`.
-    from server.sync.changelog import lock_sync_state
-
     await lock_sync_state(session, auth.user_id)
-    now = datetime.now(UTC)
+    assignments_wanted = select(assignments_are_wanted(auth.user_id))
+    listed_before = await session.scalar(assignments_wanted)
     # Lets a device push a system-language change between register calls.
     # See UserDevice.locale.
     if payload.locale is not None:
@@ -654,6 +658,9 @@ async def update_device_preferences(
 
     await session.flush()
     await _cleanup_orphaned_sync_data(session, auth.user_id)
+    if not listed_before and await session.scalar(assignments_wanted):
+        await session.commit()
+        await list_assignments_now(session, auth.user_id)
 
     return DevicePreferencesV3Response(
         device_id=device.client_device_id,
