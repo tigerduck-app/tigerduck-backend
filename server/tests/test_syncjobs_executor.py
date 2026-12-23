@@ -61,6 +61,7 @@ from server.syncjobs.moodle_client import (
 )
 from server.tests.conftest import PRODUCTION_SECRETS
 from server.syncjobs.policies import DEFAULT_POLICIES, ensure_default_policies
+from server.syncjobs.provisioning import list_assignments_now, lock_assignments_job
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -1979,6 +1980,33 @@ async def test_assignment_sync_probes_submission_status(
 
     assert probed, "submission status was never probed"
     assert probed == [[1]]
+
+
+async def test_assignments_turned_on_during_the_probe_are_listed_again_at_once(
+    db_session, prepared_engine, test_settings, monkeypatch
+):
+    """Turning them off and on again there has deleted the list just stored."""
+    _, _, job = await _setup_user_job(db_session)
+
+    probes = 0
+
+    async def probe(**_):
+        nonlocal probes
+        probes += 1
+        if probes == 1:
+            held = await lock_assignments_job(db_session, job.user_id)
+            list_assignments_now(held, datetime.now(UTC))
+            await db_session.commit()
+        return {}
+
+    due = datetime.now(UTC) + timedelta(hours=10)
+    fetcher = StubFetcher(results=[_fa(1, due_at=due)])
+    worker = _worker(prepared_engine, test_settings, fetcher=fetcher)
+    monkeypatch.setattr(worker.fetcher, "fetch_submission_status", probe, raising=False)
+    for _ in range(3):
+        await run_sync_tick(worker)
+
+    assert fetcher.calls == ["tok-1", "tok-1"]
 
 
 async def test_probe_failure_does_not_fail_the_run(

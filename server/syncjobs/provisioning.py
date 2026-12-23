@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from server.auth.models import User
 from server.syncjobs.models import SyncJob, SyncJobStatus, SyncJobType, SyncPolicy
 
 # Phase 3 implements the Moodle assignment fetcher only. ntust_courses /
@@ -73,25 +74,36 @@ async def ensure_sync_jobs(
     )
 
 
-async def list_assignments_now(
-    session: AsyncSession, user_id: uuid.UUID, now: datetime
-) -> None:
-    """For a switch that starts asking for the assignments: the run before it
-    may have fetched only the course list, and the next is hours away. The
-    caller holds `lock_sync_state`, so a job the worker has locked is skipped:
-    that run waits for the caller and then sees the switch."""
-    job = (
+async def lock_assignments_job(
+    session: AsyncSession, user_id: uuid.UUID
+) -> SyncJob | None:
+    """Locks the user's row, then this job's: the order a sign-in takes them.
+    `lock_sync_state` comes after, as in a job run."""
+    await session.execute(
+        select(User.id)
+        .where(User.id == user_id)
+        .with_for_update(read=True, key_share=True)
+    )
+    return (
         await session.execute(
             select(SyncJob)
             .where(
                 SyncJob.user_id == user_id,
                 SyncJob.job_type == SyncJobType.moodle_assignments.value,
             )
-            .with_for_update(skip_locked=True)
+            .with_for_update()
         )
     ).scalar_one_or_none()
-    if job is not None and job.status == SyncJobStatus.pending.value:
+
+
+def list_assignments_now(job: SyncJob, now: datetime) -> None:
+    """For a switch that starts asking for the assignments: the run before it
+    may have fetched only the course list, and the next is hours away. A run
+    in progress may be past storing them, so it goes again once it ends."""
+    if job.status == SyncJobStatus.pending.value:
         request_run(job, now)
+    elif job.status == SyncJobStatus.running.value:
+        job.run_after = now
 
 
 def request_run(job: SyncJob, now: datetime) -> None:

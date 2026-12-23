@@ -121,16 +121,18 @@ async def test_a_preference_update_takes_the_sync_lock_before_the_device_row(cli
     assert lock < device
 
 
-async def test_turning_assignments_on_never_waits_for_the_job(client) -> None:
-    """A job run holds its job row while it waits for the sync lock."""
+async def test_a_preference_update_locks_the_user_the_job_and_the_sync_state_in_order(client) -> None:
+    """A job run holds its job row while it waits for the sync lock, and an
+    account's deletion holds the user's row while it waits for the job."""
     headers = bearer(await _seeded(client))
-    off = {"sync_assignments": False, "sync_assignment_reminders": False}
-    url = "/v3/devices/iphone-abc/preferences"
-    await client.patch(url, headers=headers, json=off)
     statements = await _statements(
-        client, lambda: client.patch(url, headers=headers, json={"sync_assignments": True})
+        client,
+        lambda: client.patch(
+            "/v3/devices/iphone-abc/preferences", headers=headers, json={"sync_assignments": True}
+        ),
     )
-    assert [s for s in statements if "FROM sync_jobs" in s and s.endswith("FOR UPDATE SKIP LOCKED")]
+    locks = [re.search(r"FROM (\w+)", s).group(1) for s in statements if "FOR UPDATE" in s or "FOR KEY SHARE" in s]
+    assert locks[:3] == ["users", "sync_jobs", "user_sync_state"]
 
 
 async def test_a_sign_in_takes_the_sync_jobs_before_the_device_row(client) -> None:

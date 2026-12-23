@@ -700,7 +700,10 @@ async def _mark_succeeded(
         else _DEFAULT_INTERVAL_SECONDS
     )
     job.status = SyncJobStatus.pending.value
-    job.run_after = now + timedelta(seconds=interval)
+    # A run claims its job once it is due, so a later time was set meanwhile
+    # by `list_assignments_now`.
+    if run is None or job.run_after <= run.started_at:
+        job.run_after = now + timedelta(seconds=interval)
     job.attempts = 0
     job.priority = policy.priority if policy else _DEFAULT_PRIORITY
     job.locked_by = None

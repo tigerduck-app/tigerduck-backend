@@ -636,9 +636,13 @@ async def update_device_preferences(
         raise HTTPException(status_code=404, detail="device_not_found")
     from server.sync.changelog import lock_sync_state
     from server.syncjobs.devices import assignments_are_wanted
-    from server.syncjobs.provisioning import list_assignments_now
+    from server.syncjobs.provisioning import (
+        list_assignments_now,
+        lock_assignments_job,
+    )
 
     now = datetime.now(UTC)
+    assignments_job = await lock_assignments_job(session, auth.user_id)
     # Before the device row changes, since a query autoflushes it: a sync
     # writer holds the lock while it updates this row's `last_seen_at`.
     await lock_sync_state(session, auth.user_id)
@@ -658,8 +662,12 @@ async def update_device_preferences(
 
     await session.flush()
     await _cleanup_orphaned_sync_data(session, auth.user_id)
-    if not listed_before and await session.scalar(assignments_wanted):
-        await list_assignments_now(session, auth.user_id, now)
+    if (
+        assignments_job is not None
+        and not listed_before
+        and await session.scalar(assignments_wanted)
+    ):
+        list_assignments_now(assignments_job, now)
 
     return DevicePreferencesV3Response(
         device_id=device.client_device_id,
