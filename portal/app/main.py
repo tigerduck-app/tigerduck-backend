@@ -19,6 +19,7 @@ Routing order matters:
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
@@ -95,6 +96,18 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+def _without_query(record: logging.LogRecord) -> bool:
+    """Leaves the query string out of the access log, which is kept for a year: a search in one can
+    name a student."""
+    if isinstance(record.args, tuple) and len(record.args) == 5:
+        client, method, path, version, status = record.args
+        record.args = (client, method, str(path).split("?", 1)[0], version, status)
+    return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_without_query)
+
 # The last one added runs first, so the restore gate answers only after Access.
 app.middleware("http")(backup.hold_requests_during_restore)
 app.middleware("http")(require_access)

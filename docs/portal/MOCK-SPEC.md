@@ -8,8 +8,7 @@ CLI leaves).
 
 - Phase 1 (Q54) is fully interactive in the mock: the shell, Overview, App versions, Students and
   Devices lists, and the review inbox. Existing pages move into the shell unchanged.
-- Phase 2 pages carry a `P2` in the sidebar; which sections inside a page are phase 2 is said only
-  here. They are clickable mocks: the shapes below are proposals.
+- Which pages and sections came with phase 2 is said only here.
 - Pages carry no explanatory text (the owner's review of 2026-11-30): only labels, values, units,
   times, counts and errors. Thresholds, record ids, phases and the reasons behind a value live in
   this file. The only mock-only controls are the Overview's layout and data switches.
@@ -106,8 +105,8 @@ Run it with `npm run dev:mock` in `portal/web`: every page answers from `src/moc
   `PiiToggle`; the owner, 2026-11-30). One reveal state serves the whole tab: every table's eye
   and the student page's eye show and change it, so a page change keeps it and its countdown. It
   locks again after `REVEAL_IDLE_MS` (60 s) without interaction (pointer move or press, key,
-  wheel, scroll, touch), when the eye is pressed again, or on reload. Each interaction restarts
-  the 60 s. Time with the tab hidden counts as idle, so a tab shown again after more than 60 s is
+  wheel, scroll, touch), or when the eye is pressed again. Each interaction restarts
+  the 60 s, and a reload of the tab within them keeps the names shown. Time with the tab hidden counts as idle, so a tab shown again after more than 60 s is
   locked. While revealed, a ring 4 px outside the eye's outline empties from 12 o'clock over the time left and refills
   on interaction; under reduced motion it moves in 5-second steps. The button has `aria-pressed`
   and the labels "Show student ids" and "Hide student ids"; the ring is `aria-hidden`, and a
@@ -271,25 +270,27 @@ push light counts only accepted and failed (never skipped or cancelled) and says
 Q59, Q66)
 
 One card per app family (Apple: iOS, iPadOS, macOS, watchOS; Android: phones, Wear OS). A bar with
-one segment per minor release, shaded newest (darkest) to oldest; every segment at least 6 px wide
-and a button. Below it the minor releases, the largest open by default, each listing its patch
-versions with build chips ("build 134 · 683") and platform counts, a Details button per version
-(dialog: platforms, builds, OS versions, models, feature switches, last seen), and a "Not reported"
-row. Then the adoption chart and, phase 2, the minimum versions.
+one segment per version, shaded newest (darkest) to oldest, among more than 8 every other one a
+step lighter; every segment at least 6 px wide, or less where
+they would not fit, and a button. Below it one row per version: its builds ("4.1.0 (134,
+135)"), devices, share and a Details button (dialog: platforms, builds, OS versions, models by
+product name, feature switches, last seen; a segment opens the same dialog), and a "Not reported"
+row. Then the adoption chart and, phase 2, the minimum versions. By version since 2026-12-23 (the owner);
+minor releases grouped them before.
 
-- `GET /api/analytics/app-versions` (new) → `VersionsResponse`: families → minors → versions →
+- `GET /api/analytics/app-versions` (new) → `VersionsResponse`: families → versions →
   builds and platforms, plus `not_reported`. Counts signed-in, non-deleted devices by the version
-  stored on `user_devices`. An F-Droid build ("4.1.0-fdroid") is its own version row under its
-  minor. A build of `null` is "unknown" (Q15).
+  stored on `user_devices`. An F-Droid build ("4.1.0-fdroid") is its own version row.
+  A build of `null` is "unknown" (Q15).
 - `GET /api/analytics/app-versions/{family}/{version}` (new; replaces today's per-platform detail)
   → `VersionDetail`. Every share is out of the version's devices.
 - `GET /api/analytics/app-versions/daily?family=&days=7|30|90` (new) → `{ family, since, days: [{
   day,
-  minors: { "4.1": 812, ... } }] }`. "Active" is a sign-in, refresh or sync that Taipei day (Q66),
+  versions: { "4.2.10": 812, ... } }] }`. "Active" is a sign-in, refresh or sync that Taipei day (Q66),
   read from `device_active_days`, which keeps each device's day with its version and channel
   (see 4). `since` is the first recorded day with a version; the chart shows "Since <date>" and
   draws only the days from then on: every day of the range, one with no active device at 0, and
-  every minor of the range on each day.
+  every version of the range on each day.
 Minimum versions (phase 2) is one table with a row per channel the backend lists: icon, name,
 current minimum (who set it and when on hover), the newest version seen in 14 days, a readiness bar
 and a select with Save. Every option of the select reads "version · blocked · share", for example
@@ -386,7 +387,8 @@ account, cloud sync, last active, joined. A row opens `/students/{internal id}`.
   - Filters: `account` (`signed_in`, `needs_sign_in`, `failing`, `no_device`), `active` (`today`,
     `week`, `older`, `never`), `family` (`apple`, `android`, `both`, `none`), `cloud_sync` (`on`,
     `off`).
-  - Sorts: `last_active_at`, `created_at`, `student_id`, `devices`.
+  - Sorts: `last_active_at`, `created_at`, `student_id`, `display_name` (Chinese by stroke count),
+    `devices`.
   - `q` matches a student id or name substring, or either device id exactly.
 - This list search is the diagnostics search of Q40; no separate search endpoint is needed.
 - Each query writes `user.list` with its row count and never the search text, at most one row per
@@ -405,7 +407,8 @@ without open `/devices/{id}`. Selecting rows, or "Select all N matching", offers
   - Filters: `account` (`signed_in`, `none` for an app that never signed in), `platform`, `app_version`, `push` (`on`, `off`,
     `no_token`), `cloud_sync` (`on`, `off`). Each menu lists its values in these orders, platforms
     by name and app versions newest first, not by count.
-  - Sorts: `last_seen_at`, `created_at`, `platform`, `app_version`, `os_version`, `model`.
+  - Sorts: `last_seen_at`, `created_at`, `student_id`, `display_name`, `platform`, `app_version`,
+    `os_version`, `model`.
 - `POST /api/devices/deregister` takes `{ device_ids, registration_ids }` (signed-in devices, and
   apps that never signed in, whose ids can coincide) or `{ match: DeviceQuery, expect }`.
   With `match`, the server reads the matching devices in the same transaction, locks them with
@@ -493,7 +496,7 @@ Sessions, Pen pals.
 | `POST /students/{id}/interventions/preview` | `InterventionBody` | `{ title, target, rows: [{ label, before, after }], removes: [{ label, count }] \| null, notifies, request_id, expires_at }` |
 | `POST /students/{id}/interventions` | `{ request_id, reason_code, reason }` | `{ entry: TimelineEntry }`; 422 without `reason_code` or `reason`, 410 once the preview expired |
 | `POST /students/{id}/interventions/{intervention_id}/undo` | `{ reason_code, reason }` | `{ entry }`; 409 unless a sync override that still holds |
-| `GET /students/{id}/timetable` | | `{ term, week_start, courses, changes }` (today's `UserDetail` shape) |
+| `GET /students/{id}/timetable` | | `{ term, week_start, courses, changes }` |
 | `GET /students/{id}/sync` | | `{ jobs, runs, applies, shared }` |
 | `GET /students/{id}/push-queue` | | `{ queued: [{ id, kind, title, fire_at, recipients: [{ device_id, token_ready }] }], attempts }` |
 | `GET /students/{id}/sessions` | | `{ sessions: [{ id, device_id, created_at, refreshed_at, expires_at, reuse_detected }] }` |
@@ -543,15 +546,15 @@ Behaviour the backend must keep:
   override is released. It never runs the shared-data cleanup and never counts in "does any device
   still need this data". Only this action has undo, refused once released or changed.
 - `delete_sync_data` is separate; its preview counts what it deletes (courses, colours, custom
-  names, assignments, skipped dates, tombstones) live.
+  names, assignments, tombstones) live.
 - `end_session` revokes the refresh token; `deregister_device` is today's soft delete.
 - `end_pen_pal` ends one pairing for both students, as either student's own ending does. Its
   preview and history row name the pairing by its id and date, never the other student, whose
   account may be deleted while the row stays; the dialog shows the other student's ID from the
   list, which is not sent. The other student's page gets no row. A pairing that ended
   after the preview answers 409. The Pen pals tab shows who each pairing is with; what
-  each student allows and their nicknames are never shown, and the sync inspection returns the
-  `pen_pals` settings document with `document: null`.
+  each student allows and their nicknames are never shown, and no route returns the `pen_pals`
+  settings document.
 - The push check's kinds are `assignment_reminder`, `bulletin`, `live_activity` and `sync_wake`;
   no course change push exists (a change holds or rewrites a class Live Activity start). It
   evaluates `recipient_rules` (server/push/pipeline.py), which the pipeline applies to its token
@@ -723,7 +726,8 @@ Portal API (all new, every write audited):
 App API: `GET /v4/app-home?platform=&app_version=`, no sign-in (anonymous devices show greetings
 too). It drops disabled rules, the other family's and those above the caller's version, and
 answers `{ greetings: [{ id, start, end, weekdays, date_from, date_to, weight, text_zh, text_en }],
-icon_order, snow, fetched_at }` with an `ETag`. Device register gains `app_icons: [String]`.
+icon_order, snow, fetched_at }` with an `ETag` of its own for each `app_version`, so an updated app
+reads fields its last version did not know. Device register gains `app_icons: [String]`.
 
 Platform limits: an alternate icon must be built into the signed app (`CFBundleAlternateIcons`;
 Android `<activity-alias>` resources), so the list chooses only among shipped icons and a new icon
@@ -939,7 +943,7 @@ R11, R12 and R24's daily aggregate tables (the phase 2 trend cards) come from
   10-minute point; an account on two families counts once overall; repeated requests in one bucket
   write one row; deleted accounts leave `total` from their deletion on; 422 for interval 20. Review
   stats: rates from the decisions of the last 30 days only.
-- Versions (2.2): grouping by family and minor with F-Droid rows; `null` builds; Watch and Wear OS
+- Versions (2.2): grouping by family and version with F-Droid rows; `null` builds; Watch and Wear OS
   in their family; the daily table is written once per device per Taipei day; R9 counts per route.
 - Minimum versions: an option's `blocked` equals the active devices the gate then refuses; a new
   channel in the list needs no other change; 422 without a reason; 409 when the minimum is not

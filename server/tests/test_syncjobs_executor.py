@@ -1288,7 +1288,8 @@ async def test_a_token_stored_while_moodle_rejected_the_old_one_stays_valid(
                 await conn.execute(
                     text(
                         "UPDATE external_account_credentials SET "
-                        "ciphertext = :c, nonce = :n WHERE external_account_id = :a"
+                        "ciphertext = :c, nonce = :n, verification_id = gen_random_uuid()"
+                    " WHERE external_account_id = :a"
                     ),
                     {"c": fresh.ciphertext, "n": fresh.nonce, "a": account.id},
                 )
@@ -1313,7 +1314,7 @@ async def test_a_token_stored_while_moodle_rejected_the_old_one_stays_valid(
 async def test_a_token_stored_right_after_the_run_read_its_own_stays_valid(
     db_session, prepared_engine, test_settings, monkeypatch
 ):
-    """The nonce a rejection compares must come from the row the token was
+    """The check a rejection compares must come from the row the token was
     decrypted from. A fresh token stored just after that read must not be
     taken for the one Moodle rejected, as a second read would."""
     user, account, job = await _setup_user_job(db_session)
@@ -1331,7 +1332,8 @@ async def test_a_token_stored_right_after_the_run_read_its_own_stays_valid(
             await conn.execute(
                 text(
                     "UPDATE external_account_credentials SET "
-                    "ciphertext = :c, nonce = :n WHERE external_account_id = :a"
+                    "ciphertext = :c, nonce = :n, verification_id = gen_random_uuid()"
+                    " WHERE external_account_id = :a"
                 ),
                 {"c": fresh.ciphertext, "n": fresh.nonce, "a": account.id},
             )
@@ -1363,8 +1365,8 @@ async def test_a_token_moodle_accepted_again_during_the_run_stays_valid(
         async with prepared_engine.begin() as conn:
             await conn.execute(
                 text(
-                    "UPDATE external_accounts SET last_auth_success_at = now() + interval '1 minute'"
-                    " WHERE id = :a"
+                    "UPDATE external_account_credentials SET verification_id = gen_random_uuid()"
+                    " WHERE external_account_id = :a"
                 ),
                 {"a": account.id},
             )
@@ -1392,8 +1394,8 @@ async def test_a_token_verified_before_the_run_read_it_is_still_invalidated(
         async with prepared_engine.begin() as conn:
             await conn.execute(
                 text(
-                    "UPDATE external_accounts SET last_auth_success_at = now() + interval '1 minute'"
-                    " WHERE id = :a"
+                    "UPDATE external_account_credentials SET verification_id = gen_random_uuid()"
+                    " WHERE external_account_id = :a"
                 ),
                 {"a": account.id},
             )
@@ -1436,10 +1438,9 @@ async def test_an_outage_longer_than_the_retries_never_fails_the_job_for_good(
 ):
     """An outage that outlasts the retries, about 15 minutes with the
     default backoff, left the job failed, and a failed job waits for an
-    operator: no released app calls run-now, and re-login revives only a
-    disabled job. Past its attempts the job runs again at its policy
+    operator: re-login revives only a disabled job. Past its attempts the job runs again at its policy
     interval, with its attempts reset, so the next error gets every retry
-    again, and at its policy's priority rather than the 1 a run-now gave
+    again, and at its policy's priority rather than the 1 an operator gave
     it."""
     _, _, job = await _setup_user_job(db_session, job_kwargs={"priority": 1})
     fetcher = StubFetcher(errors=[outage] * (job.max_attempts + 1))
@@ -1768,10 +1769,9 @@ async def test_an_answer_without_the_courses_never_fails_the_job_for_good(
 ):
     """Its cause, such as a site policy the user has not accepted, can last
     until the user acts on the Moodle site. A failed job waits for an
-    operator: no released app calls run-now, and re-login revives only a
-    disabled job. Past its attempts the job runs at its policy interval,
+    operator: re-login revives only a disabled job. Past its attempts the job runs at its policy interval,
     with its attempts reset for the errors that may come next, and at its
-    policy's priority rather than the 1 a run-now gave it."""
+    policy's priority rather than the 1 an operator gave it."""
     user, _, job = await _setup_user_job(db_session, job_kwargs={"priority": 1})
     answers = [body] * job.max_attempts + [503, {"courses": [], "warnings": []}]
 
@@ -2463,7 +2463,7 @@ async def test_a_sync_reminds_from_the_students_extension_and_keeps_it_when_the_
 async def test_a_date_the_list_moves_back_is_probed_and_the_answer_decides(
     db_session, prepared_engine, test_settings, monkeypatch, answer, kept
 ):
-    """An app's initial upload stored the student's later date on a row with
+    """An app's upload stored the student's later date on a row with
     a real course id, or a teacher moved the due date earlier. Both are past
     the probe window, and the probe is asked anyway: an extension it gives
     keeps the later date, and without one Moodle's date stands."""
@@ -2546,6 +2546,29 @@ async def test_a_course_sync_fills_in_a_missing_name(
     assert await run_sync_tick(worker) == 1
 
     assert await _display_name(db_session, user) == "Test Student"
+
+
+async def test_a_course_sync_leaves_the_name_of_a_newer_sign_in(
+    db_session, prepared_engine, test_settings
+):
+    user = await _setup_course_job(db_session, display_name="Before")
+
+    class SignedInMeanwhile(StubCourseFetcher):
+        async def fetch_courses(self, **kwargs):
+            async with prepared_engine.begin() as conn:
+                await conn.execute(
+                    text("UPDATE external_account_credentials SET verification_id = gen_random_uuid()")
+                )
+                await conn.execute(text("UPDATE users SET display_name = 'Newer'"))
+            return await super().fetch_courses(**kwargs)
+
+    worker = _worker(
+        prepared_engine, test_settings, course_fetcher=SignedInMeanwhile(fullname="Older")
+    )
+
+    assert await run_sync_tick(worker) == 1
+
+    assert await _display_name(db_session, user) == "Newer"
 
 
 async def test_a_course_sync_without_a_name_keeps_the_stored_one(

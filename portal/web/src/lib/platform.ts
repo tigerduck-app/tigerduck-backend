@@ -6,6 +6,8 @@
 // platform added to one and missed in the other would have split a family in
 // one view and not the other, silently and with no failing test.
 
+import appleModels from "./apple-models.json";
+
 export const PLATFORM_LABELS: Record<string, string> = {
   ios: "iOS",
   ipados: "iPadOS",
@@ -18,6 +20,13 @@ export const PLATFORM_LABELS: Record<string, string> = {
 
 export function platformLabel(p: string) {
   return Object.hasOwn(PLATFORM_LABELS, p) ? PLATFORM_LABELS[p] : p;
+}
+
+const MODEL_NAMES: Record<string, string> = appleModels;
+
+/** "iPhone18,1" -> "iPhone 17 Pro"; Android's own names and a model newer than the list stay as sent. */
+export function modelLabel(model: string) {
+  return Object.hasOwn(MODEL_NAMES, model) ? MODEL_NAMES[model] : model;
 }
 
 /** Platforms that ship from the Apple build. */

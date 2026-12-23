@@ -7,20 +7,17 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy import (
     BigInteger,
-    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
     Integer,
-    LargeBinary,
     String,
     Text,
-    UniqueConstraint,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 from server.db import Base
 from .enums import PushDeliveryStatus, PushJobStatus
 
@@ -203,7 +200,7 @@ class PushJob(Base):
             sa.text("split_part(dedupe_key, ':', 2)"),
             postgresql_where=sa.text("channel = 'custom'"),
         ),
-        # A user's jobs, which the portal's user and inspection pages read
+        # A user's jobs, which the portal's student page reads
         # newest first, and a deregister's cascade deletes.
         Index("idx_push_jobs_user", "user_id", "created_at"),
         # A user's jobs yet to go out on a channel, which the schedule,

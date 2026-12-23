@@ -28,7 +28,6 @@ READ_ONLY_WRITES = {
 BACKEND_AUDITED_WRITES = {
     ("course_announcements.py", "reextract"),
     ("custom_push.py", "send"),
-    ("moodle/push.py", "force_push_tick"),
     ("links.py", "create_link"),
     ("links.py", "test_link"),
     ("links.py", "update_link"),
@@ -60,16 +59,9 @@ PERSONAL_READS = {
     ("device_page.py", "device_timeline"),
     ("crashes.py", "crashes"),
     ("crashes.py", "crash"),
-    ("moodle/inspection.py", "list_moodle_students"),
-    ("moodle/inspection.py", "search_students"),
-    ("moodle/inspection.py", "student_timetable"),
-    ("moodle/inspection.py", "sync_courses"),
-    ("moodle/inspection.py", "sync_events"),
     ("moodle/jobs.py", "list_moodle_jobs"),
     ("moodle/jobs.py", "retry_preview"),
-    ("moodle/logs.py", "sync_logs"),
     ("moodle/status.py", "moodle_stats"),
-    ("users.py", "get_user"),
 }
 # GETs that return neither.
 OTHER_READS = {

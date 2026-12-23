@@ -1,0 +1,25 @@
+name: Apple device names
+
+# The portal names Apple devices from a list in the repository. This asks Apple once a week whether
+# the list lacks a device; a failure is mailed to whoever last changed the schedule.
+
+on:
+  schedule:
+    - cron: "17 1 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/apple-models.yaml
+      - portal/web/scripts/*apple-models*
+      - portal/web/src/lib/apple-models.json
+
+permissions:
+  contents: read
+
+jobs:
+  apple-models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: portal/web/scripts/check-apple-models.sh

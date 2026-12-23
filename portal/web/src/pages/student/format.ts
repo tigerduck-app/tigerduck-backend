@@ -1,10 +1,10 @@
 import { monthDayTime } from "@/lib/format";
-import { platformLabel } from "@/lib/platform";
+import { modelLabel, platformLabel } from "@/lib/platform";
 import type { StudentDevice } from "./types";
 
-/** "iOS A1B2C3 · iPhone18,2" */
+/** "iOS A1B2C3 · iPhone 17 Pro Max" */
 export const deviceName = (d: Pick<StudentDevice, "platform" | "client_device_id" | "model">) =>
-  `${platformLabel(d.platform)} ${d.client_device_id.slice(0, 6)} · ${d.model}`;
+  `${platformLabel(d.platform)} ${d.client_device_id.slice(0, 6)} · ${modelLabel(d.model)}`;
 
 const day = (ms: number) => new Date(ms).toLocaleDateString("en-CA");
 

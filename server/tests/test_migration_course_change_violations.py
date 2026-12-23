@@ -3,6 +3,8 @@ by Alembic on a database of its own the way a deploy runs it."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -19,6 +21,14 @@ _DEFINITIONS = text(
     " UNION ALL SELECT pg_get_viewdef(oid) FROM pg_class"
     " WHERE relname = 'term_courses' AND relkind = 'v'"
 )
+# d7a3c9e1f5b8 has the view weigh the students behind each version of the class times.
+_BY_MOST_STUDENTS = re.compile(
+    r"FROM \( SELECT .*?\) taken\n(.*?), third_at DESC NULLS LAST, agreeing DESC", re.S
+)
+_BY_LATEST_UPLOAD = (
+    "FROM user_courses\n"
+    "  WHERE ((course_no IS NOT NULL) AND ((enrollment_status)::text = 'enrolled'::text))\n\\1"
+)
 # fefd80be557b changes the function's clash rule; until then it is this
 # revision's, the model's with a change clashing with its own kind alone.
 _CLASH = (
@@ -30,7 +40,9 @@ _CLASH = (
 
 def _then(definitions) -> set[str]:
     return {
-        d.replace(_CLASH, "c.course_no = course AND c.kind = change_kind\n")
+        _BY_MOST_STUDENTS.sub(
+            _BY_LATEST_UPLOAD, d.replace(_CLASH, "c.course_no = course AND c.kind = change_kind\n")
+        )
         for d in definitions
     }
 

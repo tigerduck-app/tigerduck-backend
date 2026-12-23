@@ -19,7 +19,6 @@ import {
   Newspaper,
   RefreshCw,
   ScrollText,
-  Search,
   Send,
   Server,
   Smartphone,
@@ -29,19 +28,12 @@ import {
 } from "lucide-react";
 
 import { useEnv } from "@/hooks/use-env";
-import { live, type Feature } from "@/shell/live";
 
-export type Phase = 1 | 2;
-/** `feature`: shown once that page is live.
- *  `until`: shown only until that page is live. */
 export type NavItem = {
   title: string;
   to: string;
   icon: LucideIcon;
   pendingBadge?: boolean;
-  phase?: Phase;
-  feature?: Feature;
-  until?: Feature;
 };
 export type NavGroup = { label: string | null; items: NavItem[] };
 
@@ -50,11 +42,11 @@ export const NAV: NavGroup[] = [
   {
     label: null,
     items: [
-      { title: "Overview", to: "/", icon: Activity, phase: 1 },
-      { title: "Course announcements", to: "/course-announcements", icon: Newspaper, pendingBadge: true, phase: 1 },
-      { title: "Students", to: "/students", icon: Users, phase: 1 },
-      { title: "Devices", to: "/devices", icon: Smartphone, phase: 1 },
-      { title: "App versions", to: "/analytics/versions", icon: ChartColumn, phase: 1 },
+      { title: "Overview", to: "/", icon: Activity },
+      { title: "Course announcements", to: "/course-announcements", icon: Newspaper, pendingBadge: true },
+      { title: "Students", to: "/students", icon: Users },
+      { title: "Devices", to: "/devices", icon: Smartphone },
+      { title: "App versions", to: "/analytics/versions", icon: ChartColumn },
     ],
   },
   {
@@ -64,17 +56,16 @@ export const NAV: NavGroup[] = [
       { title: "Custom push", to: "/custom-push", icon: Send },
       { title: "Bulletins", to: "/bulletins", icon: Megaphone },
       { title: "Semester dates", to: "/semester-dates", icon: Calendar },
-      { title: "Home", to: "/home", icon: Home, phase: 2, feature: "phase2" },
+      { title: "Home", to: "/home", icon: Home },
       { title: "Device lists", to: "/lists", icon: List },
     ],
   },
   {
     label: "Diagnostics",
     items: [
-      { title: "Recent crashes", to: "/crashes", icon: Bug, phase: 2, feature: "phase2" },
-      { title: "Logs", to: "/logs", icon: FileText, phase: 2 },
-      { title: "Audit log", to: "/audit", icon: ScrollText, phase: 2, feature: "phase2" },
-      { title: "Data inspection", to: "/inspect", icon: Search, until: "phase2" },
+      { title: "Recent crashes", to: "/crashes", icon: Bug },
+      { title: "Logs", to: "/logs", icon: FileText },
+      { title: "Audit log", to: "/audit", icon: ScrollText },
     ],
   },
   {
@@ -100,10 +91,6 @@ export const NAV: NavGroup[] = [
 
 /** Grafana's root URL from /api/env; undefined until it loads. */
 export const useGrafanaUrl = () => useEnv().data?.grafana_url;
-
-/** Whether production shows the item now (mock mode shows every redesigned page). */
-export const navShown = (item: NavItem): boolean =>
-  (!item.feature || live(item.feature)) && !(item.until && live(item.until));
 
 const ITEMS = NAV.flatMap((g) => g.items.map((item) => ({ ...item, group: g.label })));
 

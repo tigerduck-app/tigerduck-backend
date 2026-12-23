@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ArrowRight, CalendarDays, ChevronLeft, ChevronRight, Trash2, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorAlert, FormDialog, fieldClass } from "@/components/page";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/cn";
 import {
   dayDate,
@@ -26,6 +27,8 @@ export type ChangeBody = {
   to?: string;
   excluded_weekdays?: number[];
   periods?: string[];
+  /** The version of the change the form was filled from; the server refuses a save over a newer one. */
+  updated_at?: string;
   room: string;
   start: string;
   end: string;
@@ -54,7 +57,8 @@ const mins = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice
 
 /** Adds a change to `course`, or edits `change`. */
 export function ChangeDialog({
-  course,
+  course: initialCourse,
+  courses = [initialCourse],
   term,
   holidays,
   today,
@@ -62,6 +66,8 @@ export function ChangeDialog({
   change,
   prefill,
   initDay,
+  pastDays = false,
+  saveLabel,
   pending,
   error,
   onClose,
@@ -69,15 +75,21 @@ export function ChangeDialog({
   onDelete,
 }: {
   course: Course;
+  /** The courses a new change may be for, `course` among them. */
+  courses?: readonly Course[];
   term: Term;
   holidays: ReadonlyMap<string, string>;
   today: string;
-  /** The course's other changes, marked in the calendar. */
+  /** The term's changes; the course's others are marked in the calendar. */
   existing: readonly Change[];
   change: Change | null;
   /** A review item's change to start from, in place of `change`'s. */
   prefill?: Change;
   initDay: string | null;
+  /** Lets a day before today be picked. */
+  pastDays?: boolean;
+  /** In place of "Save" or "Add change". */
+  saveLabel?: string;
   pending: boolean;
   error: string | null;
   onClose: () => void;
@@ -85,6 +97,8 @@ export function ChangeDialog({
   onDelete?: () => void;
 }) {
   const init = prefill ?? change;
+  const [courseNo, setCourseNo] = useState(initialCourse.course_no);
+  const course = courses.find((c) => c.course_no === courseNo) ?? initialCourse;
   const [mode, setMode] = useState(init?.mode ?? "day");
   const [kind, setKind] = useState<Kind | null>(init?.kind ?? null);
   const [day, setDay] = useState(init?.day ?? initDay);
@@ -98,6 +112,8 @@ export function ChangeDialog({
   const [end, setEnd] = useState(init?.end ?? "");
   const [noteZh, setNoteZh] = useState(init?.note_zh ?? "");
   const [noteEn, setNoteEn] = useState(init?.note_en ?? "");
+  // Kept from when the form opened: the page refetches while it is open.
+  const [version] = useState(change?.updated_at);
   const firstMonth = term.start_date.slice(0, 7);
   const lastMonth = term.end_date.slice(0, 7);
   const [month, setMonth] = useState(() => {
@@ -108,6 +124,7 @@ export function ChangeDialog({
   const changeOn = new Map<string, Kind>();
   // As in the term strip, a note marks the day only when nothing else changes it.
   for (const c of existing) {
+    if (c.course_no !== course.course_no || c.id === change?.id) continue;
     for (const d of c.class_days) if (c.kind !== "note" || !changeOn.has(d)) changeOn.set(d, c.kind);
   }
   const isClassDay = (iso: string) =>
@@ -153,6 +170,13 @@ export function ChangeDialog({
       setTo(iso);
     }
   };
+  const pickCourse = (no: string) => {
+    const next = courses.find((c) => c.course_no === no)!;
+    setCourseNo(no);
+    setChosen(null);
+    setOff([]);
+    if (day && !meetingOn(next, day)) setDay(null);
+  };
   const togglePeriod = (p: string) => {
     if (oneMeeting) return setChosen(runs.find((r) => r.includes(p)) ?? null);
     const current = chosen ?? dayPeriods;
@@ -164,6 +188,14 @@ export function ChangeDialog({
     setMonth(toIso(Date.UTC(y, m - 1 + n, 1)).slice(0, 7));
   };
 
+  // A new time belongs inside every meeting it changes, and a range's days may meet at different times.
+  const spans = (isRange && !sentPeriods ? meetingDays.map((d) => periodSpan(meetingOn(course, d)?.periods ?? [])) : [span]).filter((s) => s !== null);
+  const timeFits =
+    !timeKind ||
+    (HHMM.test(kind === "start" ? startNew : endNew) &&
+      spans.every(([from, to]) => (kind === "start" ? startNew < to : endNew > from)) &&
+      spans.some(([from, to]) => (kind === "start" ? startNew !== from : endNew !== to)));
+
   const optionalNote = kind === "online" || kind === "cancelled";
   const needsChinese = kind === "note" || kind === "assessment" || (optionalNote && noteEn.trim() !== "");
   const valid =
@@ -174,8 +206,7 @@ export function ChangeDialog({
     (kind !== "room" || room.trim() !== "") &&
     (!needsChinese || noteZh.trim() !== "") &&
     (kind !== "assessment" || noteEn.trim() !== "") &&
-    (kind !== "start" || HHMM.test(startNew)) &&
-    (kind !== "end" || HHMM.test(endNew));
+    timeFits;
 
   const save = () => {
     if (!valid) return;
@@ -191,10 +222,11 @@ export function ChangeDialog({
       end: endNew,
       note_zh: noteZh.trim(),
       note_en: noteEn.trim(),
+      updated_at: version,
     });
   };
 
-  const editing = change !== null;
+  const editing = init !== null;
   return (
     <FormDialog
       open
@@ -233,12 +265,26 @@ export function ChangeDialog({
             Cancel
           </Button>
           <Button variant="ink" size="form" disabled={!valid || pending} onClick={save}>
-            {editing ? "Save" : isRange && days.length > 1 ? `Add to ${days.length} meetings` : "Add change"}
+            {saveLabel ?? (editing ? "Save" : isRange && days.length > 1 ? `Add to ${days.length} meetings` : "Add change")}
           </Button>
         </>
       }
     >
       {error && <ErrorAlert className="items-center">{error}</ErrorAlert>}
+      {courses.length > 1 && (
+        <Select value={course.course_no} onValueChange={pickCourse}>
+          <SelectTrigger aria-label="Course" className="max-w-md">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {courses.map((c) => (
+              <SelectItem key={c.course_no} value={c.course_no}>
+                {c.course_no} {c.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
       <div className="flex flex-wrap gap-6">
         <div className="flex min-w-0 flex-[0_1_312px] flex-col gap-3 max-[720px]:basis-full">
           <Segmented
@@ -269,6 +315,7 @@ export function ChangeDialog({
           <MonthGrid
             month={month}
             today={today}
+            pastDays={pastDays}
             holidays={holidays}
             changeOn={changeOn}
             isClassDay={isClassDay}
@@ -375,7 +422,8 @@ export function ChangeDialog({
                   type="time"
                   value={kind === "end" ? endNew : startNew}
                   onChange={(e) => (kind === "end" ? setEnd : setStart)(e.target.value)}
-                  className={cn(fieldClass, "px-3 font-normal")}
+                  aria-invalid={(kind === "end" ? end : start) !== "" && !timeFits}
+                  className={cn(fieldClass, "px-3 font-normal aria-invalid:border-danger")}
                 />
               </label>
               {regStart && <TimeAxis regular={[regStart, regEnd]} changed={[startNew, endNew]} />}
@@ -510,6 +558,7 @@ function Swatch({ className, children }: { className: string; children: string }
 function MonthGrid({
   month,
   today,
+  pastDays,
   holidays,
   changeOn,
   isClassDay,
@@ -520,6 +569,7 @@ function MonthGrid({
 }: {
   month: string;
   today: string;
+  pastDays: boolean;
   holidays: ReadonlyMap<string, string>;
   changeOn: ReadonlyMap<string, Kind>;
   isClassDay: (iso: string) => boolean;
@@ -545,7 +595,7 @@ function MonthGrid({
       {Array.from({ length: count }, (_, i) => {
         const iso = toIso(Date.UTC(y, m - 1, i + 1));
         const isClass = isClassDay(iso);
-        const past = iso < today;
+        const past = !pastDays && iso < today;
         const holiday = holidays.get(iso);
         const on = selected(iso);
         const kind = changeOn.get(iso);

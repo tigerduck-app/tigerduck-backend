@@ -22,11 +22,6 @@ from server.sync.models import (
     UserSettingsDocument,
 )
 from server.sync.models import UserSyncState
-from server.sync.upload import (
-    InitialUploadRequest,
-    UploadAssignmentOverride,
-    process_initial_upload,
-)
 from server.syncjobs.assignments import apply_fetched_assignments
 from server.syncjobs.moodle_client import FetchedAssignment
 
@@ -821,7 +816,7 @@ async def test_full_sync_keeps_a_placeholder_mark_unkeyed_once_the_server_row_ou
 
 async def test_full_sync_keeps_a_hidden_mark_unkeyed_after_a_note_edit(client) -> None:
     """A note edit on HW5's placeholder after its server's row went, as an
-    initial upload made one before it filed notes on the server's row,
+    older app's upload made one,
     changes the override but not when its old mark reached the server, so
     that mark, hidden since a fetch from before the takeover, stays hidden
     instead of coming back as received now."""
@@ -841,61 +836,6 @@ async def test_full_sync_keeps_a_hidden_mark_unkeyed_after_a_note_edit(client) -
         await session.commit()
 
     assert await keyed_marks(client, login) == [(None, "ignored")]
-
-
-async def test_an_initial_upload_marks_the_servers_row_beside_a_kept_placeholder(
-    client,
-) -> None:
-    """The placeholder merge keeps a soft-deleted placeholder whose mark the
-    apps no longer see beside the server's live row. A mark an app sends in
-    its initial upload, under course id 0, goes on the server's row, which
-    /sync/full keys, and the hidden mark stays as it was."""
-    login = await do_login(client)
-    user_id = uuid.UUID(login["user"]["id"])
-    factory = build_session_factory(client.app.state.engine)
-    async with factory() as session:
-        placeholder = UserAssignment(
-            user_id=user_id,
-            moodle_course_id=0,
-            moodle_assignment_id=5,
-            title="HW5",
-            deleted_at=datetime.now(UTC),
-        )
-        server_row = UserAssignment(
-            user_id=user_id, moodle_course_id=7002, moodle_assignment_id=5, title="HW5"
-        )
-        session.add_all([placeholder, server_row])
-        await session.flush()
-        session.add(
-            UserAssignmentOverride(
-                user_id=user_id,
-                user_assignment_id=placeholder.id,
-                local_status="ignored",
-                local_status_updated_at=datetime(2026, 10, 1, tzinfo=UTC),
-            )
-        )
-        await session.commit()
-
-    response = await client.post(
-        "/v3/sync/initial-upload",
-        headers=bearer(login),
-        json={
-            "assignment_overrides": [
-                {
-                    "moodle_course_id": 0,
-                    "moodle_assignment_id": 5,
-                    "local_status": "locally_completed",
-                    "local_status_updated_at": datetime.now(UTC).isoformat(),
-                }
-            ]
-        },
-    )
-    assert response.status_code == 200, response.text
-
-    assert await keyed_marks(client, login) == [
-        (None, "ignored"),
-        (5, "locally_completed"),
-    ]
 
 
 async def test_full_sync_keys_marks_made_after_the_server_row_went(client) -> None:
@@ -920,38 +860,6 @@ async def test_full_sync_keys_marks_made_after_the_server_row_went(client) -> No
     ]
 
 
-async def test_full_sync_keys_a_mark_imported_after_the_server_row_went(
-    client,
-) -> None:
-    """A guard on the rule above, which hides only a mark that went out
-    unkeyed after it reached the server. A device marks the assignment
-    offline after the fetch hid its placeholder, and sends the mark in its
-    initial upload once the server's row went too: the upload puts it on
-    the placeholder with its earlier time, and it is keyed."""
-    login = await do_login(client)
-    await upload_placeholders(client, login, 5)
-    await fetch(client, login, (7002, 5))
-    marked_offline = datetime.now(UTC)
-    await fetch(client, login, (7001, 1))
-    response = await client.post(
-        "/v3/sync/initial-upload",
-        headers=bearer(login),
-        json={
-            "assignment_overrides": [
-                {
-                    "moodle_course_id": 0,
-                    "moodle_assignment_id": 5,
-                    "local_status": "ignored",
-                    "local_status_updated_at": marked_offline.isoformat(),
-                }
-            ]
-        },
-    )
-    assert response.status_code == 200, response.text
-
-    assert await keyed_marks(client, login) == [(5, "ignored")]
-
-
 async def wait_for_a_lock_wait(factory) -> None:
     for _ in range(200):
         async with factory() as session:
@@ -968,52 +876,6 @@ async def wait_for_a_lock_wait(factory) -> None:
             return
         await asyncio.sleep(0.05)
     raise AssertionError("the upload never waited for the sync lock")
-
-
-async def test_full_sync_keys_a_mark_imported_while_a_fetch_held_the_lock(
-    client,
-) -> None:
-    """An upload waits for the sync lock while a fetch soft-deletes the
-    server's row, then imports the mark. Its transaction and its own clock
-    reading both began before that soft-delete, yet the mark reached the
-    server after it, so it is keyed."""
-    login = await do_login(client)
-    user_id = uuid.UUID(login["user"]["id"])
-    await upload_placeholders(client, login, 5)
-    await fetch(client, login, (7002, 5))
-    factory = build_session_factory(client.app.state.engine)
-    payload = InitialUploadRequest(
-        assignment_overrides=[
-            UploadAssignmentOverride(
-                moodle_course_id=0,
-                moodle_assignment_id=5,
-                local_status="ignored",
-                local_status_updated_at=datetime.now(UTC),
-            )
-        ]
-    )
-    async with factory() as fetch_session, factory() as upload_session:
-        await lock_sync_state(fetch_session, user_id)
-        upload = asyncio.create_task(
-            process_initial_upload(
-                upload_session, user_id=user_id, device_id=None, payload=payload
-            )
-        )
-        try:
-            await wait_for_a_lock_wait(factory)
-            await apply_fetched_assignments(
-                fetch_session,
-                user_id=user_id,
-                fetched=[_fetched(7001, 1)],
-                now=datetime.now(UTC),
-            )
-            await fetch_session.commit()
-            await upload
-        finally:
-            upload.cancel()
-        await upload_session.commit()
-
-    assert await keyed_marks(client, login) == [(5, "ignored")]
 
 
 async def test_full_sync_lists_course_overrides_in_creation_order(client) -> None:
@@ -1083,21 +945,8 @@ async def test_full_sync_lists_course_overrides_in_creation_order(client) -> Non
             "/v3/sync/courses/upload",
             {"courses": [{"semester": "1141", "course_no": "C" * 61, "course_name": "OS"}]},
         ),
-        (
-            "/v3/sync/initial-upload",
-            {
-                "assignments": [
-                    {
-                        "moodle_course_id": 7002,
-                        "moodle_assignment_id": 5,
-                        "course_name": "資" * 257,
-                        "title": "HW5",
-                    }
-                ]
-            },
-        ),
     ],
-    ids=["assignment title", "course term", "course number", "initial upload course name"],
+    ids=["assignment title", "course term", "course number"],
 )
 async def test_a_field_longer_than_its_column_is_refused(client, path, body) -> None:
     """It failed at the database with a 500 (tigerduck-backend#93)."""
@@ -1119,3 +968,40 @@ async def test_the_longest_term_and_course_number_fit_the_derived_moodle_id(clie
     async with factory() as session:
         stored = (await session.execute(select(UserCourse.moodle_id))).scalar_one()
     assert stored == "1" * 16 + "C" * 48
+
+
+async def test_an_upload_past_the_assignments_a_student_can_hold_is_refused(client, monkeypatch) -> None:
+    monkeypatch.setattr("server.routes.sync.assignments.MAX_ASSIGNMENTS", 2)
+    login = await do_login(client)
+
+    async def upload(*ids: int) -> int:
+        body = {
+            "assignments": [
+                {"moodle_assignment_id": n, "course_no": "CS1", "course_name": "c", "title": "t"} for n in ids
+            ]
+        }
+        return (await client.post("/v3/sync/assignments/upload", json=body, headers=bearer(login))).status_code
+
+    assert [await upload(1, 2), await upload(1, 2), await upload(1, 3)] == [200, 200, 422]
+    monkeypatch.setattr("server.routes.sync.assignments.MAX_ASSIGNMENTS", 1)
+    assert await upload(1) == 200
+
+
+async def test_an_upload_past_the_courses_a_student_can_hold_is_refused(client, monkeypatch) -> None:
+    monkeypatch.setattr("server.routes.sync.uploads.MAX_COURSES", 2)
+    login = await do_login(client)
+
+    async def upload(*numbers: str) -> int:
+        body = {"courses": [{"course_no": n, "course_name": "c", "semester": "1151"} for n in numbers]}
+        return (await client.post("/v3/sync/courses/upload", json=body, headers=bearer(login))).status_code
+
+    assert [await upload("CS1", "CS2"), await upload("CS1", "CS2"), await upload("CS3")] == [200, 200, 422]
+    monkeypatch.setattr("server.routes.sync.uploads.MAX_COURSES", 1)
+    assert await upload("CS1") == 200
+
+
+async def test_a_timetable_far_larger_than_any_student_has_is_refused(client) -> None:
+    login = await do_login(client)
+    course = {"course_no": "CS1", "course_name": "c", "semester": "1151", "schedule_json": {"1": ["1"] * 9000}}
+    response = await client.post("/v3/sync/courses/upload", json={"courses": [course]}, headers=bearer(login))
+    assert response.status_code == 422

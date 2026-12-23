@@ -46,7 +46,6 @@ The service is deliberately **containerised, restart-safe, and stateless**: ever
 - **Assignment mirror** — Fetches Moodle assignments, authoritatively upserts / soft-deletes, and writes the changelog so every device converges
 - **TA courses** — Fetches only the courses where the user can submit (`mod/assign:submit`): a course the user is a TA in is left out, and the next fetch soft-deletes its stored assignments and withdraws their reminders
 - **Submission status** — After each assignment sync, asks Moodle whether the assignments due within the window (48 hours by default) are submitted; a newly submitted one has its pending reminder withdrawn and its Live Activity countdown ended
-- **Pull-to-refresh** — `POST /v3/sync-jobs/run-now` (per-user cooldown; refused while the policy is disabled)
 
 ### 📣 Bulletins (`server/bulletins/`)
 - **scraper** — Fetches HTML from NTUST bulletin index pages and extracts metadata. NTUST's servers may leave intermediates out of their TLS chain, so it verifies against certifi's roots plus the NTUST intermediates bundled in the repository, and fetches any other missing intermediate through AIA.
@@ -282,7 +281,6 @@ All v3 routes use `Authorization: Bearer <JWT>` unless noted below.
 
 | Method | Path | Purpose | Auth |
 |---|---|---|---|
-| `POST` | `/v3/sync/initial-upload` | Initial upload of local data (courses / assignments / overrides / settings) | JWT |
 | `GET` | `/v3/sync?since_revision=N` | Changelog incremental sync (expired cursor → 410) | JWT |
 | `GET` | `/v3/sync/full` | Full snapshot | JWT |
 | `GET` | `/v3/sync/revision` | Current revision number | JWT |
@@ -292,17 +290,6 @@ All v3 routes use `Authorization: Bearer <JWT>` unless noted below.
 | `POST` | `/v3/sync/assignments/upload` | Upload assignments | JWT |
 | `PATCH` | `/v3/sync/courses/{moodle_id}/override` | Course color / name / ignore-assignments override (outbox drain; a course the server lacks → 404 `course_not_found`) | JWT |
 | `PATCH` | `/v3/sync/assignments/{moodle_id}/override` | Assignment status override (outbox drain; an assignment the server lacks → 404 `assignment_not_found`) | JWT |
-
-### Courses / Assignments
-
-| Method | Path | Purpose | Auth |
-|---|---|---|---|
-| `GET` | `/v3/courses` | Course list | JWT |
-| `PUT` | `/v3/courses/{id}/override` | Course override (authoritative) | JWT |
-| `PUT` | `/v3/courses/{id}/skipped-dates/{date}` | Add skipped date | JWT |
-| `DELETE` | `/v3/courses/{id}/skipped-dates/{date}` | Remove skipped date | JWT |
-| `GET` | `/v3/assignments` | Assignment list | JWT |
-| `PUT` | `/v3/assignments/{id}/override` | Assignment status override (authoritative) | JWT |
 
 ### Settings
 
@@ -324,8 +311,6 @@ All v3 routes use `Authorization: Bearer <JWT>` unless noted below.
 | `POST` | `/v3/bulletin-subscriptions` | Create a subscription rule for this device | JWT |
 | `PATCH` | `/v3/bulletin-subscriptions/{id}` | Update subscription rule (base_revision) | JWT |
 | `DELETE` | `/v3/bulletin-subscriptions/{id}` | Delete a subscription rule (base_revision) | JWT |
-| `GET` | `/v3/bulletin-states` | Bulletin read / starred / hidden state | JWT |
-| `PUT` | `/v3/bulletin-states/{id}` | Set per-bulletin state | JWT |
 
 ### Academic calendar
 
@@ -355,7 +340,6 @@ All v3 routes use `Authorization: Bearer <JWT>` unless noted below.
 
 | Method | Path | Purpose | Auth |
 |---|---|---|---|
-| `POST` | `/v3/sync-jobs/run-now` | Pull-to-refresh server fetch trigger (cooldown) | JWT |
 | `GET` | `/v3/admin/sync-policies` | List sync policies (admin port only) | shared secret |
 | `PATCH` | `/v3/admin/sync-policies/{job_type}` | Update sync policy (admin port only) | shared secret |
 | `POST` | `/push-tick` | Run a push tick now (admin port only; the portal calls it) | shared secret |
@@ -408,7 +392,7 @@ tigerduck-backend/
 │   ├── auth/                    # v3 identity: crypto (credential encryption) / tokens / service / rate_limit / moodle / models
 │   ├── sync/                    # v3 user sync: upload / changelog / serializers / retention / models
 │   ├── syncjobs/                # Server-side fetching: executor / credentials (Moodle token, invalidation) / moodle_client / assignments / provisioning
-│   ├── routes/                  # v3: auth / user_devices / sync / academics / overrides / settings_docs / bulletins_feed / bulletins_v3 / sync_jobs / schedule_v3 / live_activities_v3
+│   ├── routes/                  # v3: auth / user_devices / sync / overrides / settings_docs / bulletins_feed / bulletins_v3 / sync_jobs / schedule_v3 / live_activities_v3
 │   ├── push/                    # apns_client / fcm_client / router / pipeline (two-phase delivery) / reminders / class_starts / job_payloads
 │   ├── scheduler/               # APScheduler runtime, dispatch, retention
 │   ├── bulletins/               # scraper / dedup / matcher / dispatcher (anonymous) / user_dispatch (logged-in) / taxonomy

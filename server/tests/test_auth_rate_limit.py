@@ -72,3 +72,15 @@ def test_a_key_left_alone_is_dropped_once_its_window_passes() -> None:
     clock.now += 31
     limiter.record("ip:3")
     assert set(limiter._attempts) == {"ip:2", "ip:3"}
+
+
+def test_forgiving_an_attempt_keeps_the_others():
+    clock = FakeClock()
+    limiter = make_limiter(clock)
+    mine = limiter.record("ip:1")
+    clock.now += 10
+    limiter.record("ip:1")
+    limiter.forgive("ip:1", mine)
+
+    clock.now = mine + 61
+    assert limiter.allow("ip:1", 1) is False

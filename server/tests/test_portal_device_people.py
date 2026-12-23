@@ -23,7 +23,7 @@ from portal.app.routes.deregister import (  # noqa: E402
     lookup_students,
     preview_student,
 )
-from portal.app.routes.device_lists import list_members  # noqa: E402
+from portal.app.routes.device_lists import list_lists, list_members  # noqa: E402
 from portal.app.routes.devices import list_devices  # noqa: E402
 from server.tests.test_portal_account_deregister import (  # noqa: E402
     _deregister_previewed,
@@ -147,6 +147,21 @@ async def test_list_members_carry_the_name_and_the_stored_class(pool):
         "王小明",
         "android",
     )
+
+
+async def test_a_list_leaves_out_devices_deregistered_since(pool):
+    _, (kept, gone) = await _person(pool, "B99900001", "王小明", ("ios", "iphone"), ("ipados", "ipad"))
+    list_id = await pool.fetchval("INSERT INTO device_lists (name) VALUES ('beta') RETURNING id")
+    await pool.execute(
+        "INSERT INTO device_list_members (list_id, device_id) VALUES ($1, $2), ($1, $3)", list_id, kept, gone
+    )
+    await pool.execute("UPDATE user_devices SET deleted_at = now() WHERE id = $1", gone)
+
+    members = _body(await list_members(list_id, _request(), pool=pool, limit=50, offset=0))
+    (listed,) = _body(await list_lists(pool=pool))
+
+    assert [m["device_id"] for m in members["items"]] == [str(kept)]
+    assert (members["total"], listed["member_count"]) == (1, 1)
 
 
 async def test_renaming_a_list_to_a_taken_name_is_a_conflict(pool):

@@ -11,7 +11,7 @@ import { ErrorAlert, FormDialog, PageHeading, Pill } from "@/components/page";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, errorText } from "@/lib/api";
 import { fullDate, monthDayTime } from "@/lib/format";
-import { platformLabel } from "@/lib/platform";
+import { modelLabel, platformLabel } from "@/lib/platform";
 import { PageFrame } from "@/shell/Page";
 import { SOURCE_LABEL, type CrashDetail, type CrashRow, type CrashSource, type CrashSummary } from "./types";
 
@@ -35,9 +35,8 @@ function columns(shown: boolean): ListColumn<CrashRow>[] {
     },
     { accessorKey: "platform", header: "Platform", cell: (c) => platformLabel(c.row.original.platform) },
     {
-      id: "student",
+      accessorKey: "student_id",
       header: "Student",
-      enableSorting: false,
       cell: ({ row: { original: r } }) =>
         r.user_id ? (
           <Link to={`/students/${r.user_id}`} className="text-link hover:underline" onClick={(e) => e.stopPropagation()}>
@@ -146,7 +145,7 @@ function CrashDialog({ id, shown, onClose }: { id: string; shown: boolean; onClo
             </dd>
             <dt className="text-ink-3">System</dt>
             <dd>
-              {c.os_version} · {c.model}
+              {c.os_version} · {modelLabel(c.model)}
             </dd>
             <dt className="text-ink-3">Source</dt>
             <dd>{SOURCE_LABEL[c.source]}</dd>

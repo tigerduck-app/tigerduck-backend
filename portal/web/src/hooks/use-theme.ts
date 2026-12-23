@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { readStored, writeStored } from "@/lib/storage";
 
 export type Theme = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
@@ -22,30 +23,20 @@ function apply(resolved: ResolvedTheme): void {
   document.documentElement.style.colorScheme = resolved;
 }
 
-function readStored(): Theme {
-  try {
-    const v = localStorage.getItem(STORAGE_KEY);
-    if (v === "light" || v === "dark" || v === "system") return v;
-  } catch {
-    // localStorage unavailable (private mode etc.); fall through.
-  }
-  return "system";
+function storedTheme(): Theme {
+  const v = readStored(STORAGE_KEY);
+  return v === "light" || v === "dark" ? v : "system";
 }
 
 export function useTheme() {
-  const [theme, setThemeState] = useState<Theme>(() => readStored());
+  const [theme, setThemeState] = useState<Theme>(storedTheme);
   const [resolved, setResolved] = useState<ResolvedTheme>(() =>
-    resolve(readStored()),
+    resolve(storedTheme()),
   );
 
   const setTheme = useCallback((next: Theme) => {
     setThemeState(next);
-    try {
-      localStorage.setItem(STORAGE_KEY, next);
-    } catch {
-      // Best-effort persistence; the inline script in index.html will
-      // also fall back to the default on next load.
-    }
+    writeStored(STORAGE_KEY, next);
     const r = resolve(next);
     setResolved(r);
     apply(r);

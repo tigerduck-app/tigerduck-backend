@@ -185,11 +185,8 @@ async def test_a_roster_colour_never_refills_a_cleared_colour(client) -> None:
     }
     response = await client.post("/v3/sync/courses/upload", headers=bearer(login), json=roster)
     assert response.json()["overrides_applied"] == 1
-    (course,) = (await client.get("/v3/courses", headers=bearer(login))).json()["courses"]
-    cleared = await client.put(
-        f"/v3/courses/{course['id']}/override",
-        headers=bearer(login),
-        json={"color_hex": None, "color_hex_updated_at": "2026-06-08T10:00:00Z"},
+    cleared = await client.patch(
+        "/v3/sync/courses/1132CS0123/override", headers=bearer(login), json={"color_hex": ""}
     )
     assert cleared.status_code == 200, cleared.text
 

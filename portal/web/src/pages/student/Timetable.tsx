@@ -5,11 +5,36 @@
 
 import { todayIso } from "@/lib/academic";
 import { cn } from "@/lib/cn";
-import { changeFor } from "@/pages/moodle/Timetable";
-import type { UserDetail } from "@/types/api";
+import { monthDay } from "@/lib/format";
+import type { Kind } from "@/pages/course-changes/model";
+
+type CourseChange = {
+  course_no: string;
+  kind: Kind;
+  mode: "day" | "range";
+  periods: string[] | null;
+  room: string | null;
+  start_time: string | null;
+  end_time: string | null;
+  note_zh: string | null;
+  note_en: string | null;
+  /** The days from `week_start` on it reaches: in the term, not a holiday, on the course's meetings. */
+  class_days: string[];
+};
 
 /** A week of classes: the term's courses and the changes that reach them. */
-export type Week = Pick<UserDetail, "courses" | "changes" | "week_start">;
+export type Week = {
+  term: string | null;
+  week_start: string;
+  courses: {
+    id: number;
+    course_no: string | null;
+    name: string;
+    classroom: string | null;
+    schedule: { day?: number; periods?: string[] }[];
+  }[];
+  changes: CourseChange[];
+};
 
 // NTUST periods and their start times, as in server/config.py
 // `course_period_start_times`.
@@ -48,6 +73,38 @@ export function isoDate(start: string, offset: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function isoDay(date: string): number {
+  return new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+}
+
+/** The first coming change that reaches this meeting: a class day of the change on its weekday, in one of its periods.
+ * On a day with several, a cancellation wins, since the class does not meet. */
+function changeFor(
+  block: Pick<Block, "code" | "day" | "from" | "to">,
+  changes: CourseChange[],
+): { label: string; date: string } | null {
+  const periods = PERIODS.slice(block.from, block.to + 1).map(([id]) => id);
+  let best: { date: string; c: CourseChange } | null = null;
+  for (const c of changes) {
+    if (c.course_no !== block.code) continue;
+    if (c.periods && !c.periods.some((p) => periods.includes(String(p)))) continue;
+    const date = c.class_days.find((d) => isoDay(d) === block.day);
+    if (!date || (best && (date > best.date || (date === best.date && best.c.kind === "cancelled")))) continue;
+    if (!best || date < best.date || c.kind === "cancelled") best = { date, c };
+  }
+  if (!best) return null;
+  const { c, date } = best;
+  const what =
+    c.kind === "cancelled" ? "Cancelled"
+    : c.kind === "room" ? c.room ?? ""
+    : c.kind === "start" ? `starts ${c.start_time ?? ""}`
+    : c.kind === "end" ? `ends ${c.end_time ?? ""}`
+    : c.kind === "online" ? "Online"
+    : c.note_zh ?? c.note_en ?? "";
+  const day = monthDay(`${date}T00:00:00Z`, true);
+  return { label: `${c.mode === "range" ? `From ${day}` : day}: ${what}`, date };
+}
+
 /** Each meeting split into runs of consecutive periods. */
 function blocks({ courses, changes, week_start: weekStart }: Week): Block[] {
   const places = changes.filter((c) => c.kind === "room" || c.kind === "online");
@@ -63,11 +120,10 @@ function blocks({ courses, changes, week_start: weekStart }: Week): Block[] {
         .filter((i) => i >= 0)
         .sort((a, b) => a - b);
       const date = isoDate(weekStart, day - 1);
-      const skipped = c.skipped.includes(date);
       rows.forEach((row, i) => {
         // Period by period, since a change may cover only some of a meeting's periods.
         const one = { code, day, from: row, to: row };
-        const cancelled = skipped || changeFor(one, cancels)?.date === date;
+        const cancelled = changeFor(one, cancels)?.date === date;
         const labels = [changeFor(one, assessments)?.label, changeFor(one, places)?.label];
         const tags = cancelled ? [] : labels.filter((label): label is string => Boolean(label));
         const last = out[out.length - 1];

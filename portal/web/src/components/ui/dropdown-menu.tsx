@@ -17,7 +17,7 @@ export const DropdownMenuContent = React.forwardRef<
       ref={ref}
       sideOffset={sideOffset}
       className={cn(
-        "z-50 min-w-40 overflow-hidden rounded-md border border-border bg-card p-1 text-card-foreground shadow-md animate-fade-in",
+        "z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-40 overflow-x-hidden overflow-y-auto rounded-md border border-border bg-card p-1 text-card-foreground shadow-md animate-fade-in",
         className,
       )}
       {...props}
@@ -33,7 +33,7 @@ export const DropdownMenuRadioItem = React.forwardRef<
   <DropdownMenuPrimitive.RadioItem
     ref={ref}
     className={cn(
-      "relative flex cursor-default select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-hidden focus:bg-accent focus:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50",
+      "relative flex min-h-8 pointer-coarse:min-h-11 cursor-default select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-hidden focus:bg-accent focus:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50",
       className,
     )}
     {...props}
@@ -55,7 +55,7 @@ export const DropdownMenuCheckboxItem = React.forwardRef<
   <DropdownMenuPrimitive.CheckboxItem
     ref={ref}
     className={cn(
-      "group relative flex cursor-default select-none items-center gap-2 rounded-lg px-1.5 text-[13px] outline-hidden focus:bg-soft data-disabled:pointer-events-none data-disabled:opacity-50",
+      "group relative flex min-h-8 pointer-coarse:min-h-11 cursor-default select-none items-center gap-2 rounded-lg px-1.5 text-[13px] outline-hidden focus:bg-soft data-disabled:pointer-events-none data-disabled:opacity-50",
       className,
     )}
     {...props}
@@ -77,7 +77,7 @@ export const DropdownMenuItem = React.forwardRef<
   <DropdownMenuPrimitive.Item
     ref={ref}
     className={cn(
-      "flex cursor-default select-none items-center rounded-lg px-2.5 text-[13px] outline-hidden focus:bg-soft data-disabled:pointer-events-none data-disabled:opacity-50",
+      "flex min-h-8 pointer-coarse:min-h-11 cursor-default select-none items-center rounded-lg px-2.5 text-[13px] outline-hidden focus:bg-soft data-disabled:pointer-events-none data-disabled:opacity-50",
       className,
     )}
     {...props}

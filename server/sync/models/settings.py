@@ -2,25 +2,19 @@
 
 from __future__ import annotations
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy import (
     BigInteger,
-    Boolean,
     CheckConstraint,
-    Date,
     DateTime,
     ForeignKey,
     Index,
     Integer,
-    Numeric,
-    SmallInteger,
     String,
-    Text,
-    UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from server.db import Base, foreign_key_index
 from server.sync.models.enums import SETTINGS_NAMESPACES
@@ -77,12 +71,6 @@ class UserSettingsDocument(Base):
             "user_id",
             "namespace",
             unique=True,
-            postgresql_where=sa.text("deleted_at IS NULL"),
-        ),
-        Index(
-            "idx_user_settings_user_updated",
-            "user_id",
-            "updated_at",
             postgresql_where=sa.text("deleted_at IS NULL"),
         ),
         foreign_key_index("user_settings_documents", "created_by_device_id"),

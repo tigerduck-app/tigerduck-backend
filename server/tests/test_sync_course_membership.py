@@ -479,7 +479,7 @@ async def test_an_edit_stamped_at_the_reset_is_refused(client, t) -> None:
 
 async def test_a_value_a_reset_cleared_stays_cleared_through_every_writer(client, t) -> None:
     """A newer name keeps the school course; its older colour is cleared and
-    must not come back through the roster's colours or the academics PUT."""
+    must not come back through the roster's colours or an older edit."""
     phone = await login(client)
     android = await login(client, "android-1", protocol=False)
     await upload(client, phone, roster=["CS2"])
@@ -501,13 +501,7 @@ async def test_a_value_a_reset_cleared_stays_cleared_through_every_writer(client
         },
     )
     assert response.status_code == 200, response.text
-    (course,) = (await snapshot(client, phone))["courses"]
-    response = await client.put(
-        f"/v3/courses/{course['id']}/override",
-        headers=android,
-        json={"color_hex": "#FF0000", "color_hex_updated_at": at(t, 5).isoformat()},
-    )
-    assert response.status_code == 200, response.text
+    await colour(client, phone, "CS2", "#FF0000", at(t, 5))
 
     (kept,) = (await snapshot(client, phone))["course_overrides"]
     assert (kept["color_hex"], kept["custom_names"]) == (None, {"zh": "New"})
@@ -531,7 +525,7 @@ async def test_a_reset_clearing_an_older_name_sends_it_as_empty(client, t) -> No
     assert (kept["color_hex"], kept["custom_names"]) == ("#00FF00", {"en": ""})
 
 
-async def test_the_academics_put_refuses_what_a_reset_found_unstored(client, t) -> None:
+async def test_an_edit_refuses_what_a_reset_found_unstored(client, t) -> None:
     """A newer name keeps the school course; its colour and ignore setting
     were never stored, and a value stamped before the reset must not land."""
     phone = await login(client)
@@ -544,99 +538,23 @@ async def test_the_academics_put_refuses_what_a_reset_found_unstored(client, t) 
     )
     assert named.status_code == 200
     await reset(client, phone, at(t, 10))
-    (course,) = (await snapshot(client, phone))["courses"]
 
-    async def put(minutes: int) -> None:
-        stamp = at(t, minutes).isoformat()
-        response = await client.put(
-            f"/v3/courses/{course['id']}/override",
-            headers=android,
+    async def edit(minutes: int) -> None:
+        response = await client.patch(
+            f"/v3/sync/courses/{SEMESTER}CS2/override",
+            headers=phone,
             json={
-                "color_hex": "#FF0000",
-                "color_hex_updated_at": stamp,
-                "ignore_assignments": True,
-                "ignore_assignments_updated_at": stamp,
+                "color_hex": "#FF0000", "ignore_assignments": True, "hlc": to_clock(at(t, minutes)),
             },
         )
         assert response.status_code == 200, response.text
 
-    await put(5)
+    await edit(5)
     (kept,) = (await snapshot(client, phone))["course_overrides"]
     assert (kept["color_hex"], kept["ignore_assignments"]) == (None, False)
-    await put(15)
+    await edit(15)
     (kept,) = (await snapshot(client, phone))["course_overrides"]
     assert (kept["color_hex"], kept["ignore_assignments"]) == ("#FF0000", True)
-
-
-async def test_an_imported_hand_add_outlives_an_older_reset(client, t) -> None:
-    phone = await login(client)
-    response = await client.post(
-        "/v3/sync/initial-upload",
-        headers=phone,
-        json={
-            "courses": [
-                {
-                    "semester": SEMESTER,
-                    "course_key": key("CS9"),
-                    "course_no": "CS9",
-                    "source": "user_added",
-                    "course_name": "CS9",
-                }
-            ]
-        },
-    )
-    assert response.status_code == 200, response.text
-    # A reset made offline before the import arrives after it.
-    assert (await reset(client, phone, at(t, 10)))["deleted"] == 0
-    assert await shown(client, phone) == {"CS9"}
-
-
-@pytest.mark.parametrize("timed", [True, False], ids=["timed", "untimed"])
-async def test_an_import_keeps_the_reset_from_older_times_on_rows_it_had(client, t, timed) -> None:
-    """A newer name keeps CS2, whose colour was never stored. An import timed
-    before the reset, or untimed, leaves it unset, but colours a row the import
-    creates. An untimed ignore setting is no decision, so it never lands."""
-    phone = await login(client)
-    android = await login(client, "android-1", protocol=False)
-    await upload(client, phone, roster=["CS2"])
-    named = await client.patch(
-        f"/v3/sync/courses/{SEMESTER}CS2/override",
-        headers=phone,
-        json={"custom_name": "New", "locale": "zh", "hlc": to_clock(at(t, 20))},
-    )
-    assert named.status_code == 200
-    await reset(client, phone, at(t, 10))
-
-    stamp = at(t, 5).isoformat() if timed else None
-    response = await client.post(
-        "/v3/sync/initial-upload",
-        headers=android,
-        json={
-            "courses": [
-                {"semester": SEMESTER, "course_key": key(no), "course_no": no, "course_name": no}
-                for no in ("CS2", "CS3")
-            ],
-            "course_overrides": [
-                {
-                    "semester": SEMESTER,
-                    "course_key": key(no),
-                    "color_hex": "#FF0000",
-                    "color_hex_updated_at": stamp,
-                    "ignore_assignments": True,
-                    "ignore_assignments_updated_at": stamp,
-                }
-                for no in ("CS2", "CS3")
-            ],
-        },
-    )
-    assert response.status_code == 200, response.text
-
-    overrides = {o["course_no"]: o for o in (await snapshot(client, phone))["course_overrides"]}
-    assert (overrides["CS2"]["color_hex"], overrides["CS2"]["ignore_assignments"]) == (None, False)
-    assert (overrides["CS3"]["color_hex"], overrides["CS3"]["ignore_assignments"]) == (
-        "#FF0000",
-        timed,
-    )
 
 
 async def test_a_roster_colour_skips_a_course_the_reset_kept(client, t) -> None:

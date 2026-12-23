@@ -2,25 +2,21 @@
 
 from __future__ import annotations
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
-    Date,
     DateTime,
     ForeignKey,
     Index,
-    Integer,
-    Numeric,
-    SmallInteger,
     String,
     Text,
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from server.db import Base, foreign_key_index
 from .enums import AssignmentLocalStatus
@@ -111,21 +107,7 @@ class UserAssignment(Base):
             "user_id",
             postgresql_where=sa.text("deleted_at IS NULL"),
         ),
-        # Pre-filter for reminder generation only — the real exclusion must
-        # also join user_assignment_overrides (spec note).
-        Index(
-            "idx_user_assignments_due",
-            "user_id",
-            "due_at",
-            postgresql_where=sa.text(
-                "deleted_at IS NULL AND provider_is_submitted = false"
-            ),
-        ),
-        Index(
-            "idx_user_assignments_course",
-            "user_course_id",
-            postgresql_where=sa.text("deleted_at IS NULL"),
-        ),
+        foreign_key_index("user_assignments", "user_course_id"),
     )
 class UserAssignmentOverride(Base):
     __tablename__ = "user_assignment_overrides"

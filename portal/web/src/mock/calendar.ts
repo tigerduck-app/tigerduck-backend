@@ -29,9 +29,10 @@ function names(body: Partial<Holiday>) {
   return { name_zh, name_en };
 }
 
-function putTerm(code: string, body: Partial<Term>): Term {
+function putTerm(code: string, body: Partial<Term> & { adding?: boolean }): Term {
   if (!code.trim()) fail(400, "code required");
   const old = calendar.terms.find((t) => t.code === code);
+  if (old && body.adding) fail(409, `${code} already has dates; edit it instead`);
   const term: Term = { code, name_zh: body.name_zh ?? old?.name_zh ?? "", name_en: body.name_en ?? old?.name_en ?? "", ...range(body) };
   calendar.terms = [...calendar.terms.filter((t) => t.code !== code), term].sort((a, b) => b.code.localeCompare(a.code));
   calendar.undated_terms = calendar.undated_terms.filter((c) => c !== code);

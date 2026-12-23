@@ -30,6 +30,9 @@ const MONTH_NAMES = [
 ];
 
 /** Adds or edits a term (`kind: "term"`) or a holiday; `editing` picks the mode. */
+/** The ROC year, then 1 (fall), 2 (spring) or H (summer). */
+const TERM_CODE = /^[0-9]{3}[12H]$/;
+
 export function SemesterDialog({
   draft,
   editing,
@@ -84,7 +87,7 @@ export function SemesterDialog({
 
   const zhMissing = !isTerm && tried && !nameZh.trim();
   const enMissing = !isTerm && tried && !nameEn.trim();
-  const disabled = pending || !(isTerm ? from && to : from) || (isTerm && !code.trim());
+  const disabled = pending || !(isTerm ? from && to : from) || (isTerm && !editing && !TERM_CODE.test(code));
   const span = from && to ? daysBetween(from, to) + 1 : 0;
 
   const save = () => {
@@ -163,11 +166,12 @@ export function SemesterDialog({
               Code
               <input
                 value={code}
-                onChange={(e) => setCode(e.target.value.trim())}
+                onChange={(e) => setCode(e.target.value.trim().toUpperCase())}
                 placeholder="1152"
-                maxLength={8}
+                maxLength={4}
                 autoFocus
-                className={cn(fieldClass, "font-mono font-normal")}
+                aria-invalid={code.length === 4 && !TERM_CODE.test(code)}
+                className={cn(fieldClass, "font-mono font-normal aria-invalid:border-dot-bad")}
               />
             </label>
           )}
@@ -327,14 +331,15 @@ function Month({
   markClass: string;
   onPick: (day: string) => void;
 }) {
-  const lead = new Date(Date.UTC(y, m, 1)).getUTCDay();
+  // Weeks start on Monday, as on Course changes.
+  const lead = (new Date(Date.UTC(y, m, 1)).getUTCDay() + 6) % 7;
   const count = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
   const title = `${MONTH_NAMES[m]} ${y}`;
   return (
     <div className="min-w-0 flex-[1_1_260px]">
       <div className="mb-1.5 text-center text-sm font-semibold">{title}</div>
       <div role="group" aria-label={title} className="grid grid-cols-7 gap-y-0.5">
-        {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((w) => (
+        {["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((w) => (
           <span key={w} className="py-1 text-center text-[11px] text-ink-3">
             {w}
           </span>

@@ -33,6 +33,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/cn";
+import { readStored, writeStored } from "@/lib/storage";
 
 export const listFeatures = tableFeatures({ rowSortingFeature, rowSelectionFeature, columnVisibilityFeature });
 export type ListFeatures = typeof listFeatures;
@@ -109,6 +110,7 @@ export function useListTable<R extends RowData>({
   selection,
   onSelectionChange,
   hidden,
+  columnsKey,
 }: {
   columns: ListColumn<R>[];
   data: R[];
@@ -118,8 +120,14 @@ export function useListTable<R extends RowData>({
   selection?: RowSelectionState;
   onSelectionChange?: (s: RowSelectionState) => void;
   hidden?: Record<string, boolean>;
+  /** Names the table in this browser, which then keeps the columns shown and hidden in it. */
+  columnsKey?: string;
 }): ListTableModel<R> {
-  const [visibility, setVisibility] = React.useState<Record<string, boolean>>(hidden ?? {});
+  const storageKey = columnsKey && `tigerduck.portal.columns.${columnsKey}`;
+  const [visibility, setVisibility] = React.useState<Record<string, boolean>>(() => {
+    const stored = storageKey ? readStored(storageKey) : null;
+    return stored === null ? (hidden ?? {}) : Object.fromEntries(stored.split(",").map((id) => [id, false]));
+  });
   return useTable({
     features: listFeatures,
     columns,
@@ -131,7 +139,11 @@ export function useListTable<R extends RowData>({
     state: { sorting: toSorting(sort), rowSelection: selection ?? {}, columnVisibility: visibility },
     onSortingChange: (updater) => onSort(fromSorting(typeof updater === "function" ? updater(toSorting(sort)) : updater)),
     onRowSelectionChange: (updater) => onSelectionChange?.(typeof updater === "function" ? updater(selection ?? {}) : updater),
-    onColumnVisibilityChange: (updater) => setVisibility((v) => (typeof updater === "function" ? updater(v) : updater)),
+    onColumnVisibilityChange: (updater) => {
+      const next = typeof updater === "function" ? updater(visibility) : updater;
+      setVisibility(next);
+      if (storageKey) writeStored(storageKey, Object.keys(next).filter((id) => !next[id]).join(","));
+    },
   });
 }
 
@@ -521,9 +533,20 @@ export function Private({ value, shown }: { value: string | null; shown: boolean
 }
 
 /** The search box of a server-paged list: its text waits 300 ms, then goes to the page's state, not the URL. */
-export function ListSearch({ label, placeholder, onSearch }: { label: string; placeholder: string; onSearch: (q: string) => void }) {
-  const [text, setText] = React.useState("");
-  const sent = React.useRef("");
+export function ListSearch({
+  label,
+  placeholder,
+  initial = "",
+  onSearch,
+}: {
+  label: string;
+  placeholder: string;
+  /** What the list already searches for when it opens. */
+  initial?: string;
+  onSearch: (q: string) => void;
+}) {
+  const [text, setText] = React.useState(initial);
+  const sent = React.useRef(initial);
   React.useEffect(() => {
     if (text.trim() === sent.current) return;
     const t = setTimeout(() => {

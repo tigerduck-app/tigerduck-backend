@@ -7,15 +7,6 @@ import { useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Trash2 } from "lucide-react";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { PiiToggle } from "@/components/data-table";
 import { useReveal } from "@/lib/reveal";
@@ -36,12 +27,11 @@ import {
   type ListPage,
   type Selection,
 } from "@/components/list-table";
-import { ErrorAlert, PageHeading, Pill } from "@/components/page";
+import { ErrorAlert, FormDialog, PageHeading, Pill } from "@/components/page";
 import { api, errorText } from "@/lib/api";
 import { ago, monthDayTime } from "@/lib/format";
-import { platformLabel } from "@/lib/platform";
+import { modelLabel, platformLabel } from "@/lib/platform";
 import { PageFrame } from "@/shell/Page";
-import { live } from "@/shell/live";
 import type { DeregisterBody, DeviceListRow, DeviceQuery } from "./types";
 
 const FILTERS = ["account", "platform", "app_version", "push", "cloud_sync"] as const;
@@ -65,10 +55,10 @@ function columns(shown: boolean): ListColumn<DeviceListRow>[] {
   return [
     selectColumn((d) => d.client_device_id),
     { accessorKey: "client_device_id", header: "Device", enableSorting: false, enableHiding: false, cell: (c) => <span className="font-mono text-xs">{c.row.original.client_device_id}</span> },
-    { id: "student_id", header: "Student", enableSorting: false, cell: (c) => <Private value={c.row.original.student_id} shown={shown} /> },
-    { id: "display_name", header: "Name", enableSorting: false, cell: (c) => <Private value={c.row.original.display_name} shown={shown} /> },
+    { accessorKey: "student_id", header: "Student", cell: (c) => <Private value={c.row.original.student_id} shown={shown} /> },
+    { accessorKey: "display_name", header: "Name", cell: (c) => <Private value={c.row.original.display_name} shown={shown} /> },
     { accessorKey: "platform", header: "Platform", cell: (c) => platformLabel(c.row.original.platform) },
-    { accessorKey: "model", header: "Model", cell: (c) => <span className="text-ink-2">{c.row.original.model}</span> },
+    { accessorKey: "model", header: "Model", cell: (c) => <span title={c.row.original.model} className="text-ink-2">{modelLabel(c.row.original.model)}</span> },
     {
       accessorKey: "app_version",
       header: "App",
@@ -129,6 +119,7 @@ export function DevicesPage() {
     // Rows kept from the previous query while the next loads are not what a bulk action would reach.
     onSelectionChange: devices.isPlaceholderData ? undefined : (ids) => setSelection({ kind: "ids", ids }),
     hidden: { model: false, created_at: false },
+    columnsKey: "devices",
   });
   const total = devices.data?.total ?? 0;
   const facets = devices.data?.facets ?? {};
@@ -182,7 +173,7 @@ export function DevicesPage() {
           label="Devices"
           loading={devices.isFetching}
           linkColumn="client_device_id"
-          rowHref={(d) => (d.user_id ? `/students/${d.user_id}` : live("phase2") ? `/devices/${d.device_id}` : undefined)}
+          rowHref={(d) => (d.user_id ? `/students/${d.user_id}` : `/devices/${d.device_id}`)}
           empty="No device matches."
         />
         <Pager page={devices.data?.page ?? list.query.page} perPage={list.query.per_page} total={total} onPage={list.setPage} onPerPage={list.setPerPage} />
@@ -216,34 +207,35 @@ function DeregisterButton({ selection, body, onDone }: { selection: Selection; b
       await qc.invalidateQueries({ queryKey: ["devices"] });
     },
   });
+  const close = () => {
+    mutation.reset();
+    setOpen(false);
+  };
   return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(o) => {
-        if (mutation.isPending) return;
-        mutation.reset();
-        setOpen(o);
-      }}
-    >
+    <>
       <Button variant="danger" size="sm" onClick={() => setOpen(true)}>
         <Trash2 />
         Deregister
       </Button>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Deregister {plural(n)}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Devices are signed out and their push tokens invalidated.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
+      <FormDialog
+        open={open}
+        onOpenChange={(o) => !o && !mutation.isPending && close()}
+        title={`Deregister ${plural(n)}?`}
+        meta="Devices are signed out and their push tokens invalidated."
+        width={480}
+        footer={
+          <>
+            <Button variant="line" size="form" disabled={mutation.isPending} onClick={close}>
+              Cancel
+            </Button>
+            <Button variant="danger" size="form" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
+              {mutation.isPending ? "Deregistering…" : `Deregister ${plural(n)}`}
+            </Button>
+          </>
+        }
+      >
         {mutation.isError && <ErrorAlert>{errorText(mutation.error)}</ErrorAlert>}
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={mutation.isPending}>Cancel</AlertDialogCancel>
-          <Button variant="danger" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
-            {mutation.isPending ? "Deregistering…" : `Deregister ${plural(n)}`}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      </FormDialog>
+    </>
   );
 }

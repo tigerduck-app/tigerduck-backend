@@ -1,11 +1,10 @@
-"""The portal's Status numbers, user list and user page, run against the
+"""The portal's Status numbers and a student's week, run against the
 server's tables. In the server suite for the reason
 test_portal_sync_job_retry.py gives."""
 
 from __future__ import annotations
 
 import sys
-import uuid
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,19 +13,17 @@ from zoneinfo import ZoneInfo
 import asyncpg
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
 from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from portal.app.db import _asyncpg_dsn  # noqa: E402
-from portal.app.routes import users as users_route  # noqa: E402
-from portal.app.routes.users import get_user, user_stats  # noqa: E402
+from portal.app.routes.student import timetable  # noqa: E402
+from portal.app.routes.users import user_stats  # noqa: E402
 from server.academic_calendar.models import CourseChange, SemesterTerm  # noqa: E402
 from server.auth.models import (  # noqa: E402
     AuthSession,
     DeviceActiveDay,
-    DevicePushToken,
     ExternalAccount,
     ExternalAccountCredential,
     PushDelivery,
@@ -37,9 +34,7 @@ from server.auth.models import (  # noqa: E402
 from server.bulletins.models import Bulletin, BulletinDispatch  # noqa: E402
 from server.models import DeviceRegistration  # noqa: E402
 from server.sync.models import (  # noqa: E402
-    UserChangeLog,
     UserCourse,
-    UserCourseSkippedDate,
     UserSettingsDocument,
 )
 from server.syncjobs.models import SyncJob  # noqa: E402
@@ -292,151 +287,40 @@ async def test_pushes_count_sent_and_failed_by_channel(db_session, portal_pool):
     assert sum(d["sent"] for d in daily) == 4
 
 
-async def test_user_page_shows_devices_week_pushes_and_last_upload(db_session, portal_pool):
-    now = datetime.now(UTC)
+async def test_the_students_week_has_the_terms_courses(db_session, portal_pool):
     today = _today()
     monday = today - timedelta(days=today.isoweekday() - 1)
-    user = await _user(db_session, "u1", display_name="測試", locale="en")
-    phone = UserDevice(
-        user_id=user.id,
-        client_device_id="phone",
-        platform="ios",
-        device_name="Phone",
-        device_model="iPhone17,3",
-        os_version="26.1",
-        app_version="2.8.2",
-        last_seen_at=now,
-        bulletin_push_enabled=False,
-    )
-    mac = UserDevice(user_id=user.id, client_device_id="mac", platform="macos")
-    db_session.add_all(
-        [
-            phone,
-            mac,
-            SemesterTerm(code="1151", start_date=today - timedelta(days=60), end_date=today + timedelta(days=60)),
-            SemesterTerm(code="1142", start_date=today - timedelta(days=200), end_date=today - timedelta(days=90)),
-            UserSettingsDocument(
-                user_id=user.id, namespace="notification", document={"courses": {"enabled": False}}
-            ),
-        ]
-    )
-    await db_session.flush()
+    user = await _user(db_session, "u1")
+    db_session.add_all([
+        SemesterTerm(code="1151", start_date=today - timedelta(days=60), end_date=today + timedelta(days=60)),
+        SemesterTerm(code="1142", start_date=today - timedelta(days=200), end_date=today - timedelta(days=90)),
+    ])
     course = UserCourse(
-        user_id=user.id,
-        semester="1151",
-        course_key="k1",
-        course_no="CS1",
-        course_name="資料結構",
-        classroom="TR-412",
-        schedule_json={"2": ["3", "4"]},
+        user_id=user.id, semester="1151", course_key="k1", course_no="CS1", course_name="資料結構",
+        classroom="TR-412", schedule_json={"2": ["3", "4"]},
     )
-    db_session.add_all(
-        [
-            course,
-            UserCourse(user_id=user.id, semester="1142", course_key="k0", course_no="CS0", course_name="舊課"),
-            UserCourse(
-                user_id=user.id,
-                semester="1151",
-                course_key="k2",
-                course_no="CS2",
-                course_name="退選",
-                enrollment_status="dropped",
-            ),
-            DevicePushToken(
-                device_id=phone.id,
-                provider="apns",
-                token_kind="standard",
-                token_hash="h",
-                token_value="v",
-                environment="production",
-            ),
-            UserChangeLog(
-                user_id=user.id,
-                entity_type="course",
-                entity_id="k1",
-                operation="upsert",
-                device_id=phone.id,
-            ),
-        ]
-    )
-    sent = _job(user, "course", payload={"title": "Class soon"})
-    cancelled = _job(user, "schedule", status="cancelled")
-    waiting = _job(user, "assignment", status="pending")
-    db_session.add_all([sent, cancelled, waiting])
-    await db_session.flush()
-    db_session.add_all(
-        [
-            UserCourseSkippedDate(
-                user_id=user.id, user_course_id=course.id, skipped_on=monday + timedelta(days=1)
-            ),
-            UserCourseSkippedDate(
-                user_id=user.id, user_course_id=course.id, skipped_on=monday - timedelta(days=6)
-            ),
-            _delivery(sent, "sent", device=phone),
-            _delivery(sent, "failed", device=mac),
-        ]
-    )
+    db_session.add_all([
+        course,
+        UserCourse(user_id=user.id, semester="1142", course_key="k0", course_no="CS0", course_name="舊課"),
+        UserCourse(
+            user_id=user.id, semester="1151", course_key="k2", course_no="CS2", course_name="退選",
+            enrollment_status="dropped",
+        ),
+    ])
     await db_session.commit()
 
-    page = await get_user(_REQUEST, user.id, pool=portal_pool)
+    week = await timetable(user.id, _REQUEST, pool=portal_pool)
 
-    assert page["student_id"] == "u1"
-    assert page["locale"] == "en"
-    assert page["account"] == "signed_in"
-    devices = {d["id"]: d for d in page["devices"]}
-    assert devices[phone.id]["push_token"] == {"provider": "apns", "environment": "production"}
-    assert devices[phone.id]["bulletin_push_enabled"] is False
-    assert devices[mac.id]["push_token"] is None
-    assert page["week_start"] == monday
-    assert page["term"] == "1151"
-    assert page["courses"] == [
+    assert (week["term"], week["week_start"]) == ("1151", monday)
+    assert week["courses"] == [
         {
-            "id": course.id,
-            "course_no": "CS1",
-            "name": "資料結構",
-            "classroom": "TR-412",
+            "id": course.id, "course_no": "CS1", "name": "資料結構", "classroom": "TR-412",
             "schedule": [{"day": 2, "periods": ["3", "4"]}],
-            "skipped": [monday + timedelta(days=1)],
         }
     ]
-    pushes = sorted((p["status"], p["channel"], p["device_id"]) for p in page["pushes"])
-    assert pushes == [
-        ("cancelled", "schedule", None),
-        ("failed", "course", mac.id),
-        ("sent", "course", phone.id),
-    ]
-    assert {p["title"] for p in page["pushes"]} == {"Class soon", ""}
-    assert page["last_upload"]["device_id"] == phone.id
-    audits = await portal_pool.fetch("SELECT action, target_user_id FROM admin_audit_log")
-    assert [(a["action"], a["target_user_id"]) for a in audits] == [("user.view", user.id)]
 
 
-async def test_user_page_for_an_unknown_user_is_not_found(db_session, portal_pool):
-    with pytest.raises(HTTPException) as caught:
-        await get_user(_REQUEST, uuid.uuid4(), pool=portal_pool)
-    assert caught.value.status_code == 404
-
-
-async def test_user_page_counts_every_push_while_listing_a_capped_number(
-    db_session, portal_pool, monkeypatch
-):
-    user = await _user(db_session, "c1")
-    job = _job(user, "course")
-    db_session.add(job)
-    await db_session.flush()
-    db_session.add_all([_delivery(job, "sent"), _delivery(job, "failed")])
-    cancelled = _job(user, "schedule", status="cancelled")
-    db_session.add(cancelled)
-    await db_session.commit()
-    monkeypatch.setattr(users_route, "_PUSH_ROWS", 1)
-
-    page = await get_user(_REQUEST, user.id, pool=portal_pool)
-
-    assert len(page["pushes"]) == 1
-    assert page["push_counts"] == {"sent": 1, "failed": 1, "cancelled": 1}
-
-
-async def test_user_page_drops_schedule_entries_that_are_not_objects(db_session, portal_pool):
+async def test_the_students_week_drops_schedule_entries_that_are_not_objects(db_session, portal_pool):
     today = _today()
     user = await _user(db_session, "s1")
     db_session.add(
@@ -454,12 +338,12 @@ async def test_user_page_drops_schedule_entries_that_are_not_objects(db_session,
     )
     await db_session.commit()
 
-    page = await get_user(_REQUEST, user.id, pool=portal_pool)
+    page = await timetable(user.id, _REQUEST, pool=portal_pool)
 
     assert page["courses"][0]["schedule"] == [{"day": 2, "periods": ["3"]}]
 
 
-async def test_user_page_lists_the_school_changes_to_its_courses_from_this_week_on(
+async def test_the_students_week_lists_the_school_changes_to_its_courses_from_this_week_on(
     db_session, portal_pool
 ):
     today = _today()
@@ -498,7 +382,7 @@ async def test_user_page_lists_the_school_changes_to_its_courses_from_this_week_
     )
     await db_session.commit()
 
-    page = await get_user(_REQUEST, user.id, pool=portal_pool)
+    page = await timetable(user.id, _REQUEST, pool=portal_pool)
 
     assert [(c["course_no"], c["kind"], c["room"], c["class_days"]) for c in page["changes"]] == [
         ("CS1", "room", "running", [tuesday, tuesday + timedelta(days=7)]),
@@ -506,25 +390,7 @@ async def test_user_page_lists_the_school_changes_to_its_courses_from_this_week_
     ]
 
 
-async def test_user_page_lists_pushes_by_when_they_went_out(db_session, portal_pool):
-    now = datetime.now(UTC)
-    user = await _user(db_session, "w1")
-    filed_early = _job(user, "assignment", created_at=now - timedelta(days=10))
-    went_out_long_ago = _job(user, "course", created_at=now - timedelta(days=10))
-    db_session.add_all([filed_early, went_out_long_ago])
-    await db_session.flush()
-    old = _delivery(went_out_long_ago, "sent")
-    old.sent_at = now - timedelta(days=8)
-    db_session.add_all([_delivery(filed_early, "sent"), old])
-    await db_session.commit()
-
-    page = await get_user(_REQUEST, user.id, pool=portal_pool)
-
-    assert [p["channel"] for p in page["pushes"]] == ["assignment"]
-    assert page["push_counts"]["sent"] == 1
-
-
-async def test_user_page_falls_back_to_a_free_form_semester_while_no_term_is_published(
+async def test_the_students_week_falls_back_to_a_free_form_semester_while_no_term_is_published(
     db_session, portal_pool
 ):
     meets = [{"day": 2, "periods": ["3"]}]
@@ -548,24 +414,11 @@ async def test_user_page_falls_back_to_a_free_form_semester_while_no_term_is_pub
     )
     await db_session.commit()
 
-    free_page = await get_user(_REQUEST, only_free.id, pool=portal_pool)
-    mixed_page = await get_user(_REQUEST, mixed.id, pool=portal_pool)
+    free_page = await timetable(only_free.id, _REQUEST, pool=portal_pool)
+    mixed_page = await timetable(mixed.id, _REQUEST, pool=portal_pool)
 
     assert (free_page["term"], len(free_page["courses"])) == ("fall", 1)
     assert mixed_page["term"] == "1142"
-
-
-async def test_user_page_titles_a_class_reminder_with_its_course(db_session, portal_pool):
-    user = await _user(db_session, "n1")
-    job = _job(user, "course", payload={"kind": "course_reminder", "course_name": "資料結構", "body": "TR-412"})
-    db_session.add(job)
-    await db_session.flush()
-    db_session.add(_delivery(job, "sent"))
-    await db_session.commit()
-
-    page = await get_user(_REQUEST, user.id, pool=portal_pool)
-
-    assert [p["title"] for p in page["pushes"]] == ["資料結構"]
 
 
 async def test_pushes_count_a_job_that_failed_before_any_delivery_once(db_session, portal_pool):

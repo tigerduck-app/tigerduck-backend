@@ -191,7 +191,7 @@ async def retry_jobs(request: Request, req: RetryRequest, pool=Depends(get_pool)
     """Runs again the listed jobs still in the scope, one every
     `retry_spacing_seconds` in the preview's order, and a pending one no
     later than it was due. Each keeps its last error until a run succeeds;
-    a failed one starts its attempts over, as run-now revives it. The
+    a failed one starts its attempts over, as `request_run` in the backend does. The
     expire notice goes to the students of `notify_job_ids` still waiting to
     sign in. A job another transaction holds is left alone, not waited
     for: the sync worker may be marking a student's jobs

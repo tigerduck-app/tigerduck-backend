@@ -19,7 +19,7 @@ On every Bearer endpoint: 401 `missing_bearer_token`, `invalid_access_token` or 
 | 7 | PATCH `/devices/{client_device_id}/preferences` | Bearer | any of nine `sync_*`/`*_enabled` flags, `locale?` | `device_id` + all flags | 404 `device_not_found` | iOS, Mac |
 | 8 | GET `/sync/revision` | Bearer | | `revision` | | iOS, Mac |
 | 9 | GET `/sync?since_revision&limit` | Bearer | | `current_revision, returned_until_revision, has_more, changes[{revision, entity_type, entity_id, operation, payload}]` | 410 `{error:"sync_revision_expired", min_available_revision, current_revision, full_sync_required}` | iOS, Mac |
-| 10 | GET `/sync/full` | Bearer | | revision, `server_hlc`, resets, tombstones, courses, overrides, skipped dates, assignments, settings documents, holidays, `roster_requests`; without the protocol header (iOS today) 30 days of tombstones with `deleted_by_reset, deleted_by_this_device` | | iOS, Mac |
+| 10 | GET `/sync/full` | Bearer | | revision, `server_hlc`, resets, tombstones, courses, overrides, skipped dates (always empty), assignments, settings documents, holidays, `roster_requests`; without the protocol header (iOS today) 30 days of tombstones with `deleted_by_reset, deleted_by_this_device` | | iOS, Mac |
 | 11 | POST `/sync/courses/upload` | Bearer; protocol 2 with `adds` | `courses[{semester, course_no, course_name, moodle_id?, credits?, classroom?, instructors, schedule_json, classroom_map, …}], course_overrides[{course_key, color_hex}], force_keys, adds?[{course_key, age_ms or hlc}], roster_terms?` | `upserted, skipped_tombstoned, overrides_applied, accepted_keys, adds?` | 409 `clock_ahead`, 422 `add_not_in_courses` | iOS; Mac with course sync |
 | 12 | DELETE `/sync/courses?semester&age_ms&hlc` | Bearer | | `deleted, reset_hlc, applied?` | 400 `device_id_required`, 409 | iOS, Mac |
 | 13 | DELETE `/sync/courses/{course_key}?age_ms&hlc&kind` | Bearer | | `deleted, applied, hlc` | 409 | iOS, Mac |
@@ -71,7 +71,7 @@ Changed: 11 endpoints (3, 9–13, 15–17, 25, 26). Dropped: the per-rule subscr
 
 ### Changed endpoints
 
-**Credentials, `PATCH /auth/credentials`.** Response `updated, verified`. The token Moodle last accepted for the account, sent again within 24 hours of that check while the credential is active and no sync run has refused it since, is taken without asking Moodle: `updated` true, `verified` false. Any other token is checked with Moodle as on v3, `verified` true. `updated` is false when the check of a token ends after another request stored a different one. `/v3` answers the same without `verified`.
+**Credentials, `PATCH /auth/credentials`.** Response `updated, verified`. The token Moodle last accepted for the account, sent again within 24 hours of that check while the credential is active and no sync run has refused it since, is taken without asking Moodle: `updated` true, `verified` false. Any other token is checked with Moodle as on v3, `verified` true. `updated` is false, and nothing is written, when another check of the account's token was accepted or refused while Moodle answered, or the calling device signed out. `/v3` answers the same without `verified`.
 
 **Course upload.** Request `courses`, `adds[{course_key, age_ms or hlc}]` (≤50, every hand-added course listed), `roster_terms`. Sending `course_overrides` or `force_keys` is 422 `invalid_request`. Response `upserted, skipped_tombstoned, accepted_keys, adds[{course_key, applied, hlc}]`. Why: colours take two routes that disagree on both apps. iOS uploads every colour while TigerSync is on, ignoring the colour switch, while its PATCH queue follows it. Android uploads `course_overrides.color_hex` for every custom colour, gated only on the master and course switches, while its PATCH queue follows the colour switch.
 
@@ -108,7 +108,7 @@ Changed: 11 endpoints (3, 9–13, 15–17, 25, 26). Dropped: the per-rule subscr
 
 204, also for reports older than a year, which are dropped. A device stores up to 50 reports a day, a report it already sent taking no room: the rest of a body past that is dropped, signed-out devices together store up to 1,000 a day, and once none fit the answer is 429 `too_many_crash_reports`, as past 10 calls a device in an hour, or 300 an address for signed-out ones. 400 `device_id_required` for a session without a device; 404 `device_not_found` when the session's device row is gone (the phone signed into another account). A retired app version can still upload, since its crashes are why it was retired. Not on `/v3`.
 
-**`GET /app-home?platform=&app_version=`**, without a sign-in, since a signed-out device greets too. `platform` is `ios`, `ipados`, `macos` or `android`; `app_version` the app's version. Answers `{greetings: [{id, start, end, weekdays, date_from, date_to, weight, text_zh, text_en}], icon_order, snow, fetched_at}`: the enabled greeting rules for the caller's app and version, the default icon order, first choice first, and whether Home snows. `start` and `end` are Taipei `HH:MM` (an end before the start runs past midnight, equal is all day), `weekdays` ISO 1 to 7 (empty for every day), dates inclusive Taipei days or null. With an `ETag`; `If-None-Match` answers 304, which counts as a fetch for the 7 days the app keeps the last answer. Not on `/v3`. The app's matching and draw are `docs/portal/MOCK-SPEC.md` 3.4.
+**`GET /app-home?platform=&app_version=`**, without a sign-in, since a signed-out device greets too. `platform` is `ios`, `ipados`, `macos` or `android`; `app_version` the app's version. Answers `{greetings: [{id, start, end, weekdays, date_from, date_to, weight, text_zh, text_en}], icon_order, snow, fetched_at}`: the enabled greeting rules for the caller's app and version, the default icon order, first choice first, and whether Home snows. `start` and `end` are Taipei `HH:MM` (an end before the start runs past midnight, equal is all day), `weekdays` ISO 1 to 7 (empty for every day), dates inclusive Taipei days or null. With an `ETag` of its own for each `app_version`, so an updated app reads the whole answer again; `If-None-Match` answers 304, which counts as a fetch for the 7 days the app keeps the last answer. Not on `/v3`. The app's matching and draw are `docs/portal/MOCK-SPEC.md` 3.4.
 
 **Register's `app_icons`.** `POST /devices/register` takes `app_icons: [String]`, the alternate icons the build ships by asset or alias name, at most 32 of `A-Z a-z 0-9 _ . -`. The server keeps them from `ios`, `ipados` and `android` for a release number such as `4.2.0` or `4.2.0-fdroid`, up to 100 versions an app family. The portal's default icon list chooses among them.
 
@@ -158,7 +158,7 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 | 405 | `method_not_allowed` (a route this method does not take) |
 | 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions), `sync_off`, `pen_pal_limit`, `pen_pal_unavailable`, `already_pen_pals`, `own_code`, `request_gone`, `paused` |
 | 410 | `api_retired` (+`current_api`), `app_version_retired` |
-| 422 | `invalid_request` (+`fields[{type, loc, msg}]`), `hlc_required`, `add_not_in_courses`, `activity_id_mismatch`, `unknown_namespace` |
+| 422 | `invalid_request` (+`fields[{type, loc, msg}]`), `hlc_required`, `add_not_in_courses`, `activity_id_mismatch`, `unknown_namespace`, `too_many_stored_courses`, `too_many_assignments` |
 | 429 | `too_many_login_attempts`, `too_many_refresh_attempts`, `too_many_credential_updates`, `too_many_registration_attempts`, `too_many_sync_reports`, `too_many_crash_reports`, `too_many_pen_pal_codes`, `too_many_captcha_reads`, `too_many_evaluation_reports` |
 | 500 | `internal_error` |
 | 503 | `auth_not_configured`, `moodle_unreachable` |
@@ -205,7 +205,7 @@ They are identical, and the backend does not track a device's API version. No v4
 ## 4. Decisions
 
 1. **Subscriptions.** Settled: one `client_id` PUT. Android moves to it on `/v4` and stores a `client_id` per rule.
-2. **Which routes `/v4` mounts.** Settled: those above, which cover every route Android calls. Left out: the per-rule subscription routes, `initial-upload`, `academics.py`, `bulletin-states`, `GET /devices`, `/auth/logout`, `DELETE /schedule/{id}`, `GET /sync/holiday-overrides` and `/sync-jobs/run-now`.
+2. **Which routes `/v4` mounts.** Settled: those above, which cover every route Android calls. Left out: the per-rule subscription routes, `GET /devices`, `/auth/logout`, `DELETE /schedule/{id}` and `GET /sync/holiday-overrides`.
 3. **`sync_revision_expired` is 409**, so every 410 means "update the app" even when the body is unreadable.
 4. **No server-side schedule digest.** The client skip is enough, and a resend is already a no-op.
 5. **`course_key` in the override path.** Settled: Android builds the key already.

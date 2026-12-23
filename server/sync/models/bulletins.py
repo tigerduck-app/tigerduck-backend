@@ -3,19 +3,15 @@ runs that decide which bulletins reach which user."""
 
 from __future__ import annotations
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
-    Date,
     DateTime,
     ForeignKey,
     Index,
-    Integer,
-    Numeric,
-    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -105,7 +101,11 @@ class UserBulletinSubscription(Base):
         foreign_key_index("user_bulletin_subscriptions", "updated_by_device_id"),
     )
 class UserBulletinState(Base):
-    """Per-field merged read/starred/hidden flags for one (user, bulletin)."""
+    """Per-field merged read/starred/hidden flags for one (user, bulletin).
+
+    Nothing reads or writes these rows any more; the table goes in the
+    release after 4.20.0.
+    """
 
     __tablename__ = "user_bulletin_states"
 

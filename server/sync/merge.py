@@ -1,9 +1,9 @@
 """Per-field merge for cross-device sync.
 
-Entities like course/assignment overrides and bulletin states carry field
-triplets: `<field>`, `<field>_updated_at`, `<field>_device_id`. A client
-edit wins iff its (clamped) timestamp is strictly newer than the stored
-one — so two devices editing different fields never clobber each other.
+Entities like course/assignment overrides carry field triplets:
+`<field>`, `<field>_updated_at`, `<field>_device_id`. A client edit wins
+iff its (clamped) timestamp is strictly newer than the stored one — so two
+devices editing different fields never clobber each other.
 
 TigerSync stamps are clock values: integer microseconds since the Unix
 epoch (`to_clock` / `from_clock`), which a timestamp column holds exactly.
@@ -166,22 +166,4 @@ def apply_course_name(
     if previous is None or effective_ts > previous:
         override.custom_name_updated_at = effective_ts
     override.custom_name_device_id = device_id
-    return changed
-
-
-def set_locale_less_name(
-    override: object,
-    name: str | None,
-    *,
-    client_ts: datetime,
-    device_id: uuid.UUID | None,
-    now: datetime,
-) -> bool:
-    """A name sent without a locale, as the academics PUT and the initial
-    upload send one, is the name in both locales the apps read."""
-    changed = False
-    for locale in ("zh", "en"):
-        changed |= apply_course_name(
-            override, locale, name or "", client_ts=client_ts, device_id=device_id, now=now
-        )
     return changed

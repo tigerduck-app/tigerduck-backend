@@ -1,4 +1,4 @@
-"""Users: the Status page's numbers, its user list, and one user's page.
+"""Users: the Status page's numbers, and the queries the student pages share.
 
 Read from the v3 tables, as `devices.py` does. Days and weeks are Taipei
 ones, the school's. Daily activity is the days a user's devices were seen
@@ -7,15 +7,10 @@ renewal or a sync marks the day, and the days of the sessions kept of them.
 """
 from __future__ import annotations
 
-import json
-import uuid
+from fastapi import APIRouter, Depends
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-
-from ..audit import audit
-from ..db import get_pool, json_list
+from ..db import get_pool
 from ..switches import acting
-from .moodle._push_queue import payload_of, summary
 
 router = APIRouter(prefix="/api/users")
 
@@ -274,30 +269,6 @@ async def user_stats(pool=Depends(get_pool)) -> dict:
     }
 
 
-_USER_SQL = f"""
-SELECT u.id, u.student_id, u.display_name, u.locale, u.created_at,
-       {ACCOUNT_STATE} AS account
-FROM users u
-LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso'
-WHERE u.id = $1 AND u.deleted_at IS NULL
-"""
-
-_DEVICES_SQL = f"""
-SELECT ud.id, ud.device_name, ud.device_model, ud.platform, ud.os_version, ud.app_version,
-       ud.last_seen_at, ud.created_at, {acting('cloud_sync', 'ud')} AS cloud_sync_enabled,
-       {acting('bulletin_push', 'ud')} AS bulletin_push_enabled,
-       ud.sync_live_activity,
-       (
-           SELECT json_build_object('provider', t.provider, 'environment', t.environment)
-           FROM device_push_tokens t
-           WHERE t.device_id = ud.id AND t.status = 'active' AND t.token_kind = 'standard'
-           ORDER BY t.id DESC LIMIT 1
-       ) AS push_token
-FROM user_devices ud
-WHERE ud.user_id = $1 AND ud.deleted_at IS NULL
-ORDER BY ud.last_seen_at DESC NULLS LAST, ud.created_at
-"""
-
 # The term the apps take as current (server/academic_calendar/terms.py), or
 # while none is published the earliest term, then the user's newest enrolled semester.
 TERM_SQL = f"""
@@ -321,22 +292,13 @@ COURSES_SQL = """
 SELECT c.id, c.course_no, c.course_name AS name, c.classroom,
        (SELECT coalesce(jsonb_agg(jsonb_build_object('day', weekday, 'periods', periods)
                                  ORDER BY weekday), '[]')
-        FROM course_meetings(c.schedule_json)) AS schedule,
-       COALESCE(
-           array_agg(s.skipped_on ORDER BY s.skipped_on) FILTER (WHERE s.id IS NOT NULL),
-           '{}'
-       ) AS skipped
+        FROM course_meetings(c.schedule_json)) AS schedule
 FROM user_courses c
-LEFT JOIN user_course_skipped_dates s
-    ON s.user_course_id = c.id AND s.deleted_at IS NULL
-   AND s.skipped_on BETWEEN $3 AND $3 + 6
 WHERE c.user_id = $1 AND c.semester = $2 AND c.enrollment_status = 'enrolled'
-GROUP BY c.id
 ORDER BY c.course_name, c.id
 """
 
-# The school's changes to those courses still reaching a class day this week,
-# in the shape of moodle/inspection.py's, which counts from today instead.
+# The school's changes to those courses still reaching a class day this week.
 CHANGES_SQL = """
 SELECT ch.course_no, ch.kind, ch.mode, ch.start_date, ch.end_date,
        ch.excluded_weekdays, ch.periods, ch.room, ch.start_time, ch.end_time,
@@ -363,79 +325,3 @@ LEFT JOIN push_deliveries pd ON pd.push_job_id = j.id AND pd.status IN {SETTLED_
 WHERE j.user_id = $1
   AND (pd.id IS NOT NULL OR j.status IN ('failed', 'cancelled'))
 """
-# Reminders are filed ahead of time, so the window follows when a push went out.
-_PUSH_OUTCOMES = f"""{PUSH_OUTCOME_ROWS}  AND {PUSH_AT} > now() - interval '7 days'
-"""
-
-_PUSHES_SQL = f"""
-SELECT j.id AS job_id, pd.id AS delivery_id, j.channel, j.scenario, j.payload,
-       COALESCE(pd.device_id, j.device_id) AS device_id,
-       COALESCE(pd.status, j.status) AS status,
-       {PUSH_AT} AS at
-{_PUSH_OUTCOMES}
-ORDER BY at DESC, j.id DESC
-LIMIT $2
-"""
-
-_PUSH_COUNTS_SQL = f"""
-SELECT COALESCE(pd.status, j.status) AS status, count(*) AS pushes
-{_PUSH_OUTCOMES}
-GROUP BY 1
-"""
-
-# The page lists this many; `push_counts` still counts them all.
-_PUSH_ROWS = 500
-
-# A full sync leaves no row, so only a device's last upload can be shown.
-_LAST_UPLOAD_SQL = """
-SELECT created_at AS at, device_id FROM user_change_log
-WHERE user_id = $1 AND device_id IS NOT NULL
-ORDER BY revision DESC LIMIT 1
-"""
-
-
-def _push(row) -> dict:
-    job = {"channel": row["channel"], "payload": payload_of(row["payload"])}
-    return {
-        "id": f"{row['job_id']}-{row['delivery_id'] or 0}",
-        "at": row["at"],
-        "channel": row["channel"],
-        "scenario": row["scenario"],
-        "title": summary(job)["title"],
-        "device_id": row["device_id"],
-        "status": row["status"],
-    }
-
-
-@router.get("/{user_id}")
-async def get_user(request: Request, user_id: uuid.UUID, pool=Depends(get_pool)) -> dict:
-    async with pool.acquire() as conn:
-        user = await conn.fetchrow(_USER_SQL, user_id)
-        if user is None:
-            raise HTTPException(404, "User not found")
-        devices = await conn.fetch(_DEVICES_SQL, user_id)
-        term = await conn.fetchval(TERM_SQL, user_id)
-        week_start = await conn.fetchval(WEEK_SQL)
-        courses = await conn.fetch(COURSES_SQL, user_id, term, week_start) if term else []
-        changes = await conn.fetch(CHANGES_SQL, user_id, term, week_start) if term else []
-        pushes = await conn.fetch(_PUSHES_SQL, user_id, _PUSH_ROWS)
-        counts = {r["status"]: r["pushes"] for r in await conn.fetch(_PUSH_COUNTS_SQL, user_id)}
-        last_upload = await conn.fetchrow(_LAST_UPLOAD_SQL, user_id)
-        await audit(conn, request, "user.view", user_id=user_id)
-    return {
-        **dict(user),
-        "devices": [
-            {**dict(d), "push_token": json.loads(d["push_token"]) if d["push_token"] else None}
-            for d in devices
-        ],
-        "term": term,
-        "week_start": week_start,
-        "courses": [
-            {**dict(c), "schedule": json_list(c["schedule"])} for c in courses
-        ],
-        "changes": [dict(c) for c in changes],
-        "pushes": [_push(p) for p in pushes],
-        "push_counts": {k: counts.get(k, 0) for k in ("sent", "failed", "cancelled")},
-        "last_upload": dict(last_upload) if last_upload else None,
-    }
-

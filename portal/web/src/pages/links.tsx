@@ -36,6 +36,15 @@ const CHECK_TONE: Record<Check, [Tone, DotTone]> = {
   Disabled: ["neutral", "off"],
 };
 
+function CheckPill({ link, className }: { link: LinkRow; className?: string }) {
+  const check = checkOf(link);
+  return (
+    <Pill tone={CHECK_TONE[check][0]} dot={CHECK_TONE[check][1]} className={className}>
+      {check}
+    </Pill>
+  );
+}
+
 function checkOf(link: LinkRow): Check {
   if (!link.enabled) return "Disabled";
   if (link.last_check_ok === null) return "Not checked";
@@ -135,9 +144,12 @@ export function LinksPage() {
       label: "Name",
       sortValue: (l) => l.name,
       cell: (l) => (
-        <div title={l.name} className="max-w-[240px] truncate tablet:max-w-[160px] phone:max-w-[140px]">
-          {l.name}
-        </div>
+        <>
+          <div title={l.name} className="max-w-[240px] truncate tablet:max-w-[160px] phone:max-w-[140px]">
+            {l.name}
+          </div>
+          <CheckPill link={l} className="mt-1 hidden font-sans phone:inline-flex" />
+        </>
       ),
       className: "whitespace-nowrap font-mono text-[13px] font-medium",
     },
@@ -171,25 +183,18 @@ export function LinksPage() {
       sortValue: checkOf,
       filterValue: checkOf,
       filterOptions: CHECKS,
+      hide: "phone",
       className: "max-w-[200px] tablet:max-w-[180px]",
-      cell: (l) => {
-        const check = checkOf(l);
-        return (
-          <>
-            <Pill tone={CHECK_TONE[check][0]} dot={CHECK_TONE[check][1]}>
-              {check}
-            </Pill>
-            {l.enabled && l.last_check_detail && (
-              <div
-                title={l.last_check_detail}
-                className="mt-1 truncate text-xs text-ink-3 phone:hidden"
-              >
-                {l.last_check_detail}
-              </div>
-            )}
-          </>
-        );
-      },
+      cell: (l) => (
+        <>
+          <CheckPill link={l} />
+          {l.enabled && l.last_check_detail && (
+            <div title={l.last_check_detail} className="mt-1 truncate text-xs text-ink-3">
+              {l.last_check_detail}
+            </div>
+          )}
+        </>
+      ),
     },
     {
       key: "checked",
@@ -234,7 +239,7 @@ export function LinksPage() {
             onClick={() => testMut.mutate(l.name)}
           >
             <Play className="fill-current" strokeWidth={0} />
-            {testMut.isPending && testMut.variables === l.name ? "Testing…" : "Test"}
+            <span className="phone:sr-only">{testMut.isPending && testMut.variables === l.name ? "Testing…" : "Test"}</span>
           </Button>
           <Switch
             checked={l.enabled}

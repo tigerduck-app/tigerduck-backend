@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from datetime import UTC, datetime, timedelta
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from ...audit import audit
 from ...db import get_pool

@@ -61,6 +61,8 @@ class LoginResult:
     device: UserDevice
     # Moodle's, for the caller to store once the sign-in has committed.
     fullname: str | None = field(default=None, repr=False)
+    # The check this sign-in stored, or None when it left the stored one.
+    verification_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,11 @@ def ensure_auth_configured(
         )
 
 
+# Sign-ins of one account per login window, successful ones too: each asks Moodle once, and
+# a successful one adds a session.
+MAX_SIGN_INS = 20
+
+
 async def login(
     session: AsyncSession,
     settings: Settings,
@@ -102,13 +109,19 @@ async def login(
 
     sid_key = f"login:sid:{student_id.lower()}"
     ip_key = f"login:ip:{client_ip}"
-    if not limiter.allow(sid_key) or not limiter.allow(ip_key):
+    every_key = f"login:every:{student_id.lower()}"
+    if (
+        not limiter.allow(sid_key)
+        or not limiter.allow(ip_key, settings.auth_login_max_attempts_per_address)
+        or not limiter.allow(every_key, MAX_SIGN_INS)
+    ):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="too_many_login_attempts",
         )
     limiter.record(sid_key)
-    limiter.record(ip_key)
+    limiter.record(every_key)
+    from_address = limiter.record(ip_key)
 
     if not moodle_token:
         logger.info(
@@ -121,6 +134,9 @@ async def login(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="moodle_token_required",
         )
+    before = await _read_check_state(session, student_id)
+    # Ended first, so no connection is held while Moodle answers.
+    await session.commit()
     result = await verifier.verify(token=moodle_token, student_id=student_id)
     if not result.ok:
         logger.info(
@@ -167,19 +183,32 @@ async def login(
         account = await _upsert_external_account(
             session, user=user, student_id=student_id
         )
-        await _store_credentials(
-            session,
-            cipher=cipher,
-            account=account,
-            moodle_token=moodle_token,
-            moodle_private_token=moodle_private_token,
-            now=now,
+        credential = await session.get(
+            ExternalAccountCredential, account.id, populate_existing=True
         )
-        # Before the device row: a job run holds its job row while it waits
-        # for the sync lock, and a sync writer holds that lock for the device.
-        await ensure_sync_jobs(
-            session, user_id=user.id, external_account_id=account.id
-        )
+        verification_id = None
+        # While Moodle answered, another sign-in's check was accepted or a sync
+        # run's was refused: that one stands, and the app's next
+        # PATCH /auth/credentials asks Moodle again when it is refused.
+        if credential is None or check_state(account, credential) == before:
+            verification_id = store_verified(
+                session,
+                cipher,
+                account,
+                credential,
+                {
+                    "moodle_token": moodle_token,
+                    "moodle_private_token": moodle_private_token,
+                },
+                now,
+            )
+            account.credential_status = CredentialStatus.active.value
+            account.last_auth_error = None
+            # Before the device row: a job run holds its job row while it waits
+            # for the sync lock, and a sync writer holds that lock for the device.
+            await ensure_sync_jobs(
+                session, user_id=user.id, external_account_id=account.id
+            )
         device = await _upsert_device(session, user=user, info=device_info, now=now)
         ended = await _end_device_sessions(session, device.id, now)
 
@@ -220,7 +249,9 @@ async def login(
     )
 
     limiter.reset(sid_key)
-    limiter.reset(ip_key)
+    # Only this attempt: an account that signs in must not clear the failures of others behind
+    # the same address.
+    limiter.forgive(ip_key, from_address)
     logger.info(
         "auth.login.success",
         user_id=str(user.id),
@@ -235,6 +266,7 @@ async def login(
         user=user,
         device=device,
         fullname=result.fullname,
+        verification_id=verification_id,
     )
 
 
@@ -676,29 +708,45 @@ async def logout(session: AsyncSession, *, session_id: int) -> None:
 
 
 async def store_display_name(
-    session: AsyncSession, user_id: uuid.UUID, fullname: str | None
-) -> None:
-    """Store Moodle's full name for the user. A blank one keeps the stored
-    name, and an unchanged one leaves the row unwritten."""
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    fullname: str | None,
+    verification_id: uuid.UUID | None,
+) -> str | None:
+    """Store the full name Moodle gave with the check `verification_id`, if no
+    later check was accepted since, and return the name then stored. A blank
+    one keeps the stored name, and an unchanged one leaves the row unwritten."""
+    # In a statement of its own, so the update sees what committed meanwhile.
+    await lock_accounts(session, user_id)
     name = display_name_from(fullname)
     if name is not None:
         await session.execute(
             update(User)
-            .where(User.id == user_id, User.display_name.is_distinct_from(name))
+            .where(
+                User.id == user_id,
+                User.display_name.is_distinct_from(name),
+                exists().where(
+                    ExternalAccount.user_id == user_id,
+                    ExternalAccountCredential.external_account_id == ExternalAccount.id,
+                    ExternalAccountCredential.verification_id == verification_id,
+                ),
+            )
             .values(display_name=name)
         )
+    return await session.scalar(select(User.display_name).where(User.id == user_id))
 
 
 async def try_store_display_name(
     factory: async_sessionmaker[AsyncSession],
     user_id: uuid.UUID,
     fullname: str | None,
-) -> bool:
+    verification_id: uuid.UUID | None,
+) -> str | None:
     """`store_display_name` in a transaction of its own, after the caller's
-    work committed, so a failure costs only the name. False when it failed."""
+    work committed, so a failure costs only the name. None when it failed."""
     try:
         async with session_scope(factory) as session:
-            await store_display_name(session, user_id, fullname)
+            return await store_display_name(session, user_id, fullname, verification_id)
     except Exception as exc:
         # Only the type: the error renders the statement's parameters, the name too.
         logger.warning(
@@ -706,8 +754,7 @@ async def try_store_display_name(
             user_id=str(user_id),
             error=type(exc).__name__,
         )
-        return False
-    return True
+        return None
 
 
 async def lock_accounts(session: AsyncSession, *user_ids: uuid.UUID) -> None:
@@ -793,6 +840,8 @@ async def _upsert_external_account(
                 ExternalAccount.user_id == user.id,
                 ExternalAccount.provider == PROVIDER_NTUST_SSO,
             )
+            # Read before the lock too, by `_find_or_create_user`.
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if account is None:
@@ -806,50 +855,73 @@ async def _upsert_external_account(
     return account
 
 
-async def _store_credentials(
-    session: AsyncSession,
-    *,
-    cipher: CredentialCipher,
-    account: ExternalAccount,
-    moodle_token: str,
-    moodle_private_token: str | None,
-    now: datetime,
-) -> None:
-    # Token-only: no NTUST password is stored. The Moodle wstoken is the
-    # only credential the sync worker uses. When it expires or gets
-    # revoked, the sync job disables and a push notification asks the user
-    # to open the app (which sends a fresh token via PATCH /auth/credentials).
-    payload = {
-        "token_cache": {
-            "moodle_token": moodle_token,
-            "moodle_private_token": moodle_private_token,
-            "obtained_at": now.isoformat(),
-        },
-    }
-    blob = cipher.encrypt(
-        payload, build_credential_aad(account.id, PROVIDER_NTUST_SSO)
+def check_state(
+    account: ExternalAccount, credential: ExternalAccountCredential | None
+) -> tuple[uuid.UUID | None, datetime | None]:
+    """What every accepted and every refused check of the account's Moodle
+    token moves, for a slower check to compare once Moodle answered."""
+    return (
+        None if credential is None else credential.verification_id,
+        account.last_auth_failure_at,
     )
 
-    credential = await session.get(ExternalAccountCredential, account.id)
-    if credential is None:
-        credential = ExternalAccountCredential(
-            external_account_id=account.id,
-            encryption_key_id=blob.key_id,
-            ciphertext=blob.ciphertext,
-            nonce=blob.nonce,
-            aad=blob.aad,
+
+async def _read_check_state(
+    session: AsyncSession, student_id: str
+) -> tuple[uuid.UUID, datetime | None] | None:
+    """`check_state` of the student's stored credential, or None without one."""
+    row = (
+        await session.execute(
+            select(
+                ExternalAccountCredential.verification_id,
+                ExternalAccount.last_auth_failure_at,
+            )
+            .join(
+                ExternalAccount,
+                ExternalAccount.id == ExternalAccountCredential.external_account_id,
+            )
+            .where(
+                ExternalAccount.provider == PROVIDER_NTUST_SSO,
+                ExternalAccount.external_user_id == student_id,
+            )
         )
+    ).one_or_none()
+    return None if row is None else (row.verification_id, row.last_auth_failure_at)
+
+
+def store_verified(
+    session: AsyncSession,
+    cipher: CredentialCipher,
+    account: ExternalAccount,
+    credential: ExternalAccountCredential | None,
+    tokens: dict | None,
+    now: datetime,
+) -> uuid.UUID:
+    """Record that Moodle accepted `account`'s tokens at `now`, under its lock
+    (`lock_accounts`), and return the check's `verification_id`. `tokens` go
+    into `credential`, or a new row for None; None leaves the stored ones.
+
+    Token-only: no NTUST password is stored. The Moodle wstoken is the only
+    credential the sync worker uses. When it expires or gets revoked, the sync
+    job disables and a push notification asks the user to open the app (which
+    sends a fresh token via PATCH /v3/auth/credentials)."""
+    if credential is None:
+        credential = ExternalAccountCredential(external_account_id=account.id)
         session.add(credential)
-    else:
+    elif tokens is not None:
+        credential.rotated_at = now
+    if tokens is not None:
+        blob = cipher.encrypt(
+            {"token_cache": {**tokens, "obtained_at": now.isoformat()}},
+            build_credential_aad(account.id, account.provider),
+        )
         credential.encryption_key_id = blob.key_id
         credential.ciphertext = blob.ciphertext
         credential.nonce = blob.nonce
         credential.aad = blob.aad
-        credential.rotated_at = now
-
-    account.credential_status = CredentialStatus.active.value
+    credential.verification_id = uuid.uuid4()
     account.last_auth_success_at = now
-    account.last_auth_error = None
+    return credential.verification_id
 
 
 async def _upsert_device(

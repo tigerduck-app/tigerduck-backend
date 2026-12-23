@@ -57,9 +57,6 @@ async def test_each_sign_in_refresh_and_sync_widens_the_day(client) -> None:
             json={**DEVICE, "app_version": "4.1.0", "app_build": "134"},
             headers=_bearer(tokens),
         ),
-        "run now": lambda: client.post(
-            "/v3/sync-jobs/run-now?job_type=moodle_assignments", headers=_bearer(tokens)
-        ),
     }
     for step, send in steps.items():
         response = await send()
@@ -203,9 +200,6 @@ async def test_a_failing_statistics_write_leaves_the_request_to_go_on(client) ->
                 headers=_bearer(tokens),
             ),
             await client.get("/v3/sync/revision", headers=_bearer(tokens)),
-            await client.post(
-                "/v3/sync-jobs/run-now?job_type=moodle_assignments", headers=_bearer(tokens)
-            ),
         ):
             assert response.status_code == 200, response.text
     finally:

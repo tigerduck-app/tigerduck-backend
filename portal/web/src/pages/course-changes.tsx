@@ -118,14 +118,17 @@ export function CourseChangesPage() {
       change
         ? api<Change>(`/api/course-changes/changes/${change.id}`, { method: "PUT", json: body })
         : api<Change>(`/api/course-changes/terms/${encodeURIComponent(term)}/changes`, { method: "POST", json: body }),
-    onSuccess: (_, { key, change }) => {
+    // The form stays, busy, until the table holds the version it saved, which the next edit names.
+    onSuccess: async (_, { key, change }) => {
+      await refresh();
       toast.success(change ? "Change updated" : "Change added");
       setDialog((d) => (d?.key === key ? null : d));
-      refresh();
     },
     // The open dialog shows its own error; one closed meanwhile gets a toast.
     onError: (e, { key, body }) => {
       if (dialogKey.current !== key) toast.error(changeError(e, body.kind));
+      // Another operator's edit may be why, and it shows once the dialog closes.
+      refresh();
     },
   });
 
@@ -206,7 +209,7 @@ export function CourseChangesPage() {
                   {courses.length} {courses.length === 1 ? "course" : "courses"}
                 </span>
               </div>
-              <label className="flex h-10 items-center gap-2 rounded-[9px] border border-field px-3 text-ink-3">
+              <label className="flex h-10 items-center gap-2 rounded-[9px] border border-field px-3 text-ink-3 outline-link focus-within:outline-2">
                 <Search className="h-[15px] w-[15px] shrink-0" />
                 <input
                   type="search"
@@ -367,9 +370,7 @@ export function CourseChangesPage() {
           term={term}
           holidays={holidays}
           today={today}
-          existing={changes.filter(
-            (c) => c.course_no === (dialog.change?.course_no ?? course.course_no) && c.id !== dialog.change?.id,
-          )}
+          existing={changes}
           change={dialog.change}
           initDay={dialog.day}
           pending={saveMut.isPending}

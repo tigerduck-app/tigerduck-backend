@@ -1,6 +1,6 @@
 [project]
 name = "backend"
-version = "4.19.1"
+version = "4.20.0"
 description = "TigerDuck push notification server (FastAPI + APScheduler + APNs + bulletin LLM classifier)"
 requires-python = ">=3.13"
 dependencies = [
@@ -42,3 +42,10 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["server/tests"]
+
+# Unused imports and variables, and names nothing defines. Tests import fixtures by name.
+[tool.ruff]
+extend-exclude = ["**/tests/**", "**/migrations/versions/**"]
+
+[tool.ruff.lint]
+select = ["F"]

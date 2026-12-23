@@ -13,11 +13,9 @@ from server.sync.merge import to_clock
 from server.sync.models import (
     UserAssignment,
     UserAssignmentOverride,
-    UserBulletinState,
     UserBulletinSubscription,
     UserCourse,
     UserCourseOverride,
-    UserCourseSkippedDate,
     UserSettingsDocument,
 )
 
@@ -83,16 +81,6 @@ def course_override_to_dict(
     }
 
 
-def skipped_date_to_dict(s: UserCourseSkippedDate) -> dict:
-    return {
-        "id": s.id,
-        "user_course_id": s.user_course_id,
-        "skipped_on": s.skipped_on.isoformat(),
-        "reason": s.reason,
-        "deleted_at": _iso(s.deleted_at),
-    }
-
-
 def assignment_to_dict(a: UserAssignment) -> dict:
     return {
         "id": a.id,
@@ -151,17 +139,4 @@ def subscription_to_dict(s: UserBulletinSubscription) -> dict:
         "enabled": s.enabled,
         "revision": s.revision,
         "deleted_at": _iso(s.deleted_at),
-    }
-
-
-def bulletin_state_to_dict(s: UserBulletinState) -> dict:
-    return {
-        "bulletin_id": s.bulletin_id,
-        "is_read": s.is_read,
-        "read_updated_at": _iso(s.read_updated_at),
-        "first_read_at": _iso(s.first_read_at),
-        "is_starred": s.is_starred,
-        "starred_updated_at": _iso(s.starred_updated_at),
-        "is_hidden": s.is_hidden,
-        "hidden_updated_at": _iso(s.hidden_updated_at),
     }

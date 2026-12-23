@@ -26,7 +26,6 @@ SYNC_TABLES = {
     "user_courses",
     "user_course_overrides",
     "user_course_tombstones",
-    "user_course_skipped_dates",
     "user_assignments",
     "user_assignment_overrides",
 }
@@ -61,9 +60,9 @@ def _lock_comes_first(statements: list[str]) -> bool:
     return lock < write
 
 
-async def _seeded(client) -> tuple[dict, int]:
+async def _seeded(client) -> dict:
     login = await do_login(client)
-    course_id = await seed_course(
+    await seed_course(
         client, login["user"]["id"], semester="1141", course_key=KEY, moodle_id="1141CS3001301"
     )
     response = await client.patch(
@@ -72,16 +71,16 @@ async def _seeded(client) -> tuple[dict, int]:
         json={"color_hex": "#FF0000"},
     )
     assert response.status_code == 200
-    return login, course_id
+    return login
 
 
 @pytest.mark.parametrize(
     "request_for",
     [
-        lambda c, h, _id: c.delete(f"/v3/sync/courses/{KEY}", headers=h),
-        lambda c, h, _id: c.delete("/v3/sync/courses", headers=h, params={"semester": "1141"}),
-        lambda c, h, _id: c.delete("/v3/sync/courses", headers=h),
-        lambda c, h, _id: c.post(
+        lambda c, h: c.delete(f"/v3/sync/courses/{KEY}", headers=h),
+        lambda c, h: c.delete("/v3/sync/courses", headers=h, params={"semester": "1141"}),
+        lambda c, h: c.delete("/v3/sync/courses", headers=h),
+        lambda c, h: c.post(
             "/v3/sync/courses/upload",
             headers=h,
             json={
@@ -91,35 +90,22 @@ async def _seeded(client) -> tuple[dict, int]:
                 "course_overrides": [{"course_key": KEY, "color_hex": "#00FF00"}],
             },
         ),
-        lambda c, h, course_id: c.put(
-            f"/v3/courses/{course_id}/skipped-dates/2026-10-26", headers=h, json={}
-        ),
-        lambda c, h, _id: c.patch(
+        lambda c, h: c.patch(
             "/v3/devices/iphone-abc/preferences", headers=h, json={"sync_courses": False}
         ),
     ],
-    ids=["course delete", "term reset", "full reset", "roster upload", "skipped date", "sync off"],
+    ids=["course delete", "term reset", "full reset", "roster upload", "sync off"],
 )
 async def test_a_writer_takes_the_sync_lock_before_any_row(client, request_for) -> None:
-    login, course_id = await _seeded(client)
-    statements = await _statements(
-        client, lambda: request_for(client, bearer(login), course_id)
-    )
-    assert _lock_comes_first(statements)
-
-
-async def test_removing_a_skipped_date_takes_the_sync_lock_first(client) -> None:
-    login, course_id = await _seeded(client)
-    path = f"/v3/courses/{course_id}/skipped-dates/2026-10-26"
-    assert (await client.put(path, headers=bearer(login), json={})).status_code == 200
-    statements = await _statements(client, lambda: client.delete(path, headers=bearer(login)))
+    login = await _seeded(client)
+    statements = await _statements(client, lambda: request_for(client, bearer(login)))
     assert _lock_comes_first(statements)
 
 
 async def test_a_preference_update_takes_the_sync_lock_before_the_device_row(client) -> None:
     """A roster upload holds the sync lock while it updates the device's
     `last_seen_at`, so the preference update must lock in the same order."""
-    login, _ = await _seeded(client)
+    login = await _seeded(client)
     statements = await _statements(
         client,
         lambda: client.patch(
@@ -166,7 +152,7 @@ _TOUCH = re.compile(r"\b(?:FROM|INTO|UPDATE)\s+(\w+)")
 )
 async def test_a_protocol_2_writer_reads_its_rows_under_the_sync_lock(client, request_for) -> None:
     """The stamps it compares are only current under the lock."""
-    login, _ = await _seeded(client)
+    login = await _seeded(client)
     headers = {**bearer(login), "X-TigerSync-Protocol": "2"}
     statements = await _statements(client, lambda: request_for(client, headers))
     lock = next(
@@ -183,28 +169,6 @@ async def test_a_protocol_2_writer_reads_its_rows_under_the_sync_lock(client, re
 @pytest.mark.parametrize(
     ("request_for", "table"),
     [
-        (
-            lambda c, h, ids: c.put(
-                f"/v3/courses/{ids['course']}/override",
-                headers=h,
-                json={"color_hex": "#FF0000", "color_hex_updated_at": "2026-10-26T00:00:00Z"},
-            ),
-            "user_course_overrides",
-        ),
-        (
-            lambda c, h, ids: c.put(
-                f"/v3/assignments/{ids['assignment']}/override",
-                headers=h,
-                json={"note": "Lab", "note_updated_at": "2026-10-26T00:00:00Z"},
-            ),
-            "user_assignment_overrides",
-        ),
-        (
-            lambda c, h, ids: c.put(
-                f"/v3/courses/{ids['course']}/skipped-dates/2026-10-26", headers=h, json={}
-            ),
-            "user_course_skipped_dates",
-        ),
         (
             lambda c, h, ids: c.patch(
                 "/v3/sync/courses/1141CS3001301/override", headers=h, json={"color_hex": "#FF0000"}
@@ -225,9 +189,6 @@ async def test_a_protocol_2_writer_reads_its_rows_under_the_sync_lock(client, re
         ),
     ],
     ids=[
-        "course override PUT",
-        "assignment override PUT",
-        "skipped date",
         "course override PATCH",
         "assignment override PATCH",
         "holiday override",

@@ -35,11 +35,11 @@ Failure taxonomy → outcome:
 Past max_attempts, the school's errors (`MoodleRateLimited`,
 `MoodleUnreachable`, `SsoUnavailable`) put the job back on its policy
 interval with its attempts and priority reset: they end without us, and a
-failed job waits for an operator, since no released app calls
-`POST /v3/sync-jobs/run-now` and re-login revives only a 'disabled' job.
+failed job waits for an operator, since re-login revives only a
+'disabled' job.
 Our own errors (the submission-status database error, an unexpected
 exception, a stale lock) can come back on every run, so they leave the job
-'failed' until run-now or the portal's retry revives it.
+'failed' until the portal's retry revives it.
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ from sqlalchemy.orm import aliased
 
 from server.auth.crypto import CredentialCipher
 from server.auth.models import ExternalAccount, ExternalAccountCredential
-from server.auth.service import try_store_display_name
+from server.auth.service import lock_accounts, try_store_display_name
 from server.config import Settings
 from server.db import session_scope
 from server.syncjobs.assignments import apply_fetched_assignments
@@ -129,15 +129,6 @@ def default_worker_id() -> str:
 
 
 @dataclass(frozen=True)
-class ReadCredential:
-    """What a run read with its token, for a rejection to compare: the stored
-    credential's nonce and when Moodle last accepted the account's token."""
-
-    nonce: bytes
-    verified_at: datetime | None
-
-
-@dataclass(frozen=True)
 class SyncWorker:
     session_factory: async_sessionmaker[AsyncSession]
     settings: Settings
@@ -149,41 +140,10 @@ class SyncWorker:
     budget: RequestBudget
 
 
-def _in_maintenance_window(window: str) -> bool:
-    """Return True if current UTC time falls within the maintenance window.
-
-    *window* format: ``"HH:MM-HH:MM"`` (start-end, UTC).  Wrapping past
-    midnight is supported (e.g. ``"23:00-02:00"``).  Empty string or
-    unparseable values → ``False`` (no window).
-    """
-    if not window or "-" not in window:
-        return False
-    try:
-        start_str, end_str = window.split("-", 1)
-        sh, sm = (int(x) for x in start_str.strip().split(":"))
-        eh, em = (int(x) for x in end_str.strip().split(":"))
-    except (ValueError, TypeError):
-        return False
-    now = datetime.now(UTC)
-    now_minutes = now.hour * 60 + now.minute
-    start_minutes = sh * 60 + sm
-    end_minutes = eh * 60 + em
-    if start_minutes <= end_minutes:
-        return start_minutes <= now_minutes < end_minutes
-    # Window wraps past midnight (e.g. 23:00-02:00).
-    return now_minutes >= start_minutes or now_minutes < end_minutes
-
-
 async def run_sync_tick(worker: SyncWorker) -> int:
     """One scheduler tick: recover stale locks, then claim due jobs one at a
     time, up to `sync_job_batch_size`, and run `sync_job_concurrency` of them
     at once. Returns the number of jobs started."""
-    if _in_maintenance_window(worker.settings.sync_maintenance_window):
-        logger.info(
-            "syncjobs.maintenance_window",
-            window=worker.settings.sync_maintenance_window,
-        )
-        return 0
     await _recover_stale_jobs(worker)
     slots = asyncio.Semaphore(worker.settings.sync_job_concurrency)
     running: list[asyncio.Task[None]] = []
@@ -387,12 +347,12 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
     """Run one claimed job: read its token, fetch from Moodle with no
     transaction open, then store the result under the job's row lock again,
     re-checked, since the claim may have been taken back meanwhile."""
-    read_credential = None
+    verification_id = None
     try:
         started = await _start_run(worker, job_id=job_id, run_id=run_id)
         if started is None:
             return
-        job_type, user_id, token, read_credential = started
+        job_type, user_id, token, verification_id = started
         now = datetime.now(UTC)
         names: list[str] = []
         userids: list[int] = []
@@ -514,7 +474,7 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
         # Last, once the fetched data is stored: a user who does not sign in
         # again still gets a name, and a failed write costs nothing else.
         await try_store_display_name(
-            worker.session_factory, user_id, names[-1] if names else None
+            worker.session_factory, user_id, names[-1] if names else None, verification_id
         )
         if course_error is not None:
             # The run fails as a failed fetch would, so the job backs off.
@@ -523,7 +483,7 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
         await _handle_moodle_failure(
             worker, job_id=job_id, run_id=run_id,
             error=ERROR_CREDENTIAL_INVALID, detail=exc.reason,
-            is_token_invalid=True, read_credential=read_credential,
+            is_token_invalid=True, verification_id=verification_id,
         )
     except MoodleRateLimited:
         pause = worker.settings.sync_job_backoff_base_seconds
@@ -599,10 +559,10 @@ async def _lock_owned_job(
 
 async def _start_run(
     worker: SyncWorker, *, job_id: int, run_id: int
-) -> tuple[str, uuid.UUID, str, ReadCredential] | None:
-    """The job's type, user and Moodle token, and what a rejection of that
-    token compares, read and logged in a transaction of its own; None if the
-    job is no longer this worker's."""
+) -> tuple[str, uuid.UUID, str, uuid.UUID] | None:
+    """The job's type, user and Moodle token, and the check that token was
+    stored with, read and logged in a transaction of its own; None if the job
+    is no longer this worker's."""
     from .log_entries import log_sync
 
     async with session_scope(worker.session_factory) as session:
@@ -610,15 +570,14 @@ async def _start_run(
         if owned is None:
             return None
         job, _run = owned
-        account, credential, blob = await load_credential(
+        _account, credential, blob = await load_credential(
             session, worker.cipher, external_account_id=job.external_account_id
         )
-        read = ReadCredential(credential.nonce, account.last_auth_success_at)
         token = moodle_token_of(blob)
         await log_sync(session, user_id=job.user_id, source="executor",
                        message=f"Job started: {job.job_type}",
                        detail={"job_id": job.id, "run_id": run_id})
-        return job.job_type, job.user_id, token, read
+        return job.job_type, job.user_id, token, credential.verification_id
 
 
 async def _drop_courses_left_out(
@@ -870,7 +829,7 @@ async def _handle_moodle_failure(
     detail: str | None = None,
     is_token_invalid: bool,
     keep_retrying: bool = False,
-    read_credential: ReadCredential | None = None,
+    verification_id: uuid.UUID | None = None,
 ) -> None:
     """Check availability windows before disabling a sync job.
 
@@ -911,7 +870,7 @@ async def _handle_moodle_failure(
         await _record_failure(
             worker, job_id=job_id, run_id=run_id,
             error=error, disable=True, detail=detail,
-            read_credential=read_credential,
+            verification_id=verification_id,
         )
     else:
         await _record_failure(
@@ -921,29 +880,19 @@ async def _handle_moodle_failure(
 
 
 async def _rejected_token_still_stored(
-    session: AsyncSession,
-    external_account_id: int,
-    read: ReadCredential | None,
+    session: AsyncSession, external_account_id: int, verification_id: uuid.UUID | None
 ) -> bool:
     """Whether the credential the run read is still the account's and
     unverified since: the app may have stored a fresh token, or had Moodle
-    accept the same one, while Moodle rejected it here. The account row is
-    locked before the credential's, the order PATCH /v3/auth/credentials
-    writes them in."""
-    account = await session.get(
-        ExternalAccount, external_account_id, with_for_update=True, populate_existing=True
-    )
-    if read is None:
+    accept the same one, while Moodle rejected it here. The caller holds the
+    account's lock, as every writer of the credential does."""
+    if verification_id is None:
         return True
-    if account is not None and account.last_auth_success_at != read.verified_at:
-        return False
-    credential = await session.get(
-        ExternalAccountCredential,
-        external_account_id,
-        with_for_update=True,
-        populate_existing=True,
+    return verification_id == await session.scalar(
+        select(ExternalAccountCredential.verification_id).where(
+            ExternalAccountCredential.external_account_id == external_account_id
+        )
     )
-    return credential is not None and credential.nonce == read.nonce
 
 
 async def _record_failure(
@@ -955,20 +904,24 @@ async def _record_failure(
     disable: bool = False,
     detail: str | None = None,
     keep_retrying: bool = False,
-    read_credential: ReadCredential | None = None,
+    verification_id: uuid.UUID | None = None,
 ) -> None:
     """Record a failure in a FRESH session — the work session may have
     rolled back (or be poisoned by a DB error).
 
     `disable` invalidates the account's credential only while the rejected
-    token, the one `read_credential` names, is still the stored
-    one; a token the app stored since is left alone and the job retried.
+    token, the one stored with the check `verification_id`, is still the
+    stored one; a token the app stored since is left alone and the job retried.
 
     With `keep_retrying`, a job past its max_attempts is not left 'failed'
     but runs again after its policy interval, with its attempts and
     priority reset as after a success: a later transient error gets its
-    full retries, and a run-now's priority does not outlast it."""
+    full retries, and an operator's priority does not outlast it."""
     async with session_scope(worker.session_factory) as session:
+        if disable:
+            # Before the job, the order PATCH /auth/credentials takes them in.
+            owner = select(SyncJob.user_id).where(SyncJob.id == job_id)
+            await lock_accounts(session, *(await session.scalars(owner)))
         job = (
             await session.execute(
                 select(SyncJob).where(SyncJob.id == job_id).with_for_update()
@@ -992,7 +945,7 @@ async def _record_failure(
         job.last_error = error
 
         if disable and await _rejected_token_still_stored(
-            session, job.external_account_id, read_credential
+            session, job.external_account_id, verification_id
         ):
             # Keep the ORM object in line with the bulk UPDATE inside
             # mark_credentials_invalid — later code in this session must

@@ -1,25 +1,24 @@
 // One extracted item or hand-added change in the announcement's detail, with
-// its actions and, in place, the form an action opens. An item a check holds
+// its actions and what an action opens: the change dialog, or in place a reason. An item a check holds
 // back is approved here, one at a time; an item waiting on a choice shows
 // both versions (Q24) or the earlier deletion (Q64) and takes the choice.
 
-import { useEffect, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { Check, Pencil, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
 import { Pill } from "@/components/page";
-import { CALENDAR_KEY, fetchCalendar, holidayNames, todayIso } from "@/lib/academic";
 import { api } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
-import { ChangeDialog, type ChangeBody } from "@/pages/course-changes/ChangeDialog";
+import type { ChangeBody } from "@/pages/course-changes/ChangeDialog";
 import { DetailCell } from "@/pages/course-changes/tables";
 import { changeError, dateText, KIND, type Change, type Course, type Kind } from "@/pages/course-changes/model";
 import { CheckPills, ChangeDetail, KindPills } from "@/pages/course-announcements/items";
 import { asChange, STATE_PILL, type Item } from "@/pages/course-announcements/model";
-import { ChangeForm } from "./ChangeForm";
 import { RejectForm } from "./RejectForm";
-import { bodyOf, fieldsOfChange, fieldsOfItem, isLive, isPending, rejectBody, rejectionText, REJECT_REASONS, type ChangeFields } from "./model";
+import { TermChangeDialog } from "./TermChangeDialog";
+import { isLive, isPending, rejectBody, rejectionText, REJECT_REASONS } from "./model";
 import type { Decision, InboxItem, ResolveBody } from "./types";
 
 export type Row = { type: "item"; item: InboxItem } | { type: "added"; change: Change };
@@ -34,7 +33,6 @@ export function ChangeRow({
   courses,
   changes,
   batchError,
-  onFormOpen,
   onChanged,
 }: {
   row: Row;
@@ -43,16 +41,9 @@ export function ChangeRow({
   changes: ReadonlyMap<number, Change>;
   /** Why the batch approved nothing, when this item was the cause. */
   batchError: string | null;
-  onFormOpen: (open: boolean) => void;
   onChanged: () => Promise<unknown>;
 }) {
-  const [mode, setModeState] = useState<Mode>("view");
-  const setMode = (m: Mode) => {
-    setModeState(m);
-    onFormOpen(m === "edit");
-  };
-  // A row that unmounts with its form open must not keep the batch waiting.
-  useEffect(() => () => onFormOpen(false), []);
+  const [mode, setMode] = useState<Mode>("view");
   const run = useMutation({
     mutationFn: (send: () => Promise<unknown>) => send(),
     // The form stays, busy, until the refetched detail can replace it.
@@ -60,6 +51,8 @@ export function ChangeRow({
       await onChanged();
       setMode("view");
     },
+    // Another operator's edit may be why, and it shows once the form closes.
+    onError: () => void onChanged(),
   });
   const open = (next: Mode) => {
     run.reset();
@@ -72,6 +65,7 @@ export function ChangeRow({
   const target = row.type === "added" ? row.change : live ? changes.get(item.existing_change_id!) : undefined;
   const courseNo = row.type === "added" ? row.change.course_no : item?.course_no;
   const course = courseNo ? courses.get(courseNo) : undefined;
+  const hasTimes = !!course?.meetings.length;
   const kind = item?.kind === "course_change" ? (item.payload.kind as Kind) : (target?.kind ?? null);
   const error = run.error ? changeError(run.error, kind) : null;
   const choosing = pending && item && (item.reextracted !== null || item.deleted_before !== null);
@@ -83,12 +77,8 @@ export function ChangeRow({
       if (pending) return api(`/api/course-changes/terms/${term}/changes`, { method: "POST", json: { ...body, item_id: item.id } });
       return api(changeUrl(target!.id), { method: "PUT", json: body });
     });
-  const save = (f: ChangeFields) => send(bodyOf(f));
-  // A range is edited in the Course changes dialog, which has its last day and the weekdays it leaves out.
-  const calendar = useQuery({ queryKey: CALENDAR_KEY, queryFn: fetchCalendar });
-  const termRow = calendar.data?.terms.find((t) => t.code === term);
-  const editFields = mode === "edit" ? (target ? fieldsOfChange(target) : fieldsOfItem(item as Item)) : null;
-  const replaced = target ?? (item?.existing_change_id ? (changes.get(item.existing_change_id) ?? null) : null);
+  // For an item that adds one, the existing change is what it clashes with, and stays marked.
+  const replaced = target ?? (item?.action === "replace" ? changes.get(item.existing_change_id!) : undefined) ?? null;
   const resolve = (choice: ResolveBody["choice"]) =>
     run.mutate(() => api(`/api/course-announcements/items/${item!.id}/resolve`, { method: "POST", json: { choice } }));
 
@@ -134,7 +124,7 @@ export function ChangeRow({
           {item?.state === "rejected" && item.rejection && <span className="text-xs text-muted-foreground">{rejectionText(item.rejection)}</span>}
           {pending && !choosing && <CheckPills item={item as Item} />}
         </div>
-        {mode === "view" && !choosing && (
+        {(mode === "view" || mode === "edit") && !choosing && (
           <div className="flex flex-wrap items-center gap-1">
             {pending && (
               <Button
@@ -148,7 +138,8 @@ export function ChangeRow({
               </Button>
             )}
             {((pending && item.action !== "remove") || target) && (
-              <Button variant="outline" size="sm" disabled={run.isPending} onClick={() => open("edit")}>
+              // Without a student's class times for the course the server takes no edit of it.
+              <Button variant="outline" size="sm" disabled={run.isPending || !hasTimes || (pending && item.action === "replace" && !replaced)} title={hasTimes ? undefined : "No class times for this course"} onClick={() => open("edit")}>
                 <Pencil />
                 Edit
               </Button>
@@ -196,31 +187,18 @@ export function ChangeRow({
         </div>
       )}
 
-      {editFields?.range && course && termRow ? (
-        <ChangeDialog
+      {mode === "edit" && course && (
+        <TermChangeDialog
+          term={term}
           course={course}
-          term={termRow}
-          holidays={holidayNames(calendar.data?.holidays ?? [])}
-          today={todayIso()}
-          existing={[...changes.values()].filter((c) => c.course_no === courseNo && c.id !== replaced?.id)}
+          existing={[...changes.values()]}
           change={replaced}
           prefill={target ? undefined : asChange(item as Item, term)}
-          initDay={null}
+          saveLabel={pending ? "Save and approve" : undefined}
           pending={run.isPending}
           error={error}
           onClose={() => !run.isPending && open("view")}
           onSave={send}
-        />
-      ) : editFields && (
-        <ChangeForm
-          initial={editFields}
-          codes={[courseNo ?? ""]}
-          courses={courses}
-          submitLabel={pending ? "Save and approve" : "Save"}
-          pending={run.isPending}
-          error={error}
-          onSubmit={save}
-          onCancel={() => open("view")}
         />
       )}
       {mode === "reject" && pending && (

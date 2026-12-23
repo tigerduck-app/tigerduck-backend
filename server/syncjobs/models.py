@@ -127,6 +127,7 @@ class SyncJob(Base):
         DateTime(timezone=True), nullable=True
     )
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Nothing reads or writes it any more; it goes in the release after 4.20.0.
     cursor: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -144,13 +145,6 @@ class SyncJob(Base):
         ),
         CheckConstraint(
             "attempts >= 0 AND max_attempts > 0", name="chk_sync_job_attempts"
-        ),
-        Index(
-            "idx_sync_jobs_due",
-            "status",
-            "run_after",
-            "priority",
-            postgresql_where=sa.text("status = 'pending'"),
         ),
     )
 
@@ -198,8 +192,8 @@ class SyncRun(Base):
 
 class SyncLogEntry(Base):
     """Per-user sync event log. Written by `server/syncjobs/log_entries.py`
-    and read by the portal's Moodle logs page, both with raw SQL -- writes are
-    best-effort and must never fail a sync, so they bypass the ORM.
+    and read by Grafana's Moodle sync dashboard, both with raw SQL -- writes
+    are best-effort and must never fail a sync, so they bypass the ORM.
 
     The table is created by `4e6c604ad58c` with `CREATE TABLE IF NOT EXISTS`
     rather than `op.create_table`, which means Alembic's autogenerate never

@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from portal.app.routes.course_announcements import (  # noqa: E402
     approve_item,
     get_announcement,
+    pending_count,
     reject_item,
 )
 from portal.app.routes.course_changes import (  # noqa: E402
@@ -30,6 +31,7 @@ from portal.app.routes.review_inbox import (  # noqa: E402
     inbox,
     resolve,
 )
+from server.academic_calendar.models import SemesterTerm  # noqa: E402
 from server.tests.test_portal_course_announcements import (  # noqa: E402, F401
     COURSE,
     POSTED,
@@ -116,6 +118,19 @@ async def test_the_inbox_counts_what_each_announcement_waits_on(term, pool, db_s
     assert body["announcements"][1]["course_codes"] == [COURSE]
     assert (await inbox("1150", _request(), pool=pool)).status_code == 404
     assert await _audit(pool) == [("user.list", {"route": "/api/i", "count": 2})]
+
+
+async def test_the_inbox_lists_another_terms_pending_items_too(term, pool, db_session):
+    db_session.add(SemesterTerm(code="1152", start_date=date(2027, 2, 22), end_date=date(2027, 6, 25)))
+    announcement = await _announcement(db_session)
+    announcement.term_code = "1152"
+    await _item(db_session, await _extraction(db_session, announcement))
+    await db_session.commit()
+
+    body = _body(await inbox("1151", _request(), pool=pool))
+
+    assert [a["id"] for a in body["announcements"]] == [announcement.id]
+    assert _body(await pending_count(pool=pool)) == {"pending": 1}
 
 
 # --- Approving and rejecting -------------------------------------------------

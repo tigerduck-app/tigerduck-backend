@@ -7,7 +7,7 @@ import { ErrorAlert, FormDialog } from "@/components/page";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { PLATFORM_COLOR } from "@/lib/chart";
-import { platformLabel } from "@/lib/platform";
+import { modelLabel, platformLabel } from "@/lib/platform";
 import { versionLabel } from "@/lib/version";
 import { BarList, share, type Bar } from "@/pages/status/charts";
 import { num } from "@/pages/status/format";
@@ -23,6 +23,16 @@ const FEATURE_LABELS: [FeatureKey, string][] = [
 ];
 const TOP = 6;
 export const FAMILY_NAME: Record<AppFamily, string> = { apple: "Apple", android: "Android" };
+
+/** Identifiers of one product ("iPad16,3", "iPad16,4") are one row. */
+function byModelName(models: VersionDetail["models"]): Bar[] {
+  const devices = new Map<string, number>();
+  for (const m of models) {
+    const name = m.model ? modelLabel(m.model) : "Not reported";
+    devices.set(name, (devices.get(name) ?? 0) + m.devices);
+  }
+  return [...devices].sort((a, b) => b[1] - a[1]).map(([name, value]) => ({ key: name, label: name, value }));
+}
 
 /** The `top` largest rows, the rest summed into "Other". */
 function topRows(rows: Bar[], top = TOP): Bar[] {
@@ -82,7 +92,7 @@ export function VersionDialog({ family, version, onClose }: { family: AppFamily;
           <Section title="Models">
             <BarList
               total={d.devices}
-              rows={topRows(d.models.map((m) => ({ key: m.model ?? "none", label: <span className="font-mono text-xs">{m.model ?? "Not reported"}</span>, value: m.devices })))}
+              rows={topRows(byModelName(d.models))}
             />
           </Section>
           <Section title="Last seen">

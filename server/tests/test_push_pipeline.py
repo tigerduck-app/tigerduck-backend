@@ -1790,7 +1790,19 @@ async def test_the_stale_job_sweep_reads_an_index(db_session):
     # Every tick, every 5s, starts with this sweep. push_jobs keeps 7 days
     # of rows, nearly all of them finished; the sweep wants only the few
     # stuck in `processing`, and without an index each tick reads them all.
-    await db_session.execute(text("SET LOCAL enable_seqscan = off"))
+    user = User(student_id="b1")
+    db_session.add(user)
+    await db_session.flush()
+    await db_session.execute(
+        text(
+            "INSERT INTO push_jobs (user_id, dedupe_key, channel, scenario, fire_at, payload, status)"
+            " SELECT :user, 'sent-' || n, 'system', 'sync_trigger', now(), '{}', 'sent'"
+            " FROM generate_series(1, 2000) AS n"
+        ),
+        {"user": user.id},
+    )
+    # On an empty table the planner picks any index, by whatever statistics earlier tests left.
+    await db_session.execute(text("ANALYZE push_jobs"))
     plan = (
         await db_session.execute(
             text(

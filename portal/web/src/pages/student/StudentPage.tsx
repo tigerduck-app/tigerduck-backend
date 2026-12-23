@@ -16,6 +16,7 @@ import { Private } from "@/components/list-table";
 import { Dot, EmptyState, ErrorAlert, PageHeading, Panel, Pill } from "@/components/page";
 import { api, ApiError, errorText } from "@/lib/api";
 import { fullDate, monthDayTime } from "@/lib/format";
+import { modelLabel } from "@/lib/platform";
 import { ACCOUNT, PLATFORM_ICON } from "@/pages/status/format";
 import { PageFrame } from "@/shell/Page";
 import { deviceName, when } from "./format";
@@ -249,7 +250,7 @@ function Devices({ devices, onAction }: { devices: StudentDevice[]; onAction: (b
                       <Icon aria-hidden="true" className="size-4 text-ink-3" />
                       <span className="flex flex-col">
                         <span className="font-medium">{deviceName(d).split(" · ")[0]}</span>
-                        <span className="text-xs text-ink-3">{d.model}</span>
+                        <span className="text-xs text-ink-3">{modelLabel(d.model)}</span>
                       </span>
                     </span>
                   </td>
@@ -290,7 +291,7 @@ function Devices({ devices, onAction }: { devices: StudentDevice[]; onAction: (b
                   <td className="px-3 py-2.5 whitespace-nowrap">
                     <span title={monthDayTime(d.last_seen_at)}>{when(d.last_seen_at)}</span>
                   </td>
-                  <td className="py-1.5 pr-6 pl-3 text-right phone:pr-4">
+                  <td className="py-1.5 pr-6 pl-3 text-right phone:sticky phone:right-0 phone:bg-surface phone:pr-2">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button variant="quiet" size="icon" aria-label={`Actions for ${deviceName(d)}`}>

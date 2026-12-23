@@ -144,6 +144,11 @@ export function EmptyState({
   );
 }
 
+/** Brings an alert into a dialog's scrolled view: the button that caused it is in the footer. */
+const showInDialog = (el: HTMLElement | null) => {
+  if (el?.closest("[role=dialog]")) el.scrollIntoView({ block: "nearest" });
+};
+
 export function ErrorAlert({
   children,
   onRetry,
@@ -155,6 +160,7 @@ export function ErrorAlert({
 }) {
   return (
     <div
+      ref={showInDialog}
       role="alert"
       className={cn(
         "flex items-start gap-2.5 rounded-[10px] bg-badge-danger px-3.5 py-3 text-[13px] text-badge-danger-fg",
@@ -271,14 +277,29 @@ export function FormDialog({
   /** Leave out for a confirm that is only a question. */
   children?: React.ReactNode;
 }) {
+  const opener = React.useRef<Element | null>(null);
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[rgba(20,22,26,0.48)] animate-fade-in" />
         <DialogPrimitive.Content
           {...(meta ? {} : { "aria-describedby": undefined })}
+          // A stray tap beside a form must not throw away what was typed.
+          onInteractOutside={(e) => footer && e.preventDefault()}
+          // Radix gives the focus back to its own trigger only, and these dialogs have none.
+          // Escape in a search closes its list first.
+          onEscapeKeyDown={(e) => {
+            if (e.target instanceof HTMLElement && e.target.matches("[role=combobox][aria-expanded=true]")) e.preventDefault();
+          }}
+          onOpenAutoFocus={() => {
+            opener.current = document.activeElement;
+          }}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            if (opener.current instanceof HTMLElement) opener.current.focus();
+          }}
           style={{ maxWidth: width }}
-          className="fixed left-1/2 top-[72px] z-50 flex max-h-[calc(100vh-96px)] w-[calc(100%-48px)] -translate-x-1/2 flex-col overflow-hidden rounded-2xl bg-surface font-sans text-sm leading-[1.45] text-ink shadow-[0_24px_64px_rgba(20,22,26,0.24)] animate-fade-in max-[720px]:top-4 max-[720px]:max-h-[calc(100vh-32px)] max-[720px]:w-[calc(100%-32px)]"
+          className="fixed left-1/2 top-[72px] z-50 flex max-h-[calc(100dvh-96px)] w-[calc(100%-48px)] -translate-x-1/2 flex-col overflow-hidden rounded-2xl bg-surface font-sans text-sm leading-[1.45] text-ink shadow-[0_24px_64px_rgba(20,22,26,0.24)] animate-fade-in max-[720px]:top-4 max-[720px]:max-h-[calc(100dvh-32px)] max-[720px]:w-[calc(100%-32px)]"
         >
           <div
             className={cn(

@@ -9,31 +9,26 @@ export type VersionsResponse = {
   families: {
     family: AppFamily;
     devices: number;
-    /** Newest first, one per minor release; no "Older" bucket. */
-    minors: {
-      minor: string;
+    /** Newest first. An F-Droid build is its own row ("4.1.0-fdroid"). */
+    versions: {
+      version: string;
       devices: number;
-      /** Newest first. An F-Droid build is its own row ("4.1.0-fdroid"). */
-      versions: {
-        version: string;
-        devices: number;
-        /** Null: the app sent no build (Q15), shown as "unknown". */
-        builds: { build: string | null; devices: number }[];
-        /** Watch and Wear OS count within the family and are listed here (Q66). */
-        platforms: { platform: string; devices: number }[];
-      }[];
+      /** Null: the app sent no build (Q15), shown as "unknown". */
+      builds: { build: string | null; devices: number }[];
+      /** Watch and Wear OS count within the family and are listed here (Q66). */
+      platforms: { platform: string; devices: number }[];
     }[];
     /** Devices that reported no version. */
     not_reported: number;
   }[];
 };
 
-/** GET /api/analytics/app-versions/daily?family=&days=: active devices per Taipei day by minor (Q14, Q66). New. */
+/** GET /api/analytics/app-versions/daily?family=&days=: active devices per Taipei day by version (Q14, Q66). New. */
 export type VersionsDaily = {
   family: AppFamily;
   /** The first day recorded; nothing before it can be rebuilt (Q14). */
   since: string;
-  days: { day: string; minors: Record<string, number> }[];
+  days: { day: string; versions: Record<string, number> }[];
 };
 
 /** GET /api/analytics/app-versions/{family}/{version}: one version's split (Q16). New. */

@@ -2,19 +2,18 @@
 that follows it."""
 
 from __future__ import annotations
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Annotated
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 from pydantic import BaseModel, Field, StrictInt, model_validator
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from server.auth.activity import device_seen
 from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
 from server.push.sync_trigger import enqueue_sync_trigger
-from server.auth.models import PushDelivery, PushDeliveryStatus, PushJobStatus, User
-from server.sync.changelog import RevisionExpired, append_change, lock_sync_state, read_changes
-from server.sync.upload import InitialUploadRequest, process_initial_upload
+from server.sync.changelog import append_change, lock_sync_state
+from server.sync.sizes import CourseJson, CourseMap, Instructors
 from server.sync import membership, next_term_copies
 from server.sync.merge import (
     OLDEST,
@@ -29,18 +28,10 @@ from server.sync.models import (
     ChangeEntityType,
     CourseSource,
     EnrollmentStatus,
-    UserAssignment,
-    UserAssignmentOverride,
-    UserBulletinState,
-    UserBulletinSubscription,
-    UserChangeLog,
     UserCourse,
     UserCourseOverride,
     UserCourseRoster,
-    UserCourseSkippedDate,
     UserCourseTombstone,
-    UserSettingsDocument,
-    UserSyncState,
 )
 from server.syncjobs.log_entries import log_sync
 from server.syncjobs.models import SyncJobType
@@ -49,45 +40,25 @@ from ._shared import _push_back_sync_jobs, _trigger_push_tick, logger
 router = APIRouter(prefix="/sync", tags=["sync"])
 v4_router = APIRouter(prefix="/sync", tags=["sync"])
 
+# Of one student, dropped ones included. The most any student has is 93.
+MAX_COURSES = 1000
 
-@router.post("/initial-upload")
-async def initial_upload(
-    payload: InitialUploadRequest, auth: CurrentAuthDep, session: SessionDep
-):
-    """First-login import of the device's local data. Idempotent — safe to
-    re-send the whole body after a crash."""
-    result = await process_initial_upload(
-        session,
-        user_id=auth.user_id,
-        device_id=auth.device_id,
-        payload=payload,
-    )
-    await log_sync(
-        session,
-        user_id=auth.user_id,
-        source="sync",
-        message=f"Initial upload: {result.counts}",
-        device_id=auth.device_id,
-        detail=result.counts,
-    )
-    return {
-        "counts": result.counts,
-        "current_revision": result.current_revision,
-    }
+
 class CourseUploadItem(BaseModel):
     # The columns' lengths, so a longer value gets a 422, not a 500 from the database.
     # A course number stops at 48, so the moodle_id an upload without one derives,
     # the term and the number, fits its 64; NTUST's are 9 or 10 characters.
-    semester: str = Field(max_length=16)
+    # `course_key` joins the term and the number with a colon, so the term has none.
+    semester: str = Field(max_length=16, pattern="^[^:]*$")
     course_no: str = Field(max_length=48)
     course_name: str = Field(max_length=256)
     course_name_en: str | None = Field(default=None, max_length=256)
     moodle_id: str | None = Field(default=None, max_length=64)
     credits: float | None = None
     classroom: str | None = Field(default=None, max_length=128)
-    instructors: list[str] = []
-    schedule_json: dict | list = {}
-    classroom_map: dict = {}
+    instructors: Instructors = []
+    schedule_json: CourseJson = {}
+    classroom_map: CourseMap = {}
 class CourseOverrideUploadItem(BaseModel):
     course_key: str
     color_hex: str | None = Field(default=None, max_length=16)
@@ -98,7 +69,7 @@ class CourseAdd(BaseModel):
     hlc: StrictInt | None = Field(default=None, ge=0, le=2**63 - 1)
     age_ms: StrictInt | None = None
 class CourseUploadRequest(BaseModel):
-    courses: list[CourseUploadItem]
+    courses: list[CourseUploadItem] = Field(max_length=500)
     course_overrides: list[CourseOverrideUploadItem] = Field(
         default_factory=list, max_length=500
     )
@@ -120,7 +91,7 @@ class CourseUploadV4Request(BaseModel):
     """/v4 takes a colour only through the override PATCH and a hand-add only
     as an add, so the upload has neither field that did, and refuses both."""
 
-    courses: list[CourseUploadItem]
+    courses: list[CourseUploadItem] = Field(max_length=500)
     adds: list[CourseAdd] = Field(default_factory=list, max_length=50)
     roster_terms: list[Annotated[str, Field(max_length=16)]] = Field(
         default_factory=list, max_length=8
@@ -175,6 +146,8 @@ async def upload_courses(
     )).all()
     existing_sources = {r.course_key: r.source for r in existing_rows}
     existing_keys = set(existing_sources)
+    if payload_keys - existing_keys and len(existing_keys | payload_keys) > MAX_COURSES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="too_many_stored_courses")
 
     added_at: dict[str, datetime] = {}
     add_answers: list[dict] = []

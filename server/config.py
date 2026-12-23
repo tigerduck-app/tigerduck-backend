@@ -94,6 +94,8 @@ class Settings(BaseSettings):
     # student_id and the client IP. Protects both against credential
     # stuffing and against our single server IP getting blocked by Moodle.
     auth_login_max_attempts: int = 5
+    # The campus network shares a few addresses, so a small limit would let one student lock out all.
+    auth_login_max_attempts_per_address: int = 100
     auth_login_window_seconds: int = 900
     # The reverse proxy's addresses and networks, comma-separated, as
     # uvicorn's --forwarded-allow-ips takes them. Only a request from one of
@@ -204,9 +206,6 @@ class Settings(BaseSettings):
     # school behind our single egress IP. An HTTP 429 holds every request
     # back for sync_job_backoff_base_seconds.
     sync_job_requests_per_minute: int = Field(default=10, ge=1)
-    # Maintenance window — no server-side sync during this period.
-    # Format: "HH:MM-HH:MM" in UTC, e.g. "02:00-04:00". Empty = no window.
-    sync_maintenance_window: str = ""
     # Cap on `status='running'` rows ACROSS all workers — counted before
     # claiming so multiple instances can't collectively hammer the school
     # APIs from our single egress IP.
@@ -215,8 +214,6 @@ class Settings(BaseSettings):
     # Retriable-failure backoff: base * 2^(attempts-1), capped.
     sync_job_backoff_base_seconds: int = 300
     sync_job_backoff_cap_seconds: int = 3600
-    # Pull-to-refresh per-user-per-job-type cooldown.
-    sync_job_manual_cooldown_seconds: int = 60
     # A user's jobs wait unless a device with TigerSync on was seen within
     # the first or took a standard push within the second. The first matches
     # auth_refresh_token_ttl_days: a device that can still sign in counts.

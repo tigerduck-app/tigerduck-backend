@@ -9,7 +9,7 @@ is transparent to the frontend.
 Field mapping (v2 device_registrations → v3):
   device_id        ← user_devices.id            (server UUID, stable key)
   user_id          ← users.student_id           (human-meaningful owner)
-  user_uuid        ← users.id                   (the user page's key)
+  user_uuid        ← users.id                   (the student page's key)
   device_class     ← user_devices.device_class, or from platform for a row
                      registered before that column (ios→iphone, ipados→ipad,
                      macos→mac, else "")
@@ -25,7 +25,7 @@ from pydantic import ValidationError
 
 from ..audit import audit
 from ..db import get_pool
-from ..lists import ListQuery, ListSpec, list_page, matching_rows, version_order
+from ..lists import NAME_ORDER, ListQuery, ListSpec, list_page, matching_rows, version_order
 from ..switches import acting
 
 router = APIRouter(prefix="/api/devices")
@@ -229,6 +229,8 @@ FROM ({_QUERY_SQL}) d
     sorts={
         "last_seen_at": "last_seen_at",
         "created_at": "created_at",
+        "student_id": "student_id",
+        "display_name": NAME_ORDER,
         "platform": "platform",
         "app_version": "app_version_order",
         "os_version": "os_version",

@@ -1,5 +1,5 @@
 // The open announcement: its codes, subject, hidden text and every change it
-// produced, each editable in place, plus "Add change" and the button that
+// produced, each editable, plus "Add change" and the button that
 // approves the undecided items as shown and opens the next (Q7, Q43, Q58).
 
 import { useEffect, useRef, useState } from "react";
@@ -12,11 +12,12 @@ import { ErrorAlert } from "@/components/page";
 import { ApiError, api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { monthDayTime } from "@/lib/format";
-import { changeError, type Change, type Course, type Kind } from "@/pages/course-changes/model";
+import type { ChangeBody } from "@/pages/course-changes/ChangeDialog";
+import { changeError, type Change, type Course } from "@/pages/course-changes/model";
 import { KEY, markRuns } from "@/pages/course-announcements/model";
-import { ChangeForm } from "./ChangeForm";
 import { ChangeRow, type Row } from "./ChangeRow";
-import { bodyOf, emptyFields, isPending, type ChangeFields } from "./model";
+import { TermChangeDialog } from "./TermChangeDialog";
+import { isPending } from "./model";
 import type { BatchApprove, BatchResult, InboxDetail, InboxItem } from "./types";
 
 export const detailKey = (id: string) => [KEY, "announcement", id];
@@ -74,17 +75,6 @@ export function AnnouncementDetail({
     focused.current = true;
     heading.current?.focus();
   });
-  // Rows with an open form: the batch waits until each is saved or cancelled (Q58).
-  const [openForms, setOpenForms] = useState<ReadonlySet<string>>(new Set());
-  const formOpen = (key: string, open: boolean) =>
-    setOpenForms((s) => {
-      if (s.has(key) === open) return s;
-      const next = new Set(s);
-      if (open) next.add(key);
-      else next.delete(key);
-      return next;
-    });
-
   const done = useMutation({
     mutationFn: async (d: InboxDetail) => {
       const { ready } = batchOf(d.items);
@@ -104,12 +94,11 @@ export function AnnouncementDetail({
   });
   const failedItem = done.error instanceof ApiError ? ((done.error.body as { item_id?: number } | null)?.item_id ?? null) : null;
 
-  const blocked = openForms.size > 0;
-  // Ctrl or Cmd + Enter runs the primary button, except inside a form, where it belongs to the form.
+  // Ctrl or Cmd + Enter runs the primary button, except while a form or a dialog is open for it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || !detail.data || done.isPending || blocked) return;
-      if (e.target instanceof HTMLElement && e.target.closest("form,[role=dialog],[role=alertdialog]")) return;
+      if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || !detail.data || done.isPending) return;
+      if (document.querySelector("[role=dialog],[role=alertdialog]") || (e.target instanceof HTMLElement && e.target.closest("form"))) return;
       e.preventDefault();
       done.mutate(detail.data);
     };
@@ -150,7 +139,7 @@ export function AnnouncementDetail({
             <button
               type="button"
               onClick={() => reextract.mutate()}
-              disabled={reextract.isPending || extracting(d) || blocked || d.route === "unclassified"}
+              disabled={reextract.isPending || extracting(d) || d.route === "unclassified"}
               className="inline-flex items-center gap-1 text-link hover:underline disabled:text-muted-foreground disabled:no-underline"
             >
               <RefreshCw aria-hidden="true" className={cn("size-3.5", (reextract.isPending || extracting(d)) && "motion-safe:animate-spin")} />
@@ -162,19 +151,13 @@ export function AnnouncementDetail({
           <Button
             variant="ink"
             onClick={() => done.mutate(d)}
-            disabled={done.isPending || blocked}
+            disabled={done.isPending}
             aria-keyshortcuts="Control+Enter Meta+Enter"
-            aria-describedby={blocked ? `${id}-done-hint` : undefined}
           >
             {batch.ready.length ? <CheckCheck /> : <ArrowRight />}
             {done.isPending ? "Approving…" : batch.label}
             <Kbd className="hidden bg-on-ink/20 text-on-ink sm:inline-flex">{MAC ? "⌘↵" : "Ctrl ↵"}</Kbd>
           </Button>
-          {blocked && (
-            <span id={`${id}-done-hint`} className="sr-only">
-              Save or cancel the open form first
-            </span>
-          )}
         </div>
       </header>
       {reextract.isError && <ErrorAlert>{errorText(reextract.error)}</ErrorAlert>}
@@ -214,13 +197,12 @@ export function AnnouncementDetail({
                 courses={courses}
                 changes={byId}
                 batchError={row.type === "item" && row.item.id === failedItem ? errorText(done.error) : null}
-                onFormOpen={(open) => formOpen(key, open)}
                 onChanged={onChanged}
               />
             );
           })}
         </ul>
-        <AddChange detail={d} term={term} courses={courses} onChanged={onChanged} onFormOpen={(open) => formOpen("add", open)} />
+        <AddChange detail={d} term={term} courses={courses} changes={changes} onChanged={onChanged} />
       </section>
     </article>
   );
@@ -247,35 +229,34 @@ function AddChange({
   detail,
   term,
   courses,
+  changes,
   onChanged,
-  onFormOpen,
 }: {
   detail: InboxDetail;
   term: string;
   courses: ReadonlyMap<string, Course>;
+  changes: readonly Change[];
   onChanged: () => Promise<unknown>;
-  onFormOpen: (open: boolean) => void;
 }) {
-  const [open, setOpenState] = useState(false);
-  const setOpen = (o: boolean) => {
-    setOpenState(o);
-    onFormOpen(o);
-  };
+  const [open, setOpen] = useState(false);
   const add = useMutation({
-    mutationFn: (f: ChangeFields) =>
-      api(`/api/course-changes/terms/${term}/changes`, { method: "POST", json: { ...bodyOf(f), announcement_id: detail.id } }),
+    mutationFn: (body: ChangeBody) =>
+      api(`/api/course-changes/terms/${term}/changes`, { method: "POST", json: { ...body, announcement_id: detail.id } }),
     onSuccess: async () => {
       await onChanged();
       setOpen(false);
     },
   });
-  const first = detail.course_codes.find((c) => courses.has(c)) ?? detail.course_codes[0] ?? "";
-  if (!open) {
-    return (
+  // A course no student has class times for takes no change.
+  const choices = detail.course_codes.flatMap((c) => courses.get(c) ?? []).filter((c) => c.meetings.length);
+  return (
+    <>
       <Button
         variant="outline"
         size="sm"
         className="self-start"
+        disabled={!choices.length}
+        title={choices.length ? undefined : "No class times for this course"}
         onClick={() => {
           add.reset();
           setOpen(true);
@@ -284,18 +265,19 @@ function AddChange({
         <Plus />
         Add change
       </Button>
-    );
-  }
-  return (
-    <ChangeForm
-      initial={emptyFields(first)}
-      codes={detail.course_codes}
-      courses={courses}
-      submitLabel="Add change"
-      pending={add.isPending}
-      error={add.error ? changeError(add.error, (add.variables?.kind as Kind) || null) : null}
-      onSubmit={(f) => add.mutate(f)}
-      onCancel={() => setOpen(false)}
-    />
+      {open && choices[0] && (
+        <TermChangeDialog
+          term={term}
+          course={choices[0]}
+          courses={choices}
+          existing={changes}
+          change={null}
+          pending={add.isPending}
+          error={add.error ? changeError(add.error, add.variables?.kind ?? null) : null}
+          onClose={() => !add.isPending && setOpen(false)}
+          onSave={(body) => add.mutate(body)}
+        />
+      )}
+    </>
   );
 }

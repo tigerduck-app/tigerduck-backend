@@ -32,7 +32,7 @@ server/
 ├── db.py                      # Base, async engine/session, SessionDep;
 │                              #   in_array and INSERT_CHUNK_ROWS (bind limit);
 │                              #   delete_in_batches for the retention purges
-├── models.py                  # DeviceRegistration, DeviceList, CustomPushDispatch
+├── models.py                  # DeviceRegistration, DeviceList, CustomPushSend
 ├── security.py                # shared-secret dependency (X-Push-Token) for the admin endpoints
 ├── system_settings.py         # operator-tunable settings read at runtime
 ├── state_cache.py             # a value each worker reads again every 30 seconds
@@ -92,8 +92,7 @@ server/
 │   ├── auth.py                # /v3/auth/*
 │   ├── user_devices.py        # /v3/devices/*
 │   ├── sync/                  # /v3/sync/*
-│   ├── sync_jobs.py           # /v3/sync-jobs/* (+ admin router)
-│   ├── academics.py           # /v3/courses, /v3/assignments
+│   ├── sync_jobs.py           # /v3/admin/sync-policies
 │   ├── overrides.py           # /v3/sync/{courses,assignments}/{id}/override
 │   ├── holiday_overrides.py   # /v3/sync/holiday-overrides
 │   ├── academic_calendar.py   # /v3/calendar/*: semesters, course-changes (GET whole term, POST by course)
@@ -101,7 +100,7 @@ server/
 │   ├── links.py               # /links/{name} (public, unversioned) + admin router
 │   ├── custom_push.py         # /admin/custom-push: the portal's custom push
 │   ├── bulletins_feed.py      # /v3/bulletins/*
-│   ├── bulletins_v3.py        # subscriptions + read-state
+│   ├── bulletins_v3.py        # subscriptions
 │   ├── schedule_v3.py         # /v3/schedule/*
 │   ├── live_activities_v3.py  # /v3/live-activities/register
 │   ├── course_evaluations.py  # /v4/course-evaluations/captcha
@@ -271,10 +270,11 @@ into the backend container via `docker-compose.yml`.
   and sign-out, then its `users` row `FOR UPDATE`, and only then deletes; a
   sign-in writes the `users` row only after `lock_accounts`. A retention
   batch (`delete_in_batches`) of a table with a `user_id` locks those
-  `users` rows `FOR KEY SHARE` in id order before deleting its rows. The
-  sync executor takes no
-  account lock: it locks a job, then needs the `users` row for its run, so
-  a deregister can still deadlock with it. The deregister tries its
+  `users` rows `FOR KEY SHARE` in id order before deleting its rows. A
+  transaction that needs an account's lock and its sync jobs takes the
+  account first, the sync executor's too when it marks a token refused. Its
+  others take no account lock: they lock a job, then need the `users` row
+  for its run, so a deregister can still deadlock with them. The deregister tries its
   transaction again on a deadlock (40P01), up to 3 times, and a purge
   batch likewise, ending the night's run after the third. Its cascade
   through `pen_pal_pairings` also takes each pen pal's sync lock and
@@ -437,7 +437,7 @@ into the backend container via `docker-compose.yml`.
   again and turns every switch off (`replay_endings`,
   `portal/app/restore.py`), and the backend ends them again as it starts
   (`pen_pals/endings.py`). A pairing the two make later has an id of its
-  own, so a replay never ends it. Every write of that document (`settings_docs.py`, `sync/upload.py`) keeps
+  own, so a replay never ends it. Every write of that document (`settings_docs.py`) keeps
   only the writer's pairings (`pairings.kept`), so a device that was offline
   cannot put an ended one back. Locks, in this order: the code's row or the
   pairing's, then each student's sync lock in id order
@@ -469,9 +469,8 @@ into the backend container via `docker-compose.yml`.
   the pairing's id and never the other student. It takes the account
   lock of the student it was asked about before the pairing's row, and can
   deadlock with the other student's account deletion as a student's own
-  ending can; the operator runs it again. The portal's sync
-  inspection returns the `pen_pals` document without its contents
-  (`WITHHELD_SETTINGS` in `portal/app/routes/moodle/inspection.py`).
+  ending can; the operator runs it again. No portal route returns the
+  `pen_pals` settings document.
 - Course changes and bulletins need a session once the system setting
   `feeds_require_session` is on (`server/feed_access.py`, tigerduck-app
   `docs/decisions/0033`). Their GETs take `feed_session`
@@ -513,19 +512,24 @@ into the backend container via `docker-compose.yml`.
   (`lock_contest`), and reads them without a lock until a read finds none:
   a locking read that waited on a refresh would miss the session it made.
   It takes only unexpired sessions, which no retention batch deletes.
+- Every accepted check of a Moodle token sets a new `verification_id` on the
+  credential row, under the account's lock (`store_verified` in
+  `auth/service.py`). A sign-in, `PATCH /auth/credentials` and a sync run
+  each read it before they ask Moodle and write nothing about the token when
+  it moved meanwhile, or, for the first two, when a sync run's token was
+  refused meanwhile; the name Moodle gave is stored only while its own check
+  is still the credential's (`store_display_name`).
 - A user's sync jobs are claimed only while a device with TigerSync on was
   seen within `sync_job_device_active_days` (90, the refresh token's
   lifetime, so a device that can still sign in counts) or took a standard
-  push within `sync_job_device_push_days` (14); a run-now marks its device
-  seen. Until then they stay pending, and the first tick after a device
-  comes back runs one already due.
+  push within `sync_job_device_push_days` (14). Until then they stay
+  pending, and the first tick after a device comes back runs one already
+  due.
 - A user's `sync_trigger` jobs fire at least 20 minutes apart, Apple's
   budget for background pushes (`enqueue_sync_trigger` in
-  `push/sync_trigger.py`, which every writer but the portal's forced one
-  calls). A change while one has yet to go out rides on it, locked so the
+  `push/sync_trigger.py`, which every writer calls). A change while one has yet to go out rides on it, locked so the
   claim skips it until the change commits; a change after it waits for
-  the next. Before each round the pipeline puts a trigger, except the
-  portal's forced one, back until 20 minutes after the user's last
+  the next. Before each round the pipeline puts a trigger back until 20 minutes after the user's last
   recorded sync trigger send (`_last_sync_trigger_sent`), so downtime or
   a retry cannot bunch them.
   The check sees only committed sends: a forced tick and the scheduler's
@@ -681,8 +685,7 @@ into the backend container via `docker-compose.yml`.
   in `users.courses_reset_at`. A delete or an upload's add wins only when
   later than the key's add, tombstone and covering resets. A reset wins
   only when later than the one it replaces; a released app's reset is
-  recorded too, never moving a stored one back. A hand-added course the
-  initial upload brings is stamped when it arrives. Turning course sync
+  recorded too, never moving a stored one back. Turning course sync
   off everywhere drops tombstones and term resets together.
 - With `X-TigerSync-Protocol: 2`: a delete takes a stamp and `kind` and
   writes the tombstone even for a course the server lacks; a removal of a
@@ -698,10 +701,9 @@ into the backend container via `docker-compose.yml`.
   older choices emptied and stamped at the reset (a name as ""), so every
   writer refuses an older value. After a term
   reset each row that goes, and each key with an older tombstone and no
-  row left, has a reset tombstone. The course override PATCH and the
-  academics PUT refuse edits stamped at or before the term's reset, and
-  so do the initial upload and the roster's colour fill on the rows the
-  server already had. Of two adds of one key, the later counts.
+  row left, has a reset tombstone. The course override PATCH refuses
+  edits stamped at or before the term's reset, and so does the roster's
+  colour fill on the rows the server already had. Of two adds of one key, the later counts.
   `/sync/full` returns every tombstone with `hlc` and `kind`.
 - Without the header, released apps get today's rules. `/sync/full`
   sends the last 30 days of tombstones, each tagged `deleted_by_reset`

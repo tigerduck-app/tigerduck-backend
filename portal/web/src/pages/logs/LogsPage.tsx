@@ -248,18 +248,20 @@ function Lines({ lines }: { lines: LokiLine[] }) {
           return (
             <li
               key={item.key}
+              ref={v.measureElement}
+              data-index={item.index}
               aria-setsize={lines.length}
               aria-posinset={item.index + 1}
-              className={cn("absolute inset-x-0 flex items-center gap-3 border-b border-divider px-4 whitespace-nowrap", l.level === "error" && "bg-badge-danger/40")}
-              style={{ height: ROW, transform: `translateY(${item.start}px)` }}
+              className={cn("absolute inset-x-0 flex items-center gap-3 border-b border-divider px-4 whitespace-nowrap phone:flex-wrap phone:gap-x-2 phone:gap-y-1 phone:py-2 phone:whitespace-normal", l.level === "error" && "bg-badge-danger/40")}
+              style={{ minHeight: ROW, transform: `translateY(${item.start}px)` }}
             >
-              <span className="w-[150px] shrink-0 tabular-nums text-ink-3">{clock(l.ts)}</span>
+              <span className="w-[150px] shrink-0 tabular-nums text-ink-3 phone:w-auto">{clock(l.ts)}</span>
               <Pill tone={LEVEL_TONE[l.level]} className="w-[62px] shrink-0 justify-center px-1.5 py-px font-sans text-[11px]">
                 {l.level}
               </Pill>
-              <span className="w-[72px] shrink-0 text-ink-2">{l.service}</span>
-              <span className="font-semibold text-ink">{l.event}</span>
-              <span className="text-ink-2">
+              <span className="w-[72px] shrink-0 text-ink-2 phone:w-auto">{l.service}</span>
+              <span className="font-semibold text-ink phone:basis-full phone:wrap-anywhere">{l.event}</span>
+              <span className="text-ink-2 phone:wrap-anywhere">
                 {l.kv.map(([k, val]) => (
                   <span key={k} className="mr-2">
                     <span className="text-ink-3">{k}=</span>

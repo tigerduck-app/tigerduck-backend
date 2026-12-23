@@ -1,10 +1,10 @@
 """/v3 bulletin subscriptions (per-rule CRUD with revision optimistic
-concurrency) and read/starred/hidden states (per-field merge).
+concurrency).
 
 Subscriptions belong to the calling device, not the account: each device
 keeps its own rules, and a rule is only ever read or changed by the device
-that owns it. Neither subscriptions nor states are part of TigerSync -- no
-change-log entries, nothing in /sync/full.
+that owns it. They are not part of TigerSync -- no change-log entries,
+nothing in /sync/full.
 
 Anonymous devices keep using /v2/devices/{id}/subscriptions; this router is
 for logged-in users only.
@@ -14,27 +14,23 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import JSONResponse
-from pydantic import AwareDatetime, BaseModel, Field, model_validator
-from sqlalchemy import select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import func, select, update
 
 from server.auth.dependencies import CurrentAuthDep
-from server.bulletins.models import PUBLIC_BULLETIN, Bulletin
 from server.db import SessionDep
 from server.sync import serializers
 from server.sync.changelog import lock_sync_state
-from server.sync.merge import clamp_ts
-from server.sync.models import UserBulletinState, UserBulletinSubscription
+from server.sync.models import UserBulletinSubscription
 
 subscriptions_router = APIRouter(
     prefix="/bulletin-subscriptions", tags=["bulletin-subscriptions"]
 )
-states_router = APIRouter(prefix="/bulletin-states", tags=["bulletin-states"])
 # /v4 keeps each rule by the id its client made (docs/api-v4.md).
 subscriptions_v4_router = APIRouter(
     prefix="/bulletin-subscriptions", tags=["bulletin-subscriptions"]
@@ -42,10 +38,15 @@ subscriptions_v4_router = APIRouter(
 logger = structlog.get_logger(__name__)
 
 
+# Dispatch reads every device's rules for each bulletin.
+MAX_RULES = 100
+Codes = Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=200)]
+
+
 class SubscriptionCreate(BaseModel):
     name: str | None = Field(default=None, max_length=128)
-    orgs: list[str] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
+    orgs: Codes = Field(default_factory=list)
+    tags: Codes = Field(default_factory=list)
     mode: Literal["AND", "OR"] = "AND"
     enabled: bool = True
 
@@ -55,21 +56,10 @@ class SubscriptionPatch(BaseModel):
     # (https://github.com/tigerduck-app/tigerduck-app-android/issues/676).
     base_revision: int | None = Field(default=None, ge=1)
     name: str | None = Field(default=None, max_length=128)
-    orgs: list[str] | None = None
-    tags: list[str] | None = None
+    orgs: Codes | None = None
+    tags: Codes | None = None
     mode: Literal["AND", "OR"] | None = None
     enabled: bool | None = None
-
-
-class BulletinStatePut(BaseModel):
-    """Per-field triplets; `<field>_updated_at` present == edited."""
-
-    is_read: bool | None = None
-    read_updated_at: AwareDatetime | None = None
-    is_starred: bool | None = None
-    starred_updated_at: AwareDatetime | None = None
-    is_hidden: bool | None = None
-    hidden_updated_at: AwareDatetime | None = None
 
 
 def _device_id(auth) -> uuid.UUID:
@@ -125,7 +115,7 @@ async def list_subscriptions(auth: CurrentAuthDep, session: SessionDep):
 
 
 class SubscriptionsPutBody(BaseModel):
-    rules: list[SubscriptionCreate]
+    rules: list[SubscriptionCreate] = Field(max_length=MAX_RULES)
 
 
 @subscriptions_router.put("")
@@ -135,6 +125,8 @@ async def replace_subscriptions(
     """Snapshot-style replacement of this device's rules: soft-delete all
     existing, then insert."""
     device_id = _device_id(auth)
+    # Two at once would each miss the other's rules, and both sets would stay.
+    await lock_sync_state(session, auth.user_id)
     existing = (
         (
             await session.execute(
@@ -176,7 +168,7 @@ class SubscriptionRuleV4(SubscriptionCreate):
 
 
 class SubscriptionsPutV4Body(BaseModel):
-    rules: list[SubscriptionRuleV4]
+    rules: list[SubscriptionRuleV4] = Field(max_length=MAX_RULES)
 
     @model_validator(mode="after")
     def _one_rule_per_client_id(self):
@@ -239,9 +231,19 @@ async def replace_subscriptions_v4(
 async def create_subscription(
     payload: SubscriptionCreate, auth: CurrentAuthDep, session: SessionDep
 ):
+    device_id = _device_id(auth)
+    await lock_sync_state(session, auth.user_id)
+    held = await session.scalar(
+        select(func.count()).where(
+            UserBulletinSubscription.device_id == device_id,
+            UserBulletinSubscription.deleted_at.is_(None),
+        )
+    )
+    if held >= MAX_RULES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="too_many_subscriptions")
     subscription = UserBulletinSubscription(
         user_id=auth.user_id,
-        device_id=_device_id(auth),
+        device_id=device_id,
         name=payload.name,
         orgs=payload.orgs,
         tags=payload.tags,
@@ -340,103 +342,3 @@ async def delete_subscription(
     subscription.updated_by_device_id = auth.device_id
 
 
-@states_router.get("")
-async def get_states(
-    auth: CurrentAuthDep,
-    session: SessionDep,
-    bulletin_ids: str = Query(min_length=1, max_length=4096),
-):
-    try:
-        ids = [int(x) for x in bulletin_ids.split(",") if x.strip()]
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="bulletin_ids must be comma-separated integers",
-        )
-    if len(ids) > 200:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="too many bulletin_ids (max 200)",
-        )
-    rows = (
-        (
-            await session.execute(
-                select(UserBulletinState).where(
-                    UserBulletinState.user_id == auth.user_id,
-                    UserBulletinState.bulletin_id.in_(ids),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    return {"items": [serializers.bulletin_state_to_dict(s) for s in rows]}
-
-
-@states_router.put("/{bulletin_id}")
-async def put_state(
-    bulletin_id: int,
-    payload: BulletinStatePut,
-    auth: CurrentAuthDep,
-    session: SessionDep,
-):
-    found = await session.scalar(
-        select(Bulletin.id).where(Bulletin.id == bulletin_id, PUBLIC_BULLETIN)
-    )
-    if found is None:
-        raise HTTPException(status_code=404, detail="bulletin not found")
-
-    # INSERT ... ON CONFLICT DO NOTHING to atomically ensure the row
-    # exists without racing a concurrent PUT for the same (user, bulletin).
-    await session.execute(
-        pg_insert(UserBulletinState)
-        .values(user_id=auth.user_id, bulletin_id=bulletin_id)
-        .on_conflict_do_nothing(index_elements=["user_id", "bulletin_id"])
-    )
-    await session.flush()
-    state = (
-        await session.execute(
-            select(UserBulletinState).where(
-                UserBulletinState.user_id == auth.user_id,
-                UserBulletinState.bulletin_id == bulletin_id,
-            )
-        )
-    ).scalar_one()
-
-    now = datetime.now(UTC)
-    for field_name, merge_field, value, ts in (
-        ("is_read", "read", payload.is_read, payload.read_updated_at),
-        ("is_starred", "starred", payload.is_starred, payload.starred_updated_at),
-        ("is_hidden", "hidden", payload.is_hidden, payload.hidden_updated_at),
-    ):
-        if ts is None:
-            continue
-        if value is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{field_name} cannot be null",
-            )
-        # Column triplet is (is_read, read_updated_at, read_device_id) — the
-        # merge helper needs the timestamp/device prefix, not the bool name.
-        apply_field_boolean(
-            state, field_name, merge_field, value, ts, auth.device_id, now
-        )
-        if field_name == "is_read" and state.is_read and state.first_read_at is None:
-            state.first_read_at = now
-
-    return serializers.bulletin_state_to_dict(state)
-
-
-def apply_field_boolean(
-    state, value_field: str, ts_prefix: str, value, ts, device_id, now
-) -> bool:
-    """Adapter for the spec's asymmetric column names (is_read vs
-    read_updated_at): same clamp + newer-wins semantics as merge.apply_field."""
-    effective_ts = clamp_ts(ts, now)
-    stored_ts = getattr(state, f"{ts_prefix}_updated_at")
-    if stored_ts is not None and effective_ts <= stored_ts:
-        return False
-    setattr(state, value_field, value)
-    setattr(state, f"{ts_prefix}_updated_at", effective_ts)
-    setattr(state, f"{ts_prefix}_device_id", device_id)
-    return True

@@ -169,6 +169,11 @@ async def test_excluded_assignments_get_no_jobs(
         ({"enabled": 1}, (False, [24.0])),
         ({"reminder_offsets_hours": [True, 8, "2"]}, (True, [8.0])),
         ({"reminder_offsets_minutes": [True, 30]}, (True, [0.5])),
+        ("x", (True, [24.0])),
+        ([], (True, [24.0])),
+        ({"reminder_offsets_hours": [1e300, -1, 8]}, (True, [8.0])),
+        ({"reminder_offsets_minutes": [10**400, 60]}, (True, [1.0])),
+        ({"reminder_offsets_minutes": list(range(1, 10_000))}, (True, [m / 60 for m in range(1, 25)])),
     ],
 )
 async def test_settings_take_only_a_boolean_switch_and_numeric_offsets(
@@ -905,15 +910,16 @@ async def test_a_scan_files_more_reminders_than_one_statement_can_carry(
     """asyncpg allows 32,767 bind parameters per statement and a reminder
     row binds 11. Filed in one insert, 2,979 reminders failed the scan, and
     with it every reminder it should have filed or cancelled."""
-    user = await _make_user(db_session)
-    db_session.add_all(
-        _assignment(user, aid=aid, due_in_hours=30) for aid in range(1, 1501)
-    )
+    for n in range(15):
+        user = await _make_user(db_session, f"b999000{n:02}")
+        db_session.add_all(
+            _assignment(user, aid=aid, due_in_hours=30 + aid) for aid in range(1, 101)
+        )
     await db_session.commit()
     factory = build_session_factory(prepared_engine)
 
     assert await scan_assignment_reminders(factory, test_settings) == 3000
-    assert len(await _jobs(db_session, user.id)) == 3000
+    assert len(await _jobs(db_session, user.id)) == 200
     assert await scan_assignment_reminders(factory, test_settings) == 0
 
 
@@ -955,3 +961,100 @@ async def test_a_scan_looks_up_more_users_than_a_statement_binds(
 
     assert created == 2
     assert len(await _jobs(db_session, user.id)) == 2
+
+
+async def test_one_malformed_settings_document_does_not_stop_the_scan(
+    db_session, prepared_engine, test_settings
+):
+    hostile = await _make_user(db_session, "b99900001")
+    classmate = await _make_user(db_session, "b99900002")
+    db_session.add_all([_assignment(hostile, 1), _assignment(classmate, 2)])
+    db_session.add(
+        UserSettingsDocument(
+            user_id=hostile.id, namespace="notification", document={"assignments": "x"}
+        )
+    )
+    await db_session.commit()
+
+    await scan_assignment_reminders(build_session_factory(prepared_engine), test_settings)
+
+    assert await _jobs(db_session, classmate.id)
+
+
+async def test_one_students_assignments_do_not_fill_the_scan(
+    db_session, prepared_engine, test_settings, monkeypatch
+):
+    monkeypatch.setattr("server.push.reminders.MAX_REMINDERS", 4)
+    user = await _make_user(db_session)
+    db_session.add_all([_assignment(user, n, due_in_hours=100.0 - n) for n in range(1, 5)])
+    await db_session.commit()
+
+    await scan_assignment_reminders(build_session_factory(prepared_engine), test_settings)
+
+    reminded = {job.dedupe_key.split(":")[2] for job in await _jobs(db_session, user.id)}
+    assert reminded == {"3", "4"}
+
+
+async def test_one_students_reminders_do_not_all_fire_at_once(
+    db_session, prepared_engine, test_settings, monkeypatch
+):
+    monkeypatch.setattr("server.push.reminders.MAX_REMINDERS_AN_HOUR", 3)
+    user = await _make_user(db_session)
+    db_session.add_all([_assignment(user, n, due_in_hours=100.0) for n in range(1, 6)])
+    await db_session.commit()
+
+    await scan_assignment_reminders(build_session_factory(prepared_engine), test_settings)
+
+    # Two reminders an assignment by default, at two different hours.
+    assert len(await _jobs(db_session, user.id)) == 6
+
+
+@pytest.mark.parametrize(
+    ("status", "cancelled_after", "left"),
+    [
+        ("sent", None, 1),
+        ("failed", None, 1),
+        ("processing", None, 1),
+        ("pending", None, 1),
+        ("cancelled", timedelta(seconds=5), 1),
+        ("cancelled", timedelta(minutes=-10), 2),
+    ],
+)
+async def test_reminders_that_came_due_this_hour_count_toward_the_hour(
+    db_session, prepared_engine, test_settings, monkeypatch, status, cancelled_after, left
+):
+    five_past = datetime.now(UTC).replace(minute=5, second=0, microsecond=0)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return five_past
+
+    monkeypatch.setattr("server.push.reminders.datetime", Clock)
+    monkeypatch.setattr("server.push.reminders.MAX_REMINDERS_AN_HOUR", 2)
+    user = await _make_user(db_session)
+    db_session.add(
+        UserSettingsDocument(
+            user_id=user.id, namespace="notification",
+            document={"assignments": {"reminder_offsets_hours": [24]}},
+        )
+    )
+    for minutes in (3, 30):
+        fired = five_past - timedelta(minutes=minutes)
+        db_session.add(
+            PushJob(
+                user_id=user.id, dedupe_key=f"assignment:moodle:9:reminder_{minutes}h:1",
+                channel="assignment", scenario="reminder_24h", payload={}, status=status,
+                fire_at=fired, updated_at=fired,
+                cancelled_at=None if cancelled_after is None else fired + cancelled_after,
+            )
+        )
+    due = five_past + timedelta(hours=24, minutes=30)
+    db_session.add_all([_assignment(user, n, due_at=due) for n in range(1, 4)])
+    await db_session.commit()
+
+    await scan_assignment_reminders(build_session_factory(prepared_engine), test_settings)
+
+    # One of the two filed before came due this hour, and takes a place unless it was
+    # cancelled before its time.
+    assert len([job for job in await _jobs(db_session, user.id) if job.fire_at > five_past]) == left

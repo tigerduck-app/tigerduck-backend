@@ -62,9 +62,8 @@ Settled in the requirements interview of 2026-11-30 (questions Q1-Q69). Open ite
   - It groups versions by app family (Apple: iOS, iPadOS, macOS; Android), not one row per platform.
   - Every version gets its own visible colour however small its count.
   - Clicking a version shows its split by platform, build and OS version.
-  - **Q26.** There is no "Older" bucket. The bar has one segment per minor release (4.2, 4.1, 4.0,
-    3.9 ...), shaded from newest (darkest) to oldest; each segment opens its patch versions and
-    builds.
+  - **Q26.** There is no "Older" bucket. The bar has one segment per version (4.2.10, 4.2.7, 4.2.3
+    ...), shaded from newest (darkest) to oldest; each segment opens its split.
 - **Q27.** The portal sets a minimum supported version per app family. The backend answers older
   clients with 410 `app_version_retired`, which the iOS app already turns into an update prompt
   (`APIVersionGate`). Saving first previews how many devices would be cut off. Rejecting requests
@@ -347,8 +346,8 @@ this one wins.
 - **Q66.** Chart definitions:
   - "Active" means the backend saw a signed-in request from the device on that Taipei day. It is
     not R17's foreground retention.
-  - The version chart has one segment per minor release with exact counts, drilling down to
-    patches and builds.
+  - The version chart has one segment per version with exact counts, drilling down to
+    its builds.
   - Watch and Wear OS count within their family and are listed separately in the drill-down.
   - Every chart shows the date its data starts.
 - **Q67.** When retention starts counting:

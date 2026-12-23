@@ -424,7 +424,6 @@ function preview(studentId: string, b: InterventionBody): InterventionPreview {
           { label: "Course colors", count: 8 },
           { label: "Custom course names", count: 3 },
           { label: "Assignments", count: 41 },
-          { label: "Skipped class dates", count: 2 },
           { label: "Tombstones", count: 5 },
         ],
         notifies: false,
@@ -510,7 +509,7 @@ function timetable() {
   return {
     term: "1151",
     week_start: monday,
-    courses: COURSES.map(([code, name, room, meetings], i) => ({ id: i + 1, course_no: code, name, classroom: room, schedule: meetings.map(([day, , periods]) => ({ day, periods })), skipped: [] })),
+    courses: COURSES.map(([code, name, room, meetings], i) => ({ id: i + 1, course_no: code, name, classroom: room, schedule: meetings.map(([day, , periods]) => ({ day, periods })) })),
     changes: [
       { course_no: "CS1001301", kind: "room", mode: "day", start_date: tue, end_date: tue, excluded_weekdays: [], periods: null, room: "TR-411", start_time: null, end_time: null, note_zh: null, note_en: null, class_days: [tue] },
       { course_no: "GE1501301", kind: "assessment", mode: "day", start_date: addDays(monday, 4), end_date: addDays(monday, 4), excluded_weekdays: [], periods: null, room: null, start_time: null, end_time: null, note_zh: "期中口說測驗", note_en: "Midterm speaking test", class_days: [addDays(monday, 4)] },

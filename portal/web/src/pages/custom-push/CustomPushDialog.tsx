@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { Bell, BellOff, BookOpen, ChevronDown, ChevronUp, RefreshCw, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dot, ErrorAlert, FormDialog, Pill, Switch, fieldClass } from "@/components/page";
+import { SearchPicker } from "@/components/search-picker";
 import { AndroidPreview, IphonePreview, PushCard } from "@/components/push-preview";
 import { useEnv } from "@/hooks/use-env";
 import { ApiError, api, errorText } from "@/lib/api";
@@ -101,6 +103,8 @@ function Legend() {
   );
 }
 
+const NOBODY: { text: string; id: string | null } = { text: "", id: null };
+
 const legendClass = "text-xs font-semibold uppercase tracking-[0.06em] text-ink-3";
 const inputClass = (invalid: boolean, mono = false) =>
   cn(fieldClass, "font-normal", mono && "font-mono text-[13px]", invalid && "border-dot-bad");
@@ -129,8 +133,8 @@ export function CustomPushDialog({
   const [classes, setClasses] = useState<CustomPushTargetClass[]>(ALL_CLASSES);
   const [listId, setListId] = useState(initialListId);
   const [courseCode, setCourseCode] = useState("");
-  const [userId, setUserId] = useState("");
-  const [deviceId, setDeviceId] = useState("");
+  const [student, setStudent] = useState(NOBODY);
+  const [device, setDevice] = useState(NOBODY);
   const [advanced, setAdvanced] = useState(false);
   const [touched, setTouched] = useState(false);
   const [reason, setReason] = useState("");
@@ -146,24 +150,27 @@ export function CustomPushDialog({
 
   const code = courseCode.trim().toUpperCase() || undefined;
   // A push with a target cannot keep a record: it would land in every user's feed.
-  const targeted = !!(code || listId || userId.trim() || deviceId.trim());
+  const targeted = !!(code || listId || student.text.trim() || device.text.trim());
+  // Typed, and nobody picked: the push must not go out as if the field were empty.
+  const unpicked = [student, device].some((p) => p.text.trim() !== "" && !p.id);
   const kind: Kind = targeted ? "popup" : chosenKind;
   const filter = {
     keeps_record: kind === "record",
     list_id: listId ? Number(listId) : undefined,
     course_code: code,
-    user_id: userId.trim() || undefined,
-    device_id: deviceId.trim() || undefined,
+    user_id: student.id ?? undefined,
+    device_id: device.id ?? undefined,
   };
   const filterKey = JSON.stringify(filter);
   const request: CustomPushTargetFilter = { ...filter, target_classes: classes };
+  const form = useRef<HTMLDivElement>(null);
   const requestKey = useRef("");
   requestKey.current = JSON.stringify(request);
   const settledKey = useDebounced(filterKey, 300);
   const selQ = usePreview(classes, settledKey);
   const allQ = usePreview(ALL_CLASSES, settledKey);
   const fresh = (q: typeof selQ) => (settledKey === filterKey && !q.isPlaceholderData ? q.data : undefined);
-  const sel = classes.length ? fresh(selQ) : undefined;
+  const sel = classes.length && !unpicked ? fresh(selQ) : undefined;
   const all = fresh(allQ);
   // A failed count is shown as the failure, never as an audience of zero.
   const failed = settledKey !== filterKey ? null : [classes.length ? selQ : null, allQ].find((q) => q?.isError);
@@ -177,7 +184,7 @@ export function CustomPushDialog({
   const titleErr = touched && !title.trim();
   const bodyErr = touched && !body.trim();
   const classErr = touched && classes.length === 0;
-  const valid = !!title.trim() && !!body.trim() && total > 0 && !courseMiss;
+  const valid = !!title.trim() && !!body.trim() && total > 0 && !courseMiss && !unpicked;
   const kindLabel = KINDS[kind].label;
   const preview = { title: title.trim() || "Title", body: body.trim() || "Body" };
 
@@ -197,7 +204,7 @@ export function CustomPushDialog({
   };
 
   const tileCount = (c: CustomPushTargetClass) => {
-    const n = (classes.includes(c) ? sel : all)?.matched[c];
+    const n = unpicked ? undefined : (classes.includes(c) ? sel : all)?.matched[c];
     return n === undefined ? "—" : fmt(n);
   };
 
@@ -303,7 +310,15 @@ export function CustomPushDialog({
             variant="ink"
             size="form"
             aria-disabled={!valid || hold.isPending}
-            onClick={() => (!valid ? setTouched(true) : !hold.isPending && review())}
+            onClick={() => {
+              if (valid) return void (hold.isPending || review());
+              // The field to fix may be scrolled out of view, and focusing it brings it back.
+              flushSync(() => {
+                setTouched(true);
+                if (unpicked) setAdvanced(true);
+              });
+              form.current?.querySelector<HTMLElement>("[aria-invalid=true], [data-invalid=true] button")?.focus();
+            }}
             className={cn("max-[720px]:flex-1", (!valid || hold.isPending) && "bg-soft text-ink-3 hover:bg-soft")}
           >
             Review and send
@@ -311,7 +326,7 @@ export function CustomPushDialog({
         </>
       }
     >
-      <div className="flex flex-wrap gap-6">
+      <div ref={form} className="flex flex-wrap gap-6">
         <div className="flex min-w-0 flex-[1_1_560px] flex-col gap-[22px]">
           <fieldset className="flex flex-col gap-3">
             <legend className={cn(legendClass, "pb-2.5")}>Message</legend>
@@ -392,7 +407,7 @@ export function CustomPushDialog({
 
           <fieldset disabled={hold.isPending} className="flex flex-col gap-3">
             <legend className={cn(legendClass, "pb-2.5")}>Audience</legend>
-            <div role="group" aria-label="Device classes" className="flex flex-wrap gap-2">
+            <div role="group" aria-label="Device classes" data-invalid={classErr} className="flex flex-wrap gap-2">
               {CLASSES.map((c) => {
                 const on = classes.includes(c.id);
                 return (
@@ -472,26 +487,14 @@ export function CustomPushDialog({
             )}
             {advanced && (
               <div className="flex flex-wrap gap-3">
-                <label className="flex flex-[1_1_220px] flex-col gap-1.5 text-[13px] font-medium">
-                  Student ID
-                  <input
-                    value={userId}
-                    onChange={(e) => setUserId(e.target.value)}
-                    placeholder="B999xxxxx"
-                    maxLength={64}
-                    className={inputClass(false, true)}
-                  />
-                </label>
-                <label className="flex flex-[1_1_220px] flex-col gap-1.5 text-[13px] font-medium">
-                  Device ID
-                  <input
-                    value={deviceId}
-                    onChange={(e) => setDeviceId(e.target.value)}
-                    placeholder="UUID"
-                    maxLength={128}
-                    className={inputClass(false, true)}
-                  />
-                </label>
+                <div className="flex flex-[1_1_260px] flex-col gap-1.5 text-[13px] font-medium">
+                  <span id="push-student">Student</span>
+                  <SearchPicker kind="student" labelledBy="push-student" text={student.text} picked={student.id} onChange={(text, id) => setStudent({ text, id })} />
+                </div>
+                <div className="flex flex-[1_1_260px] flex-col gap-1.5 text-[13px] font-medium">
+                  <span id="push-device">Device</span>
+                  <SearchPicker kind="device" labelledBy="push-device" text={device.text} picked={device.id} onChange={(text, id) => setDevice({ text, id })} />
+                </div>
               </div>
             )}
 

@@ -123,9 +123,9 @@ def _bad(detail: str, status: int = 400) -> JSONResponse:
 
 
 def _period_key(period: str) -> tuple:
-    # NTUST's order: 1-10, then the evening's A-D. isdigit() alone lets in
-    # digits such as "\u00b2" that int() rejects.
-    numeric = period.isascii() and period.isdigit()
+    # NTUST's order: 1-10, then the evening's A-D. A student's upload can hold
+    # any text, and int() rejects digits such as "\u00b2" and thousands of them.
+    numeric = len(period) <= 2 and period.isascii() and period.isdigit()
     return (not numeric, int(period) if numeric else 0, period)
 
 
@@ -554,12 +554,15 @@ async def replace_change(
     # NO KEY UPDATE, since the id stays: a term delete's foreign key check
     # then still reads this row, and cannot deadlock with the term lock below.
     current = await conn.fetchrow(
-        "SELECT term_code, course_no, note_zh, note_en FROM course_changes"
+        "SELECT term_code, course_no, note_zh, note_en, updated_at FROM course_changes"
         " WHERE id = $1 FOR NO KEY UPDATE",
         change_id,
     )
     if current is None:
         return _bad("change not found", 404)
+    # The version the operator edited, when the page sends it.
+    if body.get("updated_at") not in (None, current["updated_at"].isoformat()):
+        return _bad("This change was edited since you opened it. Open it again.", 409)
     if keep_note_en:
         body = kept_note_en(body, current["note_zh"], current["note_en"])
     item = None

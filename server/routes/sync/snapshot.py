@@ -4,28 +4,25 @@ too old to catch up from the change log."""
 
 from __future__ import annotations
 from datetime import UTC, datetime, timedelta
-from fastapi import APIRouter, BackgroundTasks, Query, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import func, select, text
 from server.academic_calendar.models import UserHolidayOverride
 from server.academic_calendar.terms import current_term_code
 from server.auth.activity import device_seen
 from server.auth.dependencies import CurrentAuthDep
 from server.db import SessionDep
 from server.sync import serializers
-from server.auth.models import PushDelivery, PushDeliveryStatus, PushJob, PushJobStatus, User
-from server.sync.changelog import RevisionExpired, append_change, lock_sync_state, read_changes
+from server.auth.models import User
+from server.sync.changelog import RevisionExpired, read_changes
 from server.sync import membership
 from server.sync.merge import ClockProtocolDep, to_clock
 from server.sync.models import (
-    ChangeEntityType,
     UserAssignment,
     UserAssignmentOverride,
-    UserChangeLog,
     UserCourse,
     UserCourseOverride,
     UserCourseRoster,
-    UserCourseSkippedDate,
     UserCourseTombstone,
     UserSettingsDocument,
     UserSyncState,
@@ -199,12 +196,6 @@ async def _read_full_snapshot(session, user_id, device_id, *, speaks_clock=False
         .where(UserCourseOverride.user_id == user_id)
         .order_by(UserCourseOverride.id)
     )
-    skipped = await rows(
-        select(UserCourseSkippedDate).where(
-            UserCourseSkippedDate.user_id == user_id,
-            UserCourseSkippedDate.deleted_at.is_(None),
-        )
-    )
     assignments = await rows(
         select(UserAssignment).where(
             UserAssignment.user_id == user_id,
@@ -286,9 +277,8 @@ async def _read_full_snapshot(session, user_id, device_id, *, speaks_clock=False
             )
             for o in course_overrides
         ],
-        "course_skipped_dates": [
-            serializers.skipped_date_to_dict(s) for s in skipped
-        ],
+        # Always empty; released clients may expect the field.
+        "course_skipped_dates": [],
         "assignments": [serializers.assignment_to_dict(a) for a in assignments],
         "assignment_overrides": [
             serializers.assignment_override_to_dict(

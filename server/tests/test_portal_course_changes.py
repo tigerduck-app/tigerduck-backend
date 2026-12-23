@@ -116,7 +116,10 @@ async def term(db_session):
                 instructors=["陳教授"], credits=3, classroom="TR-412",
                 classroom_map={"2-3": "TR-412"}, schedule_json=_DS,
             ),
-            _course(second, "CS2001301", schedule_json=_DS, classroom="TR-412"),
+            _course(
+                second, "CS2001301", schedule_json=_DS, classroom="TR-412",
+                updated_at=datetime(2026, 9, 1, tzinfo=UTC),
+            ),
             _course(third, "CS2001301", semester="1152", schedule_json=_DS),
             _course(third, "EE2005701", course_name="電子學", schedule_json=_EL),
             _course(second, "MA1001703", enrollment_status="dropped", schedule_json=_DS),
@@ -169,6 +172,14 @@ async def test_the_courses_table_lists_each_course_of_the_term_once(term, pool) 
     }
     assert el["meetings"] == [{"day": 1, "periods": ["2", "6"]}]
     assert (el["students"], el["devices"], el["changes"]) == (1, 1, 0)
+
+
+async def test_a_students_odd_periods_do_not_break_the_courses_table(term, pool, db_session) -> None:
+    user = await _user(db_session, "b9")
+    db_session.add(_course(user, "XX1001701", schedule_json={"1": ["9" * 5000, "2"]}))
+    await db_session.commit()
+
+    assert (await list_courses("1151", pool=pool)).status_code == 200
 
 
 async def test_an_unknown_term_is_not_found(term, pool) -> None:
@@ -554,6 +565,17 @@ async def test_an_edit_of_a_start_change_names_one_meeting(term, pool) -> None:
 
     assert response.status_code == 400
     assert _body(await list_changes("1151", pool=pool))["changes"][0]["start"] == "09:30"
+
+
+async def test_an_edit_of_a_version_someone_changed_since_is_refused(term, pool) -> None:
+    _, change = await _create(pool, kind="start", day="2026-11-05", start="09:40")
+    edit = {"kind": "start", "mode": "day", "day": "2026-11-05", "updated_at": change["updated_at"]}
+
+    first = await update_change(change["id"], _OTHER, pool=pool, body={**edit, "start": "09:50"})
+    second = await update_change(change["id"], _OTHER, pool=pool, body={**edit, "start": "10:00"})
+
+    assert (first.status_code, second.status_code) == (200, 409)
+    assert _body(await list_changes("1151", pool=pool))["changes"][0]["start"] == "09:50"
 
 
 async def test_an_edit_keeps_the_change_and_its_author(term, pool) -> None:
