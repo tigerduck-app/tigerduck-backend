@@ -357,8 +357,8 @@ async def test_a_sign_out_from_a_deregistered_device_and_a_sign_in_do_not_deadlo
 async def test_two_students_taking_a_device_over_at_once_leave_neither_behind(
     db_session, prepared_engine, test_settings, monkeypatch
 ):
-    """Both read the first student's link. The one that waited leaves the
-    other's link alone, so the next register signs that one out."""
+    """Both read the first student's link, and the one that waited finds the
+    other's."""
     a_id = await _student(db_session, ["shared"], student_id="b00000001")
     ids = [await _student(db_session, [], student_id=s) for s in ("b00000002", "b00000003")]
     db_session.add(_registration("shared", a_id))
@@ -381,11 +381,6 @@ async def test_two_students_taking_a_device_over_at_once_leave_neither_behind(
         await b_in
         await as_b.commit()
         await c_in
-        await as_c.commit()
-    assert await _owners(db_session) == [("shared", "b00000002"), ("shared", "b00000003")]
-
-    async with factory() as as_c:
-        await _register(as_c, ids[1], "shared")
         await as_c.commit()
 
     assert await _owners(db_session) == [("shared", "b00000003")]

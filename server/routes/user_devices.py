@@ -431,15 +431,13 @@ async def _sign_out_previous_student(
     is the client's word, so only the app that owns the registration does
     this, as only it sets the link. A student who signed in later stays, link
     included: a register the app sent for the one before can arrive after."""
-    anonymous = await session.get(DeviceRegistration, payload.client_device_id)
-    if (
-        anonymous is None
-        or anonymous.linked_user_id in (None, user_id)
-        or not _may_link(anonymous, payload)
-    ):
+    previous_id = None
+    while (linked := await _other_student_linked(session, user_id, payload)) != previous_id:
+        previous_id = linked
+        if linked is not None:
+            await lock_accounts(session, user_id, linked)
+    if previous_id is None:
         return
-    previous_id = anonymous.linked_user_id
-    await lock_accounts(session, user_id, previous_id)
     rows = await session.scalars(
         select(UserDevice)
         .where(
@@ -464,6 +462,17 @@ async def _sign_out_previous_student(
         old_device_id=str(previous.id),
         new_user_id=str(user_id),
     )
+
+
+async def _other_student_linked(
+    session: AsyncSession, user_id: uuid.UUID, payload: DeviceRegisterV3Request
+) -> uuid.UUID | None:
+    anonymous = await session.get(
+        DeviceRegistration, payload.client_device_id, populate_existing=True
+    )
+    if anonymous is None or anonymous.linked_user_id == user_id or not _may_link(anonymous, payload):
+        return None
+    return anonymous.linked_user_id
 
 
 async def _upsert_push_token(
