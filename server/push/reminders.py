@@ -72,6 +72,7 @@ from server.sync.models import (
 )
 from server.sync.models.enums import EnrollmentStatus
 from server.sync.withdrawn_courses import withdrawn_rows
+from server.syncjobs.assignments import course_nos, moodle_semester
 from server.syncjobs.models import UserMoodleCourse
 
 logger = structlog.get_logger(__name__)
@@ -256,8 +257,9 @@ async def _add_withdrawn(
 ) -> None:
     """Adds the courses the users withdrew from in the second round, whose
     work they no longer hand in. Moodle keeps them enrolled there, so its
-    course is found by the term and number its idnumber starts with. Not one
-    the user takes as well, under a row added by hand."""
+    course is found by its term and any number it is listed under
+    (`course_nos`). Not one the user takes as well, under a row added by
+    hand or another of those numbers."""
     def courses_where(users: set[uuid.UUID], condition: ColumnElement[bool]):
         return select(UserCourse.user_id, UserCourse.semester, UserCourse.course_no).where(
             in_array(UserCourse.user_id, users), UserCourse.course_no.is_not(None), condition
@@ -267,19 +269,25 @@ async def _add_withdrawn(
     if not withdrawn:
         return
     enrolled = UserCourse.enrollment_status == EnrollmentStatus.enrolled.value
-    taken = await session.execute(courses_where({user_id for user_id, _, _ in withdrawn}, enrolled))
+    taken = {
+        tuple(row) for row in await session.execute(courses_where({user_id for user_id, _, _ in withdrawn}, enrolled))
+    }
     left: dict[uuid.UUID, set[tuple[str, str]]] = {}
-    for user_id, semester, course_no in withdrawn - {tuple(row) for row in taken}:
+    for user_id, semester, course_no in withdrawn - taken:
         left.setdefault(user_id, set()).add((semester, course_no))
     for user_id, courses in left.items():
         nos = {no for semester, no in courses if term is None or semester == term}
         ignored.setdefault(user_id, (set(), set()))[1].update(nos)
     moodle = await session.execute(
-        select(UserMoodleCourse.user_id, UserMoodleCourse.moodle_course_id, UserMoodleCourse.idnumber)
+        select(
+            UserMoodleCourse.user_id, UserMoodleCourse.moodle_course_id,
+            UserMoodleCourse.idnumber, UserMoodleCourse.full_name,
+        )
         .where(in_array(UserMoodleCourse.user_id, set(left)))
     )
-    for user_id, moodle_course_id, idnumber in moodle:
-        if (idnumber[:4].upper(), idnumber[4:]) in left[user_id]:
+    for user_id, moodle_course_id, idnumber, full_name in moodle:
+        listed = {(moodle_semester(idnumber), no) for no in course_nos(idnumber, full_name)}
+        if listed & left[user_id] and not any((user_id, *course) in taken for course in listed):
             ignored[user_id][0].add(moodle_course_id)
 
 
