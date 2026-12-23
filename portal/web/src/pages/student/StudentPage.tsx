@@ -16,6 +16,7 @@ import { Private } from "@/components/list-table";
 import { Dot, EmptyState, ErrorAlert, PageHeading, Panel, Pill } from "@/components/page";
 import { api, ApiError, errorText } from "@/lib/api";
 import { fullDate, monthDayTime } from "@/lib/format";
+import { modelLabel } from "@/lib/platform";
 import { ACCOUNT, PLATFORM_ICON } from "@/pages/status/format";
 import { PageFrame } from "@/shell/Page";
 import { deviceName, when } from "./format";
@@ -249,7 +250,7 @@ function Devices({ devices, onAction }: { devices: StudentDevice[]; onAction: (b
                       <Icon aria-hidden="true" className="size-4 text-ink-3" />
                       <span className="flex flex-col">
                         <span className="font-medium">{deviceName(d).split(" · ")[0]}</span>
-                        <span className="text-xs text-ink-3">{d.model}</span>
+                        <span className="text-xs text-ink-3">{modelLabel(d.model)}</span>
                       </span>
                     </span>
                   </td>

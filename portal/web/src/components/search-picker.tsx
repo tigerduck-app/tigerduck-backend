@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { platformLabel } from "@/lib/platform";
+import { modelLabel, platformLabel } from "@/lib/platform";
 import { ago } from "@/lib/format";
 import { fieldClass } from "./page";
 import type { DeviceListRow } from "@/pages/devices/types";
@@ -41,7 +41,7 @@ const KINDS = {
       value: d.device_id,
       label: d.device_id,
       id: d.device_id.slice(0, 8),
-      name: [d.display_name || d.student_id, d.model || platformLabel(d.platform)].filter(Boolean).join(" · "),
+      name: [d.display_name || d.student_id, modelLabel(d.model) || platformLabel(d.platform)].filter(Boolean).join(" · "),
       detail: ago(d.last_seen_at),
     }),
     sort: "-last_seen_at",
