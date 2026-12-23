@@ -425,6 +425,137 @@ async def test_no_fetch_while_no_device_syncs_and_resume_when_one_does(
     assert fetcher.calls == ["tok-1"]
 
 
+ALL_SWITCHES = ("sync_courses", "sync_assignments", "sync_assignment_reminders")
+
+
+@pytest.mark.parametrize(
+    ("job_type", "on", "wanted"),
+    [
+        ("moodle_assignments", {"sync_assignment_reminders"}, True),
+        ("moodle_assignments", {"sync_assignments"}, True),
+        ("moodle_assignments", {"sync_courses"}, True),
+        ("moodle_assignments", set(), False),
+        ("ntust_courses", {"sync_courses"}, True),
+        ("ntust_courses", {"sync_assignments", "sync_assignment_reminders"}, False),
+    ],
+)
+async def test_a_job_runs_only_while_a_device_syncs_its_data(
+    db_session, prepared_engine, test_settings, job_type, on, wanted
+):
+    user, _, job = await _setup_user_job(db_session, syncing_device=False)
+    job.job_type = job_type
+    await db_session.execute(
+        update(SyncPolicy).where(SyncPolicy.job_type == job_type).values(enabled=True)
+    )
+    db_session.add(
+        UserDevice(
+            user_id=user.id,
+            client_device_id="iphone-1",
+            platform="ios",
+            last_seen_at=datetime.now(UTC),
+            **{switch: switch in on for switch in ALL_SWITCHES},
+        )
+    )
+    await db_session.commit()
+    worker = _worker(prepared_engine, test_settings, fetcher=StubFetcher(results=[]))
+
+    assert await run_sync_tick(worker) == int(wanted)
+
+    await db_session.execute(update(UserDevice).values(dict.fromkeys(ALL_SWITCHES, True)))
+    await db_session.commit()
+    assert await run_sync_tick(worker) == int(not wanted)
+
+
+async def test_a_switch_of_a_device_unseen_for_long_still_counts_beside_one_in_use(
+    db_session, prepared_engine, test_settings
+):
+    """The data is kept for that device, so it is kept fresh too."""
+    user, _, _ = await _setup_user_job(db_session, syncing_device=False)
+    in_use = _phone(user, "mac-1", seen_ago=timedelta(0))
+    for switch in ALL_SWITCHES:
+        setattr(in_use, switch, False)
+    db_session.add_all([in_use, _phone(user, seen_ago=120 * DAY)])
+    await db_session.commit()
+    fetcher = StubFetcher(results=[])
+
+    assert await run_sync_tick(_worker(prepared_engine, test_settings, fetcher=fetcher)) == 1
+    assert fetcher.calls == ["tok-1"]
+
+
+async def test_course_sync_alone_refreshes_the_course_list_and_no_assignment(
+    db_session, prepared_engine, test_settings
+):
+    """The announcement poll reads its courses from that list."""
+    _, _, job = await _setup_user_job(db_session)
+    await db_session.execute(
+        update(UserDevice).values(sync_assignments=False, sync_assignment_reminders=False)
+    )
+    await db_session.commit()
+    fetcher = StubFetcher(results=[_fa(1)])
+    worker = _worker(
+        prepared_engine, test_settings, fetcher=fetcher,
+        course_fetcher=StubCourseFetcher(results=_enrolled(7001)),
+    )
+
+    assert await run_sync_tick(worker) == 1
+
+    assert fetcher.calls == []
+    assert (await db_session.execute(select(UserAssignment))).first() is None
+    assert (await db_session.scalars(select(UserMoodleCourse.moodle_course_id))).all() == [7001]
+    await db_session.refresh(job)
+    assert (job.status, job.attempts, job.last_error) == ("pending", 0, None)
+    assert job.last_success_at is not None
+
+
+async def test_assignments_turned_on_during_a_course_list_run_are_listed_at_once(
+    db_session, prepared_engine, test_settings
+):
+    _, _, job = await _setup_user_job(db_session)
+    await db_session.execute(
+        update(UserDevice).values(sync_assignments=False, sync_assignment_reminders=False)
+    )
+    await db_session.commit()
+
+    class SwitchedOn(StubCourseFetcher):
+        async def fetch_courses(self, **kwargs):
+            await db_session.execute(update(UserDevice).values(sync_assignments=True))
+            await db_session.commit()
+            return await super().fetch_courses(**kwargs)
+
+    fetcher = StubFetcher(results=[_fa(1)])
+    worker = _worker(prepared_engine, test_settings, fetcher=fetcher, course_fetcher=SwitchedOn())
+    await run_sync_tick(worker)
+    await run_sync_tick(worker)
+
+    assert fetcher.calls == ["tok-1"]
+    assert len((await db_session.scalars(select(UserAssignment))).all()) == 1
+
+
+@pytest.mark.parametrize("off", [ALL_SWITCHES, ALL_SWITCHES[1:]], ids=["all", "assignments"])
+async def test_a_switch_turned_off_during_the_fetch_stores_nothing(
+    db_session, prepared_engine, test_settings, off
+):
+    _, _, job = await _setup_user_job(db_session)
+
+    class SwitchedOff(StubFetcher):
+        async def fetch_assignments(self, *, token):
+            await db_session.execute(
+                update(UserDevice).values(dict.fromkeys(off, False))
+            )
+            await db_session.commit()
+            return await super().fetch_assignments(token=token)
+
+    fetcher = SwitchedOff(results=[_fa(1)])
+    await run_sync_tick(_worker(prepared_engine, test_settings, fetcher=fetcher))
+
+    assert fetcher.calls == ["tok-1"]
+    assert (await db_session.execute(select(UserAssignment))).first() is None
+    await db_session.refresh(job)
+    assert (job.status, job.attempts, job.locked_by) == ("pending", 0, None)
+    run = (await db_session.scalars(select(SyncRun).order_by(SyncRun.id))).first()
+    assert (run.status, run.error) == ("cancelled", "switches_changed")
+
+
 def _phone(
     user,
     label="iphone-1",

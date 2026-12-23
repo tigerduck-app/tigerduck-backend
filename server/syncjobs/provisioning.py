@@ -73,6 +73,27 @@ async def ensure_sync_jobs(
     )
 
 
+async def list_assignments_now(
+    session: AsyncSession, user_id: uuid.UUID, now: datetime
+) -> None:
+    """For a switch that starts asking for the assignments: the run before it
+    may have fetched only the course list, and the next is hours away. The
+    caller holds `lock_sync_state`, so a job the worker has locked is skipped:
+    that run waits for the caller and then sees the switch."""
+    job = (
+        await session.execute(
+            select(SyncJob)
+            .where(
+                SyncJob.user_id == user_id,
+                SyncJob.job_type == SyncJobType.moodle_assignments.value,
+            )
+            .with_for_update(skip_locked=True)
+        )
+    ).scalar_one_or_none()
+    if job is not None and job.status == SyncJobStatus.pending.value:
+        request_run(job, now)
+
+
 def request_run(job: SyncJob, now: datetime) -> None:
     """Queues `job` to run now at high priority: a failed job starts its
     attempts over."""

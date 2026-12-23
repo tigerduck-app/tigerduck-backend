@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from server.auth.models import AuthSession, DevicePushToken, UserDevice
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
@@ -528,6 +529,40 @@ async def test_assignment_sync_off_keeps_the_list_reminders_use(client) -> None:
 
     async with factory() as session:
         assert (await session.execute(select(UserAssignment))).first() is None
+
+
+@pytest.mark.parametrize("switch", ["sync_assignments", "sync_assignment_reminders"])
+async def test_turning_assignments_on_makes_their_job_due(client, switch) -> None:
+    """The run before may have fetched the course list alone."""
+    from server.syncjobs.models import SyncJob
+
+    headers = bearer(await do_login(client))
+    factory = build_session_factory(client.app.state.engine)
+
+    async def patch_and_read_due(body: dict) -> bool:
+        async with factory() as session:
+            await session.execute(
+                update(SyncJob).values(run_after=datetime.now(UTC) + timedelta(hours=8))
+            )
+            await session.commit()
+        response = await client.patch(
+            "/v3/devices/iphone-abc/preferences", headers=headers, json=body
+        )
+        assert response.status_code == 200, response.text
+        async with factory() as session:
+            job = (
+                await session.execute(
+                    select(SyncJob).where(SyncJob.job_type == "moodle_assignments")
+                )
+            ).scalar_one()
+            return job.run_after <= datetime.now(UTC)
+
+    off = {"sync_assignments": False, "sync_assignment_reminders": False}
+    assert not await patch_and_read_due(off)
+    assert await patch_and_read_due({switch: True})
+    assert not await patch_and_read_due({"sync_assignments": True, "sync_assignment_reminders": True})
+    assert not await patch_and_read_due({"cloud_sync_enabled": False})
+    assert await patch_and_read_due({"cloud_sync_enabled": True})
 
 
 async def test_rotated_token_retires_its_predecessor(client) -> None:

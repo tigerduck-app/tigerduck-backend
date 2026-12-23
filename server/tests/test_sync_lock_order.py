@@ -121,6 +121,18 @@ async def test_a_preference_update_takes_the_sync_lock_before_the_device_row(cli
     assert lock < device
 
 
+async def test_turning_assignments_on_never_waits_for_the_job(client) -> None:
+    """A job run holds its job row while it waits for the sync lock."""
+    headers = bearer(await _seeded(client))
+    off = {"sync_assignments": False, "sync_assignment_reminders": False}
+    url = "/v3/devices/iphone-abc/preferences"
+    await client.patch(url, headers=headers, json=off)
+    statements = await _statements(
+        client, lambda: client.patch(url, headers=headers, json={"sync_assignments": True})
+    )
+    assert [s for s in statements if "FROM sync_jobs" in s and s.endswith("FOR UPDATE SKIP LOCKED")]
+
+
 async def test_a_sign_in_takes_the_sync_jobs_before_the_device_row(client) -> None:
     """A job run holds its job row while it waits for the sync lock, and a
     sync writer holds that lock while it updates the device row."""

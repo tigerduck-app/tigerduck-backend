@@ -293,6 +293,15 @@ WITH overdue AS (
                OR EXISTS (SELECT 1 FROM device_push_tokens t
                           WHERE t.device_id = d.id AND t.token_kind = 'standard'
                             AND t.status = 'active' AND t.last_success_at > $4::timestamptz)))
+      AND EXISTS (
+        SELECT 1 FROM user_devices d
+        WHERE d.user_id = j.user_id AND d.deleted_at IS NULL
+          AND {acting("cloud_sync", "d")}
+          AND CASE j.job_type
+                WHEN 'ntust_courses' THEN d.sync_courses
+                WHEN 'moodle_assignments'
+                  THEN d.sync_courses OR d.sync_assignments OR d.sync_assignment_reminders
+              END)
 )
 SELECT (SELECT count(*) FROM overdue) AS overdue,
        (SELECT min(run_after) FROM overdue) AS oldest,
