@@ -1,8 +1,8 @@
 """What the apps' Home tab shows (docs/portal/MOCK-SPEC.md 2.12 and 3.4-3.5),
 on `/v4` only and without a sign-in, since a signed-out device greets too:
 the greeting rules for the caller's app and version, the default icon
-order and whether Home snows. The app matches the rules to its own clock and
-draws one."""
+order, whether Home snows and the oldest version each channel serves. The app
+matches the rules to its own clock and draws one."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from server.app_home.models import HomeGreeting, HomeSettings
+from server.auth.app_minimums import shown_minimums
 from server.auth.models.enums import APP_FAMILIES
 from server.db import SessionDep
 from server.http_cache import not_modified
@@ -71,6 +72,7 @@ async def app_home(
         "greetings": [_greeting(r) for r in rules if _shown(r, family, version)],
         "icon_order": (settings.icon_order if settings else None) or [],
         "snow": bool(settings and settings.snow),
+        "minimum_versions": await shown_minimums(session, request.app.state),
     }
     # An app keeps only the fields its version knows, so the version is part of the
     # ETag: an updated app reads the whole answer again, unchanged or not.

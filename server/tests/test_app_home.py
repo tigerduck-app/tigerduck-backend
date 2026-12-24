@@ -9,7 +9,9 @@ from datetime import time
 import pytest
 from sqlalchemy import event, select
 
+from server import state_cache
 from server.app_home.models import AppVersionIcons, HomeGreeting, HomeSettings
+from server.auth.models import AppMinVersion
 from server.db import build_session_factory
 from server.tests.test_user_devices_v3 import bearer, do_login
 
@@ -77,6 +79,25 @@ async def test_snow_follows_the_switch_with_a_new_etag(client):
     assert off.json()["snow"] is False
     assert (on.status_code, on.json()["snow"]) == (200, True)
     assert on.headers["etag"] != off.headers["etag"]
+
+
+async def test_a_signed_out_app_reads_the_minimum_versions(client, monkeypatch):
+    monkeypatch.setattr(state_cache, "CACHE_SECONDS", 0)
+    params = {"platform": "ios", "app_version": "4.2.9"}
+    unset = await client.get("/v4/app-home", params=params)
+    async with build_session_factory(client.app.state.engine)() as s:
+        s.add_all([
+            AppMinVersion(channel="apple", min_version="4.2.10", updated_by="ops"),
+            AppMinVersion(channel="play", min_version=None, updated_by="ops"),
+        ])
+        await s.commit()
+    raised = await client.get(
+        "/v4/app-home", params=params, headers={"If-None-Match": unset.headers["etag"]}
+    )
+
+    assert unset.json()["minimum_versions"] == {"apple": None, "play": None, "fdroid": None}
+    assert raised.status_code == 200
+    assert raised.json()["minimum_versions"] == {"apple": "4.2.10", "play": None, "fdroid": None}
 
 
 async def test_an_updated_app_gets_the_same_home_again(client):
