@@ -351,6 +351,7 @@ async def test_an_assignment_is_what_the_teacher_set_and_whether_it_is_done(clie
         provider_grade="87.5", provider_grading_status="graded", course_name="資料結構（一）",
     )
     await assignment(client, a, listed_course, 502, provider_is_submitted=True)
+    await assignment(client, a, listed_course, 503, mark="locally_completed", provider_is_submitted=True)
 
     answer = await read(client, b, pairing, "assignments")
 
@@ -363,6 +364,10 @@ async def test_an_assignment_is_what_the_teacher_set_and_whether_it_is_done(clie
         },
         {
             "id": 502, "semester": TERM, "course_no": "CS3001301", "title": "HW502",
+            "due_at": None, "cutoff_at": None, "description": "", "done": True,
+        },
+        {
+            "id": 503, "semester": TERM, "course_no": "CS3001301", "title": "HW503",
             "due_at": None, "cutoff_at": None, "description": "", "done": True,
         },
     ]
