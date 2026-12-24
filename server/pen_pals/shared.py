@@ -28,7 +28,7 @@ from server.auth.switch_overrides import effective
 from server.db import in_array
 from server.pen_pals import pairings
 from server.pen_pals.models import PenPalPairing
-from server.push.reminders import ignored_courses, in_ignored_course
+from server.push.reminders import EXCLUDED_LOCAL_STATUSES, ignored_courses, in_ignored_course
 from server.sync.membership import REMOVE, tombstone_kind
 from server.sync.models import (
     UserAssignment,
@@ -38,7 +38,7 @@ from server.sync.models import (
     UserCourseTombstone,
     UserSettingsDocument,
 )
-from server.sync.models.enums import AssignmentLocalStatus, CourseSource, EnrollmentStatus
+from server.sync.models.enums import CourseSource, EnrollmentStatus
 
 CLASS_TABLE, CLUBS, ASSIGNMENTS = "class_table", "clubs", "assignments"
 KINDS = (CLASS_TABLE, CLUBS, ASSIGNMENTS)
@@ -49,7 +49,6 @@ UNREADABLE = "0"
 _COURSE_NO = re.compile(r"[A-Z0-9]{1,12}")
 _COLOUR = re.compile(r"#[0-9A-Fa-f]{6}")
 _CLUB_ID = re.compile(r"0|[1-9][0-9]{0,8}")
-_LEFT_OUT = (AssignmentLocalStatus.ignored.value, AssignmentLocalStatus.archived.value)
 
 
 class SharedAssignment(BaseModel):
@@ -270,7 +269,7 @@ async def assignments(
             course = table.courses.get(row.user_course_id)
             if (
                 course is None
-                or mark in _LEFT_OUT
+                or mark in EXCLUDED_LOCAL_STATUSES
                 # The setting as the reminders read it, and the course's own.
                 or in_ignored_course(row, ignored)
                 or course in table.ignored
@@ -285,8 +284,7 @@ async def assignments(
                     due_at=row.moodle_due_at,
                     cutoff_at=row.moodle_cutoff_at,
                     description=description_text(row.intro_html),
-                    done=bool(row.provider_is_submitted)
-                    or mark == AssignmentLocalStatus.locally_completed.value,
+                    done=bool(row.provider_is_submitted),
                 ).model_dump(mode="json")
             )
     return {owner: {"assignments": found} for owner, found in listed.items()}
