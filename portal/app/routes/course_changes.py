@@ -299,16 +299,27 @@ JOIN course_announcement_extractions AS e ON e.announcement_id = a.id AND e.stat
 """
 
 
+# Whether no extractor is about to check one of the items again.
+_CHECKED = """
+SELECT coalesce(bool_and(pg_try_advisory_xact_lock(
+    hashtextextended('course_announcement_item|' || id, 0))), true)
+FROM unnest($1::bigint[]) AS id
+"""
+
+
 async def lock_to_approve(conn, item_ids: list[int]) -> JSONResponse | None:
     """Locks the items, then the courses an approval of them may write. Refuses
     when an announcement of one of those was extracted meanwhile: its extractor
     leaves an item locked here with the contradiction check it had, and checks
-    it again once this transaction ends (server/course_announcements/items.py
-    `refresh_contradictions`)."""
+    it again once this transaction ends. Until then it has every approval of the
+    item refused (server/course_announcements/items.py `refresh_contradictions`
+    and `refuse_approvals`)."""
     stated = await conn.fetchval(_STATED, item_ids)
     await conn.execute(LOCK_ITEMS, item_ids)
     await lock_courses(conn, [tuple(row) for row in await conn.fetch(_ITEM_COURSES, item_ids)])
-    if await conn.fetchval(_STATED, item_ids) != stated:
+    if await conn.fetchval(_STATED, item_ids) != stated or not await conn.fetchval(
+        _CHECKED, item_ids
+    ):
         return _bad("another announcement of the course was just read; look at the item again", 409)
     return None
 

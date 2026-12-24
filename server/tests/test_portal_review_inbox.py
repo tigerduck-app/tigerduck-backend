@@ -280,6 +280,7 @@ async def test_an_approval_refuses_once_another_announcement_was_read_meanwhile(
     running = await _extraction(db_session, later, status="running")
     await db_session.commit()
     versions = await _versions(pool, item.id)
+    read_again = (409, "another announcement of the course was just read; look at the item again")
 
     def approval():
         if way == "alone":
@@ -309,10 +310,16 @@ async def test_an_approval_refuses_once_another_announcement_was_read_meanwhile(
         await storing.commit()
     refused = await approving
 
-    assert (refused.status_code, _body(refused)["detail"]) == (
-        409, "another announcement of the course was just read; look at the item again",
-    )
+    assert (refused.status_code, _body(refused)["detail"]) == read_again
     assert (await _item_row(pool, item.id))["state"] == "pending"
+
+    async with pool.acquire() as extractor, extractor.transaction():
+        await extractor.execute(
+            "SELECT pg_advisory_xact_lock_shared("
+            "hashtextextended('course_announcement_item|' || $1::bigint, 0))", item.id
+        )
+        refused = await approval()
+    assert (refused.status_code, _body(refused)["detail"]) == read_again
     assert (await approval()).status_code == 200
 
 
