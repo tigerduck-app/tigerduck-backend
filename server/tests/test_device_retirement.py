@@ -207,6 +207,22 @@ async def test_a_device_in_use_is_kept(db_session, prepared_engine, fields):
     assert (await db_session.execute(select(AdminAuditLog))).first() is None
 
 
+async def test_an_announce_for_another_student_keeps_nothing(db_session, prepared_engine):
+    """The phone is linked to its next student, and no register signed the
+    one before out."""
+    before = await _device(db_session, "iphone-1", sessions=(EXPIRED,), announced_ago=DAY)
+    after = User()
+    db_session.add(after)
+    await db_session.flush()
+    (await db_session.get(DeviceRegistration, "iphone-1")).linked_user_id = after.id
+    await db_session.commit()
+
+    assert await retire_dead_devices(build_session_factory(prepared_engine), now=NOW) == 1
+
+    await db_session.refresh(before)
+    assert before.deleted_at == NOW
+
+
 async def test_only_the_dead_device_of_a_user_is_deregistered(db_session, prepared_engine):
     fresh = await _device(db_session, "iphone-1", seen_ago=DAY, sessions=(LIVE,))
     user = await db_session.get(User, fresh.user_id)

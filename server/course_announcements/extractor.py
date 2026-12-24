@@ -26,7 +26,11 @@ from server.bulletins.llm.base import LLMError
 from server.bulletins.llm.openai_compat import OpenAICompatibleClient, llm_options
 from server.config import Settings
 from server.course_announcements.extraction import extract
-from server.course_announcements.items import record_items, refresh_contradictions
+from server.course_announcements.items import (
+    record_items,
+    refresh_contradictions,
+    refuse_approvals,
+)
 from server.course_announcements.models import (
     SUPERSEDABLE_ITEM_STATES,
     CourseAnnouncement,
@@ -261,6 +265,27 @@ async def store_result(
     """Store `output` if the extraction is still running and its announcement
     still at that version, superseding the pending and informational items of
     the announcement's earlier extractions. Returns whether it was stored."""
+    async with session_scope(extractor.session_factory) as rechecking:
+        stored = await _store(extractor, extraction_id, output, now, rechecking)
+        if stored is None:
+            return False
+        term, codes, held = stored
+        for item_id in held:
+            async with session_scope(extractor.session_factory) as session:
+                await refresh_contradictions(session, term, codes, held_item=item_id)
+    return True
+
+
+async def _store(
+    extractor: Extractor,
+    extraction_id: int,
+    output: dict[str, Any],
+    now: datetime,
+    rechecking: AsyncSession,
+) -> tuple[str, list[str], list[int]] | None:
+    """`store_result`'s one transaction. Returns the term and codes it stored
+    for, and the items held elsewhere, which no approval takes until
+    `rechecking` ends; None when it stored nothing."""
     async with session_scope(extractor.session_factory) as session:
         announcement_id = await session.scalar(
             select(CourseAnnouncementExtraction.announcement_id).where(
@@ -268,7 +293,7 @@ async def store_result(
             )
         )
         if announcement_id is None:
-            return False
+            return None
         # The announcement first, as storing an edit locks it before its
         # extractions. A share lock, so an edit waits and then supersedes this.
         announcement = await session.get(
@@ -290,7 +315,7 @@ async def store_result(
             or row.version != announcement.modified_at
         ):
             logger.info("course_announcements.extraction_discarded", extraction_id=extraction_id)
-            return False
+            return None
         row.status = ExtractionStatus.done.value
         row.model = extractor.llm.model
         row.raw_output = output
@@ -327,8 +352,9 @@ async def store_result(
             ),
         )
         term, codes = announcement.term_code, list(announcement.course_codes)
-    # Apart, after the course locks are released: an operator's review locks
-    # an item before it takes its course's lock.
-    async with session_scope(extractor.session_factory) as session:
-        await refresh_contradictions(session, term, codes)
-    return True
+        # With the result: an approval sees both or neither. One that holds an
+        # item by now waits for its course's lock, then finds the result and
+        # refuses (`lock_to_approve` in portal/app/routes/course_changes.py).
+        held = await refresh_contradictions(session, term, codes)
+        await refuse_approvals(rechecking, held)
+    return term, codes, held

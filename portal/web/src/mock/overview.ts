@@ -49,7 +49,7 @@ const LATER = [
 ];
 
 const DEGRADED = [
-  light("backend", { state: "bad", value: "11 / 12", detail: "push_job_retention has not run for 2 d", as_of: minutesAgo(310) }),
+  light("backend", { state: "bad", value: "11 / 12", detail: "push_job_retention has not finished for 2 d", as_of: minutesAgo(310) }),
   light("moodle_queue", { state: "bad", value: "Paused", detail: "Until Dec 10, 18:00" }),
   light("push", { state: "stale", value: "99.4%", detail: "8,102 of 8,151 accepted", as_of: minutesAgo(190), stale_after_s: 1800, last_state: "ok", history: PUSH.slice(0, 21) }),
   light("school", { state: "unknown", as_of: null, error: "QueryCanceledError" }),

@@ -4,7 +4,7 @@
 // set up (Q35), and the monthly restic check is overdue.
 
 import { addDays, isoWeekday, todayIso } from "@/lib/academic";
-import type { BackupRun, BackupStatus } from "@/pages/backup/types";
+import type { BackupRun, BackupStatus, RetentionRule } from "@/pages/backup/types";
 import { fail, seeded, type Route } from "./util";
 
 const TIMES = ["06:30", "14:30", "22:30"];
@@ -24,6 +24,9 @@ function slots(count: number): { day: string; time: string; iso: string }[] {
   }
   return out;
 }
+
+/** One purge of each kind that needs a look. */
+const PURGE_STATES: Record<string, RetentionRule["state"]> = { push: "failed", sync: "stale", user_change_log: "partial" };
 
 const lastSunday = () => {
   const today = todayIso();
@@ -114,21 +117,23 @@ function status(): BackupStatus {
     },
     retention: {
       last_run_at: at(todayIso(), "04:40"),
-      rules: [
-        { key: "push", label: "Push jobs and deliveries", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
-        { key: "sync", label: "Sync runs and sync log", keep_days: 90, counted_from: "created", deleted_last_run: 0 },
-        { key: "events", label: "Event records (R1–R26)", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
-        { key: "devices", label: "Retired devices, invalid push tokens, active days", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
-        { key: "school_checks", label: "School server checks, 15-minute buckets", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
-        { key: "announcement_text", label: "Course announcement text", keep_days: 365, counted_from: "term_end", deleted_last_run: 0 },
-        { key: "review_history", label: "Review edit history", keep_days: 365, counted_from: "term_end", deleted_last_run: 0 },
-        { key: "course_changes", label: "Course changes and extracted items", keep_days: null, counted_from: null, deleted_last_run: 0 },
-        { key: "daily", label: "Daily aggregates", keep_days: null, counted_from: null, deleted_last_run: 0 },
-        { key: "audit", label: "Admin audit log", keep_days: 1095, counted_from: "created", deleted_last_run: 0 },
-        { key: "sessions", label: "Sessions", keep_days: 7, counted_from: "expiry", deleted_last_run: 214 },
-        { key: "user_change_log", label: "user_change_log", keep_days: 30, counted_from: "created", deleted_last_run: 3912 },
-        { key: "metrics", label: "Prometheus and Loki", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
-      ],
+      rules: (
+        [
+          { key: "push", label: "Push jobs and deliveries", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
+          { key: "sync", label: "Sync runs and sync log", keep_days: 90, counted_from: "created", deleted_last_run: 0 },
+          { key: "events", label: "Event records (R1–R26)", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
+          { key: "devices", label: "Retired devices, invalid push tokens, active days", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
+          { key: "school_checks", label: "School server checks, 15-minute buckets", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
+          { key: "announcement_text", label: "Course announcement text", keep_days: 365, counted_from: "term_end", deleted_last_run: 0 },
+          { key: "review_history", label: "Review edit history", keep_days: 365, counted_from: "term_end", deleted_last_run: 0 },
+          { key: "course_changes", label: "Course changes and extracted items", keep_days: null, counted_from: null, deleted_last_run: 0 },
+          { key: "daily", label: "Daily aggregates", keep_days: null, counted_from: null, deleted_last_run: 0 },
+          { key: "audit", label: "Admin audit log", keep_days: 1095, counted_from: "created", deleted_last_run: 0 },
+          { key: "sessions", label: "Sessions", keep_days: 7, counted_from: "expiry", deleted_last_run: 214 },
+          { key: "user_change_log", label: "user_change_log", keep_days: 30, counted_from: "created", deleted_last_run: 3912 },
+          { key: "metrics", label: "Prometheus and Loki", keep_days: 365, counted_from: "created", deleted_last_run: 0 },
+        ] as const
+      ).map((r) => ({ ...r, last_at: at(todayIso(), "04:40"), state: PURGE_STATES[r.key] ?? "ok" })),
     },
   };
 }

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from server.auth.models import AuthSession, DevicePushToken, UserDevice
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
@@ -386,11 +387,12 @@ async def test_signing_out_of_the_last_device_drops_the_moodle_token(client) -> 
     assert await stored() == 1
 
 
-async def test_another_student_signing_in_on_the_device_drops_the_token(client) -> None:
+async def test_the_next_student_registering_the_device_drops_the_token(client) -> None:
     from server.auth.models import ExternalAccount, ExternalAccountCredential
 
-    await do_login(client, student_id="B11015000")
-    await do_login(client, student_id="B11015001")
+    await _seed_anonymous_registration(client, secret_hash=_secret_hash(SECRET))
+    await _register(client, await do_login(client, student_id="B11015000"), device_secret=SECRET)
+    await _register(client, await do_login(client, student_id="B11015001"), device_secret=SECRET)
 
     factory = build_session_factory(client.app.state.engine)
     async with factory() as session:
@@ -528,6 +530,40 @@ async def test_assignment_sync_off_keeps_the_list_reminders_use(client) -> None:
 
     async with factory() as session:
         assert (await session.execute(select(UserAssignment))).first() is None
+
+
+@pytest.mark.parametrize("switch", ["sync_assignments", "sync_assignment_reminders"])
+async def test_turning_assignments_on_makes_their_job_due(client, switch) -> None:
+    """The run before may have fetched the course list alone."""
+    from server.syncjobs.models import SyncJob
+
+    headers = bearer(await do_login(client))
+    factory = build_session_factory(client.app.state.engine)
+
+    async def patch_and_read_due(body: dict) -> bool:
+        async with factory() as session:
+            await session.execute(
+                update(SyncJob).values(run_after=datetime.now(UTC) + timedelta(hours=8))
+            )
+            await session.commit()
+        response = await client.patch(
+            "/v3/devices/iphone-abc/preferences", headers=headers, json=body
+        )
+        assert response.status_code == 200, response.text
+        async with factory() as session:
+            job = (
+                await session.execute(
+                    select(SyncJob).where(SyncJob.job_type == "moodle_assignments")
+                )
+            ).scalar_one()
+            return job.run_after <= datetime.now(UTC)
+
+    off = {"sync_assignments": False, "sync_assignment_reminders": False}
+    assert not await patch_and_read_due(off)
+    assert await patch_and_read_due({switch: True})
+    assert not await patch_and_read_due({"sync_assignments": True, "sync_assignment_reminders": True})
+    assert not await patch_and_read_due({"cloud_sync_enabled": False})
+    assert await patch_and_read_due({"cloud_sync_enabled": True})
 
 
 async def test_rotated_token_retires_its_predecessor(client) -> None:
@@ -743,6 +779,147 @@ async def test_another_account_naming_the_id_leaves_the_link_alone(client) -> No
 
     assert response.json()["device_id"]
     assert await _linked_user_id(client) == linked
+
+
+# --- Taking the device over from the student before needs the same proof ---
+
+
+async def _device_owner(client):
+    async with build_session_factory(client.app.state.engine)() as session:
+        return await session.scalar(
+            select(UserDevice.user_id).where(UserDevice.client_device_id == "iphone-abc")
+        )
+
+
+async def _owners(client) -> list[str]:
+    from server.auth.models import User
+
+    async with build_session_factory(client.app.state.engine)() as session:
+        owners = await session.scalars(
+            select(User.student_id)
+            .join(UserDevice, UserDevice.user_id == User.id)
+            .where(UserDevice.client_device_id == "iphone-abc", UserDevice.deleted_at.is_(None))
+            .order_by(User.student_id)
+        )
+        return [owner.upper() for owner in owners]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"device_secret": "t" * 43},
+        {"push_token": {**PUSH_TOKEN, "token_value": "e" * 64}},
+        WITH_SEEDED_TOKEN,
+    ],
+    ids=["nothing", "another secret", "another token", "the token of a bound row"],
+)
+async def test_naming_a_students_device_takes_nothing_from_them(client, fields) -> None:
+    await _seed_anonymous_registration(client, secret_hash=_secret_hash(SECRET))
+    owner = await do_login(client)
+    await _register(client, owner, device_secret=SECRET, push_token=PUSH_TOKEN)
+
+    other = await do_login(client, student_id="B11015001")
+    assert await _owners(client) == ["B11015000", "B11015001"]
+    await _register(client, other, **fields)
+
+    assert await _owners(client) == ["B11015000", "B11015001"]
+    async with build_session_factory(client.app.state.engine)() as session:
+        token = await session.scalar(
+            select(DevicePushToken).where(DevicePushToken.token_value == PUSH_TOKEN["token_value"])
+        )
+        assert (str(token.device_id), token.status) == (owner["device_id"], "active")
+
+
+@pytest.mark.parametrize(
+    ("registration", "proof"),
+    [
+        ({"secret_hash": hashlib.sha256(SECRET.encode()).hexdigest()}, {"device_secret": SECRET}),
+        ({}, {"push_token": WITH_SEEDED_TOKEN["push_token"]}),
+    ],
+    ids=["secret", "stored token"],
+)
+async def test_the_device_itself_goes_to_the_next_student(client, registration, proof) -> None:
+    await _seed_anonymous_registration(client, **registration)
+    before = await do_login(client)
+    await _register(client, before, **proof)
+
+    await _register(client, await do_login(client, student_id="B11015001"), **proof)
+
+    assert await _owners(client) == ["B11015001"]
+    assert (await client.get("/v3/devices", headers=bearer(before))).status_code == 401
+    refreshed = await client.post(
+        "/v3/auth/refresh", json={"refresh_token": before["refresh_token"]}
+    )
+    assert refreshed.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("row", "announced", "proof"),
+    [
+        (None, {"device_secret": SECRET}, {"device_secret": SECRET}),
+        ({"pts_token_hex": ""}, {"device_secret": SECRET}, {"device_secret": SECRET}),
+        (
+            {"pts_token_hex": ""},
+            {"push_token": PUSH_TOKEN["token_value"]},
+            {"push_token": PUSH_TOKEN},
+        ),
+    ],
+    ids=["no registration", "a secret on a tokenless one", "a token on a tokenless one"],
+)
+async def test_a_proof_made_up_for_a_device_takes_nothing_from_the_student(
+    client, row, announced, proof
+) -> None:
+    """Anyone who knows the id can create the registration of a device that
+    has none, or give a secret or a token to one with neither."""
+    owner = await do_login(client)
+    await _register(client, owner)
+    if row is not None:
+        owner_id = await _device_owner(client)
+        await _seed_anonymous_registration(client, linked_user_id=owner_id, **row)
+
+    other = await do_login(client, student_id="B11015001")
+    response = await client.post(
+        "/v3/devices/anonymous",
+        json={"device_id": "iphone-abc", "platform": "apple", **announced},
+    )
+    assert response.status_code == 200, response.text
+    await _register(client, other, **proof)
+
+    assert await _owners(client) == ["B11015000", "B11015001"]
+    assert (await client.get("/v3/devices", headers=bearer(owner))).status_code == 200
+
+
+async def test_a_late_register_of_the_student_before_takes_nothing_back(client) -> None:
+    """The student before signed out without reaching the backend, and a
+    register their app had sent lands after the next student's."""
+    await _seed_anonymous_registration(client, secret_hash=_secret_hash(SECRET))
+    before = await do_login(client)
+    after = await do_login(client, student_id="B11015001")
+    await _register(client, after, device_secret=SECRET)
+
+    linked = await _linked_user_id(client)
+
+    await _register(client, before, device_secret=SECRET)
+    assert await _owners(client) == ["B11015000", "B11015001"]
+    assert await _linked_user_id(client) == linked
+
+    await _register(client, await do_login(client, student_id="B11015002"), device_secret=SECRET)
+    assert await _owners(client) == ["B11015000", "B11015002"]
+
+
+async def test_a_retired_students_link_goes_to_the_next_one(client) -> None:
+    """Retirement deregisters a device and leaves its link."""
+    await _seed_anonymous_registration(client, secret_hash=_secret_hash(SECRET))
+    await _register(client, await do_login(client), device_secret=SECRET)
+    async with build_session_factory(client.app.state.engine)() as session:
+        await session.execute(update(UserDevice).values(deleted_at=datetime.now(UTC)))
+        await session.commit()
+    before = await _linked_user_id(client)
+
+    await _register(client, await do_login(client, student_id="B11015001"), device_secret=SECRET)
+
+    assert await _linked_user_id(client) not in (None, before)
 
 
 async def test_a_row_with_no_token_does_not_link_without_a_secret(client) -> None:

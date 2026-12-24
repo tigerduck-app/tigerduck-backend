@@ -261,6 +261,69 @@ async def lock_courses(conn, courses: Iterable[tuple[str, str]]) -> None:
         )
 
 
+# The items an approval locks before any change or course lock, in id order:
+# its items and every item of the changes they name, as _lock_items locks
+# those. What it reads of them after is current.
+LOCK_ITEMS = """
+SELECT 1 FROM course_announcement_items
+WHERE id = ANY($1::bigint[])
+   OR course_change_id IN (
+       SELECT course_change_id FROM course_announcement_items WHERE id = ANY($1::bigint[]))
+ORDER BY id
+FOR UPDATE
+"""
+
+# The courses an approval of the items may write: an add's, and the change's
+# that a replace names. A removal takes no course lock and has no
+# contradiction check.
+_ITEM_COURSES = """
+SELECT a.term_code, i.course_no
+FROM course_announcement_items AS i
+JOIN course_announcement_extractions AS e ON e.id = i.extraction_id
+JOIN course_announcements AS a ON a.id = e.announcement_id
+WHERE i.id = ANY($1::bigint[]) AND i.course_no IS NOT NULL AND i.action <> 'remove'
+UNION
+SELECT c.term_code, c.course_no
+FROM course_announcement_items AS i
+JOIN course_changes AS c ON c.id = i.course_change_id
+WHERE i.id = ANY($1::bigint[]) AND i.action <> 'remove'
+"""
+
+# The finished extractions of the announcements that name one of those courses.
+_STATED = f"""
+WITH courses AS ({_ITEM_COURSES})
+SELECT coalesce(array_agg(DISTINCT e.id ORDER BY e.id), '{{}}')
+FROM courses AS c
+JOIN course_announcements AS a ON a.term_code = c.term_code AND c.course_no = ANY(a.course_codes)
+JOIN course_announcement_extractions AS e ON e.announcement_id = a.id AND e.status = 'done'
+"""
+
+
+# Whether no extractor is about to check one of the items again.
+_CHECKED = """
+SELECT coalesce(bool_and(pg_try_advisory_xact_lock(
+    hashtextextended('course_announcement_item|' || id, 0))), true)
+FROM unnest($1::bigint[]) AS id
+"""
+
+
+async def lock_to_approve(conn, item_ids: list[int]) -> JSONResponse | None:
+    """Locks the items, then the courses an approval of them may write. Refuses
+    when an announcement of one of those was extracted meanwhile: its extractor
+    leaves an item locked here with the contradiction check it had, and checks
+    it again once this transaction ends. Until then it has every approval of the
+    item refused (server/course_announcements/items.py `refresh_contradictions`
+    and `refuse_approvals`)."""
+    stated = await conn.fetchval(_STATED, item_ids)
+    await conn.execute(LOCK_ITEMS, item_ids)
+    await lock_courses(conn, [tuple(row) for row in await conn.fetch(_ITEM_COURSES, item_ids)])
+    if await conn.fetchval(_STATED, item_ids) != stated or not await conn.fetchval(
+        _CHECKED, item_ids
+    ):
+        return _bad("another announcement of the course was just read; look at the item again", 409)
+    return None
+
+
 async def _check(
     conn, term: str, course_no: str, body: dict, change_id: int | None = None
 ) -> dict | JSONResponse:
@@ -716,7 +779,9 @@ async def create_change(
     async with pool.acquire() as conn, conn.transaction():
         item = announcement_id = None
         if item_id is not None:
-            item = await pending_item(conn, item_id)
+            item = (is_id(item_id) and await lock_to_approve(conn, [item_id])) or await pending_item(
+                conn, item_id
+            )
             if isinstance(item, JSONResponse):
                 return item
             if (item["action"], item["term_code"], item["course_no"]) != ("add", term, course_no):
@@ -750,6 +815,8 @@ async def update_change(
     replace item it approves."""
     item_id = body.get("item_id")
     async with pool.acquire() as conn, conn.transaction():
+        if is_id(item_id) and (refused := await lock_to_approve(conn, [item_id])):
+            return refused
         written = await replace_change(conn, request.state.actor, change_id, body, item_id)
         if isinstance(written, JSONResponse):
             return written

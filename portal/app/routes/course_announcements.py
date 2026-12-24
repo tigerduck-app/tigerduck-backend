@@ -30,6 +30,7 @@ from .course_changes import (
     is_id,
     item_body,
     item_payload,
+    lock_to_approve,
     pending_item,
     remove_change,
     replace_change,
@@ -409,18 +410,6 @@ async def get_announcement(
     )
 
 
-# The items an approval locks before any change or course lock, in id order:
-# its items and every item of the changes they name, as _lock_items in
-# course_changes.py locks those. What it reads of them after is current.
-LOCK_ITEMS = """
-SELECT 1 FROM course_announcement_items
-WHERE id = ANY($1::bigint[])
-   OR course_change_id IN (
-       SELECT course_change_id FROM course_announcement_items WHERE id = ANY($1::bigint[]))
-ORDER BY id
-FOR UPDATE
-"""
-
 APPROVING = """
 SELECT i.id, i.course_no, i.kind, i.action, i.payload, i.course_change_id, i.version,
        i.checks, i.reextracted_payload, i.deleted_change_id, i.edited_by, e.announcement_id
@@ -445,10 +434,9 @@ async def approve_one(
     `shown`, for an approval with the announcement: its id and the item's
     version the page showed; the item must also pass every hard check.
     `version`, for an approval on its own: the version the page showed.
-    `choosing`: the item's choice was made, so it may go. Returns the refusal,
-    if any."""
+    `choosing`: the item's choice was made, so it may go. The caller holds
+    `lock_to_approve`. Returns the refusal, if any."""
     actor = request.state.actor
-    await conn.execute(LOCK_ITEMS, [item_id])
     item = await conn.fetchrow(APPROVING, item_id)
     if item is None or (shown and item["announcement_id"] != shown[0]):
         return _bad("item not found", 404)
@@ -503,7 +491,9 @@ async def approve_item(
     if version is not None and (type(version) is not int or version < 1):
         return _bad("version must be the version shown", 422)
     async with pool.acquire() as conn, conn.transaction():
-        refused = await approve_one(conn, request, item_id, version=version)
+        refused = await lock_to_approve(conn, [item_id]) or await approve_one(
+            conn, request, item_id, version=version
+        )
         if refused:
             return refused
         change_id = await conn.fetchval(

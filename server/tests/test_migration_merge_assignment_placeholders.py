@@ -19,6 +19,8 @@ from server.tests.conftest import _alembic
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 BEFORE = "df3948adb76a"
+# The next revision drops tables that running the ones since BEFORE again needs.
+AFTER = "d7a3c9e1f5b8"
 T0 = datetime(2026, 9, 1, tzinfo=UTC)
 DAY = timedelta(days=1)
 
@@ -256,7 +258,7 @@ async def test_upgrade_merges_each_placeholder_into_the_servers_row(
             await _add_extension_column(conn)
         shown = await _shown(engine, user)
 
-        _alembic(migration_db_url, "upgrade", "head")
+        _alembic(migration_db_url, "upgrade", AFTER)
         # The apps show the same marks, except that where both rows held one
         # they show the later: HW3 and HW10 lose a duplicate, and HW15's
         # hidden later mark replaces the older one.
@@ -317,7 +319,7 @@ async def test_upgrade_merges_each_placeholder_into_the_servers_row(
 
         # A rollback stamps the previous revision; the next start runs it again.
         _alembic(migration_db_url, "stamp", BEFORE)
-        _alembic(migration_db_url, "upgrade", "head")
+        _alembic(migration_db_url, "upgrade", AFTER)
         async with engine.connect() as conn:
             assert await _state(conn, user) == merged
 
@@ -402,7 +404,7 @@ async def test_upgrade_logs_one_change_per_user_whose_full_sync_it_changes(
             await _row(conn, submitted, 7001, 1)
             since = {user: await _caught_up(conn, user) for user in (marked, graded, submitted)}
 
-        _alembic(migration_db_url, "upgrade", "head")
+        _alembic(migration_db_url, "upgrade", AFTER)
         async with engine.connect() as conn:
             for user, logged in (
                 (marked, ["assignment_override"]),
@@ -415,7 +417,7 @@ async def test_upgrade_logs_one_change_per_user_whose_full_sync_it_changes(
             feed = {user: await _feed_after(conn, user, since[user]) for user in since}
 
         _alembic(migration_db_url, "stamp", BEFORE)
-        _alembic(migration_db_url, "upgrade", "head")
+        _alembic(migration_db_url, "upgrade", AFTER)
         async with engine.connect() as conn:
             assert {user: await _feed_after(conn, user, since[user]) for user in since} == feed
     finally:
@@ -482,7 +484,7 @@ async def test_the_merged_rows_keep_the_reminder_scan_quiet(
         async with engine.begin() as conn:
             await conn.execute(text("DROP TABLE admin_sync_overrides"))
 
-        _alembic(migration_db_url, "upgrade", "head")
+        _alembic(migration_db_url, "upgrade", AFTER)
         assert await _reminded(factory, test_settings) == {3}
     finally:
         await engine.dispose()

@@ -63,11 +63,11 @@ from server.auth.models import ExternalAccount, ExternalAccountCredential
 from server.auth.service import lock_accounts, try_store_display_name
 from server.config import Settings
 from server.db import session_scope
-from server.syncjobs.assignments import apply_fetched_assignments
+from server.syncjobs.assignments import AssignmentSyncStats, apply_fetched_assignments
 from server.syncjobs.availability import is_moodle_available, manual_suspend_until
 from server.syncjobs.budget import RequestBudget
 from server.syncjobs.courses import apply_fetched_courses, store_moodle_courses
-from server.syncjobs.devices import has_syncing_device
+from server.syncjobs.devices import assignments_are_wanted, job_is_wanted
 from server.syncjobs.credentials import (
     CredentialInvalid,
     load_credential,
@@ -101,6 +101,7 @@ from server.syncjobs.submissions import (
 )
 from server.push.submission_cancel import cancel_for_submitted
 from server.push.sync_trigger import enqueue_sync_trigger
+from server.sync.changelog import lock_sync_state
 
 logger = structlog.get_logger(__name__)
 
@@ -307,7 +308,7 @@ async def _claim_due_job(worker: SyncWorker) -> tuple[int, int] | None:
                     .where(
                         SyncJob.status == SyncJobStatus.pending.value,
                         SyncJob.run_after <= now,
-                        has_syncing_device(worker.settings, now, SyncJob.user_id),
+                        job_is_wanted(worker.settings, now),
                         # One job of a user at a time: both write the user's
                         # rows, and a rejected token disables all of them.
                         ~sa.exists().where(
@@ -352,13 +353,12 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
         started = await _start_run(worker, job_id=job_id, run_id=run_id)
         if started is None:
             return
-        job_type, user_id, token, verification_id = started
+        job_type, user_id, token, verification_id, lists_assignments = started
         now = datetime.now(UTC)
         names: list[str] = []
         userids: list[int] = []
         course_error: MoodleClientError | None = None
-        probe_submissions = job_type != SyncJobType.ntust_courses.value
-        if not probe_submissions:
+        if not lists_assignments:
             try:
                 fetched = await worker.course_fetcher.fetch_courses(
                     token=token, on_fullname=names.append
@@ -409,7 +409,11 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
             if owned is None:
                 return
             job, run = owned
-            if probe_submissions:
+            if not await _still_wanted(
+                session, worker, job=job, run=run, lists_assignments=lists_assignments
+            ):
+                return
+            if lists_assignments:
                 await log_sync(session, user_id=user_id, source="executor",
                                message=f"Fetched {len(fetched)} assignments from Moodle")
                 stats = await apply_fetched_assignments(
@@ -425,9 +429,15 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
             else:
                 await log_sync(session, user_id=user_id, source="executor",
                                message=f"Fetched {len(fetched)} courses from Moodle")
-                stats = await apply_fetched_courses(
-                    session, user_id=user_id, fetched=fetched, now=now
-                )
+                if job_type == SyncJobType.ntust_courses.value:
+                    stats = await apply_fetched_courses(
+                        session, user_id=user_id, fetched=fetched, now=now
+                    )
+                else:
+                    await store_moodle_courses(
+                        session, user_id=user_id, enrolled=fetched, now=now
+                    )
+                    stats = AssignmentSyncStats(fetched_count=0, changed_count=0)
 
             if run is not None:
                 run.fetched_count = stats.fetched_count
@@ -436,7 +446,7 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
             if stats.changed_count > 0:
                 await enqueue_sync_trigger(session, user_id)
 
-            if not probe_submissions:
+            if not lists_assignments:
                 policy = (
                     await session.execute(
                         select(SyncPolicy).where(SyncPolicy.job_type == job.job_type)
@@ -447,7 +457,7 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
                 )
 
         # After the school's 429 the worker pauses; the probe would not wait.
-        if probe_submissions and not isinstance(course_error, MoodleRateLimited):
+        if lists_assignments and not isinstance(course_error, MoodleRateLimited):
             # Only once the list sync above has committed; see
             # `_refresh_submission_status`. The run stays `running` until the
             # probe is done, so an escalation from it fails the run and backs
@@ -557,12 +567,43 @@ async def _lock_owned_job(
     return job, run
 
 
+async def _still_wanted(
+    session: AsyncSession,
+    worker: SyncWorker,
+    *,
+    job: SyncJob,
+    run: SyncRun | None,
+    lists_assignments: bool,
+) -> bool:
+    """Whether the switches still ask for what this run fetched. If not, the
+    job goes back unclaimed, due as before, and nothing is stored: a switch
+    turned off during the fetch has deleted that data already, and one turned
+    on wants the assignments this run left out. Under the sync-state lock,
+    which the switch's change holds until it commits."""
+    await lock_sync_state(session, job.user_id)
+    now = datetime.now(UTC)
+    wanted = job_is_wanted(worker.settings, now)
+    if job.job_type == SyncJobType.moodle_assignments.value:
+        listed = assignments_are_wanted(SyncJob.user_id)
+        wanted = sa.and_(wanted, listed if lists_assignments else ~listed)
+    if await session.scalar(select(wanted).where(SyncJob.id == job.id)):
+        return True
+    if run is not None:
+        run.status = SyncRunStatus.cancelled.value
+        run.finished_at = now
+        run.error = "switches_changed"
+    job.status = SyncJobStatus.pending.value
+    job.locked_by = None
+    job.locked_at = None
+    return False
+
+
 async def _start_run(
     worker: SyncWorker, *, job_id: int, run_id: int
-) -> tuple[str, uuid.UUID, str, uuid.UUID] | None:
-    """The job's type, user and Moodle token, and the check that token was
-    stored with, read and logged in a transaction of its own; None if the job
-    is no longer this worker's."""
+) -> tuple[str, uuid.UUID, str, uuid.UUID, bool] | None:
+    """The job's type, user and Moodle token, the check that token was stored
+    with, and whether the run lists assignments, read and logged in a
+    transaction of its own; None if the job is no longer this worker's."""
     from .log_entries import log_sync
 
     async with session_scope(worker.session_factory) as session:
@@ -577,7 +618,16 @@ async def _start_run(
         await log_sync(session, user_id=job.user_id, source="executor",
                        message=f"Job started: {job.job_type}",
                        detail={"job_id": job.id, "run_id": run_id})
-        return job.job_type, job.user_id, token, credential.verification_id
+        lists_assignments = (
+            job.job_type == SyncJobType.moodle_assignments.value
+            and await session.scalar(
+                select(assignments_are_wanted(SyncJob.user_id)).where(SyncJob.id == job.id)
+            )
+        )
+        return (
+            job.job_type, job.user_id, token, credential.verification_id,
+            lists_assignments,
+        )
 
 
 async def _drop_courses_left_out(
@@ -650,7 +700,10 @@ async def _mark_succeeded(
         else _DEFAULT_INTERVAL_SECONDS
     )
     job.status = SyncJobStatus.pending.value
-    job.run_after = now + timedelta(seconds=interval)
+    # A run claims its job once it is due, so a later time was set meanwhile
+    # by `list_assignments_now`.
+    if run is None or job.run_after <= run.started_at:
+        job.run_after = now + timedelta(seconds=interval)
     job.attempts = 0
     job.priority = policy.priority if policy else _DEFAULT_PRIORITY
     job.locked_by = None

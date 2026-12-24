@@ -5,10 +5,11 @@ announcement and answer here is invented."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from sqlalchemy import event, select, text, update
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from server.auth.models import User
@@ -1380,6 +1381,41 @@ async def test_a_later_notice_held_as_usual_contradicts_a_pending_cancellation(
     assert await announcement_course.items(later) == []
 
 
+async def test_an_item_held_while_a_later_notice_is_stored_is_marked_once_it_is_let_go(
+    announcement_course,
+):
+    """An approval that holds the item refuses once the notice is stored, and
+    the next one cannot take the item before it shows the contradiction."""
+    await announcement_course.post()
+    await announcement_course.extract(CANCEL_19)
+    (item,) = await announcement_course.items()
+    later = await announcement_course.post(
+        2, text="11/19 照常上課", posted=timedelta(days=1), scores={"class_change": 0.95}
+    )
+
+    async with announcement_course.factory() as approval:
+        await approval.get(CourseAnnouncementItem, item.id, with_for_update=True)
+        storing = asyncio.create_task(announcement_course.extract(HELD_19))
+        async with asyncio.timeout(10):
+            while not await approval.scalar(
+                select(func.count()).where(
+                    CourseAnnouncementExtraction.announcement_id == later,
+                    CourseAnnouncementExtraction.status == "done",
+                )
+            ):
+                await asyncio.sleep(0.01)
+        free = select(func.pg_try_advisory_xact_lock(
+            func.hashtextextended(f"course_announcement_item|{item.id}", 0)
+        ))
+        assert not await approval.scalar(free)
+        await approval.rollback()
+        await storing
+        assert await approval.scalar(free)
+
+    (item,) = await announcement_course.items()
+    assert item.checks["contradiction"] == {"ok": False, "announcement_id": later}
+
+
 async def test_a_later_notice_held_as_usual_leaves_an_applied_room_change(announcement_course):
     first = await announcement_course.post(text="11/19 改到 IB-302")
     applied = await announcement_course.applied(
@@ -1815,6 +1851,42 @@ async def test_an_edit_over_a_change_added_by_hand_and_edited_waits_on_a_choice(
         "replace", change, "lead@example.com",
     )
     assert item.reextracted_payload == item.payload
+
+
+@pytest.mark.parametrize("wrote", ["item", "operator"])
+async def test_a_change_moved_by_hand_to_another_day_stated_again_waits_on_a_choice(
+    announcement_course, wrote
+):
+    """The post still states the first day: one replace item, not an add for
+    that day beside a removal of the operator's change."""
+    key = await announcement_course.post()
+    await announcement_course.extract(CANCEL_19)
+    (first,) = await announcement_course.items()
+    change = await announcement_course.applied(key, date(2026, 11, 19))
+    if wrote == "item":
+        await _by_hand(
+            announcement_course, first.id, state="edited", course_change_id=change,
+            edited_by="lead@example.com", edited_at=datetime(2026, 11, 14, 2, 0, tzinfo=UTC),
+        )
+    await _by_hand_on_change(announcement_course, change, "edited")
+    async with announcement_course.factory() as session:
+        await session.execute(text(
+            "UPDATE course_changes SET start_date = '2026-11-16', end_date = '2026-11-16'"
+            " WHERE id = :id"
+        ), {"id": change})
+        await session.commit()
+    before = {i.id for i in await announcement_course.items()}
+
+    await announcement_course.post(text="提醒：11/19（四）停課", edited=timedelta(hours=1))
+    await announcement_course.extract(CANCEL_19, auto_apply=True)
+
+    (item,) = [i for i in await announcement_course.items() if i.id not in before]
+    assert (item.action, item.state, item.course_change_id, item.edited_by) == (
+        "replace", "pending", change, "lead@example.com",
+    )
+    assert item.reextracted_payload == item.payload
+    assert item.payload["start_date"] == "2026-11-19"
+    assert [c.start_date for c in await announcement_course.changes()] == [date(2026, 11, 16)]
 
 
 async def test_a_change_added_by_hand_and_deleted_stated_again_waits_on_a_choice(

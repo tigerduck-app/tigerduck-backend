@@ -17,6 +17,7 @@ from server.auth.models import (
 )
 from server.auth.switch_overrides import effective
 from server.config import Settings
+from server.syncjobs.models import SyncJob, SyncJobType
 
 
 def has_syncing_device(
@@ -40,6 +41,52 @@ def has_syncing_device(
                 DevicePushToken.status == PushTokenStatus.active.value,
                 DevicePushToken.last_success_at
                 > now - timedelta(days=settings.sync_job_device_push_days),
+            ),
+        ),
+    )
+
+
+def _switched_on(
+    user_id: InstrumentedAttribute[uuid.UUID] | uuid.UUID,
+    *switches: InstrumentedAttribute[bool],
+) -> sa.Exists:
+    """Whether a device of the user with TigerSync on has one of `switches`
+    on, however long ago it was seen, as `_cleanup_orphaned_sync_data`
+    (server/routes/user_devices.py) keeps the data for those too."""
+    return sa.exists().where(
+        UserDevice.user_id == user_id,
+        UserDevice.deleted_at.is_(None),
+        effective("cloud_sync").is_(True),
+        sa.or_(*(switch.is_(True) for switch in switches)),
+    )
+
+
+def assignments_are_wanted(
+    user_id: InstrumentedAttribute[uuid.UUID] | uuid.UUID,
+) -> sa.Exists:
+    return _switched_on(
+        user_id, UserDevice.sync_assignments, UserDevice.sync_assignment_reminders
+    )
+
+
+def job_is_wanted(settings: Settings, now: datetime) -> sa.ColumnElement[bool]:
+    """Whether the user of the `sync_jobs` row has a device in use and a
+    switch on that the job serves. The assignments job also keeps the Moodle
+    course list the course announcements are polled by, so course sync alone
+    still wants it."""
+    return sa.and_(
+        has_syncing_device(settings, now, SyncJob.user_id),
+        sa.or_(
+            sa.and_(
+                SyncJob.job_type == SyncJobType.ntust_courses.value,
+                _switched_on(SyncJob.user_id, UserDevice.sync_courses),
+            ),
+            sa.and_(
+                SyncJob.job_type == SyncJobType.moodle_assignments.value,
+                sa.or_(
+                    _switched_on(SyncJob.user_id, UserDevice.sync_courses),
+                    assignments_are_wanted(SyncJob.user_id),
+                ),
             ),
         ),
     )

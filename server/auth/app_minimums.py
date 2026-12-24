@@ -39,6 +39,16 @@ async def minimums(session: AsyncSession, state: object) -> dict[str, tuple[int,
     return await cached(state, "app_minimums", lambda: _read_minimums(session))
 
 
+async def shown_minimums(session: AsyncSession, state: object) -> dict[str, str | None]:
+    """The minimum of every channel, null where none is set, for an app to
+    read before it signs in."""
+    set_ = await minimums(session, state)
+    return {
+        channel: ".".join(map(str, set_[channel])) if channel in set_ else None
+        for channel in MINIMUM_CHANNELS.values()
+    }
+
+
 async def refuse_retired(
     session: AsyncSession, state: object, channel: str | None, app_version: str | None
 ) -> None:

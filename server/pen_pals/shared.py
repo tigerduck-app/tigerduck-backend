@@ -271,6 +271,8 @@ async def assignments(
             if (
                 course is None
                 or mark in _LEFT_OUT
+                # Ignored too, in the apps that no longer have this mark, until it is handed in.
+                or (mark == AssignmentLocalStatus.locally_completed.value and not row.provider_is_submitted)
                 # The setting as the reminders read it, and the course's own.
                 or in_ignored_course(row, ignored)
                 or course in table.ignored
@@ -285,8 +287,7 @@ async def assignments(
                     due_at=row.moodle_due_at,
                     cutoff_at=row.moodle_cutoff_at,
                     description=description_text(row.intro_html),
-                    done=bool(row.provider_is_submitted)
-                    or mark == AssignmentLocalStatus.locally_completed.value,
+                    done=bool(row.provider_is_submitted),
                 ).model_dump(mode="json")
             )
     return {owner: {"assignments": found} for owner, found in listed.items()}

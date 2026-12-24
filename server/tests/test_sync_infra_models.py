@@ -12,7 +12,6 @@ from server.auth.models import User, UserDevice
 from server.bulletins.models import Bulletin
 from server.sync.models import (
     BulletinUserMatch,
-    UserBulletinState,
     UserBulletinSubscription,
     UserChangeLog,
     UserSettingsDocument,
@@ -73,7 +72,7 @@ async def test_settings_document_round_trip_and_unique(db_session) -> None:
         await db_session.commit()
 
 
-async def test_bulletin_subscription_and_state_round_trip(db_session) -> None:
+async def test_bulletin_subscription_round_trip(db_session) -> None:
     user = await make_user(db_session)
     bulletin = await make_bulletin(db_session)
     device = UserDevice(user_id=user.id, client_device_id="dev-1", platform="ios")
@@ -83,15 +82,6 @@ async def test_bulletin_subscription_and_state_round_trip(db_session) -> None:
     db_session.add(
         UserBulletinSubscription(
             user_id=user.id, device_id=device.id, name="教務處", orgs=["教務處"], tags=["修課"]
-        )
-    )
-    db_session.add(
-        UserBulletinState(
-            user_id=user.id,
-            bulletin_id=bulletin.id,
-            is_read=True,
-            read_updated_at=datetime.now(UTC),
-            first_read_at=datetime.now(UTC),
         )
     )
     db_session.add(
@@ -105,13 +95,6 @@ async def test_bulletin_subscription_and_state_round_trip(db_session) -> None:
     assert sub.mode == "AND"
     assert sub.enabled is True
     assert sub.revision == 1
-
-    # (user, bulletin) state must be unique.
-    db_session.add(
-        UserBulletinState(user_id=user.id, bulletin_id=bulletin.id)
-    )
-    with pytest.raises(IntegrityError):
-        await db_session.commit()
 
 
 async def test_change_log_and_sync_state(db_session) -> None:

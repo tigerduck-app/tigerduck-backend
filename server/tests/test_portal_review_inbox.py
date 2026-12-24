@@ -78,6 +78,18 @@ async def _versions(pool, *item_ids: int) -> dict[str, int]:
     return {str(i): await _version(pool, i) or 1 for i in item_ids}
 
 
+async def _until_waiting(conn, wait: str) -> None:
+    """Until another connection waits on the lock `wait` describes."""
+    async with asyncio.timeout(10):
+        while True:
+            await conn.execute("SELECT pg_stat_clear_snapshot()")
+            if await conn.fetchval(
+                f"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND {wait}"
+            ):
+                return
+            await asyncio.sleep(0.01)
+
+
 def _detail_item(body: dict, item_id: int) -> dict:
     return next(i for i in body["items"] if i["id"] == item_id)
 
@@ -246,15 +258,7 @@ async def test_a_batch_reads_each_version_under_its_lock(term, pool, db_session)
             announcement.id, _request(), pool=pool,
             body={"item_ids": [item.id], "versions": versions},
         ))
-        async with asyncio.timeout(10):
-            while True:
-                await holder.execute("SELECT pg_stat_clear_snapshot()")
-                if await holder.fetchval(
-                    "SELECT count(*) FROM pg_stat_activity"
-                    " WHERE datname = current_database() AND wait_event_type = 'Lock'"
-                ):
-                    break
-                await asyncio.sleep(0.01)
+        await _until_waiting(holder, "wait_event_type = 'Lock'")
         await writing.commit()
     response = await batch
 
@@ -262,6 +266,61 @@ async def test_a_batch_reads_each_version_under_its_lock(term, pool, db_session)
         409, "the item changed since it was shown",
     )
     assert (await _item_row(pool, item.id))["state"] == "pending"
+
+
+@pytest.mark.parametrize("way", ["alone", "batch", "form"])
+async def test_an_approval_refuses_once_another_announcement_was_read_meanwhile(
+    term, pool, db_session, way
+):
+    """The extractor holds the course's lock while it stores a later
+    announcement, and leaves the item the approval holds with its old check."""
+    announcement = await _announcement(db_session)
+    item = await _item(db_session, await _extraction(db_session, announcement))
+    later = await _announcement(db_session, "102-902", posted=POSTED + timedelta(hours=1))
+    running = await _extraction(db_session, later, status="running")
+    await db_session.commit()
+    versions = await _versions(pool, item.id)
+    read_again = (409, "another announcement of the course was just read; look at the item again")
+
+    def approval():
+        if way == "alone":
+            return approve_item(item.id, _request(), pool=pool)
+        if way == "batch":
+            return approve_announcement(
+                announcement.id, _request(), pool=pool,
+                body={"item_ids": [item.id], "versions": versions},
+            )
+        body = {
+            "course_no": COURSE, "kind": "cancelled", "mode": "day", "day": TUE, "item_id": item.id,
+        }
+        return create_change("1151", _request(), pool=pool, body=body)
+
+    async with pool.acquire() as extractor:
+        storing = extractor.transaction()
+        await storing.start()
+        await extractor.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('course_changes|1151|' || $1, 0))", COURSE
+        )
+        approving = asyncio.create_task(approval())
+        await _until_waiting(extractor, "wait_event = 'advisory'")
+        await extractor.execute(
+            "UPDATE course_announcement_extractions SET status = 'done', raw_output = '{}'"
+            " WHERE id = $1", running.id,
+        )
+        await storing.commit()
+    refused = await approving
+
+    assert (refused.status_code, _body(refused)["detail"]) == read_again
+    assert (await _item_row(pool, item.id))["state"] == "pending"
+
+    async with pool.acquire() as extractor, extractor.transaction():
+        await extractor.execute(
+            "SELECT pg_advisory_xact_lock_shared("
+            "hashtextextended('course_announcement_item|' || $1::bigint, 0))", item.id
+        )
+        refused = await approval()
+    assert (refused.status_code, _body(refused)["detail"]) == read_again
+    assert (await approval()).status_code == 200
 
 
 async def test_a_batch_locks_its_courses_in_order_before_the_first_write(
@@ -286,15 +345,7 @@ async def test_a_batch_locks_its_courses_in_order_before_the_first_write(
             announcement.id, _request(), pool=pool,
             body={"item_ids": [first.id, second.id], "versions": versions},
         ))
-        async with asyncio.timeout(10):
-            while True:
-                await holder.execute("SELECT pg_stat_clear_snapshot()")
-                if await holder.fetchval(
-                    "SELECT count(*) FROM pg_stat_activity"
-                    " WHERE datname = current_database() AND wait_event = 'advisory'"
-                ):
-                    break
-                await asyncio.sleep(0.01)
+        await _until_waiting(holder, "wait_event = 'advisory'")
         took_earlier = await holder.fetchval(lock.format("pg_try_advisory_xact_lock"), COURSE)
         await writing.rollback()
     await batch

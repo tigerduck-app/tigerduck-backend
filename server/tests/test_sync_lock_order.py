@@ -38,12 +38,17 @@ async def _statements(client, request) -> list[str]:
     def record(_conn, _cursor, statement, *_args) -> None:
         seen.append(statement)
 
+    def committed(_conn) -> None:
+        seen.append("COMMIT")
+
     engine = client.app.state.engine.sync_engine
     event.listen(engine, "before_cursor_execute", record)
+    event.listen(engine, "commit", committed)
     try:
         response = await request()
     finally:
         event.remove(engine, "before_cursor_execute", record)
+        event.remove(engine, "commit", committed)
     assert response.status_code in (200, 204), response.text
     return seen
 
@@ -119,6 +124,20 @@ async def test_a_preference_update_takes_the_sync_lock_before_the_device_row(cli
     )
     device = next(i for i, s in enumerate(statements) if _WRITE.match(s) and "user_devices" in s)
     assert lock < device
+
+
+async def test_turning_assignments_on_locks_the_job_with_nothing_else_held(client) -> None:
+    """A job run locks its job before the sync state, and an assignment
+    upload after it."""
+    headers = bearer(await _seeded(client))
+    off = {"sync_assignments": False, "sync_assignment_reminders": False}
+    url = "/v3/devices/iphone-abc/preferences"
+    await client.patch(url, headers=headers, json=off)
+    statements = await _statements(
+        client, lambda: client.patch(url, headers=headers, json={"sync_assignments": True})
+    )
+    job = next(i for i, s in enumerate(statements) if "FROM sync_jobs" in s and "FOR UPDATE" in s)
+    assert statements[job - 1] == "COMMIT"
 
 
 async def test_a_sign_in_takes_the_sync_jobs_before_the_device_row(client) -> None:

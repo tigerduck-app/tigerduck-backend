@@ -32,6 +32,35 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.21.0
+
+- Two migrations run on start, each safe to run again:
+  - `e2b6d4f8a1c7` drops `user_bulletin_states` and `user_course_skipped_dates`,
+    which nothing has used since 4.20.0. `/sync/full` still sends
+    `course_skipped_dates`, always empty.
+  - `b9d3e7a1c5f2` adds `outcome` to `retention_runs`, `done` for the runs already
+    recorded, so the Backup page tells a purge that failed.
+- `sync_jobs.cursor` stays unused in this release, since 4.20.0 selects it after a
+  rollback, and goes in the next.
+- `GET /v4/app-home` answers `minimum_versions`, the oldest version each channel
+  serves, so every app takes its answer again once after the upgrade (a new ETag).
+  Released apps ignore the field. The apps that read it are blocked until they are
+  updated: before raising a minimum in the portal, check that the version is in the
+  store.
+- The periodic Moodle fetches follow each device's category switches, not only its
+  TigerSync switch, and a bulletin rule joined with OR whose other side is empty no
+  longer matches every bulletin.
+- A phone's next student signs the earlier one out of it at `/devices/register`,
+  with the proof that links the phone's anonymous registration, not at sign-in.
+- A pen pal no longer sees an assignment marked complete that was not handed in.
+- No new settings.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  d7a3c9e1f5b8`, check out 4.20.0 and run `./start.sh`. The new column stays, and
+  4.20.0 works with it. For an older release, run `alembic downgrade d7a3c9e1f5b8`
+  with 4.21.0 instead of the stamp, which brings the dropped tables back empty, then
+  follow 4.20.0's rollback. If the stamp ran already, `alembic stamp b9d3e7a1c5f2`
+  with 4.21.0 comes first, or the downgrade finds nothing to do.
+
 ## Upgrading to 4.20.0
 
 - Three migrations run on start, each safe to run again:

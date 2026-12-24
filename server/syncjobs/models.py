@@ -95,7 +95,9 @@ class SyncPolicy(Base):
 
 class SyncJob(Base):
     """One recurring server-side sync job per (user, job_type). On success
-    the row returns to `pending` with `run_after = now + interval`."""
+    the row returns to `pending` with `run_after = now + interval`. The table
+    still has a `cursor` column, which 4.20.0 selects after a rollback; it goes
+    in the release after this one."""
 
     __tablename__ = "sync_jobs"
 
@@ -127,8 +129,6 @@ class SyncJob(Base):
         DateTime(timezone=True), nullable=True
     )
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Nothing reads or writes it any more; it goes in the release after 4.20.0.
-    cursor: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

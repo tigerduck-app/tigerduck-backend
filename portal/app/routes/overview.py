@@ -232,7 +232,7 @@ def _reviews(stats: dict, now: datetime) -> dict:
 
 _JOBS_SQL = """
 SELECT rule_key, max(ran_at) AS ran_at FROM retention_runs
-WHERE rule_key = ANY($1::text[]) GROUP BY rule_key
+WHERE rule_key = ANY($1::text[]) AND outcome = 'done' GROUP BY rule_key
 """
 
 _PUSH_DUE_SQL = """
@@ -246,7 +246,7 @@ WHERE (status = 'pending' AND fire_at <= $1 AND available_at <= $1)
 
 async def _backend(conn, now: datetime) -> dict:
     """The nightly jobs that record their runs (server/retention_runs.py),
-    each expected within a day, and the push pipeline, which leaves no due
+    each expected to finish within a day, and the push pipeline, which leaves no due
     job waiting and no claimed one unsent."""
     ran = {r["rule_key"]: r["ran_at"] for r in await conn.fetch(_JOBS_SQL, list(NIGHTLY_JOBS))}
     stuck = await conn.fetchrow(_PUSH_DUE_SQL, now - PUSH_STUCK_AFTER, now - PUSH_CLAIM_STUCK_AFTER)
@@ -264,9 +264,9 @@ async def _backend(conn, now: datetime) -> dict:
     elif not late:
         detail = None
     elif longest not in ran:
-        detail = f"{longest} has never run"
+        detail = f"{longest} has never finished"
     else:
-        detail = f"{longest} has not run for {_age(waited[longest])}"
+        detail = f"{longest} has not finished for {_age(waited[longest])}"
     missed = waited[longest] > JOB_MISSED_AFTER
     return _light(
         "backend",
@@ -293,6 +293,15 @@ WITH overdue AS (
                OR EXISTS (SELECT 1 FROM device_push_tokens t
                           WHERE t.device_id = d.id AND t.token_kind = 'standard'
                             AND t.status = 'active' AND t.last_success_at > $4::timestamptz)))
+      AND EXISTS (
+        SELECT 1 FROM user_devices d
+        WHERE d.user_id = j.user_id AND d.deleted_at IS NULL
+          AND {acting("cloud_sync", "d")}
+          AND CASE j.job_type
+                WHEN 'ntust_courses' THEN d.sync_courses
+                WHEN 'moodle_assignments'
+                  THEN d.sync_courses OR d.sync_assignments OR d.sync_assignment_reminders
+              END)
 )
 SELECT (SELECT count(*) FROM overdue) AS overdue,
        (SELECT min(run_after) FROM overdue) AS oldest,

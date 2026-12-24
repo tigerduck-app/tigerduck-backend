@@ -205,9 +205,9 @@ async def test_a_course_removed_before_the_release_keeps_binding_after_a_re_add(
     assert (await _upload(client, phone, [ENROLLED, ADDED]))["skipped_tombstoned"] == 1
 
 
-async def test_another_account_on_the_same_install_leaves_the_tombstone_binding(client) -> None:
-    """Signing in as someone else on the same install deletes the first
-    account's device row, so the tombstone has no author any more."""
+async def test_another_account_on_the_same_install_leaves_the_removal_to_its_device(client) -> None:
+    """The first account's device row outlives the other's sign-in, as it
+    outlives a sign-out, so the removal is still that device's own."""
     phone = await _login(client, "iphone-shared", "ios")
     await _upload(client, phone, [ENROLLED, ADDED], force=[ADDED])
     await _delete(client, phone, ADDED)
@@ -215,8 +215,8 @@ async def test_another_account_on_the_same_install_leaves_the_tombstone_binding(
     await _login(client, "iphone-shared", "ios", student_id="B11015001")
     phone = await _login(client, "iphone-shared", "ios")
     _, on_phone = await _snapshot(client, phone)
-    assert on_phone[ADDED]["deleted_by_this_device"] is False
-    assert (await _upload(client, phone, [ENROLLED, ADDED]))["skipped_tombstoned"] == 1
+    assert ADDED not in on_phone
+    assert (await _upload(client, phone, [ENROLLED, ADDED]))["skipped_tombstoned"] == 0
 
 
 async def test_another_devices_reset_takes_the_release_from_the_device_that_removed_it(

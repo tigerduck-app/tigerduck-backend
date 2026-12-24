@@ -75,6 +75,19 @@ def test_or_rule_fires_on_either_dimension() -> None:
     )
 
 
+def test_or_rule_with_one_empty_side_follows_the_other() -> None:
+    by_tag = _rule(tags={ContentTag.free_meal.value}, mode="OR")
+    library = CanonicalOrg.library.value
+    assert rule_hits(by_tag, canonical_org=library, content_tags=[ContentTag.free_meal.value])
+    assert not rule_hits(by_tag, canonical_org=library, content_tags=[ContentTag.event.value])
+
+    by_org = _rule(orgs={library}, mode="OR")
+    assert rule_hits(by_org, canonical_org=library, content_tags=[])
+    assert not rule_hits(by_org, canonical_org=CanonicalOrg.student_affairs.value, content_tags=[])
+
+    assert rule_hits(_rule(mode="OR"), canonical_org=library, content_tags=[])
+
+
 def test_empty_orgs_is_wildcard() -> None:
     rule = _rule(tags={ContentTag.free_meal.value}, mode="AND")
     assert rule_hits(
