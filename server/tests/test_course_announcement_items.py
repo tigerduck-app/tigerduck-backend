@@ -1384,8 +1384,8 @@ async def test_a_later_notice_held_as_usual_contradicts_a_pending_cancellation(
 async def test_an_item_held_while_a_later_notice_is_stored_is_marked_once_it_is_let_go(
     announcement_course,
 ):
-    """An approval that holds the item refuses once the notice is stored; the
-    item it leaves pending then shows the contradiction."""
+    """An approval that holds the item refuses once the notice is stored, and
+    the next one cannot take the item before it shows the contradiction."""
     await announcement_course.post()
     await announcement_course.extract(CANCEL_19)
     (item,) = await announcement_course.items()
@@ -1404,8 +1404,13 @@ async def test_an_item_held_while_a_later_notice_is_stored_is_marked_once_it_is_
                 )
             ):
                 await asyncio.sleep(0.01)
+        free = select(func.pg_try_advisory_xact_lock(
+            func.hashtextextended(f"course_announcement_item|{item.id}", 0)
+        ))
+        assert not await approval.scalar(free)
         await approval.rollback()
-    await storing
+        await storing
+        assert await approval.scalar(free)
 
     (item,) = await announcement_course.items()
     assert item.checks["contradiction"] == {"ok": False, "announcement_id": later}

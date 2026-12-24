@@ -340,6 +340,15 @@ async def refresh_contradictions(
     return held
 
 
+async def refuse_approvals(session: AsyncSession, item_ids: Iterable[int]) -> None:
+    """Have every approval of the items refused until `session`'s transaction
+    ends (`lock_to_approve` in portal/app/routes/course_changes.py). Shared, so
+    that two stores never wait on each other here."""
+    for item_id in item_ids:
+        key = func.hashtextextended(f"course_announcement_item|{item_id}", 0)
+        await session.execute(select(func.pg_advisory_xact_lock_shared(key)))
+
+
 async def mark_past_items(
     session_factory: async_sessionmaker[AsyncSession], now: datetime
 ) -> int:
