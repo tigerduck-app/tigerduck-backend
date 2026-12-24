@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from server.auth.models import User
 from server.course_announcements.history import queue_reextraction
 from server.course_announcements.ingest import queue_extractions
-from server.course_announcements.items import mark_past_items
+from server.course_announcements.items import mark_past_items, refuse_approvals
 from server.course_announcements.models import (
     CourseAnnouncement,
     CourseAnnouncementExtraction,
@@ -1414,6 +1414,15 @@ async def test_an_item_held_while_a_later_notice_is_stored_is_marked_once_it_is_
 
     (item,) = await announcement_course.items()
     assert item.checks["contradiction"] == {"ok": False, "announcement_id": later}
+
+
+async def test_the_session_that_has_approvals_refused_never_idles_out(announcement_course):
+    async with announcement_course.factory() as session:
+        await refuse_approvals(session, [1])
+        idle = await session.scalar(
+            text("SELECT current_setting('idle_in_transaction_session_timeout')")
+        )
+    assert idle == "0"
 
 
 async def test_a_later_notice_held_as_usual_leaves_an_applied_room_change(announcement_course):
