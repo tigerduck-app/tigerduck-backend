@@ -57,8 +57,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - Rollback: `docker compose run --rm --no-deps backend alembic stamp
   d7a3c9e1f5b8`, check out 4.20.0 and run `./start.sh`. The new column stays, and
   4.20.0 works with it. For an older release, run `alembic downgrade d7a3c9e1f5b8`
-  with 4.21.0 first, which brings the dropped tables back empty, then follow 4.20.0's
-  rollback.
+  with 4.21.0 instead of the stamp, which brings the dropped tables back empty, then
+  follow 4.20.0's rollback. If the stamp ran already, `alembic stamp b9d3e7a1c5f2`
+  with 4.21.0 comes first, or the downgrade finds nothing to do.
 
 ## Upgrading to 4.20.0
 
