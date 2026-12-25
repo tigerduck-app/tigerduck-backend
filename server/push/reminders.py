@@ -257,9 +257,10 @@ async def _add_dropped(
     """Adds the term's courses the users dropped, whose work they no longer
     hand in, or every term's with no term published.
     Moodle keeps a course withdrawn from in the second round, so its
-    course is found by its term and any number it is listed under
-    (`course_nos`). Not one the user takes as well, under a row added by
-    hand or another of those numbers."""
+    course is found by any number it is listed under (`course_nos`) and its
+    term, or the term its assignments are linked to when the teacher goes
+    on with an earlier term's. Not one the user takes as well, under a row
+    added by hand or another of those numbers."""
     def courses_where(users: set[uuid.UUID], status: EnrollmentStatus):
         return select(UserCourse.user_id, UserCourse.semester, UserCourse.course_no).where(
             in_array(UserCourse.user_id, users),
@@ -286,8 +287,23 @@ async def _add_dropped(
         )
         .where(in_array(UserMoodleCourse.user_id, set(left)))
     )
+    linked: dict[tuple[uuid.UUID, int], set[str]] = {}
+    for user_id, moodle_course_id, semester in await session.execute(
+        select(UserAssignment.user_id, UserAssignment.moodle_course_id, UserCourse.semester)
+        .distinct()
+        .join(UserCourse, UserCourse.id == UserAssignment.user_course_id)
+        .where(
+            in_array(UserAssignment.user_id, set(left)),
+            UserCourse.enrollment_status == EnrollmentStatus.dropped.value,
+        )
+    ):
+        linked.setdefault((user_id, moodle_course_id), set()).add(semester)
     moodle = [
-        (user_id, moodle_course_id, {(moodle_semester(idnumber), no) for no in course_nos(idnumber, full_name)})
+        (user_id, moodle_course_id, {
+            (semester, no)
+            for semester in {moodle_semester(idnumber), *linked.get((user_id, moodle_course_id), ())}
+            for no in course_nos(idnumber, full_name)
+        })
         for user_id, moodle_course_id, idnumber, full_name in rows
     ]
     for user_id, _, listed in moodle:
