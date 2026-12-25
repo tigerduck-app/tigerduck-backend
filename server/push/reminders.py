@@ -71,7 +71,6 @@ from server.sync.models import (
     UserSettingsDocument,
 )
 from server.sync.models.enums import EnrollmentStatus
-from server.sync.withdrawn_courses import withdrawn_rows
 from server.syncjobs.assignments import course_nos, moodle_semester
 from server.syncjobs.models import UserMoodleCourse
 
@@ -245,50 +244,61 @@ async def ignored_courses(
             course_ids.add(moodle_course_id)
         if course_no and (term is None or semester == term):
             course_nos.add(course_no)
-    await _add_withdrawn(session, user_ids, term, ignored)
+    await _add_dropped(session, user_ids, term, ignored)
     return ignored
 
 
-async def _add_withdrawn(
+async def _add_dropped(
     session: AsyncSession,
     user_ids: set[uuid.UUID],
     term: str | None,
     ignored: dict[uuid.UUID, tuple[set[int], set[str]]],
 ) -> None:
-    """Adds the courses the users withdrew from in the second round, whose
-    work they no longer hand in. Moodle keeps them enrolled there, so its
+    """Adds the term's courses the users dropped, whose work they no longer
+    hand in, or every term's with no term published.
+    Moodle keeps a course withdrawn from in the second round, so its
     course is found by its term and any number it is listed under
     (`course_nos`). Not one the user takes as well, under a row added by
     hand or another of those numbers."""
-    def courses_where(users: set[uuid.UUID], condition: ColumnElement[bool]):
+    def courses_where(users: set[uuid.UUID], status: EnrollmentStatus):
         return select(UserCourse.user_id, UserCourse.semester, UserCourse.course_no).where(
-            in_array(UserCourse.user_id, users), UserCourse.course_no.is_not(None), condition
+            in_array(UserCourse.user_id, users),
+            UserCourse.course_no.is_not(None),
+            UserCourse.enrollment_status == status.value,
+            *([] if term is None else [UserCourse.semester == term]),
         )
 
-    withdrawn = {tuple(row) for row in await session.execute(courses_where(user_ids, withdrawn_rows()))}
-    if not withdrawn:
+    dropped = {tuple(row) for row in await session.execute(courses_where(user_ids, EnrollmentStatus.dropped))}
+    if not dropped:
         return
-    enrolled = UserCourse.enrollment_status == EnrollmentStatus.enrolled.value
     taken = {
-        tuple(row) for row in await session.execute(courses_where({user_id for user_id, _, _ in withdrawn}, enrolled))
+        tuple(row) for row in await session.execute(
+            courses_where({user_id for user_id, _, _ in dropped}, EnrollmentStatus.enrolled)
+        )
     }
     left: dict[uuid.UUID, set[tuple[str, str]]] = {}
-    for user_id, semester, course_no in withdrawn - taken:
+    for user_id, semester, course_no in dropped - taken:
         left.setdefault(user_id, set()).add((semester, course_no))
-    for user_id, courses in left.items():
-        nos = {no for semester, no in courses if term is None or semester == term}
-        ignored.setdefault(user_id, (set(), set()))[1].update(nos)
-    moodle = await session.execute(
+    rows = await session.execute(
         select(
             UserMoodleCourse.user_id, UserMoodleCourse.moodle_course_id,
             UserMoodleCourse.idnumber, UserMoodleCourse.full_name,
         )
         .where(in_array(UserMoodleCourse.user_id, set(left)))
     )
-    for user_id, moodle_course_id, idnumber, full_name in moodle:
-        listed = {(moodle_semester(idnumber), no) for no in course_nos(idnumber, full_name)}
-        if listed & left[user_id] and not any((user_id, *course) in taken for course in listed):
-            ignored[user_id][0].add(moodle_course_id)
+    moodle = [
+        (user_id, moodle_course_id, {(moodle_semester(idnumber), no) for no in course_nos(idnumber, full_name)})
+        for user_id, moodle_course_id, idnumber, full_name in rows
+    ]
+    for user_id, _, listed in moodle:
+        if any((user_id, *course) in taken for course in listed):
+            left[user_id] -= listed
+    for user_id, moodle_course_id, listed in moodle:
+        if listed & left[user_id]:
+            ignored.setdefault(user_id, (set(), set()))[0].add(moodle_course_id)
+    for user_id, courses in left.items():
+        if courses:
+            ignored.setdefault(user_id, (set(), set()))[1].update(no for _, no in courses)
 
 
 def in_ignored_course(

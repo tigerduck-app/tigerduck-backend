@@ -2,7 +2,7 @@
 round
 
 Revision ID: c3a7e5d1f9b2
-Revises: d7a3c9e1f5b8
+Revises: b9d3e7a1c5f2
 Create Date: 2026-12-23 12:00:00.000000
 
 """
@@ -12,7 +12,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = 'c3a7e5d1f9b2'
-down_revision: str | Sequence[str] | None = 'd7a3c9e1f5b8'
+down_revision: str | Sequence[str] | None = 'b9d3e7a1c5f2'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

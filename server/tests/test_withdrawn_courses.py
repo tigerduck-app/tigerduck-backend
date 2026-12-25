@@ -1,6 +1,6 @@
 """A course withdrawn from in the second round (二次退選): stored apart from the
 enrolled ones, off everything that reads those, and shown as such to the
-student's apps and pen pals (`server/sync/withdrawn_courses.py`)."""
+student's apps alone (`server/sync/withdrawn_courses.py`)."""
 
 from __future__ import annotations
 
@@ -15,12 +15,11 @@ from server.push.reminders import ignored_courses
 from server.sync.merge import to_clock
 from server.sync.models import UserChangeLog, UserCourse, UserCourseTombstone
 from server.syncjobs.models import UserMoodleCourse
-from server.tests.test_pen_pal_shared import TERM, assignment, course, paired, read, tombstone
+from server.tests.test_pen_pal_shared import TERM, assignment, course, paired, read
 from server.tests.test_sync_course_roster import _login
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-NEXT = "1152"
 MATH, OTHER = "CS3003302", "CS2001301"
 
 
@@ -102,7 +101,7 @@ async def test_a_roster_from_an_app_that_cannot_tell_takes_no_mark_back(client) 
     phone = await _login(client)
     await _send(client, phone, [OTHER], [MATH])
 
-    # As every released app reads the list: the withdrawn row as any other.
+    # As an app from before the field may read the list: the withdrawn row as any other.
     await _send(client, phone, [MATH, OTHER], version="v3")
     assert (await _full(client, phone))[_key(MATH)] == ("dropped", True)
 
@@ -159,6 +158,9 @@ async def test_a_release_before_the_mark_can_enroll_the_row_again(client) -> Non
 
     assert await _full(client, phone) == {_key(MATH): ("enrolled", False)}
 
+    await _send(client, phone, [OTHER])
+    assert (await _full(client, phone))[_key(MATH)] == ("dropped", False)
+
 
 async def test_a_reset_gives_way_to_the_schools_list_and_a_hide_does_not(client) -> None:
     phone = await _login(client)
@@ -180,58 +182,13 @@ async def test_a_reset_gives_way_to_the_schools_list_and_a_hide_does_not(client)
 # --- What no longer counts it -------------------------------------------------
 
 
-@pytest.mark.parametrize("hidden", [False, True])
-async def test_the_course_can_be_taken_again_next_term(client, hidden) -> None:
+@pytest.mark.parametrize("shown", [False, True])
+async def test_its_assignments_are_not_reminded_of(client, shown) -> None:
+    """Whether the app marks it or, not showing such courses, leaves it out."""
     await _publish(client)
     phone = await _login(client)
     await _send(client, phone, [MATH, OTHER])
-    if hidden:
-        gone = await client.delete(f"/v4/sync/courses/{_key(MATH)}?age_ms=0&kind=hide", headers=phone)
-        assert gone.status_code == 200, gone.text
-    await _send(client, phone, [OTHER], [MATH])
-
-    answer = await _send(client, phone, [MATH, OTHER], term=NEXT)
-
-    # The course still taken is a copy of this term's, as before.
-    assert answer["accepted_keys"] == [_key(MATH, NEXT)]
-
-
-@pytest.mark.parametrize("hidden", [False, True])
-async def test_a_course_refused_next_term_before_its_withdrawal_can_be_taken_there(client, hidden) -> None:
-    await _publish(client)
-    phone = await _login(client)
-    await _send(client, phone, [MATH, OTHER])
-    await _send(client, phone, [MATH, OTHER], term=NEXT)
-    if hidden:
-        gone = await client.delete(f"/v4/sync/courses/{_key(MATH, NEXT)}?age_ms=0&kind=hide", headers=phone)
-        assert gone.status_code == 200, gone.text
-
-    await _send(client, phone, [OTHER], [MATH])
-    async with _db(client) as session:
-        left = set((await session.scalars(select(UserCourseTombstone.course_key))).all())
-    answer = await _send(client, phone, [MATH, OTHER], term=NEXT)
-
-    # The user's own hide of it stays, as does the copy of the course still taken.
-    assert left == ({_key(MATH, NEXT), _key(OTHER, NEXT)} if hidden else {_key(OTHER, NEXT)})
-    assert answer["accepted_keys"] == ([] if hidden else [_key(MATH, NEXT)])
-
-
-async def test_an_upload_of_both_terms_reads_its_own_withdrawal(client) -> None:
-    await _publish(client)
-    phone = await _login(client)
-    await _send(client, phone, [MATH])
-
-    answer = await client.post("/v4/sync/courses/upload", headers=phone, json={
-        "courses": [_item(MATH, NEXT)], "withdrawn_courses": [_item(MATH)], "roster_terms": [NEXT],
-    })
-
-    assert answer.json()["accepted_keys"] == [_key(MATH, NEXT)]
-
-
-async def test_its_assignments_are_not_reminded_of(client) -> None:
-    await _publish(client)
-    phone = await _login(client)
-    await _send(client, phone, [OTHER], [MATH])
+    await _send(client, phone, [OTHER], [MATH] if shown else [])
     async with _db(client) as session:
         user_id = await session.scalar(select(UserCourse.user_id).limit(1))
         now = datetime.now(UTC)
@@ -246,6 +203,25 @@ async def test_its_assignments_are_not_reminded_of(client) -> None:
     async with _db(client) as session:
         session.add(UserCourse(
             user_id=user_id, semester=TERM, course_key="other", course_no=MATH, course_name=MATH,
+        ))
+        await session.commit()
+        assert await ignored_courses(session, {user_id}, now) == {}
+
+
+async def test_a_course_dropped_in_an_earlier_term_and_taken_now_is_reminded_of(client) -> None:
+    """Its teacher may go on with the earlier term's Moodle course."""
+    await _publish(client)
+    phone = await _login(client)
+    await _send(client, phone, [MATH])
+    async with _db(client) as session:
+        user_id = await session.scalar(select(UserCourse.user_id).limit(1))
+        now = datetime.now(UTC)
+        session.add(UserCourse(
+            user_id=user_id, semester="1141", course_key=_key(MATH, "1141"), course_no=MATH, course_name=MATH,
+            enrollment_status="dropped",
+        ))
+        session.add(UserMoodleCourse(
+            user_id=user_id, moodle_course_id=3, idnumber=f"1141{MATH}", full_name="", last_seen_at=now,
         ))
         await session.commit()
         assert await ignored_courses(session, {user_id}, now) == {}
@@ -266,12 +242,13 @@ async def test_a_co_listed_course_is_found_under_any_of_its_numbers(client) -> N
         await session.commit()
         assert await ignored_courses(session, {user_id}, now) == {user_id: ({1}, {MATH})}
 
-        # Taken under the other department's number: one Moodle course for both.
+        # Taken under the other department's number: one Moodle course for
+        # both, whose assignments an app may have uploaded under either.
         session.add(UserCourse(
             user_id=user_id, semester=TERM, course_key="other", course_no=other_no, course_name=other_no,
         ))
         await session.commit()
-        assert await ignored_courses(session, {user_id}, now) == {user_id: (set(), {MATH})}
+        assert await ignored_courses(session, {user_id}, now) == {}
 
 
 async def test_the_term_course_view_leaves_it_out(client) -> None:
@@ -285,42 +262,12 @@ async def test_the_term_course_view_leaves_it_out(client) -> None:
 # --- What a pen pal reads -----------------------------------------------------
 
 
-async def test_a_pen_pal_reads_it_apart_from_the_courses_taken(client) -> None:
+async def test_a_pen_pal_reads_nothing_of_it(client) -> None:
     a, b, _, pairing = await paired(client)
-    await course(client, a, OTHER, colour="#112233")
+    await course(client, a, OTHER)
     before = (await read(client, b, pairing, "class-table")).json()
-    # As before the mark, for a student who withdrew from nothing.
-    assert before["terms"] == [{"semester": TERM, "courses": [{"course_no": OTHER, "color": "#112233"}]}]
-
-    left = await course(client, a, MATH, colour="#445566", enrollment_status="dropped", withdrawn=True)
-    await course(client, a, "CS1001301", enrollment_status="dropped")
+    left = await course(client, a, MATH, enrollment_status="dropped", withdrawn=True)
     await assignment(client, a, left, 9)
-    after = (await read(client, b, pairing, "class-table")).json()
 
-    assert after["terms"] == [{
-        "semester": TERM,
-        "courses": [{"course_no": OTHER, "color": "#112233"}],
-        "withdrawn": [{"course_no": MATH, "color": "#445566"}],
-    }]
-    assert after["version"] != before["version"]
-
-
-async def test_a_hidden_withdrawn_course_reaches_no_pen_pal_and_one_taken_as_well_is_taken(client) -> None:
-    a, b, _, pairing = await paired(client)
-    await course(client, a, MATH, enrollment_status="dropped", withdrawn=True)
-    await tombstone(client, a, MATH)
-    await course(client, a, OTHER, enrollment_status="dropped", withdrawn=True)
-    await course(client, a, OTHER, key="moodle:7")
-
-    terms = (await read(client, b, pairing, "class-table")).json()["terms"]
-
-    assert terms == [{"semester": TERM, "courses": [{"course_no": OTHER, "color": None}]}]
-
-
-async def test_a_term_of_withdrawn_courses_alone_is_a_term(client) -> None:
-    a, b, _, pairing = await paired(client)
-    await course(client, a, MATH, enrollment_status="dropped", withdrawn=True)
-
-    terms = (await read(client, b, pairing, "class-table")).json()["terms"]
-
-    assert terms == [{"semester": TERM, "courses": [], "withdrawn": [{"course_no": MATH, "color": None}]}]
+    assert (await read(client, b, pairing, "class-table")).json() == before
+    assert before["terms"] == [{"semester": TERM, "courses": [{"course_no": OTHER, "color": None}]}]

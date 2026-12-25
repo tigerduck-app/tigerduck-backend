@@ -12,7 +12,7 @@ from server.tests.conftest import _alembic
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 REVISION = "c3a7e5d1f9b2"
-DOWN_REVISION = "d7a3c9e1f5b8"
+DOWN_REVISION = "b9d3e7a1c5f2"
 
 
 async def test_existing_courses_take_no_mark_and_a_rollback_keeps_the_column(migration_db_url: str) -> None:

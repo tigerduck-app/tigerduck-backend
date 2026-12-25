@@ -14,7 +14,7 @@ from server.db import SessionDep
 from server.push.sync_trigger import enqueue_sync_trigger
 from server.sync.changelog import append_change, lock_sync_state
 from server.sync.sizes import CourseJson, CourseMap, Instructors
-from server.sync import membership, next_term_copies, withdrawn_courses
+from server.sync import course_rows, membership, next_term_copies, withdrawn_courses
 from server.sync.merge import (
     OLDEST,
     ArrivalDep,
@@ -141,7 +141,6 @@ async def upload_courses(
     copies = await next_term_copies.refuse(
         session, auth.user_id, payload.courses,
         by_hand={a.course_key for a in payload.adds} | set(payload.force_keys), now=now, state=state,
-        withdrawn=withdrawn,
     )
     if copies:
         payload.courses = [
@@ -151,8 +150,7 @@ async def upload_courses(
 
     existing_rows = (await session.execute(
         select(
-            UserCourse.course_key, UserCourse.source, UserCourse.enrollment_status,
-            withdrawn_courses.withdrawn_rows().label("withdrawn"),
+            UserCourse.course_key, UserCourse.source, UserCourse.enrollment_status, UserCourse.withdrawn,
         ).where(
             UserCourse.user_id == auth.user_id
         )
@@ -253,7 +251,7 @@ async def upload_courses(
     if payload.withdrawn_courses is None:
         # An app that cannot tell lists a withdrawn course as any other, so
         # its roster takes no mark back.
-        enrol -= {r.course_key for r in existing_rows if r.withdrawn}
+        enrol -= {r.course_key for r in existing_rows if withdrawn_courses.is_withdrawn(r)}
     enrol |= set(added_at)
     upserted = 0
     skipped = len(copies)
@@ -264,71 +262,30 @@ async def upload_courses(
             skipped += 1
             continue
         uploaded_keys.add(course_key)
-        moodle_id = c.moodle_id or f"{c.semester}{c.course_no}"
         source = (
             CourseSource.user_added if course_key in added_by_hand else CourseSource.ntust_portal
         ).value
         stored = UserCourse.__table__.c
-        # What an upload may change in a course the student already has.
-        content = {
-            "course_name": c.course_name,
-            "course_name_en": c.course_name_en,
-            "moodle_id": moodle_id,
-            "credits": c.credits,
-            "classroom": c.classroom,
-            "instructors": c.instructors,
-            "schedule_json": c.schedule_json,
-            "classroom_map": c.classroom_map,
-            "source": (
-                CourseSource.user_added.value
-                if course_key in back_by_hand
-                else CourseSource.ntust_portal.value
-                if course_key in listed_by_school
-                else stored.source
-            ),
-            "added_at": added_at.get(course_key, stored.added_at),
-            "enrollment_status": (
-                EnrollmentStatus.enrolled.value
-                if course_key in enrol
-                else stored.enrollment_status
-            ),
-            "withdrawn": False if course_key in enrol else stored.withdrawn,
-        }
-        stmt = (
-            pg_insert(UserCourse)
-            .values(
-                user_id=auth.user_id,
-                semester=c.semester,
-                course_key=course_key,
-                source=source,
-                added_at=added_at.get(course_key),
-                course_no=c.course_no,
-                course_name=c.course_name,
-                course_name_en=c.course_name_en,
-                moodle_id=moodle_id,
-                credits=c.credits,
-                classroom=c.classroom,
-                instructors=c.instructors,
-                schedule_json=c.schedule_json,
-                classroom_map=c.classroom_map,
-                fetched_at=now,
-                last_seen_at=now,
-                updated_by_device_id=auth.device_id,
-            )
-            .on_conflict_do_update(
-                index_elements=["user_id", "semester", "course_key"],
-                set_={
-                    **content,
-                    "last_seen_at": now,
-                    "updated_at": now,
-                    "version": stored.version + 1,
-                    "updated_by_device_id": auth.device_id,
-                },
-                # An app uploads its whole timetable each time, most often unchanged.
-                where=or_(*(stored[name].is_distinct_from(value) for name, value in content.items())),
-            )
+        await course_rows.upsert(
+            session, auth.user_id, auth.device_id, c, now,
+            new={"source": source, "added_at": added_at.get(course_key)},
+            known={
+                "source": (
+                    CourseSource.user_added.value
+                    if course_key in back_by_hand
+                    else CourseSource.ntust_portal.value
+                    if course_key in listed_by_school
+                    else stored.source
+                ),
+                "added_at": added_at.get(course_key, stored.added_at),
+                "enrollment_status": (
+                    EnrollmentStatus.enrolled.value
+                    if course_key in enrol
+                    else stored.enrollment_status
+                ),
+                "withdrawn": False if course_key in enrol else stored.withdrawn,
+            },
         )
-        await session.execute(stmt)
         upserted += 1
 
     # Before the roster below, which would take these as dropped alone.
@@ -363,6 +320,8 @@ async def upload_courses(
             )
             .values(
                 enrollment_status=EnrollmentStatus.dropped.value,
+                # A release from before the mark can leave it on an enrolled row.
+                withdrawn=False,
                 updated_at=now,
                 version=UserCourse.version + 1,
                 updated_by_device_id=auth.device_id,

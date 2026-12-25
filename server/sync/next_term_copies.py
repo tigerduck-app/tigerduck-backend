@@ -33,7 +33,6 @@ from server.sync.models import (
     UserCourseTombstone,
     UserSyncState,
 )
-from server.sync.withdrawn_courses import withdrawn_rows
 
 
 def next_regular_term(code: str) -> str | None:
@@ -53,21 +52,15 @@ async def refuse(
     by_hand: set[str],
     now: datetime,
     state: UserSyncState,
-    withdrawn: Iterable = (),
 ) -> set[str]:
     """The keys of `courses` that copy the term in session into the next
     term, each tombstoned and its stored row, if any, deleted. `courses`
     are upload items (`semester`, `course_no`); keys in `by_hand`, and
-    courses stored as added by hand, stay. So does a course the student
-    withdrew from this term, by its row or `withdrawn`, upload items too: they
-    may take it again next term, so what hid it there as a copy goes too."""
+    courses stored as added by hand, stay."""
     current = await current_term_code(session, now)
     upcoming = next_regular_term(current) if current else None
     if upcoming is None:
         return set()
-    await _release(
-        session, user_id, {f"client:{upcoming}:{c.course_no}" for c in withdrawn if c.semester == current}, state
-    )
     courses = list(courses)
     asked = {
         c.course_no for c in courses
@@ -84,12 +77,6 @@ async def refuse(
                 model.user_id == user_id, model.semester == current, model.course_no.in_(asked)
             )
         )).all())
-    held -= {c.course_no for c in withdrawn if c.semester == current}
-    held -= set((await session.scalars(
-        select(UserCourse.course_no).where(
-            UserCourse.user_id == user_id, UserCourse.semester == current, withdrawn_rows()
-        )
-    )).all())
     held -= set((await session.scalars(
         select(UserCourse.course_no).where(
             UserCourse.user_id == user_id,
@@ -140,34 +127,6 @@ async def refuse(
             locked_state=state,
         )
     return keys
-
-
-async def _release(session: AsyncSession, user_id: uuid.UUID, keys: set[str], state: UserSyncState) -> None:
-    """Deletes the tombstones `refuse` left at `keys`, which name no device.
-    One of the user's own names theirs and stays, until they remove that device."""
-    if not keys:
-        return
-    released = (await session.scalars(
-        delete(UserCourseTombstone)
-        .where(
-            UserCourseTombstone.user_id == user_id,
-            UserCourseTombstone.course_key.in_(keys),
-            UserCourseTombstone.deleted_by_device_id.is_(None),
-            UserCourseTombstone.deleted_by_reset.is_(False),
-            UserCourseTombstone.user_added.is_(False),
-        )
-        .returning(UserCourseTombstone.course_key)
-    )).all()
-    for key in sorted(released):
-        await append_change(
-            session,
-            user_id=user_id,
-            entity_type=ChangeEntityType.course.value,
-            entity_id=key,
-            operation="upsert",
-            payload={"course_key": key},
-            locked_state=state,
-        )
 
 
 # The rows the apps filed under 1152 before this module refused them, as

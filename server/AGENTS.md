@@ -752,11 +752,11 @@ into the backend container via `docker-compose.yml`.
   these in an upload's `withdrawn_courses`, apart from `courses`. A roster
   without that field, from an app that lists one as any other course,
   takes no mark back; one with it, or a hand-add, enrolls the course again.
-  Read it with `is_withdrawn` or `withdrawn_rows`, which check both columns:
-  a rollback's release enrolls a row without clearing the mark. Such a
-  course counts as not held in `sync/next_term_copies.py`, its assignments
-  as ignored in `push/reminders.ignored_courses`, and a pen pal reads it
-  under `withdrawn`.
+  Read it with `is_withdrawn`, which checks both columns: a rollback's
+  release enrolls a row without clearing the mark. The mark decides only
+  what the student's own apps show. Everything else treats the course as any
+  dropped one: a pen pal reads nothing of it, and its assignments count as
+  ignored in `push/reminders.ignored_courses`.
 - An anonymous registration (`device_registrations`) belongs to the
   `device_secret` its app mints, since its `device_id` is shown in the
   apps' settings. The row keeps only the secret's SHA-256 hash

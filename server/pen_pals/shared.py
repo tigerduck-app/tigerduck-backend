@@ -39,7 +39,6 @@ from server.sync.models import (
     UserSettingsDocument,
 )
 from server.sync.models.enums import AssignmentLocalStatus, CourseSource, EnrollmentStatus
-from server.sync.withdrawn_courses import is_withdrawn
 
 CLASS_TABLE, CLUBS, ASSIGNMENTS = "class_table", "clubs", "assignments"
 KINDS = (CLASS_TABLE, CLUBS, ASSIGNMENTS)
@@ -148,9 +147,7 @@ def refusal(pairing: PenPalPairing, viewer: uuid.UUID, shares: set[uuid.UUID], k
 async def class_tables(session: AsyncSession, owners: set[uuid.UUID]) -> dict[uuid.UUID, ClassTable]:
     """Each owner's class table as they see it: the courses they are enrolled
     in or added by hand, in a term the academic calendar lists, with a course
-    number, and not hidden. A term with a course they withdrew from in the
-    second round lists those apart, under `withdrawn`: a released app shows
-    every course of `courses` as one they attend."""
+    number, and not hidden."""
     tables = {owner: ClassTable(body={"terms": []}) for owner in owners}
     if not owners:
         return tables
@@ -176,7 +173,6 @@ async def class_tables(session: AsyncSession, owners: set[uuid.UUID]) -> dict[uu
         .order_by(UserCourse.id)
     )
     colours: dict[uuid.UUID, dict[tuple[str, str], str | None]] = defaultdict(dict)
-    left: dict[uuid.UUID, dict[tuple[str, str], str | None]] = defaultdict(dict)
     for course, colour, ignores in rows:
         number = course.course_no
         if not number:
@@ -185,30 +181,22 @@ async def class_tables(session: AsyncSession, owners: set[uuid.UUID]) -> dict[uu
             # Whichever of a course's rows holds the setting.
             tables[course.user_id].ignored.add((course.semester, number))
         names = {(course.user_id, course.course_key), (course.user_id, course.semester, number)}
-        withdrawn = is_withdrawn(course)
         if (
-            (course.enrollment_status != EnrollmentStatus.enrolled.value and not withdrawn)
+            course.enrollment_status != EnrollmentStatus.enrolled.value
             or course.semester not in terms
             or not _COURSE_NO.fullmatch(number)
             or names & hidden
             or (course.source == CourseSource.user_added.value and names & removed)
         ):
             continue
-        listed = (left if withdrawn else colours)[course.user_id]
+        listed = colours[course.user_id]
         listed[(course.semester, number)] = listed.get((course.semester, number)) or _colour(colour)
-        if not withdrawn:
-            tables[course.user_id].courses[course.id] = (course.semester, number)
-    for owner in colours.keys() | left.keys():
-        by_term: dict[str, dict] = {}
-        for (semester, number), colour in sorted(colours[owner].items()):
-            term = by_term.setdefault(semester, {"semester": semester, "courses": []})
-            term["courses"].append({"course_no": number, "color": colour})
-        for (semester, number), colour in sorted(left[owner].items()):
-            # Another row of the same course may be one they take.
-            if (semester, number) not in colours[owner]:
-                term = by_term.setdefault(semester, {"semester": semester, "courses": []})
-                term.setdefault("withdrawn", []).append({"course_no": number, "color": colour})
-        tables[owner].body = {"terms": [by_term[semester] for semester in sorted(by_term)]}
+        tables[course.user_id].courses[course.id] = (course.semester, number)
+    for owner, listed in colours.items():
+        by_term: dict[str, list[dict]] = defaultdict(list)
+        for (semester, number), colour in sorted(listed.items()):
+            by_term[semester].append({"course_no": number, "color": colour})
+        tables[owner].body = {"terms": [{"semester": s, "courses": c} for s, c in by_term.items()]}
     return tables
 
 
