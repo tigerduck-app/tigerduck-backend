@@ -13,7 +13,7 @@ from server.academic_calendar.models import SemesterTerm
 from server.db import build_session_factory
 from server.push.reminders import ignored_courses
 from server.sync.merge import to_clock
-from server.sync.models import UserChangeLog, UserCourse, UserCourseTombstone
+from server.sync.models import UserAssignment, UserChangeLog, UserCourse, UserCourseTombstone
 from server.syncjobs.models import UserMoodleCourse
 from server.tests.test_pen_pal_shared import TERM, assignment, course, paired, read
 from server.tests.test_sync_course_roster import _login
@@ -222,6 +222,35 @@ async def test_a_course_dropped_in_an_earlier_term_and_taken_now_is_reminded_of(
         ))
         session.add(UserMoodleCourse(
             user_id=user_id, moodle_course_id=3, idnumber=f"1141{MATH}", full_name="", last_seen_at=now,
+        ))
+        await session.commit()
+        assert await ignored_courses(session, {user_id}, now) == {}
+
+
+async def test_an_older_moodle_course_the_term_still_uses_is_found_by_its_assignments(client) -> None:
+    """Until the next fetch they stay linked to the term's course the student
+    dropped, though the Moodle course names an earlier term."""
+    await _publish(client)
+    phone = await _login(client)
+    await _send(client, phone, [MATH, OTHER])
+    await _send(client, phone, [OTHER], [MATH])
+    async with _db(client) as session:
+        rows = {row.course_no: row for row in await session.scalars(select(UserCourse))}
+        user_id, now = rows[MATH].user_id, datetime.now(UTC)
+        for moodle_id, no in ((3, MATH), (4, OTHER)):
+            session.add(UserMoodleCourse(
+                user_id=user_id, moodle_course_id=moodle_id, idnumber=f"1141{no}", full_name="", last_seen_at=now,
+            ))
+            session.add(UserAssignment(
+                user_id=user_id, moodle_course_id=moodle_id, moodle_assignment_id=moodle_id, title="HW",
+                course_no=no, user_course_id=rows[no].id, moodle_semester="1141",
+            ))
+        await session.commit()
+        assert await ignored_courses(session, {user_id}, now) == {user_id: ({3}, {MATH})}
+
+        # Taken after all, under a row of its own.
+        session.add(UserCourse(
+            user_id=user_id, semester=TERM, course_key="other", course_no=MATH, course_name=MATH,
         ))
         await session.commit()
         assert await ignored_courses(session, {user_id}, now) == {}
