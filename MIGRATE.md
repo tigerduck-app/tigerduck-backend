@@ -32,6 +32,21 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.22.0
+
+- One migration runs on start, safe to run again: `c3a7e5d1f9b2` adds `withdrawn` to
+  `user_courses`, false on every stored row.
+- `POST /sync/courses/upload` takes an optional `withdrawn_courses`, and `/sync/full`
+  sends `withdrawn` on each course. Released apps send and read neither: a course
+  withdrawn from in the second round stays `dropped` for them.
+- Assignments of a course the student dropped this term are no longer reminded of.
+  Moodle keeps a withdrawn course, so until now they were.
+- `sync_jobs.cursor` still stays, unused.
+- No new settings.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  b9d3e7a1c5f2`, check out 4.21.0 and run `./start.sh`. The new column stays, and
+  4.21.0 works with it.
+
 ## Upgrading to 4.21.0
 
 - Two migrations run on start, each safe to run again:
