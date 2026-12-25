@@ -68,7 +68,7 @@ from server.course_announcements.models import (
     ItemKind,
     ItemState,
 )
-from server.db import in_array, session_scope
+from server.db import in_array, lift_timeouts, session_scope
 
 # Fields a stored change keeps that an extraction does not state, or states
 # only as a default an operator may have edited: the English text.
@@ -343,7 +343,9 @@ async def refresh_contradictions(
 async def refuse_approvals(session: AsyncSession, item_ids: Iterable[int]) -> None:
     """Have every approval of the items refused until `session`'s transaction
     ends (`lock_to_approve` in portal/app/routes/course_changes.py). Shared, so
-    that two stores never wait on each other here."""
+    that two stores never wait on each other here. The session idles while the
+    items are checked again elsewhere, so nothing times it out."""
+    await lift_timeouts(session)
     for item_id in item_ids:
         key = func.hashtextextended(f"course_announcement_item|{item_id}", 0)
         await session.execute(select(func.pg_advisory_xact_lock_shared(key)))

@@ -229,16 +229,16 @@ async def test_attach_body_detects_repost(prepared_engine: AsyncEngine) -> None:
     factory = async_sessionmaker(prepared_engine, expire_on_commit=False)
 
     original = ListRow(
-        external_id="910001",
+        external_id="930001",
         title="Same Title",
-        source_url="https://x/910001",
+        source_url="https://x/930001",
         raw_publisher="A",
         posted_at=None,
     )
     repost = ListRow(
-        external_id="910002",  # different external_id, same content
+        external_id="930002",  # different external_id, same content
         title="Same Title",
-        source_url="https://x/910002",
+        source_url="https://x/930002",
         raw_publisher="A",
         posted_at=None,
     )
@@ -254,7 +254,7 @@ async def test_attach_body_detects_repost(prepared_engine: AsyncEngine) -> None:
     async with factory() as session:
         first_id = (
             await session.execute(
-                Bulletin.__table__.select().where(Bulletin.external_id == "910001")
+                Bulletin.__table__.select().where(Bulletin.external_id == "930001")
             )
         ).first().id
         is_repost = await attach_body_and_dedup(session, first_id, "Shared body text.")

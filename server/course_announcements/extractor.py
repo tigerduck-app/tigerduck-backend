@@ -356,5 +356,6 @@ async def _store(
         # item by now waits for its course's lock, then finds the result and
         # refuses (`lock_to_approve` in portal/app/routes/course_changes.py).
         held = await refresh_contradictions(session, term, codes)
-        await refuse_approvals(rechecking, held)
+        if held:
+            await refuse_approvals(rechecking, held)
     return term, codes, held

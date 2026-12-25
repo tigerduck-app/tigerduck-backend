@@ -84,7 +84,9 @@ async def test_the_upload_schema_lists_only_the_v4_fields(client) -> None:
         name = body["schema"]["$ref"].rsplit("/", 1)[1]
         return set(spec["components"]["schemas"][name]["properties"])
 
-    assert fields("/v4/sync/courses/upload") == {"courses", "adds", "roster_terms"}
+    assert fields("/v4/sync/courses/upload") == {
+        "courses", "adds", "roster_terms", "withdrawn_courses",
+    }
     assert {"course_overrides", "force_keys"} <= fields("/v3/sync/courses/upload")
 
 

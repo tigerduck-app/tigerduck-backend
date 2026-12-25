@@ -62,6 +62,11 @@ class UserCourse(Base):
         default=EnrollmentStatus.enrolled.value,
         server_default="enrolled",
     )
+    # Whether a `dropped` course was withdrawn from in the second round
+    # (`server/sync/withdrawn_courses.py`).
+    withdrawn: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=sa.false(), default=False
+    )
     fetched_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
