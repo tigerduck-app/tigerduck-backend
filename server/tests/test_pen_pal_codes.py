@@ -270,18 +270,53 @@ async def test_a_request_that_arrives_after_its_withdrawal_is_never_shown(client
     assert (await read(client, a, code))["status"] == "gone"
 
 
-async def test_a_pairing_stands_when_the_code_is_taken_back_or_withdrawn_after_it(client) -> None:
+async def test_a_pairing_stands_when_the_code_is_taken_back_after_it(client) -> None:
     a, b, _ = await three(client)
     code = await issue(client, a)
     await ask_and_read(client, b, code["code"])
     await accept(client, a, code)
 
     await client.delete(f"{CODES}/{code['id']}", headers=a)
-    await post(client, WITHDRAW, b, code["code"])
     await issue(client, a)
 
     assert (await post(client, LOOK, b, code["code"])).json()["status"] == "paired"
     assert (await read(client, a, code))["status"] == "paired"
+    assert await pairings(client) == 1
+
+
+async def test_a_withdrawal_that_lands_after_the_accept_ends_the_pairing(client) -> None:
+    """The requester pressed Cancel as the owner pressed Accept: their app
+    withdraws only while it shows the wait, so they never saw the pairing."""
+    a, b, c = await three(client)
+    code = await issue(client, a)
+    await ask_and_read(client, b, code["code"])
+    await accept(client, a, code)
+
+    # Only the requester's: anyone else's changes nothing.
+    await post(client, WITHDRAW, a, code["code"])
+    await post(client, WITHDRAW, c, code["code"])
+    assert await pairings(client) == 1
+
+    for _ in range(2):
+        assert (await post(client, WITHDRAW, b, code["code"])).status_code == 204
+        assert await pairings(client) == 0
+
+    seen = await read(client, a, code)
+    assert (seen["status"], seen["pen_pal"]) == ("paired", None)
+    for who in (a, b):
+        assert (await client.get("/v4/pen-pals", headers=who)).json()["pen_pals"] == []
+
+
+async def test_a_late_withdrawal_leaves_a_pairing_made_with_another_code(client) -> None:
+    a, b, _ = await three(client)
+    first = await issue(client, a)
+    await ask_and_read(client, b, first["code"])
+    pen_pal = (await accept(client, a, first)).json()
+    await client.delete(f"/v4/pen-pals/{pen_pal['id']}", headers=a)
+    await pair(client, a, b)
+
+    await post(client, WITHDRAW, b, first["code"])
+
     assert await pairings(client) == 1
 
 

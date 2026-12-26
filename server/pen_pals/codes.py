@@ -285,10 +285,18 @@ async def ask(session: AsyncSession, user_id: uuid.UUID, code: str, limiter: Sli
 
 
 async def withdraw(session: AsyncSession, user_id: uuid.UUID, code: str) -> None:
-    """The student who asked takes the request back, which spends the code."""
+    """The student who asked takes the request back, which spends the code.
+
+    An app withdraws only while it shows the wait, so one that lands after
+    the owner accepted is from a student who never saw the pairing: it ends.
+    """
     row, _ = await _by_code(session, code)
-    if row is not None and row.requester_user_id == user_id and row.state == "asked":
+    if row is None or row.requester_user_id != user_id:
+        return
+    if row.state == "asked":
         row.state = "spent"
+    elif row.state == "paired" and row.pairing_id is not None:
+        await pairings.end(session, row.pairing_id)
 
 
 async def prune_pen_pal_codes(session_factory: async_sessionmaker[AsyncSession], settings: Settings) -> int:
