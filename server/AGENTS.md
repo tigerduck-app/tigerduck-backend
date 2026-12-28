@@ -104,6 +104,7 @@ server/
 │   ├── schedule_v3.py         # /v3/schedule/*
 │   ├── live_activities_v3.py  # /v3/live-activities/register
 │   ├── course_evaluations.py  # /v4/course-evaluations/captcha
+│   ├── departments.py         # /v4/departments: the student's department, double majors, minors
 │   ├── pen_pals.py            # /v4/pen-pals: pairing codes, the list, switches, ending,
 │   │                          #   the three reads
 │   └── settings_docs.py       # /v3/settings/*: the user's settings docs (revision CAS)
