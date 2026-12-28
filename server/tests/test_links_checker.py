@@ -478,7 +478,7 @@ class Pages:
         self.pages = list(pages)
         self.urls: list[str] = []
 
-    def __call__(self, url: str, allowed_hosts) -> Page:
+    def __call__(self, url: str, allowed_hosts, **_) -> Page:
         self.urls.append(url)
         page = self.pages.pop(0)
         if isinstance(page, CheckFailure):
@@ -708,7 +708,7 @@ async def test_a_check_that_raises_fails_its_link_and_the_tick_goes_on(
     await _add_link(factory, never)
     urls: list[str] = []
 
-    def raises_once(url, allowed_hosts):
+    def raises_once(url, allowed_hosts, **_):
         urls.append(url)
         if len(urls) == 1:
             raise httpx.InvalidURL("Invalid non-printable ASCII character in URL")
@@ -829,7 +829,7 @@ async def test_a_check_runs_the_fetch_in_a_thread_with_the_allowed_hosts(
 
     seen = {}
 
-    def fake_fetch(url, allowed_hosts):
+    def fake_fetch(url, allowed_hosts, **_):
         seen["thread"] = threading.current_thread()
         seen["allowed"] = allowed_hosts
         return _page()

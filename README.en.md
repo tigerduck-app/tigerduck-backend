@@ -317,6 +317,7 @@ All v3 routes use `Authorization: Bearer <JWT>` unless noted below.
 | Method | Path | Purpose | Auth |
 |---|---|---|---|
 | `GET` | `/v3/calendar/semesters` | Term dates and school holidays (ETag) | none |
+| `GET` | `/v3/calendar/school-events` | The events of the school's published calendar, read from NTUST every 6 hours (ETag) | none; JWT once `feeds_require_session` is on |
 | `GET` | `/v3/calendar/course-changes?term=` | A term's course changes, whole (the current term by default), each with the class days the server resolved (ETag) | none; JWT once `feeds_require_session` is on, and then it lists no change |
 | `POST` | `/v3/calendar/course-changes` | The changes of the courses the body lists, with a version | JWT |
 | `GET` | `/v3/sync/holiday-overrides` | The user's holiday exceptions ("Still have class?") | JWT |

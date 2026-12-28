@@ -86,8 +86,9 @@ server/
 │                              #   (models, schemas, terms.py: the current term and
 │                              #   the days a term runs on, as the apps take them;
 │                              #   changes.py: the course changes with their class
-│                              #   days, for the feed and the class pushes); the
-│                              #   portal writes course changes
+│                              #   days, for the feed and the class pushes;
+│                              #   school_events.py: the school's published calendar);
+│                              #   the portal writes course changes
 ├── routes/
 │   ├── auth.py                # /v3/auth/*
 │   ├── user_devices.py        # /v3/devices/*
@@ -95,7 +96,7 @@ server/
 │   ├── sync_jobs.py           # /v3/admin/sync-policies
 │   ├── overrides.py           # /v3/sync/{courses,assignments}/{id}/override
 │   ├── holiday_overrides.py   # /v3/sync/holiday-overrides
-│   ├── academic_calendar.py   # /v3/calendar/*: semesters, course-changes (GET whole term, POST by course)
+│   ├── academic_calendar.py   # /v3/calendar/*: semesters, school-events, course-changes (GET whole term, POST by course)
 │   ├── course_catalog.py      # /v3/course-catalog/{semester}
 │   ├── links.py               # /links/{name} (public, unversioned) + admin router
 │   ├── custom_push.py         # /admin/custom-push: the portal's custom push
@@ -472,7 +473,7 @@ into the backend container via `docker-compose.yml`.
   deadlock with the other student's account deletion as a student's own
   ending can; the operator runs it again. No portal route returns the
   `pen_pals` settings document.
-- Course changes and bulletins need a session once the system setting
+- Course changes, bulletins and the school's calendar events need a session once the system setting
   `feeds_require_session` is on (`server/feed_access.py`, tigerduck-app
   `docs/decisions/0033`). Their GETs take `feed_session`
   (`auth/dependencies.py`): no `Authorization` is served as before while

@@ -42,6 +42,7 @@ CODES = {
     "too_many_stored_courses": "The account holds as many courses as one may.",
     "too_many_assignments": "The account holds as many assignments as one may.",
     "course_catalog_not_found": "No course catalog for this term.",
+    "school_events_not_found": "No school calendar has been read yet.",
     "clock_ahead": "The hlc is ahead of the server's clock.",
     "login_conflict_retry": "Another sign-in won a race; try again.",
     "settings_conflict": "The settings document changed since base_revision.",
