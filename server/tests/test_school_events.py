@@ -5,6 +5,7 @@ are stand-ins; no test reaches a real host."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -23,6 +24,7 @@ from server.links.rules import Page
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
+FIXTURES = Path(__file__).parent / "fixtures"
 PATH = "/v4/calendar/school-events"
 PAGE_URL = "https://www.academic.ntust.edu.tw/p/404-1048-78935.php"
 FILE_URL = "https://www.academic.ntust.edu.tw/var/file/115.ics"
@@ -73,6 +75,24 @@ async def test_an_event_keeps_its_title_whole_days_and_inclusive_end() -> None:
         {"id": "midterm", "title": "期中考試", "start": "2026-11-02", "end": "2026-11-06"},
         {"id": "day", "title": "補行上課, 全校", "start": "2026-09-20", "end": "2026-09-20"},
     ]
+
+
+async def test_the_schools_own_file_is_read() -> None:
+    """Two events of 115's file as published, their HTML shortened."""
+    events = parse_events((FIXTURES / "school_calendar_115.ics").read_bytes().decode())
+    assert [(e["title"], e["start"], e["end"]) for e in events] == [
+        ("研究所新生註冊截止", "2026-08-20", "2026-08-20"),
+        (
+            "1.研究所舊生及大學部新、舊生註冊截止 2.前一學期研究所畢業生完成離校手續截止日 3.暑假結束",
+            "2026-08-31",
+            "2026-08-31",
+        ),
+    ]
+
+
+async def test_a_quoted_parameter_may_hold_a_colon() -> None:
+    [event] = parse_events(_ics('DTSTART:20260920\r\nSUMMARY;ALTREP="cid:a;b@ntust":校慶: 停課'))
+    assert event["title"] == "校慶: 停課"
 
 
 async def test_a_time_is_taken_as_its_taipei_day() -> None:
