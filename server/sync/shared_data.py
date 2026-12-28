@@ -17,6 +17,7 @@ from server.sync.models import (
     UserCourseOverride,
     UserCourseRoster,
     UserCourseTombstone,
+    UserDepartment,
     UserSemesterReset,
 )
 
@@ -35,6 +36,8 @@ async def delete_shared_data(
     shape of DELETE /sync/courses), so clients that later poll /changes drop
     their copies. Course overrides go with their courses by ON DELETE
     CASCADE; tombstones are server-side bookkeeping with no changelog type.
+    The student's departments go with the courses: the apps send both from
+    the school, under the class table's switch.
     Assignment marks dropped on their own get no entry: both apps read marks
     from /sync/full only."""
     if not (courses or assignment_marks or assignments):
@@ -44,7 +47,9 @@ async def delete_shared_data(
     state = await lock_sync_state(session, user_id)
     entries: list[tuple[str, str, dict | None]] = []
     if courses:
-        for model in (UserCourseOverride, UserCourseTombstone, UserSemesterReset, UserCourseRoster):
+        for model in (
+            UserCourseOverride, UserCourseTombstone, UserSemesterReset, UserCourseRoster, UserDepartment,
+        ):
             await session.execute(delete(model).where(model.user_id == user_id))
         rows = (
             await session.execute(
@@ -91,6 +96,7 @@ async def count_shared_data(session: AsyncSession, user_id: uuid.UUID) -> list[t
         ("Course colors", count(UserCourseOverride, UserCourseOverride.color_hex.is_not(None))),
         ("Custom course names", count(UserCourseOverride, UserCourseOverride.custom_names.is_not(None), named)),
         ("Assignments", count(UserAssignment)),
+        ("Departments", count(UserDepartment)),
         ("Tombstones", count(UserCourseTombstone)),
     )
     return [(label, (await session.execute(q)).scalar_one()) for label, q in queries]

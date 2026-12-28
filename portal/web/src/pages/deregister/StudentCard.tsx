@@ -47,7 +47,7 @@ const GROUPS: [string, string[]][] = [
   ["Devices", ["user_devices", "device_active_days", "device_list_members"]],
   [
     "Settings and school account",
-    ["users", "user_settings_documents", "external_accounts", "external_account_credentials"],
+    ["users", "user_departments", "user_settings_documents", "external_accounts", "external_account_credentials"],
   ],
 ];
 const GROUPED = new Set(GROUPS.flatMap(([, tables]) => tables));

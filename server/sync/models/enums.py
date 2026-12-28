@@ -16,6 +16,10 @@ class AssignmentLocalStatus(StrEnum):
     locally_completed = "locally_completed"
     ignored = "ignored"
     archived = "archived"
+class DepartmentKind(StrEnum):
+    major = "major"
+    double_major = "double_major"
+    minor = "minor"
 class SubscriptionMode(StrEnum):
     and_ = "AND"
     or_ = "OR"

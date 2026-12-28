@@ -69,7 +69,7 @@ CODES = {
     "own_code": "This is your own pairing code.",
     "request_gone": "The request to pair is no longer there.",
     "already_pen_pals": "You are already pen pals.",
-    "sync_off": "Pairing needs TigerSync and course sync on.",
+    "sync_off": "This needs TigerSync and course sync on.",
     "pen_pal_unavailable": "The other student cannot pair now.",
     "pen_pal_limit": "One of you has 50 pen pals already.",
     "pen_pal_not_found": "No such pen pal.",
