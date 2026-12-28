@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import ColumnElement, delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from server.auth.models import UserDevice
 from server.sync.changelog import append_change, lock_sync_state
 from server.sync.models import (
     UserAssignment,
@@ -17,8 +18,20 @@ from server.sync.models import (
     UserCourseOverride,
     UserCourseRoster,
     UserCourseTombstone,
+    UserDepartment,
     UserSemesterReset,
 )
+
+
+def syncing_devices(user_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
+    """The student's devices whose own TigerSync switch is on, which shared
+    data is kept for. An operator's override (`admin_sync_overrides`) neither
+    keeps data nor brings it back (Q56)."""
+    return (
+        UserDevice.user_id == user_id,
+        UserDevice.deleted_at.is_(None),
+        UserDevice.cloud_sync_enabled.is_(True),
+    )
 
 
 async def delete_shared_data(
@@ -35,6 +48,8 @@ async def delete_shared_data(
     shape of DELETE /sync/courses), so clients that later poll /changes drop
     their copies. Course overrides go with their courses by ON DELETE
     CASCADE; tombstones are server-side bookkeeping with no changelog type.
+    The student's departments go with the courses: the apps send both from
+    the school, under the class table's switch.
     Assignment marks dropped on their own get no entry: both apps read marks
     from /sync/full only."""
     if not (courses or assignment_marks or assignments):
@@ -44,7 +59,9 @@ async def delete_shared_data(
     state = await lock_sync_state(session, user_id)
     entries: list[tuple[str, str, dict | None]] = []
     if courses:
-        for model in (UserCourseOverride, UserCourseTombstone, UserSemesterReset, UserCourseRoster):
+        for model in (
+            UserCourseOverride, UserCourseTombstone, UserSemesterReset, UserCourseRoster, UserDepartment,
+        ):
             await session.execute(delete(model).where(model.user_id == user_id))
         rows = (
             await session.execute(
@@ -91,6 +108,7 @@ async def count_shared_data(session: AsyncSession, user_id: uuid.UUID) -> list[t
         ("Course colors", count(UserCourseOverride, UserCourseOverride.color_hex.is_not(None))),
         ("Custom course names", count(UserCourseOverride, UserCourseOverride.custom_names.is_not(None), named)),
         ("Assignments", count(UserAssignment)),
+        ("Departments", count(UserDepartment)),
         ("Tombstones", count(UserCourseTombstone)),
     )
     return [(label, (await session.execute(q)).scalar_one()) for label, q in queries]

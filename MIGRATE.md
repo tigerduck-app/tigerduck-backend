@@ -32,6 +32,19 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.23.0
+
+- One migration runs on start, safe to run again: `a6d2f8b4c1e7` adds
+  `user_departments`, empty until an app that reads the student's department sends it
+  to `PATCH /v4/departments`. Released apps do not.
+- `sync_jobs.cursor` still stays, unused.
+- No new settings.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  c3a7e5d1f9b2`, empty the table with `docker compose exec -T postgres psql -U
+  tigerduck -d tigerduck -c 'TRUNCATE user_departments'`, check out 4.22.0 and run
+  `./start.sh`. 4.22.0 leaves the table alone, so it would keep the rows of a student
+  who stops syncing; the apps send them again after the next upgrade.
+
 ## Upgrading to 4.22.0
 
 - One migration runs on start, safe to run again: `c3a7e5d1f9b2` adds `withdrawn` to

@@ -10,6 +10,7 @@ from .enums import (
     ChangeEntityType,
     ChangeOperation,
     CourseSource,
+    DepartmentKind,
     EnrollmentStatus,
     SETTINGS_NAMESPACES,
     SubscriptionMode,
@@ -24,6 +25,9 @@ from .courses import (
 from .assignments import (
     UserAssignment,
     UserAssignmentOverride,
+)
+from .departments import (
+    UserDepartment,
 )
 from .settings import (
     UserSettingsDocument,
@@ -45,6 +49,7 @@ __all__ = [
     "ChangeEntityType",
     "ChangeOperation",
     "CourseSource",
+    "DepartmentKind",
     "EnrollmentStatus",
     "SETTINGS_NAMESPACES",
     "SubscriptionMode",
@@ -56,6 +61,7 @@ __all__ = [
     "UserCourseOverride",
     "UserCourseRoster",
     "UserCourseTombstone",
+    "UserDepartment",
     "UserSemesterReset",
     "UserSettingsDocument",
     "UserSyncState",

@@ -424,6 +424,7 @@ function preview(studentId: string, b: InterventionBody): InterventionPreview {
           { label: "Course colors", count: 8 },
           { label: "Custom course names", count: 3 },
           { label: "Assignments", count: 41 },
+          { label: "Departments", count: 1 },
           { label: "Tombstones", count: 5 },
         ],
         notifies: false,
