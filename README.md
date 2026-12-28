@@ -317,6 +317,7 @@ TIGERDUCK_LLM_MODEL=qwen3.5-9b
 | Method | Path | 用途 | 認證 |
 |---|---|---|---|
 | `GET` | `/v3/calendar/semesters` | 學期起訖與校曆假日（ETag） | 無 |
+| `GET` | `/v3/calendar/school-events` | 學校公告的行事曆活動，每六小時從教務處讀取（ETag） | 無；`feeds_require_session` 開啟後 JWT |
 | `GET` | `/v3/calendar/course-changes?term=` | 一個學期的全部課程異動（預設為目前學期），各附伺服器算出的上課日（ETag） | 無；`feeds_require_session` 開啟後 JWT，且不再列出異動 |
 | `POST` | `/v3/calendar/course-changes` | body 列出課號，回傳這些課的異動與版本 | JWT |
 | `GET` | `/v3/sync/holiday-overrides` | 使用者的假日例外（「還要上課？」） | JWT |

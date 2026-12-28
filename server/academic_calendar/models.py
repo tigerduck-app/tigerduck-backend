@@ -18,6 +18,9 @@ Tables
   term (`course_no` as in `user_courses`), recorded in the portal: a
   cancelled class, a new room, start or end time, an assessment, an online
   class, or a note.
+* `school_calendars` — the events of the calendar file the school publishes
+  for an academic year (`school_events.py`), which the apps list and which
+  decide nothing about classes.
 """
 
 from __future__ import annotations
@@ -111,6 +114,21 @@ class AcademicHoliday(Base):
     __table_args__ = (
         CheckConstraint("end_date >= start_date", name="chk_holiday_range"),
         Index("ix_academic_holidays_start", "start_date"),
+    )
+
+
+class SchoolCalendar(Base):
+    """An academic year's published events. A refresh writes the row only when
+    they changed. Keep in step with `d4b8e6f2a1c9_school_calendars.py`."""
+
+    __tablename__ = "school_calendars"
+
+    # ROC, as in a term's code: 115 runs from August 2026.
+    academic_year: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    # `SchoolEventOut` rows in the file's order.
+    events: Mapped[list] = mapped_column(JSONB)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
     )
 
 

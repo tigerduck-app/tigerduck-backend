@@ -46,7 +46,9 @@ from server.tests.test_settings_api import bearer, do_login
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 CHANGES = "/v4/calendar/course-changes"
-GETS = (CHANGES, "/v4/bulletins", "/v4/bulletins/taxonomy", "/v4/bulletins/1")
+GETS = (
+    CHANGES, "/v4/bulletins", "/v4/bulletins/taxonomy", "/v4/bulletins/1", "/v4/calendar/school-events"
+)
 
 
 async def _require_session(session, on: bool = True) -> None:

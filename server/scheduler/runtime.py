@@ -15,6 +15,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from server.academic_calendar.school_events import refresh_school_events
 from server.admin_audit import prune_admin_audit_log
 from server.auth.retention import (
     prune_crash_reports,
@@ -183,6 +184,9 @@ def build_scheduler(
     * `course_catalog_refresh` — fetch the course catalog from NTUST every
       `course_catalog_refresh_interval_minutes`, first one interval after
       start (not at all with it set to 0).
+    * `school_events_refresh` — read the school's published calendar every
+      `school_events_refresh_interval_minutes`, first at startup (not at all
+      with it set to 0).
 
     Passing `llm=None` (the default) builds the real OpenAI-compatible
     provider; tests inject `RecordingProvider` to stay offline.
@@ -444,6 +448,20 @@ def build_scheduler(
             course_catalog_refresh,
             trigger=IntervalTrigger(minutes=settings.course_catalog_refresh_interval_minutes),
             id="course_catalog_refresh",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=600,
+        )
+    if settings.school_events_refresh_interval_minutes > 0:
+
+        async def school_events_refresh() -> None:
+            await refresh_school_events(session_factory, settings)
+
+        scheduler.add_job(
+            school_events_refresh,
+            trigger=IntervalTrigger(minutes=settings.school_events_refresh_interval_minutes),
+            id="school_events_refresh",
+            next_run_time=datetime.now(UTC),
             max_instances=1,
             coalesce=True,
             misfire_grace_time=600,

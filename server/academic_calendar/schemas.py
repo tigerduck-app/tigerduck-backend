@@ -50,6 +50,24 @@ class AcademicCalendarResponse(BaseModel):
     holidays: list[HolidayOut]
 
 
+class SchoolEventOut(BaseModel):
+    """One event of the school's published calendar, always whole days."""
+
+    #: Stable while the school keeps the event; opaque.
+    id: str
+    #: As the school wrote it, in Chinese.
+    title: str
+    start: date
+    #: Inclusive last day; a single-day event has start == end.
+    end: date
+
+
+class SchoolEventsResponse(BaseModel):
+    #: ROC academic year, 115 from August 2026.
+    academic_year: int
+    events: list[SchoolEventOut]
+
+
 class CourseChangeOut(BaseModel):
     """One change to a course's classes. Dates are Taipei school days, times
     `HH:mm` in Taipei; `class_days` are the days it applies to, resolved

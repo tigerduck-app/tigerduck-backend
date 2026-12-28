@@ -32,6 +32,21 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.24.0
+
+- One migration runs on start, safe to run again: `d4b8e6f2a1c9` adds
+  `school_calendars`, the events of the school's published calendar per academic year.
+- The new `school_events_refresh` job reads that calendar from the academic affairs
+  office's page, the `ntust-calendar` link's target, at start and every
+  `TIGERDUCK_SCHOOL_EVENTS_REFRESH_INTERVAL_MINUTES` (360; 0 turns it off).
+  `GET /v4/calendar/school-events` serves it as the bulletin GETs are served
+  (`feeds_require_session`), and answers 404 `school_events_not_found` until the first read. Released apps read the school's file
+  themselves.
+- `sync_jobs.cursor` still stays, unused.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  a6d2f8b4c1e7`, check out 4.23.0 and run `./start.sh`. The table stays, and 4.23.0
+  leaves it alone.
+
 ## Upgrading to 4.23.0
 
 - One migration runs on start, safe to run again: `a6d2f8b4c1e7` adds

@@ -2,7 +2,9 @@
 
 `/semesters` is public: terms and holidays are the school's published
 calendar, and an app that is not signed in still shows a class table from
-cache and has to know not to ring on a holiday.
+cache and has to know not to ring on a holiday. `/school-events`, the events
+of the calendar the school publishes for people to read, takes `feed_session`
+as bulletins do.
 
 Course changes need a session (tigerduck-app docs/decisions/0033). A session
 asks with `POST /course-changes`, naming its courses in the body. The GET is
@@ -22,7 +24,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 
 from server.academic_calendar.changes import LISTED_KINDS, as_note, load_course_changes
-from server.academic_calendar.models import AcademicHoliday, SemesterTerm
+from server.academic_calendar.models import AcademicHoliday, SchoolCalendar, SemesterTerm
+from server.academic_calendar.school_events import academic_year
 from server.academic_calendar.schemas import (
     AcademicCalendarResponse,
     CourseChangeOut,
@@ -30,6 +33,7 @@ from server.academic_calendar.schemas import (
     CourseChangesQuery,
     CourseChangesResponse,
     HolidayOut,
+    SchoolEventsResponse,
     SemesterOut,
 )
 from server.academic_calendar.terms import current_term_code
@@ -46,6 +50,8 @@ _TAIPEI = ZoneInfo("Asia/Taipei")
 # As the semesters feed: an operator edit reaches devices the same day, and a
 # launch-time fetch on every device is no thundering herd.
 _CACHE_CONTROL = "public, max-age=300"
+# The same for every session, so a cache between must not hand it to one without.
+_SESSION_CACHED = "private, no-cache"
 # An answer to a session is that caller's.
 _PRIVATE = "private, no-store"
 
@@ -133,6 +139,30 @@ async def get_academic_calendar(
     response.headers["ETag"] = etag
     response.headers["Cache-Control"] = cache_control
     return payload
+
+
+@router.get("/school-events", response_model=SchoolEventsResponse)
+async def get_school_events(
+    request: Request, response: Response, session: SessionDep, auth: FeedSessionDep
+) -> SchoolEventsResponse | Response:
+    """The published calendar of the current academic year, or of the newest
+    one before it while its own has not been read. 404 before any was."""
+    calendar = await session.scalar(
+        select(SchoolCalendar)
+        .where(SchoolCalendar.academic_year <= academic_year(datetime.now(UTC)))
+        .order_by(SchoolCalendar.academic_year.desc())
+        .limit(1)
+    )
+    if calendar is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="school_events_not_found")
+    etag = f'W/"{calendar.academic_year}-{calendar.updated_at.timestamp():.6f}"'
+    headers = {"ETag": etag, "Cache-Control": _SESSION_CACHED}
+    if not_modified(request.headers.get("if-none-match"), etag):
+        return Response(
+            status_code=status.HTTP_304_NOT_MODIFIED, headers={**headers, "Vary": "Authorization"}
+        )
+    response.headers.update(headers)
+    return SchoolEventsResponse(academic_year=calendar.academic_year, events=calendar.events)
 
 
 async def _term_code(session: SessionDep, term: str | None) -> str:

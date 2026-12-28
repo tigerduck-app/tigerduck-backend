@@ -339,7 +339,7 @@ async def test_test_now_checks_records_and_audits(admin_client, client, monkeypa
         client, "ntust-calendar", expectations=[{"type": "status", "equals": 200}]
     )
     monkeypatch.setattr(
-        checker, "fetch", lambda url, hosts: Page(status=503, final_url=url, body="")
+        checker, "fetch", lambda url, hosts, **_: Page(status=503, final_url=url, body="")
     )
 
     try:
@@ -369,7 +369,7 @@ async def test_test_now_writes_its_result_and_audit_row_in_one_transaction(
 
     await _add(client, "ntust-calendar", expectations=[{"type": "status", "equals": 200}])
     monkeypatch.setattr(
-        checker, "fetch", lambda url, hosts: Page(status=503, final_url=url, body="")
+        checker, "fetch", lambda url, hosts, **_: Page(status=503, final_url=url, body="")
     )
     # An audit row the database refuses: the check's result must go with it.
     monkeypatch.setattr(

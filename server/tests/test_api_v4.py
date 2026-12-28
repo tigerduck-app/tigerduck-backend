@@ -51,6 +51,7 @@ V4_ROUTES = {
     ("GET", "/v4/bulletin-subscriptions"),
     ("PUT", "/v4/bulletin-subscriptions"),
     ("GET", "/v4/calendar/semesters"),
+    ("GET", "/v4/calendar/school-events"),
     ("GET", "/v4/calendar/course-changes"),
     ("POST", "/v4/calendar/course-changes"),
     ("GET", "/v4/course-catalog/{semester}"),
