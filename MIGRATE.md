@@ -40,10 +40,10 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - `sync_jobs.cursor` still stays, unused.
 - No new settings.
 - Rollback: `docker compose run --rm --no-deps backend alembic stamp
-  c3a7e5d1f9b2`, empty the table with `docker compose exec -T postgres psql -U
-  tigerduck -d tigerduck -c 'TRUNCATE user_departments'`, check out 4.22.0 and run
-  `./start.sh`. 4.22.0 leaves the table alone, so it would keep the rows of a student
-  who stops syncing; the apps send them again after the next upgrade.
+  c3a7e5d1f9b2`, check out 4.22.0 and run `./start.sh`. Once 4.22.0 runs, empty the
+  table with `docker compose exec -T postgres psql -U tigerduck -d tigerduck -c
+  'TRUNCATE user_departments'`: 4.22.0 leaves it alone, so it would keep the rows of a
+  student who stops syncing. The apps send them again after the next upgrade.
 
 ## Upgrading to 4.22.0
 
