@@ -770,7 +770,10 @@ async def _cleanup_orphaned_sync_data(
                 UserDevice.user_id == user_id,
                 UserDevice.deleted_at.is_(None),
                 UserDevice.cloud_sync_enabled.is_(True),
-            )
+            ),
+            # The caller read its device before it took the sync lock, and the
+            # switches may have changed while it waited.
+            execution_options={"populate_existing": True},
         )
     ).scalars().all()
 

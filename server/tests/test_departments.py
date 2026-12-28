@@ -6,8 +6,11 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from server.auth.models import UserDevice
+from server.sync import changelog
+from server.sync.changelog import lock_sync_state
 from server.sync.models import UserDepartment
 from server.tests.test_api_v4 import bearer, login
 
@@ -96,3 +99,29 @@ async def test_the_last_device_to_stop_syncing_the_class_table_deletes_them(clie
     late = await client.patch(URL, headers=bearer(first), json={"major": "資訊工程系"})
     assert (late.status_code, late.json()["error"]) == (409, "sync_off")
     assert await stored(client, first) == set()
+
+
+async def test_a_device_that_turned_the_class_table_on_meanwhile_keeps_the_data(client, monkeypatch) -> None:
+    """The device's own switch goes on while another of its requests, which
+    read the device before, waits for the sync lock."""
+    session = await login(client)
+    await send(client, session, {"major": "資訊工程系"})
+    mine = UserDevice.client_device_id == "iphone-B11015000"
+
+    async def switch(on: bool) -> None:
+        async with client.app.state.session_factory() as db:
+            await db.execute(update(UserDevice).where(mine).values(sync_courses=on))
+            await db.commit()
+
+    await switch(False)
+
+    async def waited(db, user_id):
+        await switch(True)
+        return await lock_sync_state(db, user_id)
+
+    monkeypatch.setattr(changelog, "lock_sync_state", waited)
+    response = await client.patch(
+        "/v4/devices/iphone-B11015000/preferences", headers=bearer(session), json={"locale": "en"}
+    )
+    assert response.status_code == 200, response.text
+    assert await stored(client, session) == {("major", "資訊工程系")}
