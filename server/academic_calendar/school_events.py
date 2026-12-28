@@ -39,6 +39,8 @@ MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_EVENTS = 1000
 
 _YEAR = re.compile(r"(?<!\d)\d{3}(?!\d)")
+# RFC 5545 section 3.1: a name, parameters whose quoted values may hold a colon, then the value.
+_PROPERTY = re.compile(r'([^:;]++)(?:"[^"]*"|[^":])*+:(.*)')
 _ESCAPED = re.compile(r"\\([\\;,nN])")
 
 Fetch = Callable[[str], Awaitable[Page]]
@@ -80,10 +82,8 @@ def parse_events(ics: str) -> list[dict[str, str]]:
             if event is not None:
                 events.append(event)
             fields = None
-        elif fields is not None:
-            # A property may carry parameters: `SUMMARY;LANGUAGE=zh-tw:`.
-            name, _, value = line.partition(":")
-            fields.setdefault(name.partition(";")[0].upper(), value)
+        elif fields is not None and (found := _PROPERTY.match(line)):
+            fields.setdefault(found[1].upper(), found[2])
     return events
 
 
