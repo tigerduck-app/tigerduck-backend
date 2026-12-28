@@ -367,6 +367,11 @@ class Settings(BaseSettings):
     # run after 05:00 Taipei time.
     course_catalog_refresh_interval_minutes: int = Field(default=120, ge=0)
 
+    # --- School calendar (`/v4/calendar/school-events`) ---
+    # How often the school's published calendar is read again, first at
+    # start; 0 turns it off.
+    school_events_refresh_interval_minutes: int = Field(default=360, ge=0)
+
     # --- Course announcements (server/course_announcements/) ---
     # The classifier service (deploy/launchd/ai.tigerduck.classifier.plist),
     # e.g. http://host.docker.internal:40002. Empty turns course announcements

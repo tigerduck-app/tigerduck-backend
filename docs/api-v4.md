@@ -37,13 +37,14 @@ On every Bearer endpoint: 401 `missing_bearer_token`, `invalid_access_token` or 
 | 25 | GET `/bulletin-subscriptions` | Bearer | | `items[{id, name, orgs, tags, mode, enabled, revision}]` | 400 `device_id_required` | iOS |
 | 26 | PUT `/bulletin-subscriptions` | Bearer | `rules[{name, orgs, tags, mode, enabled}]` | `items`; every rule re-created with a new id | 400 | iOS |
 | 27 | GET `/calendar/semesters` | none, ETag | | terms, holidays | 304 | iOS, Mac |
+| 27a | GET `/calendar/school-events` | feed session, ETag | | `academic_year, events[{id, title, start, end}]`, whole days, `end` inclusive | 304, 404 `school_events_not_found` | iOS, Mac |
 | 28 | GET `/calendar/course-changes?term&kinds` | feed session, ETag | | `term, changes` | 304, 404 `term_not_found` | released apps |
 | 28a | POST `/calendar/course-changes` | Bearer | `term?, kinds, courses, version?` | `term, version, unchanged, changes` | 400 `too_many_courses`, 404 `term_not_found` | iOS, Mac |
 | 29 | GET `/course-catalog/{semester}?language` | Bearer, ETag, gzip | | snapshot | 304, 404 `course_catalog_not_found` | iOS, Mac |
 
 Unversioned and untouched: `/ping`, `/links/{name}`, `/.well-known/tigerduck/tls-pins.json`.
 
-**Feed session (22 to 24, 28).** These need a session once the `feeds_require_session` system setting is on (tigerduck-app `docs/decisions/0033`). While it is off, a request without `Authorization` is answered as before, for the apps released before they sent one; a request with one is checked as on any Bearer endpoint, so a bad token is 401 in both states. Both kinds of answer carry `Vary: Authorization`. While it is on, a request without `Authorization` gets 401 `missing_bearer_token`, and 28 lists no change to a session, which asks with 28a.
+**Feed session (22 to 24, 27a, 28).** These need a session once the `feeds_require_session` system setting is on (tigerduck-app `docs/decisions/0033`). While it is off, a request without `Authorization` is answered as before, for the apps released before they sent one; a request with one is checked as on any Bearer endpoint, so a bad token is 401 in both states. Both kinds of answer carry `Vary: Authorization`. While it is on, a request without `Authorization` gets 401 `missing_bearer_token`, and 28 lists no change to a session, which asks with 28a.
 
 **Course changes by course (28a).** A session names the term and lists course numbers in the body, where the request log does not see them, and gets those courses' changes in the shape of 28, `kinds` as a list. `term` left out means the current term, and the answer says which. At most 2000 course numbers, else 400 `too_many_courses`; a number the term has no change for adds nothing. `version` covers the term, the kinds, the listed courses and their changes: a request that names the version it holds is answered `unchanged: true` with no changes while it still stands. The answer is `Cache-Control: private, no-store`.
 
@@ -57,7 +58,7 @@ Protocol 2 is implied on `/v4`: the header is ignored, every write that takes a 
 
 | v3 | v4 | Change |
 |---|---|---|
-| 1, 2, 4–8, 14, 18, 19, 21–24, 27–29, 28a | same path under `/v4` | envelope only |
+| 1, 2, 4–8, 14, 18, 19, 21–24, 27–29, 27a, 28a | same path under `/v4` | envelope only |
 | 3 auth/credentials | same | changed |
 | 20 schedule/sync | same | envelope only; the client skips unchanged lists |
 | 11 courses/upload | same | changed |
@@ -156,7 +157,7 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 | 400 | `device_id_required`, `moodle_token_required`, `too_many_courses` |
 | 401 | `missing_bearer_token`, `invalid_access_token`, `session_revoked`, `session_user_mismatch`, `invalid_refresh_token`, `refresh_token_expired`, `moodle_verification_failed` |
 | 403 | `account_suspended`, `device_secret_invalid`, `class_table_frozen`, `not_allowed` |
-| 404 | `not_found`, `device_not_found`, `course_not_found`, `assignment_not_found`, `holiday_not_found`, `settings_document_not_found`, `subscription_not_found`, `bulletin_not_found`, `term_not_found`, `course_catalog_not_found`, `code_not_found`, `pen_pal_not_found` |
+| 404 | `not_found`, `device_not_found`, `course_not_found`, `assignment_not_found`, `holiday_not_found`, `settings_document_not_found`, `subscription_not_found`, `bulletin_not_found`, `term_not_found`, `course_catalog_not_found`, `school_events_not_found`, `code_not_found`, `pen_pal_not_found` |
 | 405 | `method_not_allowed` (a route this method does not take) |
 | 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions), `sync_off`, `pen_pal_limit`, `pen_pal_unavailable`, `already_pen_pals`, `own_code`, `request_gone`, `paused` |
 | 410 | `api_retired` (+`current_api`), `app_version_retired` |

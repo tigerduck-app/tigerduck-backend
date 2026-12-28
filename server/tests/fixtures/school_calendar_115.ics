@@ -1,0 +1,73 @@
+BEGIN:VCALENDAR
+PRODID:-//Microsoft Corporation//Outlook 16.0 MIMEDIR//EN
+VERSION:2.0
+METHOD:PUBLISH
+X-CALSTART:20260801T000000
+X-CALEND:20270801T000000
+X-WR-RELCALID:{00000018-A858-15A1-314A-229E8E0A396C}
+X-WR-CALNAME:115
+BEGIN:VEVENT
+CLASS:PUBLIC
+CREATED:20260423T084749Z
+DESCRIPTION: \n
+DTEND;VALUE=DATE:20260821
+DTSTAMP:20260428T062119Z
+DTSTART;VALUE=DATE:20260820
+LAST-MODIFIED:20260428T061932Z
+PRIORITY:5
+SEQUENCE:0
+SUMMARY;LANGUAGE=zh-tw:研究所新生註冊截止
+TRANSP:TRANSPARENT
+UID:040000008200E00074C5B7101A82E00800000000606B6AEB40D3DC01000000000000000
+	0100000000E74FB1995202D4DA60A4291ADBF1A55
+X-ALT-DESC;FMTTYPE=text/html:<html xmlns:v="urn:schemas-microsoft-com:vml" 
+	xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-mic
+	rosoft-com:office:word" xmlns:m="http://schemas.microsoft.com/office/2004/
+	12/omml" xmlns="http://www.w3.org/TR/REC-html40"><head><meta http-equiv=Co
+	63C1" vlink="#954F72" style='tab-interval:24.0pt\;word-wrap:break-word\;te
+	xt-justify-trim:punctuation'><div class=WordSection1><p class=MsoNormal><s
+	pan lang=EN-US><o:p>&nbsp\;</o:p></span></p></div></body></html>
+X-MICROSOFT-CDO-BUSYSTATUS:FREE
+X-MICROSOFT-CDO-IMPORTANCE:1
+X-MICROSOFT-DISALLOW-COUNTER:FALSE
+X-MS-OLK-CONFTYPE:0
+BEGIN:VALARM
+TRIGGER:-PT1080M
+ACTION:DISPLAY
+DESCRIPTION:Reminder
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+CLASS:PUBLIC
+CREATED:20260423T084922Z
+DESCRIPTION: \n
+DTEND;VALUE=DATE:20260901
+DTSTAMP:20260428T062119Z
+DTSTART;VALUE=DATE:20260831
+LAST-MODIFIED:20260423T084922Z
+PRIORITY:5
+SEQUENCE:0
+SUMMARY;LANGUAGE=zh-tw:1.研究所舊生及大學部新、舊生註冊截
+	止 2.前一學期研究所畢業生完成離校手續截止日 3.暑假
+	結束
+TRANSP:TRANSPARENT
+UID:040000008200E00074C5B7101A82E00800000000104AF92241D3DC01000000000000000
+	0100000001620764684DCE646880D887F40756088
+X-ALT-DESC;FMTTYPE=text/html:<html xmlns:v="urn:schemas-microsoft-com:vml" 
+	xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-mic
+	rosoft-com:office:word" xmlns:m="http://schemas.microsoft.com/office/2004/
+	12/omml" xmlns="http://www.w3.org/TR/REC-html40"><head><meta http-equiv=Co
+	63C1" vlink="#954F72" style='tab-interval:24.0pt\;word-wrap:break-word\;te
+	xt-justify-trim:punctuation'><div class=WordSection1><p class=MsoNormal><s
+	pan lang=EN-US><o:p>&nbsp\;</o:p></span></p></div></body></html>
+X-MICROSOFT-CDO-BUSYSTATUS:FREE
+X-MICROSOFT-CDO-IMPORTANCE:1
+X-MICROSOFT-DISALLOW-COUNTER:FALSE
+X-MS-OLK-CONFTYPE:0
+BEGIN:VALARM
+TRIGGER:-PT1080M
+ACTION:DISPLAY
+DESCRIPTION:Reminder
+END:VALARM
+END:VEVENT
+END:VCALENDAR

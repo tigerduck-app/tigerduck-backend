@@ -119,7 +119,7 @@ def _next_hop(url: str, location: str, allowed_hosts: Iterable[str]) -> str:
         raise CheckFailure(f"redirect: to {ascii(target)[:200]}: {exc}") from None
 
 
-def _read_capped(response: httpx.Response, deadline: float) -> bytes:
+def _read_capped(response: httpx.Response, deadline: float, max_bytes: int) -> bytes:
     # Raw bytes: a compressed body could inflate far past the cap in one chunk.
     encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
     if encoding not in ("", "identity"):
@@ -127,11 +127,11 @@ def _read_capped(response: httpx.Response, deadline: float) -> bytes:
     body = bytearray()
     for chunk in response.iter_raw():
         body += chunk
-        if len(body) >= MAX_BODY_BYTES:
+        if len(body) >= max_bytes:
             break
         if time.monotonic() > deadline:
             raise Unreachable("fetch: the page took too long to load")
-    return bytes(body[:MAX_BODY_BYTES])
+    return bytes(body[:max_bytes])
 
 
 class _PinnedTransport(httpx.BaseTransport):
@@ -222,7 +222,7 @@ class _PinnedTransport(httpx.BaseTransport):
 
 
 def _request(
-    client: httpx.Client, url: str, address: str, deadline: float
+    client: httpx.Client, url: str, address: str, deadline: float, max_bytes: int
 ) -> Page | str:
     """The page at `url`, asked of `address`, or the Location it redirects to."""
     if time.monotonic() > deadline:
@@ -230,7 +230,7 @@ def _request(
     with client.stream("GET", url, extensions={"address": address}) as response:
         if response.has_redirect_location:
             return response.headers["Location"]
-        body = _read_capped(response, deadline)
+        body = _read_capped(response, deadline, max_bytes)
         return Page(
             status=response.status_code,
             final_url=url,
@@ -248,6 +248,7 @@ def fetch(
     *,
     resolve: Resolver = _resolve,
     transport: httpx.BaseTransport | None = None,
+    max_bytes: int = MAX_BODY_BYTES,
 ) -> Page:
     """GET `url`, checked as a target is, following at most MAX_REDIRECTS
     redirects, each checked too. Blocking: run it in a worker thread.
@@ -271,7 +272,7 @@ def fetch(
             unreachable: httpx.HTTPError | None = None
             for address in _public_addresses(urlsplit(url).hostname or "", resolve):
                 try:
-                    answer = _request(client, url, address, deadline)
+                    answer = _request(client, url, address, deadline, max_bytes)
                     break
                 except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                     unreachable = exc
@@ -291,35 +292,37 @@ def fetch(
         raise CheckFailure(f"redirect: more than {MAX_REDIRECTS} redirects")
 
 
-async def _fetch_in_thread(target_url: str, allowed_hosts: list[str]) -> Page:
+async def _fetch_in_thread(target_url: str, allowed_hosts: list[str], max_bytes: int) -> Page:
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(fetch, target_url, allowed_hosts),
+            asyncio.to_thread(fetch, target_url, allowed_hosts, max_bytes=max_bytes),
             timeout=CHECK_TIMEOUT_SECONDS + 5,
         )
     except TimeoutError:
         raise Unreachable("fetch: no answer in time") from None
 
 
-async def _fetch_page(target_url: str, allowed_hosts: list[str]) -> Page:
+async def fetch_page(
+    target_url: str, allowed_hosts: list[str], *, max_bytes: int = MAX_BODY_BYTES
+) -> Page:
     """The page, asked for again once after a pause when the first answer is
     a timeout, a connection error or a 5xx status, so a moment's outage
     does not alert. A rule's failure is not asked again."""
     try:
-        page = await _fetch_in_thread(target_url, allowed_hosts)
+        page = await _fetch_in_thread(target_url, allowed_hosts, max_bytes)
         if page.status < 500:
             return page
     except Unreachable:
         pass
     await asyncio.sleep(RETRY_PAUSE_SECONDS)
-    return await _fetch_in_thread(target_url, allowed_hosts)
+    return await _fetch_in_thread(target_url, allowed_hosts, max_bytes)
 
 
 async def run_check(
     target_url: str, expectations: list[dict], allowed_hosts: Iterable[str]
 ) -> CheckResult:
     try:
-        page = await _fetch_page(target_url, list(allowed_hosts))
+        page = await fetch_page(target_url, list(allowed_hosts))
         failure = first_failure(page, expectations)
     except CheckFailure as exc:
         return CheckResult(False, str(exc))
