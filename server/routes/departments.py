@@ -7,15 +7,16 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import delete, select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from server.auth.dependencies import CurrentAuthDep
+from server.auth.models import UserDevice
 from server.auth.schemas import Line
 from server.db import SessionDep
-from server.pen_pals.pairings import course_sync_on
 from server.sync.changelog import lock_sync_state
 from server.sync.models import DepartmentKind, UserDepartment
+from server.sync.shared_data import syncing_devices
 
 router = APIRouter(prefix="/departments", tags=["departments"])
 
@@ -45,7 +46,9 @@ async def update_departments(
     await lock_sync_state(session, auth.user_id)
     # A request still on its way when the last device stopped syncing would
     # bring back what the cleanup under the same lock deleted.
-    if not await session.scalar(select(course_sync_on(auth.user_id))):
+    if not await session.scalar(
+        select(exists().where(*syncing_devices(auth.user_id), UserDevice.sync_courses.is_(True)))
+    ):
         raise HTTPException(status.HTTP_409_CONFLICT, "sync_off")
     for kind, names in sent.items():
         if names is None:

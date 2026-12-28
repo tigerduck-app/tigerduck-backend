@@ -8,7 +8,7 @@ import asyncio
 import pytest
 from sqlalchemy import select, update
 
-from server.auth.models import UserDevice
+from server.auth.models import AdminSyncOverride, UserDevice
 from server.sync import changelog
 from server.sync.changelog import lock_sync_state
 from server.sync.models import UserDepartment
@@ -99,6 +99,26 @@ async def test_the_last_device_to_stop_syncing_the_class_table_deletes_them(clie
     late = await client.patch(URL, headers=bearer(first), json={"major": "資訊工程系"})
     assert (late.status_code, late.json()["error"]) == (409, "sync_off")
     assert await stored(client, first) == set()
+
+
+async def test_an_operators_override_does_not_bring_them_back(client) -> None:
+    """The app's switch is off, and only the operator's says on (Q56)."""
+    session = await login(client)
+    await send(client, session, {"major": "資訊工程系"})
+    url = "/v4/devices/iphone-B11015000/preferences"
+    off = await client.patch(url, headers=bearer(session), json={"cloud_sync_enabled": False})
+    assert off.status_code == 200, off.text
+    async with client.app.state.session_factory() as db:
+        device = await db.scalar(select(UserDevice).where(UserDevice.client_device_id == "iphone-B11015000"))
+        db.add(AdminSyncOverride(
+            user_id=device.user_id, device_id=device.id,
+            switch="cloud_sync", value=True, app_value_before=False, created_by="ops",
+        ))
+        await db.commit()
+
+    late = await client.patch(URL, headers=bearer(session), json={"major": "資訊工程系"})
+    assert (late.status_code, late.json()["error"]) == (409, "sync_off")
+    assert await stored(client, session) == set()
 
 
 async def test_a_device_that_turned_the_class_table_on_meanwhile_keeps_the_data(client, monkeypatch) -> None:

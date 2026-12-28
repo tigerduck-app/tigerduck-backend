@@ -756,21 +756,14 @@ async def _cleanup_orphaned_sync_data(
 ) -> None:
     """Delete user sync data when no active device needs it.
 
-    Called after a device preference update (post-flush). Checks ALL
-    active cloud-enabled devices for the user, by their own switches: an
-    operator's override (`admin_sync_overrides`) never counts here (Q56).
-    The current device's updated values are already flushed to the DB at
-    this point.
+    Called after a device preference update (post-flush): the current
+    device's updated values are already flushed to the DB at this point.
     """
-    from server.sync.shared_data import delete_shared_data
+    from server.sync.shared_data import delete_shared_data, syncing_devices
 
     active_devices = (
         await session.execute(
-            select(UserDevice).where(
-                UserDevice.user_id == user_id,
-                UserDevice.deleted_at.is_(None),
-                UserDevice.cloud_sync_enabled.is_(True),
-            ),
+            select(UserDevice).where(*syncing_devices(user_id)),
             # The caller read its device before it took the sync lock, and the
             # switches may have changed while it waited.
             execution_options={"populate_existing": True},

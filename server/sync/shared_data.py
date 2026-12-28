@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import ColumnElement, delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from server.auth.models import UserDevice
 from server.sync.changelog import append_change, lock_sync_state
 from server.sync.models import (
     UserAssignment,
@@ -20,6 +21,17 @@ from server.sync.models import (
     UserDepartment,
     UserSemesterReset,
 )
+
+
+def syncing_devices(user_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
+    """The student's devices whose own TigerSync switch is on, which shared
+    data is kept for. An operator's override (`admin_sync_overrides`) neither
+    keeps data nor brings it back (Q56)."""
+    return (
+        UserDevice.user_id == user_id,
+        UserDevice.deleted_at.is_(None),
+        UserDevice.cloud_sync_enabled.is_(True),
+    )
 
 
 async def delete_shared_data(
