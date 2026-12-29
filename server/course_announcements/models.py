@@ -184,6 +184,7 @@ class CourseAnnouncement(Base):
             name="chk_course_announcement_classified",
         ),
         Index("ix_course_announcements_term_posted", "term_code", "posted_at"),
+        Index("ix_course_announcements_discussion", sa.text("split_part(id, '-', 1)")),
         # In `ingest.classify_pending`'s order.
         Index(
             "ix_course_announcements_unclassified",

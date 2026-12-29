@@ -535,12 +535,13 @@ async def test_a_refused_holder_hands_the_course_on_and_keeps_their_credential(
     assert (await _state(db_session)).holder_user_id == second.id
 
 
+@pytest.mark.parametrize("due", [NOW, None], ids=["due", "never-polled"])
 async def test_a_report_that_comes_during_a_poll_is_read_on_the_next_tick(
-    db_session, poller, moodle, holder, term
+    db_session, poller, moodle, holder, term, due
 ):
     student = await holder("alice", DS)
     month_ago = NOW - timedelta(days=30)
-    await _set_state(db_session, forum_id=30, latest_post_at=month_ago, next_due_at=NOW)
+    await _set_state(db_session, forum_id=30, latest_post_at=month_ago, next_due_at=due)
 
     async def fetch_discussions(*, token, forum_id):
         async with poller.session_factory() as session, session.begin():

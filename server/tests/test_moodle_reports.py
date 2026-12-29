@@ -104,7 +104,7 @@ async def test_reports_never_hold_past_3_hours_from_the_last_read(db_session, st
 
 async def test_a_hold_never_brings_a_quiet_course_forward(db_session, student) -> None:
     quiet = READ + timedelta(hours=12)
-    await _set(db_session, next_due_at=quiet)
+    await _set(db_session, latest_post_at=NOW - timedelta(days=30), next_due_at=quiet)
 
     assert await _report(db_session, student, 20) == quiet
 
@@ -160,6 +160,13 @@ async def test_a_course_waiting_for_a_reported_discussion_is_not_held(db_session
     await _report(db_session, student, 30)
 
     assert await _report(db_session, student, 20, now=NOW + timedelta(minutes=1)) == NOW
+
+
+async def test_a_hold_leaves_the_retry_of_a_failed_poll(db_session, student) -> None:
+    retry = DUE + timedelta(minutes=15)
+    await _set(db_session, next_due_at=retry)
+
+    assert await _report(db_session, student, 20) == retry
 
 
 @pytest.mark.parametrize("newest", [20, 30])

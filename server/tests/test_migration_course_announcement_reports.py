@@ -36,7 +36,9 @@ async def test_a_rerun_forgets_what_the_columns_held_and_the_downgrade_drops_the
             kept = (await conn.execute(text(
                 f"SELECT forum_id, {COLUMNS} FROM course_announcement_courses"
             ))).one()
+            index = await conn.scalar(text("SELECT to_regclass('ix_course_announcements_discussion')"))
         assert tuple(kept) == (501, None, None, None)
+        assert index is not None
 
         _alembic(migration_db_url, "downgrade", BEFORE)
         async with engine.connect() as conn:
@@ -45,6 +47,7 @@ async def test_a_rerun_forgets_what_the_columns_held_and_the_downgrade_drops_the
                 " WHERE table_name = 'course_announcement_courses'"
                 " AND column_name IN ('read_at', 'chased_discussion_id', 'chased_at')"
             ))
-        assert left == 0
+            index = await conn.scalar(text("SELECT to_regclass('ix_course_announcements_discussion')"))
+        assert (left, index) == (0, None)
     finally:
         await engine.dispose()

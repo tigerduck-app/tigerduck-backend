@@ -31,9 +31,14 @@ def upgrade() -> None:
         " SET read_at = NULL, chased_discussion_id = NULL, chased_at = NULL"
         " WHERE read_at IS NOT NULL OR chased_at IS NOT NULL"
     )
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_course_announcements_discussion"
+        " ON course_announcements (split_part(id, '-', 1))"
+    )
 
 
 def downgrade() -> None:
+    op.execute("DROP INDEX IF EXISTS ix_course_announcements_discussion")
     op.execute(
         "ALTER TABLE course_announcement_courses"
         " DROP COLUMN IF EXISTS read_at,"

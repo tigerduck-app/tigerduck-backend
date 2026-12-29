@@ -52,6 +52,7 @@ _LATER = (
     "chk_course_change_note",
     "chk_course_announcement_route",
     "chk_course_announcement_classified",
+    "ix_course_announcements_discussion",
     *(
         f"course_announcement_items {column} "
         for column in (
