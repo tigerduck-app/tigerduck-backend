@@ -480,7 +480,7 @@ deletes in place.
 Replaces `/users/:id` and `/inspect` (both redirect to `/students`). Keyed by the internal id, not
 the student id Q19 names, because Q63 keeps student ids out of URLs.
 
-Heading (name and student id dotted until the eye toggle), "Check a push", an Actions menu (re-run
+Heading (name, and student id with the departments, dotted until the eye toggle), "Check a push", an Actions menu (re-run
 sync, clear stuck jobs, reset Moodle sign-in, delete shared sync data); four tiles (school account
 with the last failure's count and code, devices, joined and locale); the devices
 table (platform, model, app version and build, OS, push token, notification permission, switches
@@ -502,6 +502,9 @@ Sessions, Pen pals.
 | `GET /students/{id}/sessions` | | `{ sessions: [{ id, device_id, created_at, refreshed_at, expires_at, reuse_detected }] }` |
 | `GET /students/{id}/pen-pals` | | `{ pen_pals: [{ id, user_id, student_id, paired_at }] }`, oldest first, from the backend's admin listener |
 
+- `StudentDetail.departments`: `[{ kind, name, guessed }]`, the major first, `kind` one of `major |
+  double_major | minor`. A student whose app sent no major gets the one their student id names,
+  `guessed` and shown with a `*`.
 - `StudentDetail.account.failure`: `{ stage, code, at, count }` from R1, cleared by a successful
   sign-in. `StudentDevice.notifications`: `"allowed" | "denied" | "provisional" | null` (R18).
   `switches` are what the server acts on; `overrides` lists the switches an admin override holds,

@@ -32,6 +32,14 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.25.0
+
+- No migration and no new settings.
+- `GET /v4/app-icons` and its pictures are public, so the proxy in front must let them
+  through without a sign-in, as it does `/v4/app-home`.
+- `sync_jobs.cursor` still stays, unused.
+- Rollback: check out 4.24.0 and run `./start.sh`.
+
 ## Upgrading to 4.24.0
 
 - One migration runs on start, safe to run again: `d4b8e6f2a1c9` adds
