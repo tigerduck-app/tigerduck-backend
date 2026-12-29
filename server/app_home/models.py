@@ -57,7 +57,7 @@ class HomeGreeting(Base):
     weekdays: Mapped[list[int]] = mapped_column(ARRAY(SmallInteger), server_default="{}")
     date_from: Mapped[date | None] = mapped_column(Date, nullable=True)
     date_to: Mapped[date | None] = mapped_column(Date, nullable=True)
-    # Null for both apps.
+    # Null for every app, Windows and Linux too.
     family: Mapped[str | None] = mapped_column(String(8), nullable=True)
     min_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     weight: Mapped[int] = mapped_column(SmallInteger)

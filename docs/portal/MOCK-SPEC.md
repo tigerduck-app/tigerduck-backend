@@ -740,7 +740,7 @@ Portal API (all new, every write audited):
 - `Greeting = { id, enabled, start, end, weekdays, date_from, date_to, family, min_version, weight,
   text_zh, text_en, updated_at, updated_by }`. Times are Taipei "HH:MM"; `end` before `start` runs
   past midnight, equal is all day. `weekdays` ISO 1-7, empty for every day. Dates inclusive,
-  nullable. `family` null for both apps; `min_version` only with a family. `weight` 1-100.
+  nullable. `family` null for every app, Windows and Linux too; `min_version` only with a family. `weight` 1-100.
 - `POST /api/app-home/greetings`, `PUT /api/app-home/greetings/{id}` (the whole rule; the switch
   sends it with `enabled` flipped), `DELETE /api/app-home/greetings/{id}` → `{ deleted }`. 422 for a
   bad time, an empty text, `text_zh` over 24 or `text_en` over 48 characters, `{ } < >` in the text

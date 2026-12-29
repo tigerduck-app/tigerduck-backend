@@ -4,7 +4,7 @@ caller's version, and register stores the icons a version ships."""
 
 from __future__ import annotations
 
-from datetime import time
+from datetime import date, time
 
 import pytest
 from sqlalchemy import event, select
@@ -54,6 +54,40 @@ async def test_the_rules_for_the_callers_app_and_version(client):
     assert (body["icon_order"], "fetched_at" in body) == (["Night", "Classic"], True)
     assert again.status_code == 304
     assert [g["text_zh"] for g in android.json()["greetings"]] == ["both", "android"]
+
+
+@pytest.mark.parametrize("platform", ["windows", "linux"])
+async def test_a_desktop_gets_only_the_rules_for_every_app(client, platform):
+    holiday = date(2027, 1, 1)
+    async with build_session_factory(client.app.state.engine)() as s:
+        s.add_all([
+            HomeGreeting(
+                start_time=time(22), end_time=time(2), weekdays=[5], date_from=holiday, date_to=holiday,
+                weight=7, text_zh="新年快樂", text_en="Happy New Year", updated_by="ops",
+            ),
+            _rule("off", enabled=False),
+            _rule("apple", family="apple"),
+            _rule("android", family="android", min_version="1.0"),
+        ])
+        await s.commit()
+
+    params = {"platform": platform, "app_version": "1.0.0"}
+    first = await client.get("/v4/app-home", params=params)
+    assert first.status_code == 200
+    rule, = first.json()["greetings"]
+    assert rule == {
+        "id": rule["id"], "start": "22:00", "end": "02:00", "weekdays": [5],
+        "date_from": "2027-01-01", "date_to": "2027-01-01", "weight": 7,
+        "text_zh": "新年快樂", "text_en": "Happy New Year",
+    }
+    headers = {"If-None-Match": first.headers["etag"]}
+    same = await client.get("/v4/app-home", params=params, headers=headers)
+    assert (same.status_code, same.content) == (304, b"")
+    updated = await client.get(
+        "/v4/app-home", params={**params, "app_version": "1.0.1"}, headers=headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["greetings"] == [rule]
 
 
 async def test_no_settings_yet_is_an_empty_home(client):
