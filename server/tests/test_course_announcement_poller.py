@@ -555,6 +555,31 @@ async def test_a_report_that_comes_during_a_poll_is_read_on_the_next_tick(
     assert (await _state(db_session)).next_due_at == NOW
 
 
+async def test_a_report_before_a_courses_turn_in_the_tick_is_read_once(
+    db_session, poller, moodle, holder, term
+):
+    student = await holder("alice", {7000: ("1151CS2006300", "Algorithms"), **DS})
+    for course, forum, waited in ((7000, 29, 2), (7001, 30, 1)):
+        await _set_state(
+            db_session, course, forum_id=forum, next_due_at=NOW - timedelta(minutes=waited)
+        )
+
+    async def fetch_discussions(*, token, forum_id):
+        if forum_id == 29:
+            async with poller.session_factory() as session, session.begin():
+                during = NOW + timedelta(seconds=20)
+                await take_report(session, user_id=student.id, newest={30: 101}, now=during)
+            poller.clock.at = NOW + timedelta(seconds=30)
+            return []
+        return [_discussion(1, NOW)]
+
+    moodle.fetch_discussions = fetch_discussions
+    await _tick(poller, NOW)
+
+    read = NOW + timedelta(seconds=30)
+    assert (await _state(db_session)).next_due_at == read + timedelta(hours=1)
+
+
 async def test_a_refused_forum_is_looked_up_again_on_the_next_poll(
     db_session, poller, moodle, holder, term
 ):
