@@ -28,6 +28,7 @@ const CustomPushPage = page(() => import("@/pages/custom-push"), "CustomPushPage
 const DeregisterPage = page(() => import("@/pages/deregister"), "DeregisterPage");
 const DevicePage = page(() => import("@/pages/device/DevicePage"), "DevicePage");
 const DevicesPage = page(() => import("@/pages/devices/DevicesPage"), "DevicesPage");
+const FeatureFlagsPage = page(() => import("@/pages/feature-flags"), "FeatureFlagsPage");
 const HomePage = page(() => import("@/pages/home/HomePage"), "HomePage");
 const LinksPage = page(() => import("@/pages/links"), "LinksPage");
 const LogsPage = page(() => import("@/pages/logs/LogsPage"), "LogsPage");
@@ -101,6 +102,7 @@ export function App() {
                   <Route path="stack" element={framed(<StackPage />)} />
                   <Route path="backup" element={<BackupPage />} />
                   <Route path="tls-pins" element={framed(<TlsPinsPage />)} />
+                  <Route path="feature-flags" element={framed(<FeatureFlagsPage />)} />
                   <Route path="links" element={framed(<LinksPage />)} />
                   <Route path="deregister" element={framed(<DeregisterPage />)} />
 

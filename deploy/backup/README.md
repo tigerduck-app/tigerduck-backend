@@ -271,6 +271,17 @@ pal pairings ended so far into the account deletion log as it starts, which
 the dropped database would take with it. `docker compose logs --since 5m
 portal | grep "not reconciled"` prints nothing when it did.
 
+Save the rollout flags too, while the old database still answers, since the
+backup may hold one as it was before it was turned off. When a restore has to
+start over, keep the file from the first try:
+
+```bash
+docker exec <container> psql -U tigerduck -d tigerduck -X -q -A -t -v ON_ERROR_STOP=1 -c \
+    "SELECT format('INSERT INTO system_settings (key, value, updated_at) VALUES (%L, %L, %L)
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at;',
+        key, value, updated_at) FROM system_settings WHERE key LIKE 'feature_flag.%'" > feature_flags.sql
+```
+
 Before the backend starts, put the account deletion log back, so that it
 deletes again every account deleted after the backup and ends again every
 pen pal pairing ended after it. Take the newest
@@ -301,6 +312,11 @@ docker exec <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 
         low_allows_live_class_table = false, low_allows_clubs = false, low_allows_assignments = false,
         high_allows_live_class_table = false, high_allows_clubs = false, high_allows_assignments = false;
     END IF; END \$\$"
+# The rollout flags as saved above; one that was not saved stays the backup's.
+if test -e feature_flags.sql; then
+    docker exec -i <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 < feature_flags.sql
+    rm feature_flags.sql
+fi
 ./start.sh
 docker compose restart backend      # it replays the log as it starts
 )

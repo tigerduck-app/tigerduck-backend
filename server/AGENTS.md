@@ -37,6 +37,7 @@ server/
 ├── system_settings.py         # operator-tunable settings read at runtime
 ├── state_cache.py             # a value each worker reads again every 30 seconds
 ├── feed_access.py             # feeds_require_session: which feeds need a session
+├── feature_flags.py           # the rollout flags, their defaults and who is in one
 ├── admin_audit.py             # admin_audit_log (the portal writes it), the
 │                              #   previews a deregister or custom push runs on,
 │                              #   and their retention
@@ -107,6 +108,7 @@ server/
 │   ├── course_evaluations.py  # /v4/course-evaluations/captcha
 │   ├── departments.py         # /v4/departments: the student's department, double majors, minors
 │   ├── app_icons.py           # /v4/app-icons: the app's icons for websites, public
+│   ├── feature_flags.py       # /v4/me/flags: the student's rollout flags
 │   ├── pen_pals.py            # /v4/pen-pals: pairing codes, the list, switches, ending,
 │   │                          #   the three reads
 │   └── settings_docs.py       # /v3/settings/*: the user's settings docs (revision CAS)
