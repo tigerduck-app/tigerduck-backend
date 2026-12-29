@@ -38,6 +38,8 @@ V4_ROUTES = {
     ("POST", "/v4/crashes"),
     ("POST", "/v4/crashes/anonymous"),
     ("GET", "/v4/app-home"),
+    ("GET", "/v4/app-icons"),
+    ("GET", "/v4/app-icons/{name}/{version}.png"),
     ("PATCH", "/v4/sync/assignments/{moodle_assignment_id}/override"),
     ("PATCH", "/v4/sync/courses/{course_key:path}/override"),
     ("PUT", "/v4/sync/holiday-overrides/{holiday_id}"),
