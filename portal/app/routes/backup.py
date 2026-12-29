@@ -49,7 +49,9 @@ from ..restore import (
     drop_objects,
     dump_objects,
     dump_revision,
+    keep_flags,
     known_revisions,
+    live_flags,
     live_objects,
     reapply,
     RESTORE_LOCK,
@@ -649,6 +651,8 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                     await reconcile_deletions(conn)
                     await reconcile_endings(conn)
                     carried = await audit_since(conn, exported_at)
+                    # After a restore that did not finish, the live flags are its dump's.
+                    flags = [] if chain else await live_flags(conn)
                     extra = await _extra_objects(conn, stage)
                     if extra:
                         changed = True
@@ -674,6 +678,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                     try:
                         async with own_transaction(settings.database_url, _FOLLOW_UP_TIMEOUT_S) as conn:
                             rows = await reapply(conn, carried, exported_at)
+                            await keep_flags(conn, flags)
                             removed = await replay_deletions(conn)
                             ended = await replay_endings(conn)
                             await audit(

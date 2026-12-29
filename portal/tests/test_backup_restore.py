@@ -158,6 +158,12 @@ class Harness:
             self.endings.append(("reconcile", "pg_restore" in self.calls))
             return 0
 
+        async def live_flags(conn):
+            return []
+
+        async def keep_flags(conn, flags):
+            pass
+
         async def replay_endings(conn):
             self.endings.append(("replay", "pg_restore" in self.calls))
             return 2
@@ -181,6 +187,8 @@ class Harness:
         monkeypatch.setattr(backup, "replay_deletions", replay_deletions)
         monkeypatch.setattr(backup, "reconcile_endings", reconcile_endings)
         monkeypatch.setattr(backup, "replay_endings", replay_endings)
+        monkeypatch.setattr(backup, "live_flags", live_flags)
+        monkeypatch.setattr(backup, "keep_flags", keep_flags)
         monkeypatch.setattr(backup, "audit", audit)
         monkeypatch.setattr(backup, "own_transaction", own_transaction)
         monkeypatch.setattr(backup, "_FINISHED", set())

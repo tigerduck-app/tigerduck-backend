@@ -271,6 +271,15 @@ pal pairings ended so far into the account deletion log as it starts, which
 the dropped database would take with it. `docker compose logs --since 5m
 portal | grep "not reconciled"` prints nothing when it did.
 
+Save the rollout flags too, while the old database still answers, since the
+backup may hold one as it was before it was turned off:
+
+```bash
+docker exec <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 -c \
+    "COPY (SELECT key, value, updated_at FROM system_settings WHERE key LIKE 'feature_flag.%') TO STDOUT" \
+    > feature_flags.tsv
+```
+
 Before the backend starts, put the account deletion log back, so that it
 deletes again every account deleted after the backup and ends again every
 pen pal pairing ended after it. Take the newest
@@ -301,6 +310,14 @@ docker exec <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 
         low_allows_live_class_table = false, low_allows_clubs = false, low_allows_assignments = false,
         high_allows_live_class_table = false, high_allows_clubs = false, high_allows_assignments = false;
     END IF; END \$\$"
+# The rollout flags as saved above; with none saved, the backup's stay.
+if test -s feature_flags.tsv; then
+    docker exec <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 -c \
+        "DELETE FROM system_settings WHERE key LIKE 'feature_flag.%'"
+    docker exec -i <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 -c \
+        "COPY system_settings (key, value, updated_at) FROM STDIN" < feature_flags.tsv
+    rm feature_flags.tsv
+fi
 ./start.sh
 docker compose restart backend      # it replays the log as it starts
 )
