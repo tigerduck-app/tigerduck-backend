@@ -32,6 +32,19 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.26.0
+
+- One migration runs on start, safe to run again: `e7c2a9d4f6b1` adds `read_at`,
+  `chased_discussion_id` and `chased_at` to `course_announcement_courses`.
+- The portal's Feature flags page (Operations) turns `moodle_reports` on for a share of
+  the students. While it is off, the default, course announcements are polled as before.
+  `tigerduck_moodle_report_courses_total{outcome="chase"|"hold"|"none"}` counts what the
+  reports do to the polls.
+- `sync_jobs.cursor` still stays, unused.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp
+  d4b8e6f2a1c9`, check out 4.25.0 and run `./start.sh`. The columns stay, and 4.25.0
+  leaves them alone.
+
 ## Upgrading to 4.25.0
 
 - No migration and no new settings.

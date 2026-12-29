@@ -459,12 +459,20 @@ async def _record_poll(
             "holder_user_id": holder,
             "holder_failures": failures,
         }
+        if holder is not None and not holder_failed:
+            values["read_at"] = now
+        # A report that came during the poll may name a post it missed.
+        reported = CourseAnnouncementCourse.chased_at > now
         await session.execute(
             pg_insert(CourseAnnouncementCourse)
             .values(moodle_course_id=course.moodle_course_id, **values)
             .on_conflict_do_update(
                 index_elements=[CourseAnnouncementCourse.moodle_course_id],
-                set_={**values, "updated_at": func.now()},
+                set_={
+                    **values,
+                    "next_due_at": sa.case((reported, now), else_=values["next_due_at"]),
+                    "updated_at": func.now(),
+                },
             )
         )
         if discussions:

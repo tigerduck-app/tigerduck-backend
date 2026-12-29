@@ -77,6 +77,7 @@ server/
 ├── course_announcements/      # first posts of Moodle course news forums: models,
 │                              #   the classifier service client, ingest (store,
 │                              #   classify, route to the LLM), the poll job,
+│                              #   what the apps' reports do to it (reports.py),
 │                              #   the history import, the LLM's question
 │                              #   (extraction.py) and its job (extractor.py),
 │                              #   checks, review items and automatic apply;
@@ -109,6 +110,7 @@ server/
 │   ├── departments.py         # /v4/departments: the student's department, double majors, minors
 │   ├── app_icons.py           # /v4/app-icons: the app's icons for websites, public
 │   ├── feature_flags.py       # /v4/me/flags: the student's rollout flags
+│   ├── moodle_reports.py      # /v4/moodle/reports: the posts in the student's Moodle notifications
 │   ├── pen_pals.py            # /v4/pen-pals: pairing codes, the list, switches, ending,
 │   │                          #   the three reads
 │   └── settings_docs.py       # /v3/settings/*: the user's settings docs (revision CAS)
@@ -574,7 +576,8 @@ into the backend container via `docker-compose.yml`.
   device `has_syncing_device` accepts. Never-polled courses go first, then the
   longest overdue, as many as its budget allows; a course is due again an
   hour, 3 hours, 12 hours or a day after a poll, by the age of its latest
-  post. It sends nothing while `is_moodle_available` says no or either budget
+  post, or sooner or later by what the students' apps report
+  (`course_announcements/reports.py`, behind the `moodle_reports` flag). It sends nothing while `is_moodle_available` says no or either budget
   is paused, and a 429 pauses both, since they share one Moodle limit. A
   rejected token, refused course or unseen news forum moves the course to the
   next holder, polled 15 minutes later until every holder has failed once

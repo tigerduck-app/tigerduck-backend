@@ -108,6 +108,12 @@ class CourseAnnouncementCourse(Base):
     )
     # Polls in a row a holder failed since the last one that read the forum.
     holder_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # When a poll last read the forum.
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The discussion a student's report last made the course due for
+    # (server/course_announcements/reports.py), and when.
+    chased_discussion_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    chased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
