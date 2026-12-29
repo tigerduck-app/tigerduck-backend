@@ -313,8 +313,13 @@ docker exec <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 
         high_allows_live_class_table = false, high_allows_clubs = false, high_allows_assignments = false;
     END IF; END \$\$"
 # The rollout flags as saved above; one that was not saved stays the backup's.
+# A backup from before they had a table starts with every flag off.
 if test -e feature_flags.sql; then
-    docker exec -i <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 < feature_flags.sql
+    has_table="$(docker exec <container> psql -U tigerduck -d tigerduck -X -q -A -t -v ON_ERROR_STOP=1 \
+        -c "SELECT to_regclass('system_settings') IS NOT NULL")"
+    if test "$has_table" = t; then
+        docker exec -i <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 < feature_flags.sql
+    fi
     rm feature_flags.sql
 fi
 ./start.sh

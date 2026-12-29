@@ -65,16 +65,23 @@ async def test_an_unchanged_answer_is_a_304_and_a_changed_one_is_not(
 
 
 async def test_two_students_get_their_own_answers(client, db_session) -> None:
-    await _store(db_session, "moodle_reports", {"enabled": True, "percent": 50})
-    share = Rollout(enabled=True, percent=50)
-    seen = set()
+    sessions = {}
     for n in range(12):
         signed_in = await login(client, student_id=f"B110150{n:02}")
-        answer = (await client.get(FLAGS, headers=bearer(signed_in))).json()["flags"]
         user_id = await db_session.scalar(select(User.id).where(User.student_id == f"B110150{n:02}"))
-        assert answer["moodle_reports"] == in_rollout("moodle_reports", share, user_id)
-        seen.add(answer["moodle_reports"])
-    assert seen == {True, False}
+        sessions[user_id] = bearer(signed_in)
+
+    def expected(percent: int) -> dict:
+        share = Rollout(enabled=True, percent=percent)
+        return {user: in_rollout("moodle_reports", share, user) for user in sessions}
+
+    percent = next(p for p in range(101) if len(set(expected(p).values())) == 2)
+    await _store(db_session, "moodle_reports", {"enabled": True, "percent": percent})
+    answers = {
+        user: (await client.get(FLAGS, headers=headers)).json()["flags"]["moodle_reports"]
+        for user, headers in sessions.items()
+    }
+    assert answers == expected(percent)
 
 
 @pytest.mark.parametrize(
