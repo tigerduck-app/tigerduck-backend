@@ -46,18 +46,23 @@ _SHAPE = text(
 
 # Later migrations replace these checks: fefd80be557b those of course_changes,
 # 985325bf4826 those of course_announcements; c7e5a1f3d9b2 adds the review
-# inbox's columns to the items.
+# inbox's columns to the items, e7c2a9d4f6b1 the reports' to the courses.
 _LATER = (
     "chk_course_change_kind",
     "chk_course_change_note",
     "chk_course_announcement_route",
     "chk_course_announcement_classified",
+    "ix_course_announcements_discussion",
     *(
         f"course_announcement_items {column} "
         for column in (
             "reason_code", "note", "handled_manually", "version", "edited_by", "edited_at",
             "reextracted_payload", "deleted_change_id",
         )
+    ),
+    *(
+        f"course_announcement_courses {column} "
+        for column in ("read_at", "chased_discussion_id", "chased_at")
     ),
 )
 

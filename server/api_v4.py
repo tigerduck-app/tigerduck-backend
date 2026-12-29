@@ -17,6 +17,7 @@ from starlette.responses import Response
 
 #: Every code a `/v4` error carries, with the English message sent beside it.
 CODES = {
+    "not_enabled": "This is not turned on for the account.",
     "device_id_required": "This session carries no device id.",
     "moodle_token_required": "Sign-in needs a Moodle token.",
     "missing_bearer_token": "No bearer token was sent.",

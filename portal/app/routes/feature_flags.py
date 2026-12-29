@@ -27,11 +27,7 @@ class Rollout(BaseModel):
 
 
 # As `DEFAULTS` in server/feature_flags.py, with the page's name for each.
-FLAGS = {
-    "moodle_prefetch": ("Moodle prefetch", Rollout(enabled=True, percent=100)),
-    "moodle_reports": ("Moodle reports", Rollout(enabled=False, percent=100)),
-    "moodle_usage": ("Moodle request counts", Rollout(enabled=False, percent=100)),
-}
+FLAGS = {"moodle_reports": ("Moodle reports", Rollout(enabled=False, percent=100))}
 
 
 def _parse(value: str) -> Rollout:
