@@ -56,6 +56,7 @@ from server.routes import bulletins_feed as bulletins_feed_routes
 from server.routes import course_catalog as course_catalog_routes
 from server.routes import app_home as app_home_routes
 from server.routes import app_icons as app_icons_routes
+from server.routes import feature_flags as feature_flags_routes
 from server.routes import crashes as crashes_routes
 from server.routes import course_evaluations as course_evaluations_routes
 from server.routes import departments as departments_routes
@@ -796,6 +797,7 @@ def _mount_api_v4(app: FastAPI, prefix: str) -> None:
         (crashes_routes.router, ""),
         (app_home_routes.router, ""),
         (app_icons_routes.router, ""),
+        (feature_flags_routes.router, ""),
         (course_evaluations_routes.router, ""),
         (departments_routes.router, ""),
         (pen_pals_routes.router, ""),

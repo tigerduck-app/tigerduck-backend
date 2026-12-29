@@ -117,6 +117,8 @@ Changed: 11 endpoints (3, 9–13, 15–17, 25, 26). Dropped: the per-rule subscr
 
 Both may be cached for 5 minutes; a picture has an `ETag`. A new app icon is drawn with `scripts/render_app_icons.py`.
 
+**`GET /me/flags`**, with a session and not on `/v3`: `{flags: {moodle_prefetch, moodle_reports, moodle_usage}}`, each true or false for the calling student. An operator turns a flag on for a share of the students, and one student's answer stays the same while the share does. `private, no-cache`, with an ETag and 304 to it. An app that has no answer treats every flag as off.
+
 **Register's `app_icons`.** `POST /devices/register` takes `app_icons: [String]`, the alternate icons the build ships by asset or alias name, at most 32 of `A-Z a-z 0-9 _ . -`. The server keeps them from `ios`, `ipados` and `android` for a release number such as `4.2.0` or `4.2.0-fdroid`, up to 100 versions an app family. The portal's default icon list chooses among them.
 
 **Pen pals**, all with a session and not on `/v3`. Two students pair through a one-time code: one shows it, the other asks with it, the first accepts. A pen pal is `{id, student_id, name, paired_at, allows_me, i_allow}`, the last two each `{live_class_table, clubs, assignments}`; `id` is the pairing's, the same for both students. A new pairing has `live_class_table` on and the other two off on both sides.
