@@ -24,11 +24,7 @@ class Rollout:
 
 
 OFF = Rollout(enabled=False, percent=0)
-DEFAULTS = {
-    "moodle_prefetch": Rollout(enabled=True, percent=100),
-    "moodle_reports": Rollout(enabled=False, percent=100),
-    "moodle_usage": Rollout(enabled=False, percent=100),
-}
+DEFAULTS = {"moodle_reports": Rollout(enabled=False, percent=100)}
 
 
 def _parse(value: object) -> Rollout:

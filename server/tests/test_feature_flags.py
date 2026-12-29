@@ -40,9 +40,7 @@ def _put(enabled: bool, percent: int, was: str | None = None) -> portal.FlagPut:
 async def test_a_flag_without_a_row_answers_its_default(client) -> None:
     answer = await client.get(FLAGS, headers=bearer(await login(client)))
 
-    assert answer.json() == {
-        "flags": {"moodle_prefetch": True, "moodle_reports": False, "moodle_usage": False}
-    }
+    assert answer.json() == {"flags": {"moodle_reports": False}}
     assert answer.headers["cache-control"] == "private, no-cache"
 
 
@@ -83,14 +81,19 @@ async def test_two_students_get_their_own_answers(client, db_session) -> None:
     "value",
     [["on"], {}, {"enabled": True}, {"enabled": 1, "percent": 100}, {"enabled": True, "percent": True}, {"enabled": True, "percent": 150}],
 )
-async def test_a_row_that_cannot_be_read_is_off(client, db_session, pool, value) -> None:
-    await _store(db_session, "moodle_prefetch", value)
+async def test_a_row_that_cannot_be_read_is_off(
+    client, db_session, pool, monkeypatch, value
+) -> None:
+    on = Rollout(enabled=True, percent=100)
+    monkeypatch.setitem(DEFAULTS, "moodle_reports", on)
+    monkeypatch.setitem(portal.FLAGS, "moodle_reports", ("Moodle reports", on))
+    await _store(db_session, "moodle_reports", value)
 
     answer = await client.get(FLAGS, headers=bearer(await login(client)))
     shown = (await portal.feature_flags(pool=pool))["flags"][0]
 
-    assert answer.json()["flags"]["moodle_prefetch"] is False
-    assert (shown["key"], shown["enabled"]) == ("moodle_prefetch", False)
+    assert answer.json()["flags"]["moodle_reports"] is False
+    assert (shown["key"], shown["enabled"]) == ("moodle_reports", False)
 
 
 async def test_a_share_is_that_part_of_the_students_and_grows_without_losing_one() -> None:
@@ -115,6 +118,7 @@ async def test_the_portal_lists_the_flags_and_defaults_the_server_has() -> None:
 
 
 async def test_the_portal_sets_a_flag_the_students_then_get(client, pool) -> None:
+    unset = (await portal.feature_flags(pool=pool))["flags"][0]
     saved = await portal.set_feature_flag(
         "moodle_reports", _put(True, 100), _request("lead"), pool=pool
     )
@@ -124,7 +128,7 @@ async def test_the_portal_sets_a_flag_the_students_then_get(client, pool) -> Non
 
     assert (saved["enabled"], saved["percent"]) == (True, 100)
     assert listed["moodle_reports"] == saved
-    assert listed["moodle_usage"]["updated_at"] is None
+    assert unset["updated_at"] is None
     assert answer.json()["flags"]["moodle_reports"] is True
     assert [a for a in await _audit(pool) if a[0] == "feature_flag.set"] == [
         (
