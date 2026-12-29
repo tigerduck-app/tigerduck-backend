@@ -86,6 +86,12 @@ function Deleted({ student }: { student: DeletedStudent }) {
   );
 }
 
+const DEPARTMENT_KIND = { major: "", double_major: "Double major ", minor: "Minor " };
+
+function departmentLabel(d: StudentDetail["departments"][number]) {
+  return `${DEPARTMENT_KIND[d.kind]}${d.name}${d.guessed ? "*" : ""}`;
+}
+
 function Student({ student: s }: { student: StudentDetail }) {
   const [params, setParams] = useSearchParams();
   const tab = TABS.some(([t]) => t === params.get("tab")) ? params.get("tab")! : "timeline";
@@ -111,7 +117,7 @@ function Student({ student: s }: { student: StudentDetail }) {
     <>
       <PageHeading
         title={shown ? s.display_name : "Student"}
-        meta={<Private value={s.student_id} shown={shown} />}
+        meta={<Private value={[s.student_id, ...s.departments.map(departmentLabel)].filter(Boolean).join(" · ")} shown={shown} />}
         actions={
           <>
             <PiiToggle />

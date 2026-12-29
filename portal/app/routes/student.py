@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ..audit import audit
 from ..db import get_pool, json_list, jsonb
+from ..departments import shown_departments
 from ..operator_text import Reason
 from ..switches import OVERRIDABLE, acting
 from .moodle._push_queue import payload_of, queued, summary
@@ -56,6 +57,8 @@ FROM users u
 LEFT JOIN external_accounts ea ON ea.user_id = u.id AND ea.provider = 'ntust_sso'
 WHERE u.id = $1 AND u.deleted_at IS NULL
 """
+
+_DEPARTMENTS_SQL = "SELECT kind, name FROM user_departments WHERE user_id = $1 ORDER BY name"
 
 _RECEIPT_SQL = """
 SELECT ts, detail FROM admin_audit_log
@@ -334,12 +337,14 @@ async def student(
                 },
             }
         devices = await conn.fetch(_DEVICES_SQL, user_id)
+        departments = await conn.fetch(_DEPARTMENTS_SQL, user_id)
         # Refused since the last sign-in; that sign-in clears them.
         failure = await conn.fetchrow(_FAILURE_SQL, user_id, user["last_login_at"])
         await audit(conn, request, VIEW, user_id=user_id)
     return {
         "id": user["id"],
         "student_id": user["student_id"],
+        "departments": shown_departments(user["student_id"], departments),
         "display_name": user["display_name"] or "",
         "created_at": user["created_at"],
         "locale": user["locale"],
