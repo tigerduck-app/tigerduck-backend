@@ -68,6 +68,7 @@ OTHER_READS = {
     ("academic_calendar.py", "get_calendar"),
     ("crashes.py", "summary"),
     ("app_home.py", "app_home"),
+    ("feature_flags.py", "feature_flags"),
     ("announcement.py", "get_bulletin"),
     ("announcement.py", "list_bulletins"),
     ("announcement.py", "taxonomy"),

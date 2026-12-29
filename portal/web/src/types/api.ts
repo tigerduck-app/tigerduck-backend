@@ -308,6 +308,14 @@ export type CustomPushRecentItem = {
   failed: number | null;
 };
 
+export type FeatureFlag = {
+  key: string;
+  name: string;
+  enabled: boolean;
+  percent: number;
+  updated_at: string | null;
+};
+
 export type LinkRow = {
   name: string;
   target_url: string;

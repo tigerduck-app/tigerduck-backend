@@ -658,6 +658,10 @@ dialog hints, captions) are gone, per the owner's review.
 | Moodle sync | `/moodle` | Operations | renamed from Sync |
 | Stack, TLS pins, Links, Deregister | `/stack`, `/tls-pins`, `/links`, `/deregister` | Operations | none |
 
+Feature flags (`/feature-flags`, Operations) lists the rollout flags the apps read, each off or on for a
+share of the students. Editing one takes a reason and refuses a save from a page shown before another
+change. A restore keeps the flags as they were before it.
+
 - "Announcement" now means a course announcement everywhere, hence Bulletins.
 - Two axe failures already on `origin/dev` are fixed: the Course changes weekday chip (white on
   `--chart-1`) uses the info badge tokens, and each month in the Semester dates dialog, a
