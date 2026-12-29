@@ -31,6 +31,8 @@ export type OverridableSwitch = (typeof OVERRIDABLE_SWITCHES)[number];
 export type StudentDetail = {
   id: string;
   student_id: string;
+  /** The major first; `guessed` from the student id until an app sends it. */
+  departments: { kind: "major" | "double_major" | "minor"; name: string; guessed: boolean }[];
   display_name: string;
   created_at: string;
   locale: string | null;

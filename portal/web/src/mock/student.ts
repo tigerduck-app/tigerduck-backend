@@ -111,6 +111,13 @@ function detail(id: string): StudentDetail | DeletedStudent {
   return {
     id,
     student_id: s.student_id,
+    departments: isDemo(id)
+      ? [
+          { kind: "major", name: "資訊工程系", guessed: false },
+          { kind: "double_major", name: "全球發展工程學士學位學程", guessed: false },
+          { kind: "minor", name: "應用外語系", guessed: false },
+        ]
+      : [{ kind: "major", name: "電機工程系", guessed: true }],
     display_name: s.display_name,
     created_at: s.created_at,
     locale: hash(id) % 9 === 0 ? "en" : "zh-Hant",
