@@ -15,9 +15,10 @@ export const flagRoutes: Route[] = [
     "PUT",
     /^\/api\/feature-flags\/([^/]+)$/,
     ([key], body) => {
-      const { enabled, percent } = body as FeatureFlag;
+      const { enabled, percent, was } = body as FeatureFlag & { was: string | null };
       const flag = flags.find((f) => f.key === key) ?? fail(404, "flag not found");
-      return Object.assign(flag as FeatureFlag, { enabled, percent, updated_at: minutesAgo(0) });
+      if (flag.updated_at !== was) fail(409, "The flag changed since the page loaded.");
+      return Object.assign(flag, { enabled, percent, updated_at: new Date().toISOString() });
     },
   ],
 ];
