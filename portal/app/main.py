@@ -49,6 +49,7 @@ from .routes import (
     device_lists,
     device_page,
     devices,
+    feature_flags,
     links,
     logs,
     moodle,
@@ -153,6 +154,7 @@ app.include_router(student.router)
 app.include_router(device_page.router)
 app.include_router(crashes.router)
 app.include_router(app_home.router)
+app.include_router(feature_flags.router)
 app.include_router(trends.router)
 
 

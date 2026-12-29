@@ -443,6 +443,20 @@ def observe_course_announcement_moodle_request() -> None:
     COURSE_ANNOUNCEMENT_MOODLE_REQUESTS.inc()
 
 
+MOODLE_REPORT_COURSES = Counter(
+    "tigerduck_moodle_report_courses_total",
+    "Courses in the students' Moodle notification reports, by what the report "
+    "did to the course's poll: chase (due at once), hold (put off) or none.",
+    ["outcome"],
+)
+for _outcome in ("chase", "hold", "none"):
+    MOODLE_REPORT_COURSES.labels(outcome=_outcome)
+
+
+def observe_moodle_report(outcome: str) -> None:
+    MOODLE_REPORT_COURSES.labels(outcome=outcome).inc()
+
+
 # --- Push providers ---
 
 PUSH_SEND_DURATION = Histogram(

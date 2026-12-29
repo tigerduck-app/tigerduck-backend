@@ -117,6 +117,10 @@ Changed: 11 endpoints (3, 9–13, 15–17, 25, 26). Dropped: the per-rule subscr
 
 Both may be cached for 5 minutes; a picture has an `ETag`. A new app icon is drawn with `scripts/render_app_icons.py`.
 
+**`GET /me/flags`**, with a session and not on `/v3`: `{flags: {moodle_reports}}`, each true or false for the calling student. An operator turns a flag on for a share of the students, and one student's answer stays the same while the share does. `private, no-cache`, with an ETag and 304 to it. An app that has no answer treats every flag as off.
+
+**`POST /moodle/reports`**, with a session and not on `/v3`: `{discussions: [{forum_id, discussion_id}]}`, the forum discussions in the student's own Moodle notification list, in any order, at most 50, ids alone. 204. A course announcement the backend has not read makes that course next to be read, for one course at most once an hour; a list whose newest discussion of a course is the backend's newest puts the course's next read off, to at most 3 hours after the last one. Discussions of other forums and of courses the student is not in count for nothing. 403 `not_enabled` while the `moodle_reports` flag is off for the student: send nothing until it is on.
+
 **Register's `app_icons`.** `POST /devices/register` takes `app_icons: [String]`, the alternate icons the build ships by asset or alias name, at most 32 of `A-Z a-z 0-9 _ . -`. The server keeps them from `ios`, `ipados` and `android` for a release number such as `4.2.0` or `4.2.0-fdroid`, up to 100 versions an app family. The portal's default icon list chooses among them.
 
 **Pen pals**, all with a session and not on `/v3`. Two students pair through a one-time code: one shows it, the other asks with it, the first accepts. A pen pal is `{id, student_id, name, paired_at, allows_me, i_allow}`, the last two each `{live_class_table, clubs, assignments}`; `id` is the pairing's, the same for both students. A new pairing has `live_class_table` on and the other two off on both sides.
@@ -162,7 +166,7 @@ Clients branch on `error` only. Extra fields sit at the top level, as in v3's `s
 |---|---|
 | 400 | `device_id_required`, `moodle_token_required`, `too_many_courses` |
 | 401 | `missing_bearer_token`, `invalid_access_token`, `session_revoked`, `session_user_mismatch`, `invalid_refresh_token`, `refresh_token_expired`, `moodle_verification_failed` |
-| 403 | `account_suspended`, `device_secret_invalid`, `class_table_frozen`, `not_allowed` |
+| 403 | `account_suspended`, `device_secret_invalid`, `class_table_frozen`, `not_allowed`, `not_enabled` |
 | 404 | `not_found`, `device_not_found`, `course_not_found`, `assignment_not_found`, `holiday_not_found`, `settings_document_not_found`, `subscription_not_found`, `bulletin_not_found`, `term_not_found`, `course_catalog_not_found`, `school_events_not_found`, `code_not_found`, `pen_pal_not_found` |
 | 405 | `method_not_allowed` (a route this method does not take) |
 | 409 | `clock_ahead`, `login_conflict_retry`, `settings_conflict` (+`namespace, server`), `subscription_conflict` (+`server`), `sync_revision_expired` (+revisions), `sync_off`, `pen_pal_limit`, `pen_pal_unavailable`, `already_pen_pals`, `own_code`, `request_gone`, `paused` |

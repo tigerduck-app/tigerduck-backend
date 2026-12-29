@@ -40,6 +40,8 @@ V4_ROUTES = {
     ("GET", "/v4/app-home"),
     ("GET", "/v4/app-icons"),
     ("GET", "/v4/app-icons/{name}/{version}.png"),
+    ("GET", "/v4/me/flags"),
+    ("POST", "/v4/moodle/reports"),
     ("PATCH", "/v4/sync/assignments/{moodle_assignment_id}/override"),
     ("PATCH", "/v4/sync/courses/{course_key:path}/override"),
     ("PUT", "/v4/sync/holiday-overrides/{holiday_id}"),

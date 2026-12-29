@@ -171,6 +171,29 @@ async def reapply(conn, carried: list, exported_at: datetime) -> int:
     return len(missing)
 
 
+async def live_flags(conn) -> list:
+    """The rollout flags set now (routes/feature_flags.py), which a restore
+    keeps: a dump from before one was turned off would turn it on again."""
+    try:
+        return await conn.fetch(
+            "SELECT key, value, updated_at FROM system_settings WHERE key LIKE 'feature_flag.%'"
+        )
+    except asyncpg.UndefinedTableError:
+        return []
+
+
+async def keep_flags(conn, flags: list) -> None:
+    """Puts `flags` over the restored dump's; one this database never set, as
+    on a new host, stays the dump's."""
+    if await conn.fetchval("SELECT to_regclass('system_settings')") is None:
+        return
+    await conn.executemany(
+        "INSERT INTO system_settings (key, value, updated_at) VALUES ($1, $2::jsonb, $3)"
+        " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
+        [tuple(f) for f in flags],
+    )
+
+
 def append_lines(path: Path, entries: list[dict], mode: int) -> None:
     """Appends each entry as one JSON line, on disk before it returns."""
     created = not path.exists()

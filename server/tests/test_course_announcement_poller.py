@@ -34,6 +34,7 @@ from server.course_announcements.poller import (
     poll_interval,
     run_poll_tick,
 )
+from server.course_announcements.reports import take_report
 from server.db import build_session_factory
 from server.tests.conftest import RecordingClassifier
 from server.scheduler.runtime import build_scheduler
@@ -521,15 +522,62 @@ async def test_a_refused_holder_hands_the_course_on_and_keeps_their_credential(
     state = await _state(db_session)
     assert state.holder_user_id == second.id
     assert state.next_due_at == NOW + timedelta(minutes=15)
+    assert state.read_at is None
     assert state.forum_id == (30 if isinstance(error, MoodleTokenInvalid) else None)
 
     assert await _tick(poller, state.next_due_at) == 1
     assert [call[1] for call in moodle.polled()] == ["token-alice", "token-bob"]
+    assert (await _state(db_session)).read_at == NOW + timedelta(minutes=15)
     statuses = await db_session.scalars(
         select(ExternalAccount.credential_status).execution_options(populate_existing=True)
     )
     assert set(statuses) == {"active"}
     assert (await _state(db_session)).holder_user_id == second.id
+
+
+@pytest.mark.parametrize("due", [NOW, None], ids=["due", "never-polled"])
+async def test_a_report_that_comes_during_a_poll_is_read_on_the_next_tick(
+    db_session, poller, moodle, holder, term, due
+):
+    student = await holder("alice", DS)
+    month_ago = NOW - timedelta(days=30)
+    await _set_state(db_session, forum_id=30, latest_post_at=month_ago, next_due_at=due)
+
+    async def fetch_discussions(*, token, forum_id):
+        async with poller.session_factory() as session, session.begin():
+            during = NOW + timedelta(seconds=20)
+            await take_report(session, user_id=student.id, newest={30: 101}, now=during)
+        return []
+
+    moodle.fetch_discussions = fetch_discussions
+    await _tick(poller, NOW)
+
+    assert (await _state(db_session)).next_due_at == NOW
+
+
+async def test_a_report_before_a_courses_turn_in_the_tick_is_read_once(
+    db_session, poller, moodle, holder, term
+):
+    student = await holder("alice", {7000: ("1151CS2006300", "Algorithms"), **DS})
+    for course, forum, waited in ((7000, 29, 2), (7001, 30, 1)):
+        await _set_state(
+            db_session, course, forum_id=forum, next_due_at=NOW - timedelta(minutes=waited)
+        )
+
+    async def fetch_discussions(*, token, forum_id):
+        if forum_id == 29:
+            async with poller.session_factory() as session, session.begin():
+                during = NOW + timedelta(seconds=20)
+                await take_report(session, user_id=student.id, newest={30: 101}, now=during)
+            poller.clock.at = NOW + timedelta(seconds=30)
+            return []
+        return [_discussion(1, NOW)]
+
+    moodle.fetch_discussions = fetch_discussions
+    await _tick(poller, NOW)
+
+    read = NOW + timedelta(seconds=30)
+    assert (await _state(db_session)).next_due_at == read + timedelta(hours=1)
 
 
 async def test_a_refused_forum_is_looked_up_again_on_the_next_poll(

@@ -182,7 +182,7 @@ async def _poll_due_courses(poller: CourseAnnouncementPoller, now: datetime) -> 
         if _paused(poller):
             break
         try:
-            outcome = await _poll_course(poller, course_id, term, now)
+            outcome = await _poll_course(poller, course_id, term)
         except Exception as exc:
             # The type alone: a database error's message holds the statement's parameters.
             logger.warning(
@@ -272,14 +272,14 @@ async def _load_course(
 
 
 async def _poll_course(
-    poller: CourseAnnouncementPoller, course_id: int, term: str, now: datetime
+    poller: CourseAnnouncementPoller, course_id: int, term: str
 ) -> _Outcome:
-    checked_at = poller.clock()
+    now = poller.clock()
     async with session_scope(poller.session_factory) as session:
-        available, _ = await is_moodle_available(session, poller.settings, checked_at)
+        available, _ = await is_moodle_available(session, poller.settings, now)
         if not available:
             return _Outcome.stop
-        course = await _load_course(session, poller.settings, course_id, checked_at)
+        course = await _load_course(session, poller.settings, course_id, now)
         if course is None:
             return _Outcome.polled
         holder, token = None, None
@@ -459,12 +459,20 @@ async def _record_poll(
             "holder_user_id": holder,
             "holder_failures": failures,
         }
+        if holder is not None and not holder_failed:
+            values["read_at"] = now
+        # A report that came during the poll may name a post it missed.
+        reported = CourseAnnouncementCourse.chased_at > now
         await session.execute(
             pg_insert(CourseAnnouncementCourse)
             .values(moodle_course_id=course.moodle_course_id, **values)
             .on_conflict_do_update(
                 index_elements=[CourseAnnouncementCourse.moodle_course_id],
-                set_={**values, "updated_at": func.now()},
+                set_={
+                    **values,
+                    "next_due_at": sa.case((reported, now), else_=values["next_due_at"]),
+                    "updated_at": func.now(),
+                },
             )
         )
         if discussions:

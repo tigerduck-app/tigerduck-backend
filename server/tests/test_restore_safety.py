@@ -682,6 +682,86 @@ async def test_a_portal_restore_and_its_rollback_delete_the_logged_accounts_befo
     assert [e["removed_accounts"] for e in journal] == [[str(user_id)], [str(user_id)]]
 
 
+async def test_a_restore_keeps_the_rollout_flags_as_they_were_before_it(
+    test_settings, db_session, monkeypatch, tmp_path, portal_deletions_log
+) -> None:
+    """The dump predates one flag's switch-off and another's first change, and
+    holds a third this database never set."""
+
+    backup = _backup_routes(monkeypatch)
+    off = '{"enabled": false, "percent": 100}'
+    part = '{"enabled": true, "percent": 20}'
+    async with _pool(test_settings) as pool:
+        insert = "INSERT INTO system_settings (key, value) VALUES ($1, $2::jsonb)"
+        await pool.execute(insert, "feature_flag.moodle_prefetch", off)
+        await pool.execute(insert, "feature_flag.moodle_reports", part)
+        dump = await _dump(pool, await _student(pool, "B10000011"))
+        request, slot = await _staged_restore(
+            backup, monkeypatch, tmp_path, test_settings, pool, dump
+        )
+
+        async def pg_restore(database_url, dump):
+            await pool.execute("DELETE FROM system_settings")
+            await pool.execute(
+                insert, "feature_flag.moodle_prefetch", '{"enabled": true, "percent": 100}'
+            )
+            await pool.execute(insert, "feature_flag.moodle_usage", part)
+            await pool.execute(insert, "feeds_require_session", '{"on": true}')
+
+        monkeypatch.setattr(backup, "_pg_restore", pg_restore)
+        await backup.restore(
+            backup.RestoreRequest(id=slot.name, reason="Undo a bad deploy"), request
+        )
+        kept = await pool.fetch("SELECT key, value FROM system_settings ORDER BY key")
+
+    assert {r["key"]: json.loads(r["value"]) for r in kept} == {
+        "feature_flag.moodle_prefetch": json.loads(off),
+        "feature_flag.moodle_reports": json.loads(part),
+        "feature_flag.moodle_usage": json.loads(part),
+        "feeds_require_session": {"on": True},
+    }
+
+
+async def test_rolling_back_a_failed_restore_brings_back_the_flags_of_before_it(
+    test_settings, db_session, monkeypatch, tmp_path, portal_deletions_log
+) -> None:
+    """The failed restore left the flags of its dump, from before the switch-off."""
+
+    backup = _backup_routes(monkeypatch)
+    key, on, off = "feature_flag.moodle_prefetch", '{"enabled": true, "percent": 100}', '{"enabled": false, "percent": 100}'
+    dumps = iter([on, off])
+    async with _pool(test_settings) as pool:
+        await pool.execute("INSERT INTO system_settings (key, value) VALUES ($1, $2::jsonb)", key, off)
+        dump = await _dump(pool, await _student(pool, "B10000012"))
+        request, slot = await _staged_restore(
+            backup, monkeypatch, tmp_path, test_settings, pool, dump
+        )
+
+        async def pg_restore(database_url, dump):
+            await pool.execute("UPDATE system_settings SET value = $1::jsonb", next(dumps))
+
+        async def audit_fails(conn, request, action, **detail):
+            raise RuntimeError("admin_audit_log is locked")
+
+        monkeypatch.setattr(backup, "_pg_restore", pg_restore)
+        with monkeypatch.context() as failing:
+            failing.setattr(backup, "audit", audit_fails)
+            with pytest.raises(HTTPException):
+                await backup.restore(
+                    backup.RestoreRequest(id=slot.name, reason="Undo a bad deploy"), request
+                )
+        failed = await pool.fetchval("SELECT value FROM system_settings WHERE key = $1", key)
+        kept = backup._restores()[0]["pre_restore_dump"]
+        staged = await backup.stage_rollback(backup.RollbackRequest(dump=kept), request)
+        await backup.restore(
+            backup.RestoreRequest(id=json.loads(staged.body)["id"], reason="Undo the restore"),
+            request,
+        )
+        rolled_back = await pool.fetchval("SELECT value FROM system_settings WHERE key = $1", key)
+
+    assert (json.loads(failed)["enabled"], json.loads(rolled_back)["enabled"]) == (True, False)
+
+
 async def test_a_restore_whose_audit_row_fails_commits_none_of_its_follow_up(
     test_settings, db_session, monkeypatch, tmp_path, portal_deletions_log
 ) -> None:
