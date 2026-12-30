@@ -10,12 +10,10 @@ from datetime import UTC, datetime, timedelta
 import structlog
 from fastapi import HTTPException, status
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.auth.models import User
 from server.auth.rate_limit import SlidingWindowLimiter
-from server.config import Settings
-from server.db import delete_in_batches
 from server.pen_pals import links, pairings, requests
 from server.pen_pals.links import LINK, count_attempt, new_code
 from server.pen_pals.models import PenPalCode
@@ -29,8 +27,6 @@ REQUEST_LIFE = timedelta(seconds=10)
 #: How long a code's row answers its two students after it was issued, so a
 #: read just after the code's life, or a retry, still learns how it ended.
 ANSWERED_FOR = timedelta(hours=1)
-#: The nightly purge deletes rows this long after they expired.
-RETENTION_DAYS = 1
 
 #: Looks and asks one student may make in a minute with codes that are not
 #: their own, so a code cannot be found by guessing.
@@ -150,8 +146,9 @@ async def read_own(session: AsyncSession, owner: uuid.UUID, code_id: uuid.UUID) 
         _spend_a_request_that_ended(row, now)
         return _body(row, "gone")
     # A request is shown from its requester's first read of the outcome: one that
-    # reached the backend after its own withdrawal is never read.
-    if row.requester_read_at is None:
+    # reached the backend after its own withdrawal is never read. One of a
+    # student the owner blocked is never shown.
+    if row.requester_read_at is None or await _blocks(session, owner, row.requester_user_id):
         return _body(row, "waiting")
     return _body(row, "asked", student=await _student(session, row.requester_user_id))
 
@@ -184,7 +181,12 @@ async def accept(session: AsyncSession, owner: uuid.UUID, code_id: uuid.UUID) ->
     if row.expires_at <= now:
         raise _not_found()
     requester = row.requester_user_id
-    if not _stands(row, now) or row.requester_read_at is None or requester != asked_by:
+    if (
+        not _stands(row, now)
+        or row.requester_read_at is None
+        or requester != asked_by
+        or await _blocks(session, owner, requester)
+    ):
         _spend_a_request_that_ended(row, now)
         return "request_gone"
     refused = await pairings.refusal(session, owner, requester)
@@ -218,10 +220,7 @@ async def _outcome(session: AsyncSession, row: PenPalCode, requester: uuid.UUID,
     if row.state == "paired":
         return _body(row, "paired", pen_pal=await pairings.one(session, requester, row.pairing_id))
     if _stands(row, now):
-        # Never read for one the owner blocked: the owner is shown nothing,
-        # and the request lapses as one nobody answered.
-        if not await _blocks(session, row.owner_user_id, requester):
-            row.requester_read_at = now
+        row.requester_read_at = now
         return _body(row, "asked")
     _spend_a_request_that_ended(row, now)
     return _body(row, "refused")
@@ -320,11 +319,3 @@ async def withdraw(session: AsyncSession, user_id: uuid.UUID, code: str) -> None
         row.state = "spent"
     elif row.state == "paired" and row.pairing_id is not None:
         await pairings.end(session, row.pairing_id)
-
-
-async def prune_pen_pal_codes(session_factory: async_sessionmaker[AsyncSession], settings: Settings) -> int:
-    """Codes that expired more than `RETENTION_DAYS` ago."""
-    cutoff = datetime.now(UTC) - timedelta(days=RETENTION_DAYS)
-    deleted, stopped = await delete_in_batches(session_factory, PenPalCode, PenPalCode.expires_at < cutoff)
-    logger.info("pen_pal_codes.retention.done", deleted=deleted, stopped_early=stopped)
-    return deleted

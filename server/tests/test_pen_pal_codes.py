@@ -15,9 +15,9 @@ from sqlalchemy import func, select, text, update
 from server.auth.models import User, UserDevice
 from server.db import build_session_factory
 from server.pen_pals import codes
-from server.pen_pals.codes import prune_pen_pal_codes
 from server.pen_pals.models import PenPalCode, PenPalPairing
 from server.pen_pals.pairings import MAX_PEN_PALS
+from server.pen_pals.retention import prune_pen_pals
 from server.tests.test_api_v4 import bearer, login
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -663,7 +663,7 @@ async def test_the_purge_deletes_codes_a_day_after_they_expired(client, test_set
     await age(client, expires_at=timedelta(days=1, minutes=11))
     kept = await issue(client, b)
 
-    deleted = await prune_pen_pal_codes(build_session_factory(client.app.state.engine), test_settings)
+    deleted = await prune_pen_pals(build_session_factory(client.app.state.engine), test_settings)
 
     assert deleted == 1
     async with db(client) as session:
