@@ -129,6 +129,7 @@ const recentItem = ({ queued_until, ...s }: Send) => {
 };
 
 const audiences = new Map<string, Filter>();
+const answers = new Map<string, { body: CustomPushRequest; result: { request_id: string; kind: Send["kind"]; matched: number; queued: number } }>();
 
 function hold(filter: Filter) {
   const audience = targets(filter);
@@ -141,6 +142,12 @@ function hold(filter: Filter) {
 function send(body: CustomPushRequest) {
   if (!body.title?.trim() || !body.body?.trim()) fail(422, "title and body are required");
   const filter = audiences.get(body.request_id) ?? fail(404, "audience not found");
+  const answered = answers.get(body.request_id);
+  if (answered) {
+    const changed = (Object.keys(body) as (keyof CustomPushRequest)[]).filter((k) => body[k] !== answered.body[k]);
+    if (changed.length) fail(409, `already sent with a different ${changed.join(", ")}`);
+    return answered.result;
+  }
   const total = targets(filter).matched.total;
   const id = body.request_id;
   const failed = Math.min(total, Math.round(total * 0.004));
@@ -149,7 +156,9 @@ function send(body: CustomPushRequest) {
     { id, kind, title: body.title, target_classes: filter.target_classes, total, accepted: total - failed, failed, sent_at: new Date().toISOString(), queued_until: Date.now() + QUEUE_MS },
     ...sends,
   ];
-  return { request_id: id, kind, matched: total, queued: total };
+  const result = { request_id: id, kind, matched: total, queued: total } as const;
+  answers.set(id, { body, result });
+  return result;
 }
 
 // Device lists -----------------------------------------------------------------
