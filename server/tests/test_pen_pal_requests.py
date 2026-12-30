@@ -8,15 +8,17 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 
-from server.auth.models import User
-from server.pen_pals import requests
+from server.api_v4 import CODES
+from server.auth.models import DevicePushToken, PushJob, User, UserDevice
+from server.pen_pals import pairings, pushes, requests
 from server.pen_pals.models import (
     PenPalLink,
     PenPalPairing,
     PenPalReceived,
     PenPalReport,
+    PenPalRequestPush,
     PenPalSent,
     PenPalSuspension,
 )
@@ -27,6 +29,7 @@ from server.tests.test_pen_pal_codes import (
     LOOK,
     WITHDRAW,
     accept,
+    age,
     ask_and_read,
     db,
     fill,
@@ -84,7 +87,9 @@ async def change(client, *statements) -> None:
 
 
 def refused(response) -> tuple[int, str]:
-    return response.status_code, response.json()["error"]
+    body = response.json()
+    assert body["message"] == CODES[body["error"]]
+    return response.status_code, body["error"]
 
 
 async def test_the_link_stays_the_same_until_it_is_reset(client) -> None:
@@ -123,7 +128,7 @@ async def test_a_request_by_link_is_listed_and_accepted(client) -> None:
     (row,) = (await requested(client, a))["received"]
     assert (row["student_id"], row["name"], row["moodle_user_id"], row["withdrawn"]) == (B, "陳怡君", 42, False)
     assert [(r["student_id"], r["via"]) for r in (await requested(client, b))["sent"]] == [(A, "link")]
-    assert (await client.get(PEN_PALS, headers=a)).json()["received_requests"] == 1
+    assert (await client.get(PEN_PALS, headers=a)).json()["received_requests"] == [row["id"]]
     assert (await post(client, LOOK, b, code)).json()["status"] == "asked"
 
     made = await client.post(f"{REQUESTS}/{row['id']}/accept", headers=a)
@@ -137,6 +142,19 @@ async def test_a_request_by_link_is_listed_and_accepted(client) -> None:
     assert (seen["status"], seen["pen_pal"]["student_id"]) == ("paired", A)
 
 
+async def test_a_request_in_place_of_a_withdrawn_one_moves_the_list(client) -> None:
+    a, b, c = await three(client)
+    code = await link(client, a)
+    await post(client, ASK, b, code)
+    before = await client.get(PEN_PALS, headers=a)
+
+    await client.post(f"{REQUESTS}/withdraw", headers=b, json={"student_id": A})
+    await post(client, ASK, c, code)
+
+    after = await client.get(PEN_PALS, headers={**a, "If-None-Match": before.headers["ETag"]})
+    assert (after.status_code, len(after.json()["received_requests"])) == (200, 1)
+
+
 async def test_a_request_by_student_id_tells_neither_side_anything(client) -> None:
     a, b, _ = await three(client)
 
@@ -148,7 +166,7 @@ async def test_a_request_by_student_id_tells_neither_side_anything(client) -> No
     assert {r["student_id"] for r in sent} == {A, NOBODY}
     assert all((r["name"], r["moodle_user_id"], r["via"]) == (None, None, "student_id") for r in sent)
     assert (await requested(client, a))["received"] == []
-    assert (await client.get(PEN_PALS, headers=a)).json()["received_requests"] == 0
+    assert (await client.get(PEN_PALS, headers=a)).json()["received_requests"] == []
 
 
 @pytest.mark.parametrize(("first", "second"), [("id", "id"), ("id", "link"), ("link", "id"), ("link", "link")])
@@ -274,7 +292,7 @@ async def test_a_withdrawn_request_stays_named_and_cannot_be_accepted(client) ->
 
     (row,) = (await requested(client, a))["received"]
     assert (row["student_id"], row["withdrawn"]) == (B, True)
-    assert (await client.get(PEN_PALS, headers=a)).json()["received_requests"] == 0
+    assert (await client.get(PEN_PALS, headers=a)).json()["received_requests"] == []
     assert refused(await client.post(f"{REQUESTS}/{row['id']}/accept", headers=a)) == (409, "request_gone")
     await refuse(client, a, B)
     assert (await requested(client, a))["received"] == []
@@ -336,9 +354,62 @@ async def test_a_student_the_owner_blocked_never_shows_on_a_one_time_code(client
     code = await issue(client, a)
 
     await ask_and_read(client, b, code["code"])
+    # Past the life of a request nobody reads again: as with an owner who has
+    # not answered, reading it kept it standing.
+    await age(client, asked_at=timedelta(seconds=11))
 
+    assert (await post(client, LOOK, b, code["code"])).json()["status"] == "asked"
     assert (await read(client, a, code))["status"] == "waiting"
     assert refused(await accept(client, a, code)) == (409, "request_gone")
+    assert (await post(client, LOOK, b, code["code"])).json()["status"] == "asked"
+
+
+async def meanwhile(client, student_id: str, call, change: str, **values) -> object:
+    """`call`'s answer, made to wait for the student's pen pal lock until
+    `change` was committed under it."""
+    async with db(client) as holder:
+        await holder.execute(text("SELECT pen_pal_lock(:id)"), {"id": student_id})
+        waiting = asyncio.create_task(call)
+        await asyncio.sleep(0.3)
+        assert not waiting.done()
+        await holder.execute(text(change), values)
+        await holder.commit()
+    return await waiting
+
+
+async def test_a_link_reset_while_a_request_waits_takes_it_no_more(client) -> None:
+    a, b, _ = await three(client)
+    code = await link(client, a)
+
+    answer = await meanwhile(client, A, post(client, ASK, b, code), "UPDATE pen_pal_links SET reset_at = now()")
+
+    assert refused(answer) == (404, "code_not_found")
+    assert (await requested(client, a))["received"] == []
+
+
+async def test_an_account_deleted_while_a_call_waits_is_no_error(client) -> None:
+    a, b, c = await three(client)
+    pairing = await pair(client, b, c)
+    code = await link(client, a)
+    gone = "DELETE FROM users WHERE student_id = :id"
+
+    asked = await meanwhile(client, A, post(client, ASK, b, code), gone, id=A)
+    removing = client.delete(f"{PEN_PALS}/{pairing}?block=true", headers=b)
+    removed = await meanwhile(client, C, removing, gone, id=C)
+
+    assert refused(asked) == (404, "code_not_found")
+    assert removed.status_code == 204
+
+
+async def test_a_block_stands_when_the_other_student_ends_the_pairing_first(client) -> None:
+    a, b, _ = await three(client)
+    pairing = await pair(client, a, b)
+
+    removing = client.delete(f"{PEN_PALS}/{pairing}?block=true", headers=a)
+    removed = await meanwhile(client, B, removing, "DELETE FROM pen_pal_pairings")
+
+    assert removed.status_code == 204
+    assert [r["student_id"] for r in (await client.get(f"{PEN_PALS}/blocks", headers=a)).json()["blocks"]] == [B]
 
 
 async def test_a_suspended_student_makes_no_pen_pal_and_keeps_theirs(client) -> None:
@@ -463,3 +534,106 @@ async def test_an_impossible_student_id_is_refused(client, student_id) -> None:
 
     assert (await send(client, a, student_id)).status_code == 422
     assert uuid.UUID(a["x-user"])
+
+
+async def pushed(client, who: dict) -> list[dict]:
+    """The pen pal pushes filed for a student, oldest first."""
+    async with db(client) as session:
+        jobs = select(PushJob.payload).where(
+            PushJob.user_id == uuid.UUID(who["x-user"]), PushJob.scenario.startswith("pen_pal_")
+        )
+        return list(await session.scalars(jobs.order_by(PushJob.id)))
+
+
+async def take_pushes(client) -> None:
+    """Every device's app reports the pen pal switch on, as iOS 4.3.0 does,
+    and holds a push token."""
+    async with db(client) as session:
+        await session.execute(update(UserDevice).values(pen_pal_push_enabled=True))
+        for device in await session.scalars(select(UserDevice.id)):
+            session.add(
+                DevicePushToken(
+                    device_id=device, provider="apns", token_kind="standard",
+                    token_hash=device.hex, token_value=device.hex, status="active",
+                )
+            )
+        await session.commit()
+
+
+async def test_a_signed_out_device_wants_no_push(client) -> None:
+    a, b, _ = await three(client)
+    await take_pushes(client)
+    await change(client, update(UserDevice).values(deleted_at=datetime.now(UTC)).where(UserDevice.id == uuid.UUID(a["x-device"])))
+    async with db(client) as session:
+        me, them = await pairings.account(session, A), await pairings.account(session, B)
+
+        await pushes.requested(session, me, them, uuid.uuid4(), datetime.now(UTC))
+        await pushes.requested(session, them, me, uuid.uuid4(), datetime.now(UTC))
+        await session.commit()
+
+    assert await pushed(client, a) == []
+    assert len(await pushed(client, b)) == 1
+
+
+async def test_a_student_whose_apps_know_no_pen_pal_push_is_filed_none(client) -> None:
+    a, b, _ = await three(client)
+
+    await post(client, ASK, b, await link(client, a))
+
+    assert await pushed(client, a) == []
+
+
+async def test_a_request_by_link_pushes_and_the_one_who_did_not_act_hears_of_the_pairing(client) -> None:
+    a, b, _ = await three(client)
+    await take_pushes(client)
+    await change(client, update(User).where(User.student_id == B).values(display_name="陳怡君"))
+    await send(client, b, NOBODY)
+    await post(client, ASK, b, await link(client, a))
+    await post(client, ASK, b, await link(client, a))
+    assert await pushed(client, a) == [{"kind": "pen_pal_request", "name": "陳怡君"}]
+
+    (row,) = (await requested(client, a))["received"]
+    made = (await client.post(f"{REQUESTS}/{row['id']}/accept", headers=a)).json()
+
+    assert await pushed(client, b) == [{"kind": "pen_pal_paired", "pairing_id": made["id"], "name": A}]
+    assert len(await pushed(client, a)) == 1
+
+
+async def test_a_request_by_id_and_one_of_a_blocked_student_push_nobody(client) -> None:
+    a, b, c = await three(client)
+    await take_pushes(client)
+    await refuse(client, a, B, block=True)
+
+    await send(client, c, A)
+    await post(client, ASK, b, await link(client, a))
+
+    assert await pushed(client, a) == []
+
+
+async def test_one_sender_pushes_three_times_a_day(client) -> None:
+    a, b, _ = await three(client)
+    await take_pushes(client)
+    code = await link(client, a)
+
+    for _ in range(4):
+        await post(client, ASK, b, code)
+        await refuse(client, a, B)
+
+    assert len(await pushed(client, a)) == 3
+    await change(client, update(PenPalRequestPush).values(at=datetime.now(UTC) - timedelta(days=1)))
+    await post(client, ASK, b, code)
+    assert len(await pushed(client, a)) == 4
+
+
+async def test_the_sixth_push_of_an_hour_names_nobody_and_is_the_last(client) -> None:
+    a = await student(client, A)
+    await take_pushes(client)
+    code = await link(client, a)
+
+    for n in range(7):
+        await post(client, ASK, await student(client, f"B1130000{n}"), code)
+
+    names = [payload.get("name") for payload in await pushed(client, a)]
+    assert names == [f"B1130000{n}" for n in range(5)] + [None]
+    # Every one is listed all the same.
+    assert len((await requested(client, a))["received"]) == 7

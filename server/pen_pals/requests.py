@@ -19,8 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.auth.models import User
 from server.auth.rate_limit import SlidingWindowLimiter
-from server.pen_pals import pairings
-from server.pen_pals.links import count_attempt
+from server.pen_pals import pairings, pushes
+from server.pen_pals.links import count_attempt, find
 from server.pen_pals.models import PenPalBlock, PenPalLink, PenPalReceived, PenPalReport, PenPalSent
 
 logger = structlog.get_logger(__name__)
@@ -81,6 +81,7 @@ async def _takes(session: AsyncSession, them: User | None, sender: str) -> bool:
 
 async def _pair(session: AsyncSession, me: User, them: User) -> dict:
     pairing = await pairings.pair(session, me.id, them.id, acted=me.id)
+    await pushes.paired(session, them, me, pairing.id, datetime.now(UTC))
     logger.info("pen_pals.paired", pairing_id=str(pairing.id))
     return await pairings.one(session, me.id, pairing.id)
 
@@ -141,16 +142,16 @@ async def _arrive(session: AsyncSession, me: User, them: User, now: datetime) ->
             return
         await session.delete(row)
         await session.flush()
-    session.add(
-        PenPalReceived(
-            target=them.student_id,
-            sender=me.student_id,
-            sender_name=me.display_name,
-            received_at=now,
-            expires_at=now + LIFE[LINK],
-        )
+    row = PenPalReceived(
+        target=them.student_id,
+        sender=me.student_id,
+        sender_name=me.display_name,
+        received_at=now,
+        expires_at=now + LIFE[LINK],
     )
+    session.add(row)
     await session.flush()
+    await pushes.requested(session, them, me, row.id, now)
 
 
 async def accept(session: AsyncSession, user_id: uuid.UUID, request_id: uuid.UUID) -> dict:
@@ -250,14 +251,16 @@ async def listed(session: AsyncSession, user_id: uuid.UUID) -> dict:
     }
 
 
-async def waiting(session: AsyncSession, user_id: uuid.UUID) -> int:
-    """How many received requests the student has yet to answer."""
-    return await session.scalar(
-        select(func.count())
-        .select_from(PenPalReceived)
+async def waiting(session: AsyncSession, user_id: uuid.UUID) -> list[str]:
+    """The received requests the student has yet to answer. Ids, as a count stays the
+    same when one is withdrawn and another arrives."""
+    found = await session.scalars(
+        select(PenPalReceived.id)
         .join(User, User.student_id == PenPalReceived.target)
         .where(User.id == user_id, PenPalReceived.expires_at > datetime.now(UTC), PenPalReceived.withdrawn.is_(False))
+        .order_by(PenPalReceived.received_at.desc(), PenPalReceived.sender)
     )
+    return [str(id) for id in found]
 
 
 # Persistent links on the one-time codes' routes, which released apps use.
@@ -315,7 +318,11 @@ async def ask(
     """Sends the link's owner a request. Always answers `asked`, as a
     one-time code does; the next look tells of a pairing."""
     count_attempt(limiter, user_id)
-    if not await open_to_all(session, link):
+    me = await pairings.user(session, user_id)
+    await pairings.lock(session, me.student_id, link.student_id)
+    # Read again: the owner may have reset it or left while the call waited.
+    link = await find(session, link.code)
+    if link is None or not await open_to_all(session, link):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "code_not_found")
     await send(session, user_id, link.student_id, LINK, sends)
     them = await pairings.account(session, link.student_id)
@@ -350,9 +357,13 @@ async def remove(session: AsyncSession, user_id: uuid.UUID, pairing_id: uuid.UUI
     if not block:
         await pairings.end(session, pairing_id)
         return
-    await pairings.lock_students(session, *students)
-    me, them = [await pairings.user(session, i) for i in sorted(students, key=lambda i: i != user_id)]
-    await _block(session, me, them.student_id, them.display_name)
+    me, them = [await session.get(User, i) for i in sorted(students, key=lambda i: i != user_id)]
+    if me is None or them is None:
+        return
+    await pairings.lock(session, me.student_id, them.student_id)
+    # The block stands also when the other student ended the pairing or left meanwhile.
+    if await pairings.account(session, me.student_id) is not None:
+        await _block(session, me, them.student_id, them.display_name)
 
 
 async def blocked(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:

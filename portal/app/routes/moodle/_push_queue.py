@@ -94,6 +94,8 @@ def recipients(
             or payload.get("source_device_id") == device_id
         ):
             continue
+        if job["scenario"].startswith("pen_pal_") and device.get("pen_pal_push_enabled") is not True:
+            continue
         if job["channel"] == _ASSIGNMENT and not (
             device.get("cloud_sync_enabled") is not False
             and device.get("sync_assignment_reminders") is not False

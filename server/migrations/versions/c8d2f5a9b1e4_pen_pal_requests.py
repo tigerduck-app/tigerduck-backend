@@ -227,6 +227,7 @@ def upgrade() -> None:
     for statement in (*_TABLES, *_INDEXES, _ENDED, _LOCK, _DELETED, *_DELETED_TRIGGER):
         op.execute(statement)
     op.execute("ALTER TABLE pen_pal_pairings ADD COLUMN IF NOT EXISTS low_acted BOOLEAN")
+    op.execute("ALTER TABLE user_devices ADD COLUMN IF NOT EXISTS pen_pal_push_enabled BOOLEAN")
     for table, one, other in (
         ("pen_pal_sent", "sender", "target"),
         ("pen_pal_received", "sender", "target"),
@@ -246,5 +247,6 @@ def downgrade() -> None:
     for table in ("links", "sent", "received", "blocks", "request_pushes", "reports", "suspensions"):
         op.execute(f"DROP TABLE IF EXISTS pen_pal_{table}")
     op.execute("ALTER TABLE pen_pal_pairings DROP COLUMN IF EXISTS low_acted")
+    op.execute("ALTER TABLE user_devices DROP COLUMN IF EXISTS pen_pal_push_enabled")
     op.execute("DELETE FROM user_settings_documents WHERE namespace = 'pen_pals_page'")
     op.execute(_replace_namespace_check(_NAMESPACES_BEFORE))

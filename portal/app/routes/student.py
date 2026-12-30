@@ -204,6 +204,7 @@ _SWITCH_LABEL = {
     "cloud_sync_enabled": "Cloud sync",
     "server_push_enabled": "Server push",
     "bulletin_push_enabled": "Bulletin push",
+    "pen_pal_push_enabled": "Pen pal notifications",
     "sync_courses": "Sync courses",
     "sync_course_colors": "Sync course colors",
     "sync_course_names": "Sync course names",

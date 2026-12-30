@@ -96,6 +96,9 @@ class UserDevice(Base):
     bulletin_push_enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=sa.text("true")
     )
+    # Gates the pen pal pushes. Null until an app reports it, and such a
+    # device gets none: its app does not know them.
+    pen_pal_push_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     sync_courses: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=sa.text("true")
     )

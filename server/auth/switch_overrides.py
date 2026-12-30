@@ -37,6 +37,7 @@ APP_SWITCH_COLUMNS = (
     "cloud_sync_enabled",
     "server_push_enabled",
     "bulletin_push_enabled",
+    "pen_pal_push_enabled",
     "sync_courses",
     "sync_course_colors",
     "sync_course_names",
