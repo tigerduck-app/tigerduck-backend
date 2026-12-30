@@ -326,6 +326,7 @@ async def test_a_queued_pen_pal_push_names_the_devices_that_take_it(pool, db_ses
 
     async def named() -> list[str]:
         (push,) = (await routes.push_queue(user.id, _request(), pool=pool))["queued"]
+        assert push["title"] == "Pen pal request"
         return [r["device_id"] for r in push["recipients"]]
 
     assert await named() == []
