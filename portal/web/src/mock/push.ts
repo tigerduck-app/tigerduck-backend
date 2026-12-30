@@ -128,19 +128,28 @@ const recentItem = ({ queued_until, ...s }: Send) => {
   return { ...s, is_queueing: queueing, accepted: queueing ? null : s.accepted, failed: queueing ? null : s.failed };
 };
 
-const audiences = new Map<string, Filter>();
+const audiences = new Map<string, { filter: Filter; expires_at: string }>();
+const answers = new Map<string, { body: CustomPushRequest; result: { request_id: string; kind: Send["kind"]; matched: number; queued: number } }>();
 
 function hold(filter: Filter) {
   const audience = targets(filter);
   if (!audience.matched.total) fail(422, "no device matches");
   const request_id = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
-  audiences.set(request_id, filter);
-  return { ...audience, term: TERM, request_id, expires_at: minutesAgo(-10) };
+  const expires_at = minutesAgo(-10);
+  audiences.set(request_id, { filter, expires_at });
+  return { ...audience, term: TERM, request_id, expires_at };
 }
 
 function send(body: CustomPushRequest) {
   if (!body.title?.trim() || !body.body?.trim()) fail(422, "title and body are required");
-  const filter = audiences.get(body.request_id) ?? fail(404, "audience not found");
+  const { filter, expires_at } = audiences.get(body.request_id) ?? fail(404, "audience not found");
+  const answered = answers.get(body.request_id);
+  if (answered) {
+    const changed = (Object.keys(body) as (keyof CustomPushRequest)[]).filter((k) => body[k] !== answered.body[k]);
+    if (changed.length) fail(409, `already sent with a different ${changed.join(", ")}`);
+    return answered.result;
+  }
+  if (Date.parse(expires_at) <= Date.now()) fail(410, "audience expired");
   const total = targets(filter).matched.total;
   const id = body.request_id;
   const failed = Math.min(total, Math.round(total * 0.004));
@@ -149,7 +158,9 @@ function send(body: CustomPushRequest) {
     { id, kind, title: body.title, target_classes: filter.target_classes, total, accepted: total - failed, failed, sent_at: new Date().toISOString(), queued_until: Date.now() + QUEUE_MS },
     ...sends,
   ];
-  return { request_id: id, kind, matched: total, queued: total };
+  const result = { request_id: id, kind, matched: total, queued: total } as const;
+  answers.set(id, { body, result });
+  return result;
 }
 
 // Device lists -----------------------------------------------------------------

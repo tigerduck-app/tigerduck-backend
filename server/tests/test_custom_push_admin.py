@@ -851,6 +851,25 @@ async def test_a_version_rule_reaches_its_app_versions_only(
     assert resp.json()["queued"] == held["matched"]["total"] == len(reached)
 
 
+async def test_a_device_updated_after_the_audience_was_held_is_left_out(
+    admin_client, db_session
+) -> None:
+    devices = await _versions(db_session)
+    held = await _hold(
+        admin_client,
+        target_classes=["iphone"],
+        versions={"apple": {"op": "lt", "versions": ["4.3.0"]}},
+    )
+    devices["iphone-old"].app_version = "4.3.0"
+    await db_session.commit()
+
+    resp = await _send(admin_client, held["request_id"])
+
+    jobs = set((await db_session.execute(select(PushJob.device_id))).scalars())
+    assert jobs == {devices["iphone-short"].id}
+    assert (resp.json()["matched"], resp.json()["queued"]) == (2, 1)
+
+
 async def test_a_version_rule_joins_the_other_targets(admin_client, db_session) -> None:
     for student, version in (("B1", "4.1.1"), ("B2", "4.3.0")):
         await _device(db_session, student, app_version=version)
