@@ -4,7 +4,7 @@
 // Google accepted and how many failed (the proposed Q21 fields).
 
 import type { Course } from "@/pages/course-changes/model";
-import { familyOf, versionNumber } from "@/lib/version";
+import { compareNumbers, familyOf, versionNumber } from "@/lib/version";
 import type { CustomPushRequest, CustomPushTargetClass, CustomPushTargetFilter, CustomPushVersionRule, CustomPushVersions, DeviceList, DeviceListMemberRow } from "@/types/api";
 import { academicRoutes } from "./academic";
 import { allDevices, allStudents, type Device } from "./people";
@@ -27,16 +27,6 @@ function takers(course: Course): Set<string> {
   const rand = seeded(hash(course.course_no));
   const pool = allStudents().filter((s) => s.account);
   return new Set(Array.from({ length: course.students }, () => pool[Math.floor(rand() * pool.length)].id));
-}
-
-/** "4.2" and "4.2.0" are equal, as in the backend's `version_below`. */
-function compareNumbers(a: string, b: string): number {
-  const [x, y] = [a, b].map((v) => v.split(".").map(Number));
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d) return d;
-  }
-  return 0;
 }
 
 /** As `VersionRule.takes` (server/push/custom_push_targeting.py). */

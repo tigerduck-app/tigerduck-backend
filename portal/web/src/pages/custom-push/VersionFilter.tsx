@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ErrorAlert, fieldClass } from "@/components/page";
 import { api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { compareVersions, versionNumber, type AppFamily } from "@/lib/version";
+import { compareNumbers, versionNumber, type AppFamily } from "@/lib/version";
 import type { VersionsResponse } from "@/pages/analytics/types";
 import type { CustomPushTargetClass, CustomPushVersionOp, CustomPushVersions } from "@/types/api";
 
@@ -66,8 +66,9 @@ export const ruleLabels = (rules: CustomPushVersions): string[] =>
 /** The version numbers signed-in devices report, newest first; an F-Droid build counts as its number. */
 function reported(data: VersionsResponse | undefined, family: AppFamily): string[] {
   const all = data?.families.find((f) => f.family === family)?.versions ?? [];
-  const numbers = new Set(all.flatMap((v) => versionNumber(v.version) ?? []));
-  return [...numbers].sort((a, b) => compareVersions(b, a));
+  const numbers = all.flatMap((v) => versionNumber(v.version) ?? []).sort((a, b) => compareNumbers(b, a));
+  // "4.2" and "4.2.0" are one version to the backend, so one button.
+  return numbers.filter((v, i) => i === 0 || compareNumbers(numbers[i - 1], v) !== 0);
 }
 
 /** Per app the push goes to: every version, chosen ones, or those on one side of one. */
@@ -95,6 +96,7 @@ export function VersionFilter({
             key={f.id}
             label={f.label}
             known={reported(versionsQ.data, f.id)}
+            loaded={versionsQ.isSuccess}
             choice={value[f.id]}
             onChange={(choice) => onChange({ ...value, [f.id]: choice })}
             touched={touched}
@@ -109,12 +111,15 @@ export function VersionFilter({
 function FamilyVersions({
   label,
   known,
+  loaded,
   choice,
   onChange,
   touched,
 }: {
   label: string;
   known: string[];
+  /** Whether `known` was read: empty until then, or after a failure. */
+  loaded: boolean;
   choice: Choice;
   onChange: (next: Choice) => void;
   touched: boolean;
@@ -139,7 +144,8 @@ function FamilyVersions({
           ))}
         </select>
       </label>
-      {op === "in" && (
+      {op === "in" && loaded && !known.length && <span className="text-xs font-normal text-ink-3">No version reported</span>}
+      {op === "in" && known.length > 0 && (
         <div role="group" aria-label={`${label} versions`} data-invalid={invalid} className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
           {known.map((v) => {
             const on = picked.includes(v);
@@ -168,7 +174,6 @@ function FamilyVersions({
             list={listId}
             placeholder={known[0]}
             maxLength={32}
-            inputMode="decimal"
             aria-label={`${label} version number`}
             aria-invalid={invalid}
             className={cn(fieldClass, "font-mono text-[13px] font-normal", invalid && "border-dot-bad")}
@@ -181,7 +186,7 @@ function FamilyVersions({
         </>
       )}
       {invalid && (
-        <span className="text-xs text-badge-danger-fg">{op === "in" ? "Pick at least one version" : "A version number, such as 4.2.0"}</span>
+        <span className="text-xs text-badge-danger-fg">{op === "in" ? (known.length ? "Pick at least one version" : "Choose another rule") : "A version number, such as 4.2.0"}</span>
       )}
     </div>
   );
