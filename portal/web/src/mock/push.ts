@@ -4,7 +4,8 @@
 // Google accepted and how many failed (the proposed Q21 fields).
 
 import type { Course } from "@/pages/course-changes/model";
-import type { CustomPushTargetClass, DeviceList, DeviceListMemberRow } from "@/types/api";
+import { compareNumbers, familyOf, versionNumber } from "@/lib/version";
+import type { CustomPushRequest, CustomPushTargetClass, CustomPushTargetFilter, CustomPushVersionRule, CustomPushVersions, DeviceList, DeviceListMemberRow } from "@/types/api";
 import { academicRoutes } from "./academic";
 import { allDevices, allStudents, type Device } from "./people";
 import { fail, hash, minutesAgo, seeded, type Route } from "./util";
@@ -13,14 +14,7 @@ const TERM = "1151";
 const CLASS_OF: Record<string, CustomPushTargetClass | undefined> = { iphone: "iphone", ipad: "ipad", mac: "mac", android: "android" };
 const QUEUE_MS = 4000;
 
-type Filter = {
-  target_classes: CustomPushTargetClass[];
-  user_id?: string;
-  device_id?: string;
-  list_id?: number;
-  course_code?: string;
-  keeps_record?: boolean;
-};
+type Filter = CustomPushTargetFilter;
 
 /** The courses the Course changes page lists, read through academic.ts's own route so both pages agree. */
 function courseOf(code: string): Course | undefined {
@@ -35,11 +29,21 @@ function takers(course: Course): Set<string> {
   return new Set(Array.from({ length: course.students }, () => pool[Math.floor(rand() * pool.length)].id));
 }
 
+/** As `VersionRule.takes` (server/push/custom_push_targeting.py). */
+function takes(rule: CustomPushVersionRule | undefined, version: string | null): boolean {
+  if (!rule) return true;
+  const own = version && versionNumber(version);
+  if (!own) return false;
+  const order = rule.versions.map((v) => compareNumbers(own, v));
+  if (rule.op === "in") return order.includes(0);
+  return { lt: order[0] < 0, lte: order[0] <= 0, gt: order[0] > 0, gte: order[0] >= 0 }[rule.op];
+}
+
 const reachable = (d: Device) => d.server_push_enabled && d.push_token !== null;
 
-function targets(f: Filter): { matched: Record<string, number>; anonymous: Record<string, number>; course: { code: string; name: string; students: number } | null } {
+function targets(f: Filter): { matched: Record<string, number>; anonymous: Record<string, number>; course: { code: string; name: string; students: number } | null; versions: CustomPushVersions } {
   if (f.keeps_record && f.course_code) fail(422, "a course push cannot keep a record");
-  if (f.keeps_record && (f.user_id || f.device_id || f.list_id)) fail(422, "a targeted push cannot keep a record");
+  if (f.keeps_record && (f.user_id || f.device_id || f.list_id || f.versions)) fail(422, "a targeted push cannot keep a record");
   if (!f.target_classes?.length) fail(422, "target_classes: at least one");
   const code = f.course_code?.trim().toUpperCase();
   const course = code ? courseOf(code) : undefined;
@@ -60,6 +64,7 @@ function targets(f: Filter): { matched: Record<string, number>; anonymous: Recor
       reachable(d) &&
       (!f.user_id || d.user_uuid === student?.id) &&
       (!f.device_id || d.device_id === f.device_id) &&
+      takes(f.versions?.[familyOf(d.platform)], d.app_version) &&
       (!members || members.has(d.device_id)) &&
       (!code || (inCourse?.has(d.user_uuid) ?? false)),
   );
@@ -69,6 +74,7 @@ function targets(f: Filter): { matched: Record<string, number>; anonymous: Recor
     matched: all,
     anonymous: count(anonymous),
     course: course && code ? { code, name: course.name, students: course.students } : null,
+    versions: f.versions ?? {},
   };
 }
 
@@ -122,17 +128,39 @@ const recentItem = ({ queued_until, ...s }: Send) => {
   return { ...s, is_queueing: queueing, accepted: queueing ? null : s.accepted, failed: queueing ? null : s.failed };
 };
 
-function send(body: Filter & { title?: string; body?: string; force_ring?: boolean }) {
+const audiences = new Map<string, { filter: Filter; expires_at: string }>();
+const answers = new Map<string, { body: CustomPushRequest; result: { request_id: string; kind: Send["kind"]; matched: number; queued: number } }>();
+
+function hold(filter: Filter) {
+  const audience = targets(filter);
+  if (!audience.matched.total) fail(422, "no device matches");
+  const request_id = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+  const expires_at = minutesAgo(-10);
+  audiences.set(request_id, { filter, expires_at });
+  return { ...audience, term: TERM, request_id, expires_at };
+}
+
+function send(body: CustomPushRequest) {
   if (!body.title?.trim() || !body.body?.trim()) fail(422, "title and body are required");
-  const total = targets(body).matched.total;
-  const id = Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+  const { filter, expires_at } = audiences.get(body.request_id) ?? fail(404, "audience not found");
+  const answered = answers.get(body.request_id);
+  if (answered) {
+    const changed = (Object.keys(body) as (keyof CustomPushRequest)[]).filter((k) => body[k] !== answered.body[k]);
+    if (changed.length) fail(409, `already sent with a different ${changed.join(", ")}`);
+    return answered.result;
+  }
+  if (Date.parse(expires_at) <= Date.now()) fail(410, "audience expired");
+  const total = targets(filter).matched.total;
+  const id = body.request_id;
   const failed = Math.min(total, Math.round(total * 0.004));
-  const kind = body.keeps_record ? "record" : "popup";
+  const kind = filter.keeps_record ? "record" : "popup";
   sends = [
-    { id, kind, title: body.title!, target_classes: body.target_classes, total, accepted: total - failed, failed, sent_at: new Date().toISOString(), queued_until: Date.now() + QUEUE_MS },
+    { id, kind, title: body.title, target_classes: filter.target_classes, total, accepted: total - failed, failed, sent_at: new Date().toISOString(), queued_until: Date.now() + QUEUE_MS },
     ...sends,
   ];
-  return { request_id: id, kind, matched: total, queued: total };
+  const result = { request_id: id, kind, matched: total, queued: total } as const;
+  answers.set(id, { body, result });
+  return result;
 }
 
 // Device lists -----------------------------------------------------------------
@@ -197,7 +225,8 @@ function name(raw: unknown, except?: number): string {
 
 export const pushRoutes: Route[] = [
   ["POST", /^\/api\/custom-push\/preview$/, (_, body) => ({ ...targets(body as Filter), term: TERM })],
-  ["POST", /^\/api\/custom-push$/, (_, body) => send(body as Filter & { title: string; body: string })],
+  ["POST", /^\/api\/custom-push$/, (_, body) => send(body as CustomPushRequest)],
+  ["POST", /^\/api\/custom-push\/audiences$/, (_, body) => hold(body as Filter)],
   ["GET", /^\/api\/custom-push\/recent$/, (_, __, url) => sends.slice(0, Math.min(100, Number(url.searchParams.get("limit") ?? 30))).map(recentItem)],
 
   ["GET", /^\/api\/device-lists$/, () => [...lists].sort((a, b) => a.name.localeCompare(b.name)).map(summary)],

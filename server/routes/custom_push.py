@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,13 +30,16 @@ from server.db import INSERT_CHUNK_ROWS, SessionDep
 from server.feed_access import read_feeds_require_session
 from server.models import CustomPushSend
 from server.push.custom_push_targeting import (
+    AppFamily,
     TargetClass,
     TargetFilter,
+    VersionRule,
     anonymous_classes,
     by_class,
     custom_push_job,
     resolve_signed_in_targets,
     resolve_target_device_ids,
+    rules_for,
 )
 from server.push.job_payloads import build_custom_push_payload
 from server.security import AdminActor, require_shared_secret
@@ -65,11 +68,15 @@ _COURSE = text(
 
 
 class AudienceRequest(BaseModel):
+    # A filter this does not know, ignored, would send to more devices than asked.
+    model_config = ConfigDict(extra="forbid")
+
     target_classes: list[TargetClass] = Field(min_length=1)
     user_id: str | None = Field(default=None, max_length=64)
     device_id: str | None = Field(default=None, max_length=128)
     list_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
     course_code: str | None = Field(default=None, max_length=16)
+    versions: dict[AppFamily, VersionRule] = Field(default_factory=dict)
     keeps_record: bool = False
 
     @field_validator("target_classes")
@@ -86,6 +93,11 @@ class AudienceRequest(BaseModel):
         if not v.strip():
             raise ValueError("course_code is blank")
         return v.strip().upper()
+
+    @property
+    def version_rules(self) -> dict[AppFamily, VersionRule]:
+        """The rules of the apps the classes asked for run."""
+        return rules_for(self.versions, self.target_classes)
 
 
 class SendRequest(BaseModel):
@@ -104,7 +116,12 @@ def _refuse_a_targeted_record(req: AudienceRequest) -> None:
         return
     if req.course_code is not None:
         raise HTTPException(status_code=422, detail="a course push cannot keep a record")
-    if req.user_id is not None or req.device_id is not None or req.list_id is not None:
+    if (
+        req.user_id is not None
+        or req.device_id is not None
+        or req.list_id is not None
+        or req.version_rules
+    ):
         raise HTTPException(status_code=422, detail="a targeted push cannot keep a record")
 
 
@@ -126,6 +143,7 @@ async def _audience(session: AsyncSession, req: AudienceRequest, now: datetime) 
         list_id=req.list_id,
         course_code=req.course_code,
         term=term,
+        versions=req.version_rules,
     )
     # A course nobody takes this term reaches nobody.
     missed = req.course_code is not None and course is None
@@ -154,6 +172,7 @@ async def _audience(session: AsyncSession, req: AudienceRequest, now: datetime) 
         "anonymous": by_class(anonymous_rows, classes),
         "term": term,
         "course": course,
+        "versions": {family: rule.model_dump() for family, rule in filt.versions.items()},
         # The student, or the device and its owner, a targeted push is for;
         # it reaches signed-in devices only (`_refuse_a_targeted_record`).
         "target_user_id": str(signed[0].user_id) if signed and targeted else None,
@@ -162,7 +181,7 @@ async def _audience(session: AsyncSession, req: AudienceRequest, now: datetime) 
 
 
 def _counts(audience: dict) -> dict:
-    return {key: audience[key] for key in ("matched", "anonymous", "term", "course")}
+    return {key: audience[key] for key in ("matched", "anonymous", "term", "course", "versions")}
 
 
 def _answer(result: dict) -> dict:
@@ -239,8 +258,14 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
     request_id = held.id.hex
     kind = "record" if audience["keeps_record"] else "popup"
     # The audience held, less the devices that stopped taking pushes since,
-    # as the bulletin dispatcher sends to them.
-    classes = TargetFilter(target_classes=audience["target_classes"])
+    # as the bulletin dispatcher sends to them, or left its app versions.
+    classes = TargetFilter(
+        target_classes=audience["target_classes"],
+        versions={
+            family: VersionRule.model_validate(rule)
+            for family, rule in (audience.get("versions") or {}).items()
+        },
+    )
     to_sessions = audience["keeps_record"] and await read_feeds_require_session(session)
     devices = await resolve_signed_in_targets(
         session,
@@ -327,6 +352,8 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
                 "target_classes": audience["target_classes"],
                 "list_id": audience["list_id"],
                 "course_code": audience["course_code"],
+                # Absent from an audience held before the rules were.
+                "versions": audience.get("versions") or {},
                 "term": audience["term"] if audience["course"] else None,
                 "force_ring": req.force_ring,
                 "matched": matched,

@@ -40,7 +40,7 @@ def _put(enabled: bool, percent: int, was: str | None = None) -> portal.FlagPut:
 async def test_a_flag_without_a_row_answers_its_default(client) -> None:
     answer = await client.get(FLAGS, headers=bearer(await login(client)))
 
-    assert answer.json() == {"flags": {"moodle_reports": False}}
+    assert answer.json() == {"flags": {"moodle_reports": False, "background_cache": False}}
     assert answer.headers["cache-control"] == "private, no-cache"
 
 
