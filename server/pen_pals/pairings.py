@@ -132,7 +132,7 @@ async def one(session: AsyncSession, viewer: uuid.UUID, pairing_id: uuid.UUID | 
 
 
 async def allow(session: AsyncSession, viewer: uuid.UUID, pairing_id: uuid.UUID, changes: dict[str, bool]) -> dict | None:
-    """Sets the switches `changes` names among the viewer's own three."""
+    """Sets the switches `changes` names among the viewer's own."""
     pairing = (
         await session.execute(
             select(PenPalPairing).where(PenPalPairing.id == pairing_id, of(viewer)).with_for_update()

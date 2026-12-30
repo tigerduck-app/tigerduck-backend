@@ -22,12 +22,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.academic_calendar.models import SemesterTerm
+from server.academic_calendar.terms import current_term_code
 from server.auth.models import User, UserDevice
 from server.auth.models.enums import UserStatus
 from server.auth.switch_overrides import effective
 from server.db import in_array
 from server.pen_pals import pairings
-from server.pen_pals.models import PenPalPairing
+from server.pen_pals.models import EVERY_CLASS_TABLE, PenPalPairing
 from server.push.reminders import ignored_courses, in_ignored_course
 from server.sync.membership import REMOVE, tombstone_kind
 from server.sync.models import (
@@ -50,6 +51,10 @@ _COURSE_NO = re.compile(r"[A-Z0-9]{1,12}")
 _COLOUR = re.compile(r"#[0-9A-Fa-f]{6}")
 _CLUB_ID = re.compile(r"0|[1-9][0-9]{0,8}")
 _LEFT_OUT = (AssignmentLocalStatus.ignored.value, AssignmentLocalStatus.archived.value)
+
+
+#: Whose data one viewer reads, each with the switches they set for the viewer.
+Allowed = dict[uuid.UUID, dict[str, bool]]
 
 
 class SharedAssignment(BaseModel):
@@ -137,21 +142,32 @@ def refusal(pairing: PenPalPairing, viewer: uuid.UUID, shares: set[uuid.UUID], k
         return "paused"
     allowed = pairing.allowed_by(owner)
     # Assignments name courses, so they follow the class table.
-    if kind != CLUBS and not allowed["live_class_table"]:
+    if kind != CLUBS and not allowed[EVERY_CLASS_TABLE]:
         return "class_table_frozen"
     if kind != CLASS_TABLE and not allowed[kind]:
         return "not_allowed"
     return None
 
 
-async def class_tables(session: AsyncSession, owners: set[uuid.UUID]) -> dict[uuid.UUID, ClassTable]:
-    """Each owner's class table as they see it: the courses they are enrolled
-    in or added by hand, in a term the academic calendar lists, with a course
-    number, and not hidden."""
+async def shared_terms(session: AsyncSession, now: datetime) -> dict[str, str]:
+    """Each term the academic calendar lists, with the switch that shares its
+    class table: the current term and later ones, or earlier ones."""
+    starts = {code: start for code, start in await session.execute(select(SemesterTerm.code, SemesterTerm.start_date))}
+    current = starts.get(await current_term_code(session, now))
+    return {
+        code: "latest_class_table" if start >= current else "past_class_tables" for code, start in starts.items()
+    }
+
+
+async def class_tables(session: AsyncSession, allowed: Allowed, now: datetime) -> dict[uuid.UUID, ClassTable]:
+    """Each owner's class table as they see it, of the terms they share: the
+    courses they are enrolled in or added by hand, in a term the academic
+    calendar lists, with a course number, and not hidden."""
+    owners = set(allowed)
     tables = {owner: ClassTable(body={"terms": []}) for owner in owners}
     if not owners:
         return tables
-    terms = set((await session.scalars(select(SemesterTerm.code))).all())
+    terms = await shared_terms(session, now)
     # A hidden course can be stored again beside the record of hiding it,
     # under its key or another: an offline device's upload, a first upload's
     # retry. So a record hides by key and by term and number. A removal takes
@@ -183,7 +199,7 @@ async def class_tables(session: AsyncSession, owners: set[uuid.UUID]) -> dict[uu
         names = {(course.user_id, course.course_key), (course.user_id, course.semester, number)}
         if (
             course.enrollment_status != EnrollmentStatus.enrolled.value
-            or course.semester not in terms
+            or not allowed[course.user_id].get(terms.get(course.semester))
             or not _COURSE_NO.fullmatch(number)
             or names & hidden
             or (course.source == CourseSource.user_added.value and names & removed)
@@ -293,15 +309,13 @@ async def assignments(
     return {owner: {"assignments": found} for owner, found in listed.items()}
 
 
-async def bodies(
-    session: AsyncSession, wanted: dict[str, set[uuid.UUID]], now: datetime
-) -> dict[str, dict[uuid.UUID, dict]]:
+async def bodies(session: AsyncSession, wanted: dict[str, Allowed], now: datetime) -> dict[str, dict[uuid.UUID, dict]]:
     """The response of each kind for the owners `wanted` names under it."""
-    with_assignments = wanted.get(ASSIGNMENTS, set())
-    tables = await class_tables(session, wanted.get(CLASS_TABLE, set()) | with_assignments)
+    with_assignments = wanted.get(ASSIGNMENTS, {})
+    tables = await class_tables(session, wanted.get(CLASS_TABLE, {}) | with_assignments, now)
     return {
         CLASS_TABLE: {owner: table.body for owner, table in tables.items()},
-        CLUBS: await clubs(session, wanted.get(CLUBS, set())),
+        CLUBS: await clubs(session, set(wanted.get(CLUBS, {}))),
         ASSIGNMENTS: await assignments(session, {o: tables[o] for o in with_assignments}, now),
     }
 
@@ -323,11 +337,11 @@ async def listed(session: AsyncSession, viewer: uuid.UUID, now: datetime) -> lis
         )
     ).all()
     shares = await sharing(session, {viewer} | {other.id for _, other in rows})
-    wanted: dict[str, set[uuid.UUID]] = {kind: set() for kind in KINDS}
+    wanted: dict[str, Allowed] = {kind: {} for kind in KINDS}
     for pairing, other in rows:
         for kind in KINDS:
             if refusal(pairing, viewer, shares, kind) is None:
-                wanted[kind].add(other.id)
+                wanted[kind][other.id] = pairing.allowed_by(other.id)
     read = await bodies(session, wanted, now)
     found = []
     for pairing, other in rows:

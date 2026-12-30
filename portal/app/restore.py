@@ -349,11 +349,12 @@ async def replay_endings(conn) -> int:
     done = await conn.execute(
         "DELETE FROM pen_pal_pairings WHERE id = ANY($1::uuid[])", list(_ended_pairings())
     )
-    await conn.execute(
-        """UPDATE pen_pal_pairings SET
-               low_allows_live_class_table = false, low_allows_clubs = false, low_allows_assignments = false,
-               high_allows_live_class_table = false, high_allows_clubs = false, high_allows_assignments = false"""
+    # The switches the dump has: the backend migrates an older one only later.
+    switches = await conn.fetchval(
+        """SELECT string_agg(format('%I = false', attname), ', ') FROM pg_attribute
+           WHERE attrelid = 'pen_pal_pairings'::regclass AND NOT attisdropped AND attname LIKE '%\\_allows\\_%'"""
     )
+    await conn.execute(f"UPDATE pen_pal_pairings SET {switches}")
     return int(done.rsplit(" ", 1)[-1])
 
 

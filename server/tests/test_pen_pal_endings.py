@@ -22,7 +22,9 @@ from server.tests.test_restore_safety import _backend, _pool
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-NONE = {"live_class_table": False, "clubs": False, "assignments": False}
+NONE = dict.fromkeys(
+    ("live_class_table", "latest_class_table", "past_class_tables", "clubs", "assignments"), False
+)
 
 
 def ids(*students: dict) -> list[uuid.UUID]:
@@ -213,3 +215,23 @@ async def test_a_restore_ends_the_logged_pairings_and_turns_every_switch_off(
     assert replayed == [1, 0]
     assert (left["id"], left["i_allow"], left["allows_me"]) == (kept, NONE, NONE)
     assert (await stored(client, a))["document"] == document(kept)
+
+
+async def test_a_backup_from_before_the_past_class_tables_switch_turns_every_switch_off(
+    client, test_settings, portal_deletions_log
+) -> None:
+    a, b, _ = await three(client)
+    await pair(client, a, b)
+
+    async with _pool(test_settings) as pool, pool.acquire() as conn:
+        restoring = conn.transaction()
+        await restoring.start()
+        await conn.execute(
+            "ALTER TABLE pen_pal_pairings"
+            " DROP COLUMN low_allows_past_class_tables, DROP COLUMN high_allows_past_class_tables"
+        )
+        await restore.replay_endings(conn)
+        left = await conn.fetchrow("SELECT low_allows_live_class_table, high_allows_live_class_table FROM pen_pal_pairings")
+        await restoring.rollback()
+
+    assert tuple(left) == (False, False)

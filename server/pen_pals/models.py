@@ -27,14 +27,18 @@ from sqlalchemy.orm import Mapped, MappedColumn, mapped_column
 
 from server.db import Base, among, foreign_key_index
 
-#: What a student lets a pen pal see of them, in the order the API lists them.
-SWITCHES = ("live_class_table", "clubs", "assignments")
+#: What a student lets a pen pal see of them, in the order the API lists them:
+#: the class tables of the current term and later ones, and of earlier ones.
+SWITCHES = ("latest_class_table", "past_class_tables", "clubs", "assignments")
+#: The one class table switch apps before iOS 4.3.0 have, for every term.
+EVERY_CLASS_TABLE = "live_class_table"
 
 CODE_STATES = ("waiting", "asked", "paired", "spent")
 
 
-def _switch(on: bool) -> MappedColumn[bool]:
-    return mapped_column(Boolean, nullable=False, default=on, server_default=text("true" if on else "false"))
+def _switch(on: bool, column: str | None = None) -> MappedColumn[bool]:
+    default = {"default": on, "server_default": text("true" if on else "false")}
+    return mapped_column(*filter(None, (column, Boolean)), nullable=False, **default)
 
 
 class PenPalPairing(Base):
@@ -60,10 +64,13 @@ class PenPalPairing(Base):
     paired_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
-    low_allows_live_class_table: Mapped[bool] = _switch(True)
+    # Under the column's name from before the past terms had a switch of their own.
+    low_allows_latest_class_table: Mapped[bool] = _switch(True, "low_allows_live_class_table")
+    low_allows_past_class_tables: Mapped[bool] = _switch(False)
     low_allows_clubs: Mapped[bool] = _switch(False)
     low_allows_assignments: Mapped[bool] = _switch(False)
-    high_allows_live_class_table: Mapped[bool] = _switch(True)
+    high_allows_latest_class_table: Mapped[bool] = _switch(True, "high_allows_live_class_table")
+    high_allows_past_class_tables: Mapped[bool] = _switch(False)
     high_allows_clubs: Mapped[bool] = _switch(False)
     high_allows_assignments: Mapped[bool] = _switch(False)
 
@@ -74,12 +81,21 @@ class PenPalPairing(Base):
         return self.high_user_id if user_id == self.low_user_id else self.low_user_id
 
     def allowed_by(self, user_id: uuid.UUID) -> dict[str, bool]:
-        """What `user_id` lets the other student see."""
+        """What `user_id` lets the other student see. The older apps' one
+        class table switch reads as on while either of the two is."""
         side = self.side(user_id)
-        return {switch: getattr(self, f"{side}_allows_{switch}") for switch in SWITCHES}
+        allowed = {switch: getattr(self, f"{side}_allows_{switch}") for switch in SWITCHES}
+        return {EVERY_CLASS_TABLE: allowed["latest_class_table"] or allowed["past_class_tables"], **allowed}
 
     def allow(self, user_id: uuid.UUID, changes: dict[str, bool]) -> None:
+        """Sets the switches `changes` names. The older apps' one turns both
+        class table switches off, and only the latest on, so that a device
+        with an older app never shares past terms again."""
         side = self.side(user_id)
+        changes = dict(changes)
+        every = changes.pop(EVERY_CLASS_TABLE, None)
+        if every is not None:
+            changes = {"latest_class_table": every, **({} if every else {"past_class_tables": False}), **changes}
         for switch, on in changes.items():
             setattr(self, f"{side}_allows_{switch}", on)
 

@@ -15,7 +15,10 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 PEN_PALS = "/v4/pen-pals"
 DOCUMENT = "/v4/settings/pen_pals"
-OFF = {"live_class_table": True, "clubs": False, "assignments": False}
+OFF = {
+    "live_class_table": True, "latest_class_table": True, "past_class_tables": False,
+    "clubs": False, "assignments": False,
+}
 
 
 async def listed(client, who: dict) -> list[dict]:
@@ -38,7 +41,7 @@ async def stored(client, who: dict) -> dict:
     return (await client.get(DOCUMENT, headers=who)).json()
 
 
-async def test_a_new_pairing_shares_the_live_class_table_only(client) -> None:
+async def test_a_new_pairing_shares_the_latest_class_table_only(client) -> None:
     a, b, _ = await three(client)
 
     await pair(client, a, b)
@@ -69,7 +72,34 @@ async def test_a_change_leaves_the_switches_it_does_not_name(client) -> None:
 
     changed = await client.patch(f"{PEN_PALS}/{pairing}", headers=a, json={"allow": {"clubs": True}})
 
-    assert changed.json()["i_allow"] == {"live_class_table": False, "clubs": True, "assignments": True}
+    assert changed.json()["i_allow"] == {
+        **OFF, "live_class_table": False, "latest_class_table": False, "clubs": True, "assignments": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("changes", "latest", "past"),
+    [
+        ([{"past_class_tables": True}], True, True),
+        ([{"past_class_tables": True}, {"latest_class_table": False}], False, True),
+        # The one switch of the older apps.
+        ([{"past_class_tables": True}, {"live_class_table": False}], False, False),
+        ([{"live_class_table": False}, {"live_class_table": True}], True, False),
+        ([{"past_class_tables": True}, {"live_class_table": True}], True, True),
+        ([{"live_class_table": False, "past_class_tables": True}], False, True),
+    ],
+)
+async def test_the_older_apps_one_switch_covers_both_class_table_switches(client, changes, latest, past) -> None:
+    a, b, _ = await three(client)
+    pairing = await pair(client, a, b)
+
+    for change in changes:
+        changed = await client.patch(f"{PEN_PALS}/{pairing}", headers=a, json={"allow": change})
+
+    expected = {**OFF, "live_class_table": latest or past, "latest_class_table": latest, "past_class_tables": past}
+    assert changed.json()["i_allow"] == expected
+    (theirs,) = await listed(client, b)
+    assert theirs["allows_me"] == expected
 
 
 @pytest.mark.parametrize(

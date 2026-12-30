@@ -32,6 +32,8 @@ class Allow(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     live_class_table: StrictBool | None = None
+    latest_class_table: StrictBool | None = None
+    past_class_tables: StrictBool | None = None
     clubs: StrictBool | None = None
     assignments: StrictBool | None = None
 
@@ -147,7 +149,7 @@ async def _read(kind: str, pairing_id: uuid.UUID, viewer: uuid.UUID, session, if
         # Before the ETag: an old one never turns a refusal into a 304.
         paused = refused == "paused"
         raise HTTPException(status.HTTP_409_CONFLICT if paused else status.HTTP_403_FORBIDDEN, refused)
-    read = await shared.bodies(session, {kind: {owner}}, datetime.now(UTC))
+    read = await shared.bodies(session, {kind: {owner: pairing.allowed_by(owner)}}, datetime.now(UTC))
     return _conditional(read[kind][owner], if_none_match)
 
 
