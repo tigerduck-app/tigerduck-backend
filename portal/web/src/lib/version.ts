@@ -26,6 +26,14 @@ export function compareNumbers(a: string, b: string): number {
   return 0;
 }
 
+/** One spelling for equal `versionNumber`s: "4.2" -> "4.2.0". */
+export function plainNumber(v: string): string {
+  const parts = v.split(".").map(Number);
+  while (parts.length > 3 && parts.at(-1) === 0) parts.pop();
+  while (parts.length < 3) parts.push(0);
+  return parts.join(".");
+}
+
 export type AppFamily = "apple" | "android";
 
 /** The app a platform runs: Android phones and Wear OS run the Android app, everything else the Apple app. */

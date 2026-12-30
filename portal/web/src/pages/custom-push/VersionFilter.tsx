@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ErrorAlert, fieldClass } from "@/components/page";
 import { api, errorText } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { compareNumbers, versionNumber, type AppFamily } from "@/lib/version";
+import { compareNumbers, plainNumber, versionNumber, type AppFamily } from "@/lib/version";
 import type { VersionsResponse } from "@/pages/analytics/types";
 import type { CustomPushTargetClass, CustomPushVersionOp, CustomPushVersions } from "@/types/api";
 
@@ -63,12 +63,13 @@ export const ruleLabels = (rules: CustomPushVersions): string[] =>
     return rule ? [`${label} ${OPS.find((o) => o.id === rule.op)!.sign}${rule.versions.join(", ")}`] : [];
   });
 
+const newestFirst = (numbers: string[]) => [...new Set(numbers)].sort((a, b) => compareNumbers(b, a));
+
 /** The version numbers signed-in devices report, newest first; an F-Droid build counts as its number. */
 function reported(data: VersionsResponse | undefined, family: AppFamily): string[] {
   const all = data?.families.find((f) => f.family === family)?.versions ?? [];
-  const numbers = all.flatMap((v) => versionNumber(v.version) ?? []).sort((a, b) => compareNumbers(b, a));
   // "4.2" and "4.2.0" are one version to the backend, so one button.
-  return numbers.filter((v, i) => i === 0 || compareNumbers(numbers[i - 1], v) !== 0);
+  return newestFirst(all.flatMap((v) => versionNumber(v.version) ?? []).map(plainNumber));
 }
 
 /** Per app the push goes to: every version, chosen ones, or those on one side of one. */
@@ -126,6 +127,8 @@ function FamilyVersions({
 }) {
   const listId = useId();
   const { op, picked, bound } = choice;
+  // One picked stays in sight, to be cleared, when no device reports it any more.
+  const offered = newestFirst([...known, ...picked]);
   const invalid = !!op && !named(choice).length && (touched || (op !== "in" && !!bound.trim()));
   return (
     <div className="flex min-w-0 flex-[1_1_260px] flex-col gap-1.5 text-[13px] font-medium">
@@ -144,10 +147,10 @@ function FamilyVersions({
           ))}
         </select>
       </label>
-      {op === "in" && loaded && !known.length && <span className="text-xs font-normal text-ink-3">No version reported</span>}
-      {op === "in" && known.length > 0 && (
+      {op === "in" && loaded && !offered.length && <span className="text-xs font-normal text-ink-3">No version reported</span>}
+      {op === "in" && offered.length > 0 && (
         <div role="group" aria-label={`${label} versions`} data-invalid={invalid} className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
-          {known.map((v) => {
+          {offered.map((v) => {
             const on = picked.includes(v);
             return (
               <button
@@ -186,7 +189,7 @@ function FamilyVersions({
         </>
       )}
       {invalid && (
-        <span className="text-xs text-badge-danger-fg">{op === "in" ? (known.length ? "Pick at least one version" : "Choose another rule") : "A version number, such as 4.2.0"}</span>
+        <span className="text-xs text-badge-danger-fg">{op === "in" ? (offered.length ? "Pick at least one version" : "Choose another rule") : "A version number, such as 4.2.0"}</span>
       )}
     </div>
   );
