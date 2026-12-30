@@ -234,17 +234,17 @@ export function SessionsView({ studentId, deviceName, onEnd }: { studentId: stri
 export function PenPalsView({ studentId, onEnd }: { studentId: string; onEnd: (p: PenPal) => void }) {
   const q = useTab<{ pen_pals: PenPal[]; suspension: PenPalSuspension | null }>(studentId, "pen-pals");
   const shown = useReveal();
-  const [lifting, setLifting] = useState(false);
+  const [lifting, setLifting] = useState<PenPalSuspension | null>(null);
   return (
     <Loaded q={q}>
       {(d) => (
         <div className="flex flex-col gap-4">
           {d.suspension && (
             <Card title="New pen pals suspended">
-              <SuspensionRow suspension={d.suspension} onLift={() => setLifting(true)} />
-              {lifting && <ReasonDialog asked={lift(d.suspension)} onClose={() => setLifting(false)} />}
+              <SuspensionRow suspension={d.suspension} onLift={() => setLifting(d.suspension)} />
             </Card>
           )}
+          {lifting && <ReasonDialog asked={lift(lifting)} onClose={() => setLifting(null)} />}
           <Card title="Pen pals">
             <Grid
               label="Pen pals"
