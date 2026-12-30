@@ -283,6 +283,20 @@ async def test_an_unanswered_request_sent_again_stays_as_it_is(client) -> None:
     assert await requested(client, a) == before
 
 
+async def test_an_unanswered_request_sent_again_stands_as_long_on_both_sides(client) -> None:
+    a, b, _ = await three(client)
+    code = await link(client, a)
+    await post(client, ASK, b, code)
+    soon = datetime.now(UTC) + timedelta(days=1)
+    await change(client, update(PenPalSent).values(expires_at=soon), update(PenPalReceived).values(expires_at=soon))
+
+    await post(client, ASK, b, code)
+
+    async with db(client) as session:
+        sent, received = await session.scalar(select(PenPalSent.expires_at)), await session.scalar(select(PenPalReceived.expires_at))
+    assert sent == received > soon + timedelta(days=28)
+
+
 async def test_a_withdrawn_request_stays_named_and_cannot_be_accepted(client) -> None:
     a, b, _ = await three(client)
     code = await link(client, a)

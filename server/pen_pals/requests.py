@@ -130,8 +130,9 @@ async def send(
 
 
 async def _arrive(session: AsyncSession, me: User, them: User, now: datetime) -> None:
-    """Puts a request by link in the target's list, under a new id, unless an
-    unanswered one is there or the target takes none from the sender."""
+    """Puts a request by link in the target's list, under a new id, unless the
+    target takes none from the sender. An unanswered one there stays, and
+    stands as long as the sender's."""
     if await pairings.suspended(session, them.student_id) or await pairings.blocks(
         session, them.student_id, me.student_id
     ):
@@ -139,6 +140,7 @@ async def _arrive(session: AsyncSession, me: User, them: User, now: datetime) ->
     row = await _received(session, them.student_id, me.student_id)
     if row is not None:
         if row.expires_at > now and not row.withdrawn:
+            row.expires_at = now + LIFE[LINK]
             return
         await session.delete(row)
         await session.flush()
