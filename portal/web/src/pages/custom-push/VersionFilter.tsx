@@ -30,6 +30,12 @@ export const ANY_VERSION: Choice = { op: "", picked: [], bound: "" };
 export const familiesOf = (classes: CustomPushTargetClass[]): AppFamily[] =>
   FAMILIES.map((f) => f.id).filter((id) => classes.some((c) => c.startsWith("android") === (id === "android")));
 
+/** `choices` with the apps not in `families` back at every version. */
+export const onlyFor = (choices: VersionChoices, families: AppFamily[]): VersionChoices => ({
+  apple: families.includes("apple") ? choices.apple : ANY_VERSION,
+  android: families.includes("android") ? choices.android : ANY_VERSION,
+});
+
 /** What a choice names, as the backend takes it: digits and dots. */
 function named(c: Choice): string[] {
   if (c.op === "in") return c.picked;

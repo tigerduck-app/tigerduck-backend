@@ -20,7 +20,7 @@ import type {
   DeviceList,
 } from "@/types/api";
 import { ALL_CLASSES, CLASSES, ClassIcon, KINDS, count } from "./kinds";
-import { ANY_VERSION, VersionFilter, familiesOf, ruleLabels, versionsOf } from "./VersionFilter";
+import { ANY_VERSION, VersionFilter, familiesOf, onlyFor, ruleLabels, versionsOf } from "./VersionFilter";
 
 type Kind = keyof typeof KINDS;
 type Row = { label: string; signed: number; anon: number };
@@ -421,9 +421,12 @@ export function CustomPushDialog({
                     key={c.id}
                     type="button"
                     aria-pressed={on}
-                    onClick={() =>
-                      setClasses(on ? classes.filter((x) => x !== c.id) : ALL_CLASSES.filter((x) => x === c.id || classes.includes(x)))
-                    }
+                    onClick={() => {
+                      const next = ALL_CLASSES.filter((x) => (x === c.id ? !on : classes.includes(x)));
+                      setClasses(next);
+                      // An app left out takes its rule along, or picking it again would bring back a rule no count showed.
+                      setVersions(onlyFor(versions, familiesOf(next)));
+                    }}
                     className={cn(
                       "flex min-h-[84px] flex-[1_1_110px] flex-col items-start justify-between gap-1 rounded-xl border-2 px-3 py-2.5 text-left max-[720px]:min-h-12 max-[720px]:basis-[140px] max-[720px]:flex-row max-[720px]:items-center max-[720px]:justify-start max-[720px]:gap-2",
                       on ? "border-ink bg-surface text-ink" : "border-dashed border-field bg-row-hover text-ink-3",
