@@ -2,7 +2,7 @@
 // (Q19): this week's timetable, the sync jobs and runs, the push queue and
 // the sessions.
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -11,12 +11,14 @@ import { ErrorAlert, Pill, type Tone } from "@/components/page";
 import { cn } from "@/lib/cn";
 import { api, errorText } from "@/lib/api";
 import { monthDayTime } from "@/lib/format";
+import { lift, ReasonDialog, SuspensionRow } from "@/pages/pen-pal-reports";
 import { Card } from "@/pages/status/Card";
 import { termLabel } from "@/pages/status/format";
 import { when } from "./format";
 import { Timetable, type Week } from "./Timetable";
 import { Private } from "@/components/list-table";
 import { useReveal } from "@/lib/reveal";
+import type { PenPalSuspension } from "@/types/api";
 import { PUSH_KIND_LABEL, type PenPal, type PushKind, type PushQueueTab, type Session, type SyncTab } from "./types";
 
 const changesLink = (term: string | null) =>
@@ -227,26 +229,35 @@ export function SessionsView({ studentId, deviceName, onEnd }: { studentId: stri
 }
 
 export function PenPalsView({ studentId, onEnd }: { studentId: string; onEnd: (p: PenPal) => void }) {
-  const q = useTab<{ pen_pals: PenPal[] }>(studentId, "pen-pals");
+  const q = useTab<{ pen_pals: PenPal[]; suspension: PenPalSuspension | null }>(studentId, "pen-pals");
   const shown = useReveal();
+  const [lifting, setLifting] = useState(false);
   return (
     <Loaded q={q}>
       {(d) => (
-        <Card title="Pen pals">
-          <Grid
-            label="Pen pals"
-            head={["Student", "Paired", ""]}
-            rows={d.pen_pals.map((p) => [
-              <Link to={`/students/${p.user_id}`} className="font-mono text-link hover:underline">
-                <Private value={p.student_id} shown={shown} />
-              </Link>,
-              time(p.paired_at),
-              <Button variant="line" size="sm" onClick={() => onEnd(p)}>
-                End
-              </Button>,
-            ])}
-          />
-        </Card>
+        <div className="flex flex-col gap-4">
+          {d.suspension && (
+            <Card title="New pen pals suspended">
+              <SuspensionRow suspension={d.suspension} onLift={() => setLifting(true)} />
+              {lifting && <ReasonDialog asked={lift(d.suspension)} onClose={() => setLifting(false)} />}
+            </Card>
+          )}
+          <Card title="Pen pals">
+            <Grid
+              label="Pen pals"
+              head={["Student", "Paired", ""]}
+              rows={d.pen_pals.map((p) => [
+                <Link to={`/students/${p.user_id}`} className="font-mono text-link hover:underline">
+                  <Private value={p.student_id} shown={shown} />
+                </Link>,
+                time(p.paired_at),
+                <Button variant="line" size="sm" onClick={() => onEnd(p)}>
+                  End
+                </Button>,
+              ])}
+            />
+          </Card>
+        </div>
       )}
     </Loaded>
   );

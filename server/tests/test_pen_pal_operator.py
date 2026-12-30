@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -13,7 +14,7 @@ from sqlalchemy import select
 from server.admin_audit import AdminAuditLog
 from server.auth.models import StudentIntervention, User
 from server.pen_pals import pairings
-from server.pen_pals.models import PenPalPairing
+from server.pen_pals.models import PenPalPairing, PenPalSuspension
 from server.tests.test_student_interventions import ACTOR, WHY, _one, _preview, _run, _take
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -48,8 +49,21 @@ async def test_the_list_names_who_and_since_when_and_nothing_a_student_set(admin
         (str(newer), str(second), "B11000003"),
     ]
     assert all(set(p) == {"id", "user_id", "student_id", "paired_at"} for p in mine.json()["pen_pals"])
+    assert mine.json()["suspension"] is None
     assert "Name of" not in mine.text
     assert [(p["id"], p["student_id"]) for p in theirs.json()["pen_pals"]] == [(str(older), "B11000001")]
+
+
+async def test_the_list_tells_of_the_suspension_that_holds(admin_client):
+    (me,) = await _students(admin_client, "B11000001")
+    async with admin_client.app.state.session_factory() as s:
+        s.add(PenPalSuspension(student_id="B11000001", by="op@example.com", reason="Appealed", lifted_at=datetime.now(UTC)))
+        s.add(PenPalSuspension(student_id="B11000001", by="op@example.com", reason="Repeated requests"))
+        await s.commit()
+
+    listed = (await admin_client.get(f"/admin/students/{me}/pen-pals", headers=ACTOR)).json()
+
+    assert (listed["suspension"]["by"], listed["suspension"]["reason"]) == ("op@example.com", "Repeated requests")
 
 
 async def test_the_list_of_an_unknown_student_is_not_found(admin_client):

@@ -43,7 +43,7 @@ from server.auth.models import (
 from server.auth.service import lock_accounts, lock_contest, revoke_contest
 from server.db import SessionDep, storable_text
 from server.pen_pals import pairings
-from server.pen_pals.models import PenPalPairing
+from server.pen_pals.models import PenPalPairing, PenPalSuspension
 from server.push.dedupe import SCHEDULE_CHANNEL
 from server.push.job_payloads import build_custom_push_payload
 from server.push.custom_push_targeting import (
@@ -670,9 +670,15 @@ def _saw_the_same(expect: dict, plan: Plan) -> bool:
 
 @admin_router.get("/pen-pals")
 async def pen_pals(user_id: uuid.UUID, session: SessionDep) -> dict:
-    """The student's pairings, oldest first: who with and since when. What
-    each allows and the nicknames are the students' own and are not here."""
-    await _student(session, user_id)
+    """The student's pairings, oldest first: who with and since when, and the
+    suspension that stops new ones. What each allows and the nicknames are
+    the students' own and are not here."""
+    student = await _student(session, user_id)
+    suspension = await session.scalar(
+        select(PenPalSuspension).where(
+            PenPalSuspension.student_id == student.student_id, PenPalSuspension.lifted_at.is_(None)
+        )
+    )
     rows = await session.execute(pairings.with_other(user_id).order_by(PenPalPairing.paired_at, PenPalPairing.id))
     return {
         "pen_pals": [
@@ -683,7 +689,9 @@ async def pen_pals(user_id: uuid.UUID, session: SessionDep) -> dict:
                 "paired_at": pairing.paired_at,
             }
             for pairing, other in rows
-        ]
+        ],
+        "suspension": suspension
+        and {"id": suspension.id, "since": suspension.since, "by": suspension.by, "reason": suspension.reason},
     }
 
 

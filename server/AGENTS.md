@@ -61,9 +61,10 @@ server/
 ├── sync/                      # v3 sync models + changelog retention
 ├── syncjobs/                  # server-side academic sync executor; retention.py
 │                              #   prunes the sync log and finished runs
-├── pen_pals/                  # pairings and their one-time codes: models, codes.py
-│                              #   (issue, look, ask, accept, the purge), pairings.py,
-│                              #   shared.py (what a pen pal reads)
+├── pen_pals/                  # pairings, links and requests: models, links.py,
+│                              #   requests.py (send, accept, blocks, reports), codes.py
+│                              #   (the one-time codes of released apps), pairings.py,
+│                              #   pushes.py, retention.py, shared.py (what a pen pal reads)
 │                              #   (list, switches, ending, the settings document),
 │                              #   endings.py (the endings a restore repeats)
 ├── course_evaluations/        # the course evaluation captcha: model (reads per
@@ -111,8 +112,8 @@ server/
 │   ├── app_icons.py           # /v4/app-icons: the app's icons for websites, public
 │   ├── feature_flags.py       # /v4/me/flags: the student's rollout flags
 │   ├── moodle_reports.py      # /v4/moodle/reports: the posts in the student's Moodle notifications
-│   ├── pen_pals.py            # /v4/pen-pals: pairing codes, the list, switches, ending,
-│   │                          #   the three reads
+│   ├── pen_pals.py            # /v4/pen-pals: the link, requests, blocks, reports, pairing
+│   │                          #   codes, the list, switches, ending, the three reads
 │   └── settings_docs.py       # /v3/settings/*: the user's settings docs (revision CAS)
 ├── push/
 │   ├── pipeline.py            # push_jobs -> push_deliveries worker (THE send path)
@@ -434,7 +435,7 @@ into the backend container via `docker-compose.yml`.
   a pairing is one row for both students, the lower id as `low`, and ending
   it deletes the row. The row's delete trigger (`PAIRING_ENDED_SQL` in
   `pen_pals/models.py`, kept word for word in its migration) takes the
-  pairing out of both students' `pen_pals` settings documents, taking each
+  pairing out of both students' `pen_pals` and `pen_pals_page` settings documents, taking each
   one's sync lock itself, and queues a row in `pen_pal_endings`, so an
   account's deletion, an operator's SQL and a restore's replay end a pairing
   the way `pairings.end` does. The portal copies the queue into the account
@@ -446,16 +447,28 @@ into the backend container via `docker-compose.yml`.
   (`pen_pals/endings.py`). A pairing the two make later has an id of its
   own, so a replay never ends it. Every write of that document (`settings_docs.py`) keeps
   only the writer's pairings (`pairings.kept`), so a device that was offline
-  cannot put an ended one back. Locks, in this order: the code's row or the
-  pairing's, then each student's sync lock in id order
-  (`pairings.lock_students`, the trigger), then the document; issuing a
-  code takes an advisory lock of its own instead. A refusal that spends a
+  cannot put an ended one back. Locks, in this order: both students' pen pal
+  locks (`pairings.lock`, the SQL function `pen_pal_lock`, by student ID,
+  whether or not the ID has an account), then the code's row or the
+  pairing's, then each student's sync lock (the trigger), then the document.
+  Whatever writes a link, request, block, report, suspension or pairing
+  takes the pen pal locks first; account deletion takes them after the
+  account's own lock and before the `users` row. Issuing a one-time code
+  takes an advisory lock of its own instead. A refusal that spends a
   code is returned as a response, not raised, or the rollback would undo it.
-  No route takes a code in its path: request paths are logged.
+  No route takes a code or a student ID in its path: request paths are logged.
+  A request has two rows, `pen_pal_sent` (what the sender reads) and
+  `pen_pal_received` (what the target reads), and no answer to the sender may
+  differ by whether the ID has an account, was refused or is blocked. These
+  tables name students by student ID without a foreign key, so blocks,
+  reports and suspensions outlive an account; the trigger on `users`
+  withdraws a deleted account's requests. A restore empties links, requests
+  and codes and keeps the running database's blocks, reports and suspensions
+  (`keep_moderation`, `portal/app/restore.py`).
   `POST /pen-pals/codes/inviter` is the one route here without a session:
   the page a pairing link opens in a browser (tigerduck-app/web-share) asks
   it who a live code is from. It answers the owner's name and student ID
-  and nothing else, takes no lock, is limited by the caller's address, and
+  for a one-time code, `null` for a persistent one, takes no lock, is limited by the caller's address, and
   is the only route that allows a browser origin.
   What a pen pal reads (`pen_pals/shared.py`) is what an app uploaded or
   Moodle returned, shown on another student's screen: add a field only to

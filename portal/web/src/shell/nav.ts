@@ -17,6 +17,7 @@ import {
   List,
   Lock,
   Megaphone,
+  MessageSquareWarning,
   Newspaper,
   RefreshCw,
   ScrollText,
@@ -59,6 +60,7 @@ export const NAV: NavGroup[] = [
       { title: "Semester dates", to: "/semester-dates", icon: Calendar },
       { title: "Home", to: "/home", icon: Home },
       { title: "Device lists", to: "/lists", icon: List },
+      { title: "Pen pal reports", to: "/pen-pal-reports", icon: MessageSquareWarning },
     ],
   },
   {
