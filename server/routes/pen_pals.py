@@ -1,20 +1,21 @@
-"""`/v4/pen-pals`: pairing by a one-time code, the list, a student's own
-switches, ending a pairing and what a pen pal reads (docs/api-v4.md)."""
+"""`/v4/pen-pals`: the persistent link, requests, blocks and reports, pairing by
+a one-time code, the list, a student's own switches, ending a pairing and what
+a pen pal reads (docs/api-v4.md)."""
 
 from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator
 
 from server.auth.dependencies import CurrentAuthDep
-from server.db import SessionDep
+from server.db import SessionDep, storable_text
 from server.http_cache import not_modified
-from server.pen_pals import codes, pairings, shared
+from server.pen_pals import codes, links, pairings, requests, shared
 from server.routes.auth import _client_ip
 
 router = APIRouter(prefix="/pen-pals", tags=["pen-pals"])
@@ -22,6 +23,32 @@ router = APIRouter(prefix="/pen-pals", tags=["pen-pals"])
 _NO_STORE = {"Cache-Control": "no-store"}
 #: The one page in a browser that may read an answer of these routes.
 _SHARE_PAGE = {"Access-Control-Allow-Origin": "https://share.tigerduck.app", "Vary": "Origin"}
+
+
+# In a body, never in an address, which the access log keeps.
+StudentID = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9]{1,20}$"),
+    AfterValidator(str.upper),
+]
+
+
+class StudentBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    student_id: StudentID
+
+
+class RefuseBody(StudentBody):
+    block: StrictBool = False
+
+
+class ReportBody(StudentBody):
+    reason: Literal["harassment", "impersonation", "other"]
+    details: Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=500), AfterValidator(storable_text)
+    ] = ""
+    block: StrictBool = True
 
 
 class CodeBody(BaseModel):
@@ -90,7 +117,8 @@ async def read_inviter(body: CodeBody, request: Request, session: SessionDep) ->
 
 @router.post("/codes/ask")
 async def ask_with_code(body: CodeBody, request: Request, auth: CurrentAuthDep, session: SessionDep):
-    return await codes.ask(session, auth.user_id, body.code, request.app.state.pen_pal_code_limiter)
+    state = request.app.state
+    return await codes.ask(session, auth.user_id, body.code, state.pen_pal_code_limiter, state.pen_pal_send_limiter)
 
 
 @router.post("/codes/withdraw", status_code=status.HTTP_204_NO_CONTENT)
@@ -135,7 +163,68 @@ async def list_pen_pals(
     await shared.one_view(session)
     found = await shared.listed(session, auth.user_id, datetime.now(UTC))
     last = await pairings.last_sharing_device(session, auth.user_id, auth.device_id)
-    return _conditional({"pen_pals": found, "last_sharing_device": last}, if_none_match)
+    waiting = await requests.waiting(session, auth.user_id)
+    return _conditional(
+        {"pen_pals": found, "last_sharing_device": last, "received_requests": waiting}, if_none_match
+    )
+
+
+@router.get("/link")
+async def show_link(auth: CurrentAuthDep, session: SessionDep, response: Response):
+    response.headers.update(_NO_STORE)
+    return await links.show(session, auth.user_id)
+
+
+@router.post("/link/reset")
+async def reset_link(auth: CurrentAuthDep, session: SessionDep, response: Response):
+    response.headers.update(_NO_STORE)
+    return await links.show(session, auth.user_id, reset=True)
+
+
+@router.get("/requests")
+async def list_requests(
+    auth: CurrentAuthDep,
+    session: SessionDep,
+    if_none_match: Annotated[str | None, Header()] = None,
+):
+    return _conditional(await requests.listed(session, auth.user_id), if_none_match)
+
+
+@router.post("/requests")
+async def send_request(body: StudentBody, request: Request, auth: CurrentAuthDep, session: SessionDep):
+    return await requests.send(
+        session, auth.user_id, body.student_id, requests.STUDENT_ID, request.app.state.pen_pal_send_limiter
+    )
+
+
+@router.post("/requests/withdraw", status_code=status.HTTP_204_NO_CONTENT)
+async def withdraw_sent_request(body: StudentBody, auth: CurrentAuthDep, session: SessionDep) -> None:
+    await requests.withdraw(session, auth.user_id, body.student_id)
+
+
+@router.post("/requests/{request_id}/accept")
+async def accept_received_request(request_id: uuid.UUID, auth: CurrentAuthDep, session: SessionDep):
+    return await requests.accept(session, auth.user_id, request_id)
+
+
+@router.post("/requests/refuse", status_code=status.HTTP_204_NO_CONTENT)
+async def refuse_received_request(body: RefuseBody, auth: CurrentAuthDep, session: SessionDep) -> None:
+    await requests.refuse(session, auth.user_id, body.student_id, block=body.block)
+
+
+@router.get("/blocks")
+async def list_blocks(auth: CurrentAuthDep, session: SessionDep):
+    return {"blocks": await requests.blocked(session, auth.user_id)}
+
+
+@router.post("/blocks/remove", status_code=status.HTTP_204_NO_CONTENT)
+async def unblock(body: StudentBody, auth: CurrentAuthDep, session: SessionDep) -> None:
+    await requests.unblock(session, auth.user_id, body.student_id)
+
+
+@router.post("/reports", status_code=status.HTTP_204_NO_CONTENT)
+async def report_student(body: ReportBody, auth: CurrentAuthDep, session: SessionDep) -> None:
+    await requests.report(session, auth.user_id, body.student_id, body.reason, body.details, block=body.block)
 
 
 async def _read(kind: str, pairing_id: uuid.UUID, viewer: uuid.UUID, session, if_none_match: str | None) -> Response:
@@ -192,8 +281,9 @@ async def set_switches(pairing_id: uuid.UUID, body: SwitchesPatch, auth: Current
 
 
 @router.delete("/{pairing_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def end_pairing(pairing_id: uuid.UUID, auth: CurrentAuthDep, session: SessionDep) -> None:
+async def end_pairing(
+    pairing_id: uuid.UUID, auth: CurrentAuthDep, session: SessionDep, block: bool = False
+) -> None:
     # One answer for a pairing that ended and one that is someone else's, so a
     # retry is a success and an id tells nobody whether its pairing still stands.
-    if auth.user_id in (await pairings.find(session, pairing_id) or ()):
-        await pairings.end(session, pairing_id)
+    await requests.remove(session, auth.user_id, pairing_id, block=block)

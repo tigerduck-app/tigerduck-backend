@@ -17,6 +17,7 @@ from server.db import build_session_factory
 from server.pen_pals import codes
 from server.pen_pals.codes import prune_pen_pal_codes
 from server.pen_pals.models import PenPalCode, PenPalPairing
+from server.pen_pals.pairings import MAX_PEN_PALS
 from server.tests.test_api_v4 import bearer, login
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -96,7 +97,7 @@ async def set_device(client, who: dict, **switches: bool) -> None:
         await session.commit()
 
 
-async def fill(client, who: dict, pen_pals: int = 50) -> None:
+async def fill(client, who: dict, pen_pals: int = MAX_PEN_PALS) -> None:
     """Gives the student that many pen pals."""
     me = uuid.UUID(who["x-user"])
     async with db(client) as session:
@@ -137,7 +138,7 @@ async def test_a_code_is_issued_with_a_link_and_an_id_that_is_not_the_code(clien
     assert row.expires_at - row.created_at > timedelta(minutes=9, seconds=55)
 
 
-async def test_no_route_takes_the_code_in_its_address(client) -> None:
+async def test_no_route_takes_a_code_or_a_student_id_in_its_address(client) -> None:
     parameters = {
         part
         for context in iter_route_contexts(client.app.routes)
@@ -145,7 +146,7 @@ async def test_no_route_takes_the_code_in_its_address(client) -> None:
         for part in context.path.split("/")
         if part.startswith("{")
     }
-    assert parameters == {"{code_id}", "{pairing_id}"}
+    assert parameters == {"{code_id}", "{pairing_id}", "{request_id}"}
 
 
 async def test_a_second_code_ends_the_first(client) -> None:
@@ -167,7 +168,7 @@ async def test_a_code_is_read_without_using_it(client) -> None:
 
     seen = (await post(client, LOOK, b, code["code"])).json()
 
-    assert seen["student"] == {"student_id": "B11234567", "name": "王小明"}
+    assert seen["student"] == {"student_id": "B11234567", "name": "王小明", "moodle_user_id": None}
     assert seen["expires_at"] == code["expires_at"]
     assert await pairings(client) == 0
     assert (await read(client, a, code))["status"] == "waiting"
@@ -644,7 +645,7 @@ async def test_one_of_two_devices_with_sync_on_is_enough(client) -> None:
     assert (await client.post(CODES, headers=a)).status_code == 201
 
 
-async def test_the_fifty_first_pen_pal_is_refused_and_the_code_stays_live(client) -> None:
+async def test_a_pen_pal_past_the_limit_is_refused_and_the_code_stays_live(client) -> None:
     a, b, c = await three(client)
     code = await issue(client, a)
     await fill(client, b)

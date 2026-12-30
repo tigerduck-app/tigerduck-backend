@@ -6,17 +6,18 @@ from __future__ import annotations
 import uuid
 
 import sqlalchemy as sa
-from sqlalchemy import delete, func, select
+from sqlalchemy import String, bindparam, delete, func, select, text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.auth.models import User, UserDevice
 from server.auth.models.enums import UserStatus
 from server.auth.switch_overrides import effective
-from server.pen_pals.models import PenPalPairing
+from server.db import in_array
+from server.pen_pals.models import PenPalBlock, PenPalPairing, PenPalReceived, PenPalSent, PenPalSuspension
 from server.sync.changelog import lock_sync_state
-from server.sync.models import UserSyncState
 
-MAX_PEN_PALS = 50
+MAX_PEN_PALS = 100
 #: The settings documents that name a student's pairings: nicknames, order and
 #: sections of the class table's list, and the pen pals page's own order. The
 #: page's is apart, since released apps write `pen_pals` back without a field
@@ -66,10 +67,52 @@ def of(user_id: uuid.UUID) -> sa.ColumnElement[bool]:
     return sa.or_(PenPalPairing.low_user_id == user_id, PenPalPairing.high_user_id == user_id)
 
 
-async def lock_students(session: AsyncSession, *user_ids: uuid.UUID) -> dict[uuid.UUID, UserSyncState]:
-    """Each student's sync lock, in the order of their ids so two requests
-    that name the same two students cannot wait on each other."""
-    return {user_id: await lock_sync_state(session, user_id) for user_id in sorted(set(user_ids))}
+async def lock(session: AsyncSession, *student_ids: str | None) -> None:
+    """The pen pal lock of each student ID, with an account or not, before any
+    row of theirs: every write that names two students holds both."""
+    ids = bindparam("ids", type_=ARRAY(String))
+    await session.execute(
+        text("SELECT pen_pal_lock(VARIADIC :ids)").bindparams(ids), {"ids": [i for i in student_ids if i]}
+    )
+
+
+async def lock_students(session: AsyncSession, *user_ids: uuid.UUID) -> None:
+    await lock(session, *await session.scalars(select(User.student_id).where(in_array(User.id, user_ids))))
+
+
+async def user(session: AsyncSession, user_id: uuid.UUID) -> User:
+    return await session.get_one(User, user_id)
+
+
+async def account(session: AsyncSession, student_id: str) -> User | None:
+    """The account a student ID has now."""
+    return await session.scalar(select(User).where(User.student_id == student_id, User.deleted_at.is_(None)))
+
+
+def shown(student: User) -> dict:
+    """What a student who may see their name is told of a student."""
+    return {
+        "student_id": student.student_id,
+        "name": student.display_name,
+        "moodle_user_id": student.moodle_user_id,
+    }
+
+
+async def suspended(session: AsyncSession, student_id: str) -> bool:
+    """Whether an operator stopped the student's new pen pals."""
+    return bool(
+        await session.scalar(
+            select(
+                sa.exists().where(
+                    PenPalSuspension.student_id == student_id, PenPalSuspension.lifted_at.is_(None)
+                )
+            )
+        )
+    )
+
+
+async def blocks(session: AsyncSession, blocker: str, blocked: str) -> bool:
+    return await session.get(PenPalBlock, (blocker, blocked), populate_existing=True) is not None
 
 
 async def own_ids(session: AsyncSession, user_id: uuid.UUID) -> set[str]:
@@ -85,27 +128,54 @@ def _pair(a: uuid.UUID, b: uuid.UUID) -> sa.ColumnElement[bool]:
     return sa.and_(PenPalPairing.low_user_id == low, PenPalPairing.high_user_id == high)
 
 
-async def refusal(session: AsyncSession, me: uuid.UUID, them: uuid.UUID) -> str | None:
-    """The code `me` is answered when the two cannot pair now, in the order
-    the checks are promised (docs/api-v4.md)."""
-    if await session.scalar(select(PenPalPairing.id).where(_pair(me, them))) is not None:
-        return "already_pen_pals"
-    if not await shares(session, me):
+async def between(session: AsyncSession, a: uuid.UUID, b: uuid.UUID) -> uuid.UUID | None:
+    """The pairing of the two."""
+    return await session.scalar(select(PenPalPairing.id).where(_pair(a, b)))
+
+
+async def own_refusal(session: AsyncSession, me: User) -> str | None:
+    """Why `me` can make no pen pal at all now."""
+    if not await shares(session, me.id):
         return "sync_off"
-    if not await shares(session, them):
+    if await suspended(session, me.student_id):
+        return "suspended"
+    return None
+
+
+async def refusal(session: AsyncSession, me: uuid.UUID, them: uuid.UUID) -> str | None:
+    """The code `me` is answered when a one-time code cannot pair the two
+    now, in the order the checks are promised (docs/api-v4.md)."""
+    if await between(session, me, them) is not None:
+        return "already_pen_pals"
+    mine, theirs = await user(session, me), await user(session, them)
+    refused = await own_refusal(session, mine)
+    if refused is not None:
+        return refused
+    if await blocks(session, mine.student_id, theirs.student_id):
+        return "blocked_by_me"
+    if await own_refusal(session, theirs) is not None:
         return "pen_pal_unavailable"
     if await count(session, me) >= MAX_PEN_PALS or await count(session, them) >= MAX_PEN_PALS:
         return "pen_pal_limit"
     return None
 
 
-async def pair(session: AsyncSession, a: uuid.UUID, b: uuid.UUID) -> PenPalPairing:
-    """Pairs the two with the switches of a new pairing. The caller holds
-    both students' locks and has asked `refusal`."""
+async def pair(
+    session: AsyncSession, a: uuid.UUID, b: uuid.UUID, *, acted: uuid.UUID | None = None
+) -> PenPalPairing:
+    """Pairs the two with the switches of a new pairing, which answers every
+    request between them. The caller holds both students' locks and has
+    checked both. `acted` is the one whose step made it, None when both
+    watch it happen."""
     low, high = sorted((a, b))
-    pairing = PenPalPairing(low_user_id=low, high_user_id=high)
+    pairing = PenPalPairing(
+        low_user_id=low, high_user_id=high, low_acted=None if acted is None else acted == low
+    )
     session.add(pairing)
     await session.flush()
+    both = select(User.student_id).where(User.id.in_((low, high)))
+    for request in (PenPalSent, PenPalReceived):
+        await session.execute(delete(request).where(request.sender.in_(both), request.target.in_(both)))
     return pairing
 
 
@@ -114,7 +184,9 @@ def pen_pal(pairing: PenPalPairing, viewer: uuid.UUID, other: User) -> dict:
         "id": str(pairing.id),
         "student_id": other.student_id,
         "name": other.display_name,
+        "moodle_user_id": other.moodle_user_id,
         "paired_at": pairing.paired_at.isoformat(),
+        "paired_by_me": pairing.made_by(viewer),
         "allows_me": pairing.allowed_by(other.id),
         "i_allow": pairing.allowed_by(viewer),
     }
@@ -189,6 +261,7 @@ async def end(session: AsyncSession, pairing_id: uuid.UUID) -> bool:
     """Ends the pairing for both students by deleting its row; the row's
     trigger (`PAIRING_ENDED_SQL`) takes its entry out of each one's
     `pen_pals` document, under each one's sync lock. False when it had ended."""
+    await lock_students(session, *(await find(session, pairing_id) or ()))
     gone = await session.execute(
         delete(PenPalPairing).where(PenPalPairing.id == pairing_id).returning(PenPalPairing.id)
     )
