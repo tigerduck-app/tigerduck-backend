@@ -125,7 +125,11 @@ function Report({ report: r, shown, onAsk }: { report: PenPalReport; shown: bool
             <Student student={r.reporter} shown={shown} />
           </dd>
         </dl>
-        {r.details && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{r.details}</p>}
+        {r.details && (
+          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+            <Private value={r.details} shown={shown} />
+          </p>
+        )}
       </div>
       {r.handled_at ? (
         <div className="flex flex-col items-end gap-1 text-xs text-ink-3 phone:items-start">
