@@ -216,13 +216,9 @@ KEPT_TABLES = {("TABLE", table) for table in _KEPT_PEN_PAL_ROWS}
 async def live_moderation(conn) -> dict[str, tuple[list, int | None]]:
     """The pen pal blocks, reports and suspensions now, which a restore keeps:
     the dump lacks those made since. With each, the last id given, as a purged
-    row's is never given again. None of a database without students, as on a
-    new host, where the dump's stay."""
-    try:
-        if not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM users)"):
-            return {}
-    except asyncpg.UndefinedTableError:
-        return {}
+    row's is never given again. Without students an empty one is left out, and
+    the dump's rows stay: on a new host none was ever made, and the blocks go
+    with the accounts."""
     kept = {}
     for table, columns in _KEPT_PEN_PAL_ROWS.items():
         try:
@@ -231,7 +227,9 @@ async def live_moderation(conn) -> dict[str, tuple[list, int | None]]:
             kept[table] = rows, last
         except asyncpg.UndefinedTableError:
             return {}
-    return kept
+    if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM users)"):
+        return kept
+    return {table: held for table, held in kept.items() if held[0]}
 
 
 async def keep_moderation(conn, kept: dict[str, tuple[list, int | None]]) -> None:

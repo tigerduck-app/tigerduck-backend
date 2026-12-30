@@ -247,10 +247,17 @@ async def test_a_restore_keeps_todays_blocks_and_suspensions_and_no_request(clie
         assert await conn.fetchval("SELECT nextval('pen_pal_suspensions_id_seq')") == number + 2
         for table in ("links", "sent", "received", "codes"):
             assert await conn.fetchval(f"SELECT count(*) FROM pen_pal_{table}") == 0
-        # A new host has no student yet: the dump's rows stay.
+        # Every account may be gone, and the blocks with them, while the
+        # suspensions stand: the dump's blocks stay then.
         clearing = conn.transaction()
         await clearing.start()
         await conn.execute("DELETE FROM users")
+        await conn.execute("DELETE FROM pen_pal_blocks")
+        left = await restore.live_moderation(conn)
+        assert list(left) == ["pen_pal_suspensions"]
+        assert [row[1] for row in left["pen_pal_suspensions"][0]] == ["B11234569"]
+        # A new host has neither.
+        await conn.execute("DELETE FROM pen_pal_suspensions")
         assert await restore.live_moderation(conn) == {}
         await clearing.rollback()
         # A dump from before the requests: their tables and the lock are gone,
