@@ -14,6 +14,7 @@ from server.api_v4 import CODES
 from server.auth.models import DevicePushToken, PushJob, User, UserDevice
 from server.pen_pals import pairings, pushes, requests
 from server.pen_pals.models import (
+    PenPalBlock,
     PenPalLink,
     PenPalPairing,
     PenPalReceived,
@@ -384,8 +385,14 @@ async def meanwhile(client, student_id: str, call, change: str, **values) -> obj
     async with db(client) as holder:
         await holder.execute(text("SELECT pen_pal_lock(:id)"), {"id": student_id})
         waiting = asyncio.create_task(call)
-        await asyncio.sleep(0.3)
-        assert not waiting.done()
+        waits = text(
+            "SELECT count(*) FROM pg_locks JOIN pg_database d ON d.oid = database"
+            " WHERE locktype = 'advisory' AND NOT granted AND datname = current_database()"
+        )
+        async with asyncio.timeout(10):
+            while not await holder.scalar(waits):
+                assert not waiting.done()
+                await asyncio.sleep(0.02)
         await holder.execute(text(change), values)
         await holder.commit()
     return await waiting
@@ -413,6 +420,18 @@ async def test_an_account_deleted_while_a_call_waits_is_no_error(client) -> None
 
     assert refused(asked) == (404, "code_not_found")
     assert removed.status_code == 204
+
+
+async def test_a_block_that_waits_out_its_account_s_deletion_leaves_nothing(client) -> None:
+    a, b, _ = await three(client)
+    await post(client, ASK, b, await link(client, a))
+
+    refusing = client.post(f"{REQUESTS}/refuse", headers=a, json={"student_id": B, "block": True})
+    refused_ = await meanwhile(client, A, refusing, "DELETE FROM users WHERE student_id = :id", id=A)
+
+    assert refused_.status_code == 204
+    async with db(client) as session:
+        assert await session.scalar(select(func.count()).select_from(PenPalBlock)) == 0
 
 
 async def test_a_block_stands_when_the_other_student_ends_the_pairing_first(client) -> None:
