@@ -1475,7 +1475,14 @@ async def _send_one(
         if delivery.push_token_id is not None
         else None
     )
-    if token is None or token.status != PushTokenStatus.active.value:
+    # Another account that signs in on the phone takes its token along.
+    holder = await session.get(UserDevice, token.device_id) if token is not None else None
+    if (
+        token is None
+        or token.status != PushTokenStatus.active.value
+        or holder is None
+        or holder.user_id != delivery.user_id
+    ):
         delivery.status = PushDeliveryStatus.skipped.value
         delivery.failure_code = "token_gone"
         return
