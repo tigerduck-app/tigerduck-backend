@@ -45,9 +45,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 - The portal has a Pen pal reports page (Content), and the `Pen pal report waiting` alert
   fires while a report has no answer. Reload the sql-exporter and Grafana for its gauge
   and the rule.
-- A restore, of a backup from before 4.27.0 too, keeps the running database's blocks,
-  reports and suspensions and empties the links and requests: every student gets a new link.
-  A database that is lost loses the ones made since the backup.
+- A restore, of a backup from before 4.27.0 too, empties the links and requests: every
+  student gets a new link. One in the portal keeps the running database's blocks, reports
+  and suspensions; one by hand (`deploy/backup/README.md`) loses those made since the backup.
 - Rollback: 4.26.0 shares every term with a pen pal whose switch for the latest class table
   is on, shows the request of a blocked student on a one-time code, and would send a waiting
   pen pal notification without its words. Stop the backend first, end those codes and
