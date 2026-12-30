@@ -39,7 +39,9 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   ahead of time for the students it is on for; earlier apps do not read it.
 - `sync_jobs.cursor` still stays, unused.
 - Rollback: check out 4.27.0 and run `./start.sh`. 4.27.0 ignores a row the Feature flags page
-  wrote for `background_cache`.
+  wrote for `background_cache`. Have operators reload the portal and leave a push they had not
+  sent yet: 4.27.0 has no version filter, so one held for chosen versions also reaches the
+  devices of that audience updated since.
 
 ## Upgrading to 4.27.0
 

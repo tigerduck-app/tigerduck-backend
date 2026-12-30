@@ -20,6 +20,9 @@ const OPS: { id: CustomPushVersionOp; label: string; sign: string }[] = [
   { id: "gte", label: "This version or newer", sign: "≥ " },
 ];
 
+/** The most versions a rule names (`VersionRule` in the backend). */
+const MAX_PICKED = 100;
+
 /** `picked` is for "in", `bound` for the rest; each keeps its own while the other is shown. */
 type Choice = { op: CustomPushVersionOp | ""; picked: string[]; bound: string };
 export type VersionChoices = Record<AppFamily, Choice>;
@@ -157,9 +160,10 @@ function FamilyVersions({
                 key={v}
                 type="button"
                 aria-pressed={on}
+                disabled={!on && picked.length >= MAX_PICKED}
                 onClick={() => onChange({ ...choice, picked: on ? picked.filter((x) => x !== v) : [...picked, v] })}
                 className={cn(
-                  "h-8 rounded-[9px] border px-2.5 font-mono font-normal",
+                  "h-8 rounded-[9px] border px-2.5 font-mono font-normal disabled:opacity-40",
                   on ? "border-ink bg-ink text-surface" : "border-field bg-surface text-ink-2",
                 )}
               >
