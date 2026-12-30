@@ -334,7 +334,11 @@ async def ask(
 async def _block(session: AsyncSession, me: User, other: str, name: str | None) -> None:
     """Ends what the two have and lets nothing more of the other through. The
     caller holds both locks. The student's own request reads as withdrawn to
-    the other, whose own one goes on reading as sent."""
+    the other, whose own one goes on reading as sent. A student whose account
+    was deleted while the call waited for the locks blocks nobody."""
+    still = await pairings.account(session, me.student_id)
+    if still is None or still.id != me.id:
+        return
     them = await pairings.account(session, other)
     pairing = None if them is None else await pairings.between(session, me.id, them.id)
     if pairing is not None:
@@ -364,8 +368,7 @@ async def remove(session: AsyncSession, user_id: uuid.UUID, pairing_id: uuid.UUI
         return
     await pairings.lock(session, me.student_id, them.student_id)
     # The block stands also when the other student ended the pairing or left meanwhile.
-    if await pairings.account(session, me.student_id) is not None:
-        await _block(session, me, them.student_id, them.display_name)
+    await _block(session, me, them.student_id, them.display_name)
 
 
 async def blocked(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
