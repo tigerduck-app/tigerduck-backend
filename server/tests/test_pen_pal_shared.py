@@ -151,6 +151,33 @@ async def test_the_class_table_is_course_numbers_and_colours_by_term(client) -> 
         assert leaked not in answer.text
 
 
+async def test_past_terms_are_shared_by_a_switch_of_their_own(client) -> None:
+    a, b, _ = await three(client)
+    await terms(client, "1142", TERM)
+    async with db(client) as session:
+        ahead = date.today() + timedelta(days=60)
+        session.add(SemesterTerm(code="1152", start_date=ahead, end_date=ahead + timedelta(days=120)))
+        await session.commit()
+    pairing = await pair(client, a, b)
+    await allow(client, a, pairing, assignments=True)
+    for term, moodle_id in (("1142", 1), (TERM, 2), ("1152", 3)):
+        await assignment(client, a, await course(client, a, "CS3001301", term=term), moodle_id)
+
+    async def shown() -> tuple[list[str], list[int]]:
+        table = await read(client, b, pairing, "class-table")
+        homework = await read(client, b, pairing, "assignments")
+        (pen_pal,) = (await listed(client, b)).json()["pen_pals"]
+        versions = pen_pal["versions"]
+        assert (versions["class_table"], versions["assignments"]) == (table.json()["version"], homework.json()["version"])
+        return [t["semester"] for t in table.json()["terms"]], [h["id"] for h in homework.json()["assignments"]]
+
+    assert await shown() == ([TERM, "1152"], [2, 3])
+    await allow(client, a, pairing, past_class_tables=True)
+    assert await shown() == (["1142", TERM, "1152"], [1, 2, 3])
+    await allow(client, a, pairing, latest_class_table=False)
+    assert await shown() == (["1142"], [1])
+
+
 async def test_a_hidden_course_stays_out_though_a_device_uploaded_it_again(client) -> None:
     a, b, _, pairing = await paired(client)
     await course(client, a, "EE2002701")

@@ -26,6 +26,7 @@ import { platformLabel } from "@/lib/platform";
 import { appendAudit, DELETED_IDS } from "./audit";
 import { allCrashes } from "./crashes";
 import { allStudents, DEMO_STUDENT_INDEX, deviceById, devicesOf, removeDevices, studentById, type Device, type Student } from "./people";
+import { suspensionOf } from "./penpalreports";
 import { fail, hash, minutesAgo, OPERATOR, seeded, type Route } from "./util";
 
 const isDemo = (id: string) => allStudents()[DEMO_STUDENT_INDEX].id === id;
@@ -631,7 +632,7 @@ export const studentRoutes: Route[] = [
   ["GET", at("/sync"), ([id]) => syncTab(id)],
   ["GET", at("/push-queue"), ([id]) => pushQueue(id)],
   ["GET", at("/sessions"), ([id]) => ({ sessions: sessionsOf(id) })],
-  ["GET", at("/pen-pals"), ([id]) => ({ pen_pals: penPalsOf(id) })],
+  ["GET", at("/pen-pals"), ([id]) => ({ pen_pals: penPalsOf(id), suspension: suspensionOf(id) })],
   ["GET", new RegExp(`^/api/devices/${UUID}$`), ([id]) => anonymousDevice(id)],
   ["GET", new RegExp(`^/api/devices/${UUID}/timeline$`), ([id], _, url) => deviceTimeline(id, url)],
 ];

@@ -308,6 +308,31 @@ export type CustomPushRecentItem = {
   failed: number | null;
 };
 
+export type ReportedStudent = { student_id: string; name: string | null; user_id: string | null };
+
+export type PenPalReport = {
+  id: number;
+  reason: "harassment" | "impersonation" | "other";
+  details: string | null;
+  created_at: string;
+  handled_at: string | null;
+  handled_by: string | null;
+  outcome: "dismissed" | "suspended" | null;
+  /** Reports of the same student in the last year, this one included. */
+  reports: number;
+  suspended: boolean;
+  reporter: ReportedStudent;
+  reported: ReportedStudent;
+};
+
+export type PenPalSuspension = { id: number; since: string; by: string; reason: string | null };
+
+export type PenPalReports = {
+  waiting: PenPalReport[];
+  handled: PenPalReport[];
+  suspended: (PenPalSuspension & ReportedStudent)[];
+};
+
 export type FeatureFlag = {
   key: string;
   name: string;

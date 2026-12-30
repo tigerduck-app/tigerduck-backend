@@ -53,4 +53,5 @@ SETTINGS_NAMESPACES = (
     "wearos",
     "club_subscriptions",
     "pen_pals",
+    "pen_pals_page",
 )

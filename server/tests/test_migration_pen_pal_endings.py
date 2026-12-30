@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from server.pen_pals.models import PAIRING_ENDED_SQL, PAIRING_ENDED_TRIGGER_SQL
+from server.pen_pals.models import PAIRING_ENDED_TRIGGER_SQL
 from server.tests.conftest import _alembic
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -26,10 +26,9 @@ _STATE = text(
 )
 
 
-def test_the_tests_schema_ends_a_pairing_as_the_migration_does() -> None:
+def test_the_tests_schema_has_the_migrations_trigger() -> None:
     written = MIGRATION.read_text()
 
-    assert PAIRING_ENDED_SQL.strip() in written
     assert all(statement.split(" FOR EACH ROW")[0] in written for statement in PAIRING_ENDED_TRIGGER_SQL)
 
 

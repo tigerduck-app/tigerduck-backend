@@ -187,6 +187,7 @@ class DeviceRegisterV3Request(DeviceInfo):
     # Lets a client carry the global push opt-out on every register call,
     # so a 2.0.x client that never sends this field can never reset it.
     server_push_enabled: bool | None = None
+    pen_pal_push_enabled: bool | None = None
     # BCP-47 tag, e.g. "zh-Hant-TW". Reported unconditionally on every
     # registration call (not gated behind a preference toggle) — see
     # UserDevice.locale for why. Optional so older clients keep working.
@@ -224,6 +225,7 @@ class DevicePreferencesV3Request(BaseModel):
     # on this request -- an old client that has never heard of this field
     # must not reset it back to true on every PATCH.
     bulletin_push_enabled: bool | None = None
+    pen_pal_push_enabled: bool | None = None
     sync_courses: bool | None = None
     sync_course_colors: bool | None = None
     sync_course_names: bool | None = None
@@ -241,6 +243,8 @@ class DevicePreferencesV3Response(BaseModel):
     device_id: str
     server_push_enabled: bool
     bulletin_push_enabled: bool
+    # Null until an app that knows the pen pal pushes reports it.
+    pen_pal_push_enabled: bool | None
     sync_courses: bool
     sync_course_colors: bool
     sync_course_names: bool

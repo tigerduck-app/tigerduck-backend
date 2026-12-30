@@ -34,6 +34,7 @@ const LinksPage = page(() => import("@/pages/links"), "LinksPage");
 const LogsPage = page(() => import("@/pages/logs/LogsPage"), "LogsPage");
 const MoodlePage = page(() => import("@/pages/moodle"), "MoodlePage");
 const OverviewPage = page(() => import("@/pages/overview/OverviewPage"), "OverviewPage");
+const PenPalReportsPage = page(() => import("@/pages/pen-pal-reports"), "PenPalReportsPage");
 const ReviewPage = page(() => import("@/pages/review/ReviewPage"), "ReviewPage");
 const SemesterDatesPage = page(() => import("@/pages/semester-dates"), "SemesterDatesPage");
 const StackPage = page(() => import("@/pages/stack"), "StackPage");
@@ -93,6 +94,7 @@ export function App() {
                   <Route path="course-changes" element={framed(<CourseChangesPage />)} />
                   <Route path="semester-dates" element={framed(<SemesterDatesPage />)} />
                   <Route path="bulletins" element={framed(<AnnouncementPage />)} />
+                  <Route path="pen-pal-reports" element={framed(<PenPalReportsPage />)} />
                   <Route path="custom-push" element={framed(<CustomPushPage />)} />
                   <Route path="lists" element={framed(<ListsPage />)} />
                   <Route path="lists/:id" element={framed(<ListDetailPage />)} />

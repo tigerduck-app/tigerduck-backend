@@ -50,6 +50,7 @@ from .routes import (
     device_page,
     devices,
     feature_flags,
+    pen_pal_reports,
     links,
     logs,
     moodle,
@@ -155,6 +156,7 @@ app.include_router(device_page.router)
 app.include_router(crashes.router)
 app.include_router(app_home.router)
 app.include_router(feature_flags.router)
+app.include_router(pen_pal_reports.router)
 app.include_router(trends.router)
 
 

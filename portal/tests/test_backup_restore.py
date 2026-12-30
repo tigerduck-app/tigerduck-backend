@@ -164,6 +164,12 @@ class Harness:
         async def keep_flags(conn, flags):
             pass
 
+        async def live_moderation(conn):
+            return {}
+
+        async def keep_moderation(conn, kept):
+            pass
+
         async def replay_endings(conn):
             self.endings.append(("replay", "pg_restore" in self.calls))
             return 2
@@ -189,6 +195,8 @@ class Harness:
         monkeypatch.setattr(backup, "replay_endings", replay_endings)
         monkeypatch.setattr(backup, "live_flags", live_flags)
         monkeypatch.setattr(backup, "keep_flags", keep_flags)
+        monkeypatch.setattr(backup, "live_moderation", live_moderation)
+        monkeypatch.setattr(backup, "keep_moderation", keep_moderation)
         monkeypatch.setattr(backup, "audit", audit)
         monkeypatch.setattr(backup, "own_transaction", own_transaction)
         monkeypatch.setattr(backup, "_FINISHED", set())
@@ -589,7 +597,7 @@ async def test_live_tables_an_older_export_lacks_are_dropped_before_pg_restore(
 ) -> None:
     """An export from before a migration added them: `alembic upgrade` from the
     export's revision makes them again, and the pre-restore dump keeps them."""
-    h.live_objects |= {("TABLE", "course_changes"), ("VIEW", "term_courses")}
+    h.live_objects |= {("TABLE", "course_changes"), ("VIEW", "term_courses"), ("TABLE", "pen_pal_blocks")}
 
     staged = await h.stage()
     r = await h.restore(staged.json()["id"])

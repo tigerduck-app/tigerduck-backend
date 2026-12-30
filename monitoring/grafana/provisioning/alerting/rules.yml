@@ -335,6 +335,27 @@ groups:
           __panelId__: '18'
           summary: The course catalog refresh has not completed for over six hours; the apps search an older catalog.
 
+      # A person waits on an answer, and App Review expects a timely one.
+      - uid: td-pen-pal-report
+        title: Pen pal report waiting
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: 'max(tigerduck_pen_pal_reports_waiting)'
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: threshold, expression: A, conditions: [{evaluator: {type: gt, params: [0]}}]}
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: A student reported another; answer it on the portal's Pen pal reports page.
+
       - uid: td-relogin-surge
         title: Many accounts need to sign in again
         condition: C

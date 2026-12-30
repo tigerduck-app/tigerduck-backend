@@ -306,6 +306,10 @@ async def _delete_account(conn, user_id) -> tuple[list[dict], dict, dict] | None
         "SELECT 1 FROM external_accounts WHERE user_id = $1 ORDER BY id FOR UPDATE",
         user_id,
     )
+    # Before the users row, as every write between two pen pals takes it. A
+    # restored dump from before the function has nobody to wait for.
+    if await conn.fetchval("SELECT to_regprocedure('pen_pal_lock(text[])') IS NOT NULL"):
+        await conn.execute("SELECT pen_pal_lock(student_id) FROM users WHERE id = $1", user_id)
     if await conn.fetchval("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", user_id) is None:
         return None
     snapshot = await _snapshot(conn, user_id)

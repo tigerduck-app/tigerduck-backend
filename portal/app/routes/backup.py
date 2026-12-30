@@ -49,9 +49,12 @@ from ..restore import (
     drop_objects,
     dump_objects,
     dump_revision,
+    KEPT_TABLES,
     keep_flags,
+    keep_moderation,
     known_revisions,
     live_flags,
+    live_moderation,
     live_objects,
     reapply,
     RESTORE_LOCK,
@@ -210,7 +213,7 @@ async def _require_no_writers(conn) -> None:
 
 async def _extra_objects(conn, stage: dict) -> set[tuple[str, str]]:
     """The live tables and views the staged dump lacks, which the restore drops."""
-    return await live_objects(conn) - {tuple(o) for o in stage["objects"]}
+    return await live_objects(conn) - {tuple(o) for o in stage["objects"]} - KEPT_TABLES
 
 
 def _unfinished() -> list[dict]:
@@ -653,6 +656,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                     carried = await audit_since(conn, exported_at)
                     # After a restore that did not finish, the live flags are its dump's.
                     flags = [] if chain else await live_flags(conn)
+                    moderation = {} if chain else await live_moderation(conn)
                     extra = await _extra_objects(conn, stage)
                     if extra:
                         changed = True
@@ -680,6 +684,7 @@ async def restore(body: RestoreRequest, request: Request) -> JSONResponse:
                             rows = await reapply(conn, carried, exported_at)
                             await keep_flags(conn, flags)
                             removed = await replay_deletions(conn)
+                            await keep_moderation(conn, moderation)
                             ended = await replay_endings(conn)
                             await audit(
                                 conn, request, "backup.import",

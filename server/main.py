@@ -688,6 +688,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.pen_pal_code_limiter = SlidingWindowLimiter(
         max_attempts=CODE_ATTEMPTS, window_seconds=CODE_ATTEMPT_WINDOW_SECONDS
     )
+    from server.pen_pals.requests import SEND_WINDOW_SECONDS, SENDS
+
+    app.state.pen_pal_send_limiter = SlidingWindowLimiter(max_attempts=SENDS, window_seconds=SEND_WINDOW_SECONDS)
     app.state.pen_pal_inviter_limiter = SlidingWindowLimiter(
         max_attempts=PUBLIC_READS, window_seconds=PUBLIC_READ_WINDOW_SECONDS
     )

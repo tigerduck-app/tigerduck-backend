@@ -236,14 +236,14 @@ async def test_a_sign_in_waiting_for_the_account_sees_the_refusal(client, prepar
 
 def _before_the_next_name_write(monkeypatch, meanwhile) -> None:
     """Run `meanwhile` between the next accepted check's commit and its name write."""
-    real = service.try_store_display_name
+    real = service.try_store_profile
 
     async def paused(*args):
-        monkeypatch.setattr(service, "try_store_display_name", real)
+        monkeypatch.setattr(service, "try_store_profile", real)
         await meanwhile()
         return await real(*args)
 
-    monkeypatch.setattr(service, "try_store_display_name", paused)
+    monkeypatch.setattr(service, "try_store_profile", paused)
 
 
 @pytest.mark.parametrize("last_device_left", [False, True])
@@ -277,7 +277,7 @@ async def test_a_name_write_waiting_for_the_account_sees_the_newer_check(
         account = (await newer.execute(select(ExternalAccount).with_for_update())).scalar_one()
         older_check = await newer.scalar(select(ExternalAccountCredential.verification_id))
         waiting = asyncio.create_task(
-            service.try_store_display_name(factory, account.user_id, "Older", older_check)
+            service.try_store_profile(factory, account.user_id, "Older", 1, older_check)
         )
         await _until(prepared_engine, waiting.done)
         await newer.execute(

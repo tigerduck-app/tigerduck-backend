@@ -194,6 +194,74 @@ async def keep_flags(conn, flags: list) -> None:
     )
 
 
+# Pen pal rows a restore carries, by table, with their columns. The ids stay,
+# as audit rows and an open portal page name them. The tables reference no
+# other, so a dump that lacks them leaves the live ones in place.
+_KEPT_PEN_PAL_ROWS = {
+    "pen_pal_blocks": ("blocker", "blocked", "blocked_name", "created_at"),
+    "pen_pal_reports": (
+        "id", "reporter", "reporter_name", "reported", "reported_name", "reason", "details",
+        "created_at", "handled_at", "handled_by", "outcome",
+    ),
+    "pen_pal_suspensions": (
+        "id", "student_id", "since", "by", "reason", "lifted_at", "lifted_by", "account_deleted_at",
+    ),
+}
+
+
+#: What a restore leaves in place when the dump lacks it.
+KEPT_TABLES = {("TABLE", table) for table in _KEPT_PEN_PAL_ROWS}
+
+
+async def live_moderation(conn) -> dict[str, tuple[list, int | None]]:
+    """The pen pal blocks, reports and suspensions now, which a restore keeps:
+    the dump lacks those made since. With each, the last id given, as a purged
+    row's is never given again. Without students an empty one is left out, and
+    the dump's rows stay: on a new host none was ever made, and the blocks go
+    with the accounts."""
+    kept = {}
+    for table, columns in _KEPT_PEN_PAL_ROWS.items():
+        try:
+            rows = [tuple(r) for r in await conn.fetch(f"SELECT {', '.join(columns)} FROM {table}")]
+            last = await conn.fetchval(f"SELECT last_value FROM {table}_id_seq") if "id" in columns else None
+            kept[table] = rows, last
+        except asyncpg.UndefinedTableError:
+            return {}
+    if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM users)"):
+        return kept
+    return {table: held for table, held in kept.items() if held[0]}
+
+
+async def keep_moderation(conn, kept: dict[str, tuple[list, int | None]]) -> None:
+    """Replaces the restored dump's blocks, reports and suspensions with
+    `kept`, ends the pairings of blocked pairs, and empties the links, the
+    requests and the one-time codes: one reset, refused or withdrawn since
+    the dump would be back. After `replay_deletions`, whose trigger removes
+    the blocks of a student who has an account again."""
+    for table in ("pen_pal_links", "pen_pal_sent", "pen_pal_received", "pen_pal_codes"):
+        if await conn.fetchval("SELECT to_regclass($1)", table) is not None:
+            await conn.execute(f"TRUNCATE {table}")
+    for table, (rows, last) in kept.items():
+        columns = _KEPT_PEN_PAL_ROWS[table]
+        await conn.execute(f"DELETE FROM {table}")
+        await conn.executemany(
+            f"INSERT INTO {table} ({', '.join(columns)})"
+            f" VALUES ({', '.join(f'${n}' for n in range(1, len(columns) + 1))})",
+            rows,
+        )
+        if last is not None:
+            await conn.execute(
+                f"SELECT setval('{table}_id_seq', greatest($1, last_value)) FROM {table}_id_seq", last
+            )
+    if not kept or await conn.fetchval("SELECT to_regclass('pen_pal_pairings')") is None:
+        return
+    await conn.execute(
+        """DELETE FROM pen_pal_pairings p USING users low, users high, pen_pal_blocks b
+           WHERE low.id = p.low_user_id AND high.id = p.high_user_id
+             AND (b.blocker, b.blocked) IN ((low.student_id, high.student_id), (high.student_id, low.student_id))"""
+    )
+
+
 def append_lines(path: Path, entries: list[dict], mode: int) -> None:
     """Appends each entry as one JSON line, on disk before it returns."""
     created = not path.exists()
@@ -349,11 +417,12 @@ async def replay_endings(conn) -> int:
     done = await conn.execute(
         "DELETE FROM pen_pal_pairings WHERE id = ANY($1::uuid[])", list(_ended_pairings())
     )
-    await conn.execute(
-        """UPDATE pen_pal_pairings SET
-               low_allows_live_class_table = false, low_allows_clubs = false, low_allows_assignments = false,
-               high_allows_live_class_table = false, high_allows_clubs = false, high_allows_assignments = false"""
+    # The switches the dump has: the backend migrates an older one only later.
+    switches = await conn.fetchval(
+        """SELECT string_agg(format('%I = false', attname), ', ') FROM pg_attribute
+           WHERE attrelid = 'pen_pal_pairings'::regclass AND NOT attisdropped AND attname LIKE '%\\_allows\\_%'"""
     )
+    await conn.execute(f"UPDATE pen_pal_pairings SET {switches}")
     return int(done.rsplit(" ", 1)[-1])
 
 

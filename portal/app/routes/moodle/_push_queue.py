@@ -94,6 +94,8 @@ def recipients(
             or payload.get("source_device_id") == device_id
         ):
             continue
+        if job["scenario"].startswith("pen_pal_") and device.get("pen_pal_push_enabled") is not True:
+            continue
         if job["channel"] == _ASSIGNMENT and not (
             device.get("cloud_sync_enabled") is not False
             and device.get("sync_assignment_reminders") is not False
@@ -115,6 +117,9 @@ def recipients(
     return out
 
 
+_PEN_PAL_TITLES = {"pen_pal_request": "Pen pal request", "pen_pal_paired": "New pen pal"}
+
+
 def summary(job: dict[str, Any]) -> dict[str, str]:
     """A title and a line of detail to show for the job, from whichever
     payload shape its channel uses."""
@@ -125,6 +130,9 @@ def summary(job: dict[str, Any]) -> dict[str, str]:
             "title": str(p.get("assignment_title") or ""),
             "body": str(p.get("course_name") or ""),
         }
+    if p.get("kind") in _PEN_PAL_TITLES:
+        # The words are the app's, in the language of each device.
+        return {"title": _PEN_PAL_TITLES[p["kind"]], "body": str(p.get("name") or "")}
     return {
         # A class reminder sent before 4.11.0 has no title, only its course name.
         "title": str(p.get("title") or p.get("course_name") or ""),

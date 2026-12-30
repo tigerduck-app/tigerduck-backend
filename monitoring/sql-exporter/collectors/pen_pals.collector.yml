@@ -1,0 +1,12 @@
+# Pen pal reports nobody has answered (portal/app/routes/pen_pal_reports.py).
+collector_name: tigerduck_pen_pals
+
+metrics:
+  - metric_name: tigerduck_pen_pal_reports_waiting
+    type: gauge
+    help: Reports of a pen pal that no operator has answered.
+    values: [count]
+    query: |
+      SELECT count(*) AS count
+      FROM pen_pal_reports
+      WHERE handled_at IS NULL

@@ -208,6 +208,7 @@ async def _add_extension_column(conn: AsyncConnection) -> None:
             " ADD COLUMN IF NOT EXISTS withdrawn BOOLEAN NOT NULL DEFAULT false"
         )
     )
+    await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS moodle_user_id BIGINT"))
 
 
 async def _shown(engine, user: uuid.UUID) -> set[tuple[int, str]]:

@@ -20,6 +20,7 @@ from server.auth.service import lock_accounts
 from server.config import Settings
 from server.db import in_array, lift_timeouts
 from server.pen_pals.endings import ended_pairing
+from server.pen_pals.pairings import lock_students
 
 logger = structlog.get_logger(__name__)
 
@@ -70,6 +71,7 @@ async def replay_account_deletions(
             async with session_factory() as session, session.begin():
                 await lift_timeouts(session)
                 await lock_accounts(session, user_id)
+                await lock_students(session, user_id)
                 await session.execute(delete(User).where(User.id == user_id))
         except Exception:
             logger.exception("account_deletions.replay_failed", user_id=str(user_id))

@@ -46,10 +46,10 @@ LOGIN_BODY = {
 
 
 def allow_moodle(
-    client, username: str = "b11015000", fullname: str | None = None
+    client, username: str = "b11015000", fullname: str | None = None, moodle_user_id: int | None = None
 ) -> None:
     client.app.state.moodle_verifier = StaticMoodleVerifier(
-        MoodleVerifyResult(ok=True, username=username, fullname=fullname)
+        MoodleVerifyResult(ok=True, username=username, fullname=fullname, moodle_user_id=moodle_user_id)
     )
 
 
@@ -489,6 +489,21 @@ async def test_sign_in_stores_the_moodle_full_name(client) -> None:
     assert await _stored_display_name(client) == "Renamed Student"
 
 
+async def test_sign_in_stores_the_moodle_user_id_and_an_answer_without_one_keeps_it(client) -> None:
+    async def stored() -> tuple:
+        async with build_session_factory(client.app.state.engine)() as session:
+            row = await session.execute(select(User.moodle_user_id, User.display_name))
+            return tuple(row.one())
+
+    allow_moodle(client, fullname="Test Student", moodle_user_id=42)
+    await client.post("/v3/auth/login", json=LOGIN_BODY)
+    assert await stored() == (42, "Test Student")
+
+    allow_moodle(client, fullname="Renamed Student")
+    await client.post("/v3/auth/login", json=LOGIN_BODY)
+    assert await stored() == (42, "Renamed Student")
+
+
 @pytest.mark.parametrize(
     ("fullname", "stored"),
     [
@@ -559,7 +574,7 @@ async def test_a_name_the_database_refuses_still_signs_in(
         assert user.display_name is None
         assert user.last_login_at is not None
         assert (await session.execute(select(AuthSession))).scalars().all()
-    assert any(e["event"] == "auth.display_name.not_stored" for e in logs)
+    assert any(e["event"] == "auth.profile.not_stored" for e in logs)
     assert "Student" not in repr(logs)
 
 

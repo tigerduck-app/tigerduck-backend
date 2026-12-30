@@ -500,7 +500,7 @@ Sessions, Pen pals.
 | `GET /students/{id}/sync` | | `{ jobs, runs, applies, shared }` |
 | `GET /students/{id}/push-queue` | | `{ queued: [{ id, kind, title, fire_at, recipients: [{ device_id, token_ready }] }], attempts }` |
 | `GET /students/{id}/sessions` | | `{ sessions: [{ id, device_id, created_at, refreshed_at, expires_at, reuse_detected }] }` |
-| `GET /students/{id}/pen-pals` | | `{ pen_pals: [{ id, user_id, student_id, paired_at }] }`, oldest first, from the backend's admin listener |
+| `GET /students/{id}/pen-pals` | | `{ pen_pals: [{ id, user_id, student_id, paired_at }], suspension: { id, since, by, reason } \| null }`, oldest first, from the backend's admin listener |
 
 - `StudentDetail.departments`: `[{ kind, name, guessed }]`, the major first, `kind` one of `major |
   double_major | minor`. A student whose app sent no major gets the one their student id names,
@@ -657,6 +657,16 @@ dialog hints, captions) are gone, per the owner's review.
 | Device lists | `/lists`, `/lists/:id` | Content | none |
 | Moodle sync | `/moodle` | Operations | renamed from Sync |
 | Stack, TLS pins, Links, Deregister | `/stack`, `/tls-pins`, `/links`, `/deregister` | Operations | none |
+
+Pen pal reports (`/pen-pal-reports`, Content) lists the reports nobody answered, oldest first, who is
+suspended, and the last 50 answered. Dismiss and Suspend answer a report, each with a reason; Lift
+ends a suspension, here or on the Student page's Pen pals tab.
+
+| Route | Request | Response |
+|---|---|---|
+| `GET /pen-pal-reports` | | `{ waiting, handled, suspended }` (`PenPalReports` in `types/api.ts`) |
+| `POST /pen-pal-reports/{id}` | `{ outcome: dismissed \| suspended, reason }` | `{ id, outcome }`; 409 when it was answered already |
+| `POST /pen-pal-reports/suspensions/{id}/lift` | `{ reason }` | `{ id }`; 409 when it was lifted already |
 
 Feature flags (`/feature-flags`, Operations) lists the rollout flags the apps read, each off or on for a
 share of the students. Editing one takes a reason and refuses a save from a page shown before another
