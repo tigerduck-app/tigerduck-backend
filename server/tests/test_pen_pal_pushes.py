@@ -54,7 +54,10 @@ async def test_a_device_that_did_not_turn_it_on_gets_none(db_session, prepared_e
     assert await delivered(db_session, prepared_engine, test_settings, ASKED, wanted=wanted, locale="en") == []
 
 
-async def test_a_retry_does_not_follow_the_phone_to_another_account(db_session, prepared_engine, test_settings) -> None:
+@pytest.mark.parametrize(("change", "reason"), [("account", "token_gone"), ("switch", "turned_off")])
+async def test_a_retry_stops_for_a_phone_that_changed_hands_or_turned_them_off(
+    db_session, prepared_engine, test_settings, change, reason
+) -> None:
     user, device, token = await _setup_user_device_token(db_session)
     device.pen_pal_push_enabled = True
     job = _job(user, scenario=ASKED["kind"], payload=ASKED)
@@ -66,10 +69,13 @@ async def test_a_retry_does_not_follow_the_phone_to_another_account(db_session, 
     await run_push_tick(worker)
     assert len(apple.requests) == 1
 
-    theirs = UserDevice(user_id=other.id, client_device_id="dev-2", platform="ios", pen_pal_push_enabled=True)
-    db_session.add(theirs)
-    await db_session.flush()
-    token.device_id = theirs.id
+    if change == "account":
+        theirs = UserDevice(user_id=other.id, client_device_id="dev-2", platform="ios", pen_pal_push_enabled=True)
+        db_session.add(theirs)
+        await db_session.flush()
+        token.device_id = theirs.id
+    else:
+        device.pen_pal_push_enabled = False
     past = datetime.now(UTC) - timedelta(minutes=5)
     await db_session.refresh(job)
     job.available_at = past
@@ -80,4 +86,4 @@ async def test_a_retry_does_not_follow_the_phone_to_another_account(db_session, 
 
     assert len(apple.requests) == 1
     await db_session.refresh(delivery)
-    assert (delivery.status, delivery.failure_code) == ("skipped", "token_gone")
+    assert (delivery.status, delivery.failure_code) == ("skipped", reason)
