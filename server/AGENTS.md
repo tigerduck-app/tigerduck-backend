@@ -349,7 +349,8 @@ into the backend container via `docker-compose.yml`.
   student id, answers with the first result. A custom push counts and
   holds only the signed-in devices `deliverable` (`push/pipeline.py`)
   lets the pipeline send to, and sends to those of them that still match
-  (`TargetFilter.among`). The bulletin dispatcher sends a recorded push to
+  (`TargetFilter.among`). A `VersionRule` per app narrows it to the
+  devices whose reported version it takes, and never one with none. The bulletin dispatcher sends a recorded push to
   the anonymous devices its audience holds, read from the preview its
   bulletin names (`dispatch_filter_json["audience"]`), so the bulletin row
   the bulletin feed reads holds no device id; the nightly prune keeps an

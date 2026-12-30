@@ -688,6 +688,17 @@ A custom push records what became of it (Q21):
   (`idx_push_jobs_custom_request`) keeps that cheap. The table shows "Accepted" (tooltip "Accepted by Apple or Google"; Q54 forbids
   "delivered") and "Failed".
 
+A custom push can go to some app versions only:
+
+- `POST /api/custom-push/preview` and `/audiences` take `versions`, a rule per app (`apple`,
+  `android`): `{ op, versions }`, where `op` is `in` (the versions listed) or `lt`, `lte`, `gt` or
+  `gte` (one version). An app without a rule takes every version, and a rule for an app none of the
+  chosen classes runs is dropped. Both answer with the rules they counted by.
+- Versions compare by number: `4.2` is `4.2.0`, and an F-Droid build is its number. A device that
+  reported no version, or one that does not parse, matches no rule.
+- Such a push is a popup, as one with any other target: a record is in every user's feed.
+- The send's audit row keeps the rules.
+
 A course change links its announcement (Q21):
 
 - `course_changes.source_announcement_id` exists and approval fills it; every change the course

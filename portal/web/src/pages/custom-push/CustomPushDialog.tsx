@@ -20,6 +20,7 @@ import type {
   DeviceList,
 } from "@/types/api";
 import { ALL_CLASSES, CLASSES, ClassIcon, KINDS, count } from "./kinds";
+import { ANY_VERSION, VersionFilter, familiesOf, onlyFor, ruleLabels, versionsOf } from "./VersionFilter";
 
 type Kind = keyof typeof KINDS;
 type Row = { label: string; signed: number; anon: number };
@@ -135,6 +136,7 @@ export function CustomPushDialog({
   const [courseCode, setCourseCode] = useState("");
   const [student, setStudent] = useState(NOBODY);
   const [device, setDevice] = useState(NOBODY);
+  const [versions, setVersions] = useState({ apple: ANY_VERSION, android: ANY_VERSION });
   const [advanced, setAdvanced] = useState(false);
   const [touched, setTouched] = useState(false);
   const [reason, setReason] = useState("");
@@ -149,8 +151,10 @@ export function CustomPushDialog({
   });
 
   const code = courseCode.trim().toUpperCase() || undefined;
+  // Null while a rule names no version yet: the push must not go out as if it were not there.
+  const rules = versionsOf(versions, familiesOf(classes));
   // A push with a target cannot keep a record: it would land in every user's feed.
-  const targeted = !!(code || listId || student.text.trim() || device.text.trim());
+  const targeted = !!(code || listId || student.text.trim() || device.text.trim() || !rules || Object.keys(rules).length);
   // Typed, and nobody picked: the push must not go out as if the field were empty.
   const unpicked = [student, device].some((p) => p.text.trim() !== "" && !p.id);
   const kind: Kind = targeted ? "popup" : chosenKind;
@@ -160,6 +164,7 @@ export function CustomPushDialog({
     course_code: code,
     user_id: student.id ?? undefined,
     device_id: device.id ?? undefined,
+    versions: rules && Object.keys(rules).length ? rules : undefined,
   };
   const filterKey = JSON.stringify(filter);
   const request: CustomPushTargetFilter = { ...filter, target_classes: classes };
@@ -170,7 +175,7 @@ export function CustomPushDialog({
   const selQ = usePreview(classes, settledKey);
   const allQ = usePreview(ALL_CLASSES, settledKey);
   const fresh = (q: typeof selQ) => (settledKey === filterKey && !q.isPlaceholderData ? q.data : undefined);
-  const sel = classes.length && !unpicked ? fresh(selQ) : undefined;
+  const sel = classes.length && !unpicked && rules ? fresh(selQ) : undefined;
   const all = fresh(allQ);
   // A failed count is shown as the failure, never as an audience of zero.
   const failed = settledKey !== filterKey ? null : [classes.length ? selQ : null, allQ].find((q) => q?.isError);
@@ -184,7 +189,7 @@ export function CustomPushDialog({
   const titleErr = touched && !title.trim();
   const bodyErr = touched && !body.trim();
   const classErr = touched && classes.length === 0;
-  const valid = !!title.trim() && !!body.trim() && total > 0 && !courseMiss && !unpicked;
+  const valid = !!title.trim() && !!body.trim() && total > 0 && !courseMiss && !unpicked && !!rules;
   const kindLabel = KINDS[kind].label;
   const preview = { title: title.trim() || "Title", body: body.trim() || "Body" };
 
@@ -204,7 +209,7 @@ export function CustomPushDialog({
   };
 
   const tileCount = (c: CustomPushTargetClass) => {
-    const n = unpicked ? undefined : (classes.includes(c) ? sel : all)?.matched[c];
+    const n = unpicked || !rules ? undefined : (classes.includes(c) ? sel : all)?.matched[c];
     return n === undefined ? "—" : fmt(n);
   };
 
@@ -228,6 +233,7 @@ export function CustomPushDialog({
       audience.course && `${audience.course.code} ${audience.course.name}`,
       sent.user_id,
       sent.device_id?.slice(0, 8),
+      ...ruleLabels(audience.versions),
     ]
       .filter(Boolean)
       .join(" · ");
@@ -415,9 +421,12 @@ export function CustomPushDialog({
                     key={c.id}
                     type="button"
                     aria-pressed={on}
-                    onClick={() =>
-                      setClasses(on ? classes.filter((x) => x !== c.id) : ALL_CLASSES.filter((x) => x === c.id || classes.includes(x)))
-                    }
+                    onClick={() => {
+                      const next = ALL_CLASSES.filter((x) => (x === c.id ? !on : classes.includes(x)));
+                      setClasses(next);
+                      // An app left out takes its rule along, or picking it again would bring back a rule no count showed.
+                      setVersions(onlyFor(versions, familiesOf(next)));
+                    }}
                     className={cn(
                       "flex min-h-[84px] flex-[1_1_110px] flex-col items-start justify-between gap-1 rounded-xl border-2 px-3 py-2.5 text-left max-[720px]:min-h-12 max-[720px]:basis-[140px] max-[720px]:flex-row max-[720px]:items-center max-[720px]:justify-start max-[720px]:gap-2",
                       on ? "border-ink bg-surface text-ink" : "border-dashed border-field bg-row-hover text-ink-3",
@@ -433,6 +442,8 @@ export function CustomPushDialog({
               })}
             </div>
             {classErr && <span className="text-xs text-badge-danger-fg">Pick at least one device class</span>}
+
+            <VersionFilter families={familiesOf(classes)} value={versions} onChange={setVersions} touched={touched} />
 
             <div className="flex flex-wrap items-end gap-3 max-[720px]:flex-col max-[720px]:items-stretch">
               <label className="flex flex-[1_1_260px] flex-col gap-1.5 text-[13px] font-medium max-[720px]:flex-none">

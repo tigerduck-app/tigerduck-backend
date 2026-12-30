@@ -13,18 +13,21 @@ pipeline would deliver to it (`deliverable` in `push/pipeline.py`).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import Text, and_, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.auth.models import AuthSession, DevicePushToken, PushTokenKind, User, UserDevice
+from server.auth.models.enums import APP_FAMILIES
 from server.auth.switch_overrides import effective
 from server.db import in_array
 from server.models import DeviceListMember, DevicePlatform, DeviceRegistration
+from server.push.client_versions import parse_app_version, version_below
 from server.push.pipeline import deliverable
 from server.sync.models import UserCourse
 
@@ -48,6 +51,49 @@ _ANONYMOUS_PLATFORM = {
     "android_tablet": "android",
 }
 
+# The apps, whose versions are numbered apart (APP_FAMILIES).
+AppFamily = Literal["apple", "android"]
+
+
+class VersionRule(BaseModel):
+    """Which versions of one app a push goes to: those listed (`in`), or
+    those below (`lt`), up to (`lte`), above (`gt`) or from (`gte`) the one
+    listed. `4.2` is `4.2.0`, and so is the F-Droid build of it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    op: Literal["in", "lt", "lte", "gt", "gte"]
+    versions: list[Annotated[str, Field(max_length=32, pattern=r"^[0-9]+(\.[0-9]+)*$")]] = Field(
+        min_length=1, max_length=100
+    )
+
+    @model_validator(mode="after")
+    def _one_bound(self) -> VersionRule:
+        if self.op != "in" and len(self.versions) != 1:
+            raise ValueError(f"{self.op} takes one version")
+        return self
+
+    def takes(self, app_version: str | None) -> bool:
+        """Whether a device that reported `app_version` is one of them; one
+        whose version is missing or does not parse is none."""
+        version = parse_app_version(app_version)
+        if version is None:
+            return False
+        below, above = False, False
+        for listed in map(parse_app_version, self.versions):
+            below, above = version_below(version, listed), version_below(listed, version)
+            if not below and not above:
+                return self.op in ("in", "lte", "gte")
+        return (below and self.op in ("lt", "lte")) or (above and self.op in ("gt", "gte"))
+
+
+def rules_for(
+    versions: Mapping[AppFamily, VersionRule], classes: Iterable[TargetClass]
+) -> dict[AppFamily, VersionRule]:
+    """The rules of the apps that `classes` run on."""
+    families = {APP_FAMILIES[_SIGNED_IN_PLATFORM[c]] for c in classes}
+    return {family: rule for family, rule in versions.items() if family in families}
+
 
 @dataclass(frozen=True)
 class TargetFilter:
@@ -61,6 +107,9 @@ class TargetFilter:
     # The takers of this course in `term`; anonymous devices take none.
     course_code: str | None = None
     term: str | None = None
+    # The app versions of a family; one not named takes every version. An
+    # anonymous registration has no version, so with any set none matches.
+    versions: Mapping[AppFamily, VersionRule] = field(default_factory=dict)
     # Only these devices, as of a held audience: `user_devices` ids to
     # `resolve_signed_in_targets`, anonymous device ids to
     # `resolve_target_device_ids`.
@@ -87,7 +136,7 @@ async def resolve_target_device_ids(
 ) -> list[str]:
     """Return device_ids matching the filter. Order: ascending device_id."""
     classes = list(filt.target_classes)
-    if not classes or filt.list_id is not None or filt.course_code is not None:
+    if not classes or filt.list_id is not None or filt.course_code is not None or filt.versions:
         return []
 
     legacy_platforms = _legacy_platforms_for(classes)
@@ -169,6 +218,7 @@ async def resolve_signed_in_targets(
             UserDevice.user_id,
             func.coalesce(UserDevice.device_class, ""),
             UserDevice.platform,
+            UserDevice.app_version,
         )
         .distinct()
         .join(DevicePushToken, DevicePushToken.device_id == UserDevice.id)
@@ -217,7 +267,12 @@ async def resolve_signed_in_targets(
             )
         )
     rows = (await session.execute(stmt)).all()
-    return [SignedInTarget(*row) for row in rows]
+    return [
+        SignedInTarget(device_id, user_id, device_class, platform)
+        for device_id, user_id, device_class, platform, app_version in rows
+        if (rule := filt.versions.get(APP_FAMILIES.get(platform))) is None
+        or rule.takes(app_version)
+    ]
 
 
 def by_class(rows: Iterable[tuple[str, str]], classes: list[str]) -> dict[str, int]:
