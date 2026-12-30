@@ -531,7 +531,7 @@ into the backend container via `docker-compose.yml`.
   each read it before they ask Moodle and write nothing about the token when
   it moved meanwhile, or, for the first two, when a sync run's token was
   refused meanwhile; the name Moodle gave is stored only while its own check
-  is still the credential's (`store_display_name`).
+  is still the credential's (`store_profile`).
 - A user's sync jobs are claimed only while a device with TigerSync on was
   seen within `sync_job_device_active_days` (90, the refresh token's
   lifetime, so a device that can still sign in counts) or took a standard

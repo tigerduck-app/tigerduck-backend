@@ -316,7 +316,7 @@ async def test_a_name_the_database_refuses_keeps_the_refreshed_token(
         assert credential.rotated_at is not None
     name, _ = await _stored_name_and_row_version(client)
     assert name is None
-    assert any(e["event"] == "auth.display_name.not_stored" for e in logs)
+    assert any(e["event"] == "auth.profile.not_stored" for e in logs)
     assert "Student" not in repr(logs)
 
 

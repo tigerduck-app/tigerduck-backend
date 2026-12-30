@@ -13,7 +13,7 @@ import uuid
 
 import structlog
 from fastapi import HTTPException, status
-from sqlalchemy import delete, exists, select, true, update
+from sqlalchemy import delete, exists, or_, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
@@ -57,6 +57,7 @@ class LoginResult:
     device: UserDevice
     # Moodle's, for the caller to store once the sign-in has committed.
     fullname: str | None = field(default=None, repr=False)
+    moodle_user_id: int | None = None
     # The check this sign-in stored, or None when it left the stored one.
     verification_id: uuid.UUID | None = None
 
@@ -243,6 +244,7 @@ async def login(
         user=user,
         device=device,
         fullname=result.fullname,
+        moodle_user_id=result.moodle_user_id,
         verification_id=verification_id,
     )
 
@@ -684,50 +686,54 @@ async def logout(session: AsyncSession, *, session_id: int) -> None:
     logger.info("auth.logout", session_id=session_id)
 
 
-async def store_display_name(
+async def store_profile(
     session: AsyncSession,
     user_id: uuid.UUID,
     fullname: str | None,
+    moodle_user_id: int | None,
     verification_id: uuid.UUID | None,
 ) -> str | None:
-    """Store the full name Moodle gave with the check `verification_id`, if no
-    later check was accepted since, and return the name then stored. A blank
-    one keeps the stored name, and an unchanged one leaves the row unwritten."""
+    """Store the full name and the user id Moodle gave with the check
+    `verification_id`, if no later check was accepted since, and return the
+    name then stored. A blank or missing value keeps the stored one, and an
+    unchanged one leaves the row unwritten."""
     # In a statement of its own, so the update sees what committed meanwhile.
     await lock_accounts(session, user_id)
-    name = display_name_from(fullname)
-    if name is not None:
+    given = {User.display_name: display_name_from(fullname), User.moodle_user_id: moodle_user_id}
+    given = {column: value for column, value in given.items() if value is not None}
+    if given:
         await session.execute(
             update(User)
             .where(
                 User.id == user_id,
-                User.display_name.is_distinct_from(name),
+                or_(*(column.is_distinct_from(value) for column, value in given.items())),
                 exists().where(
                     ExternalAccount.user_id == user_id,
                     ExternalAccountCredential.external_account_id == ExternalAccount.id,
                     ExternalAccountCredential.verification_id == verification_id,
                 ),
             )
-            .values(display_name=name)
+            .values(given)
         )
     return await session.scalar(select(User.display_name).where(User.id == user_id))
 
 
-async def try_store_display_name(
+async def try_store_profile(
     factory: async_sessionmaker[AsyncSession],
     user_id: uuid.UUID,
     fullname: str | None,
+    moodle_user_id: int | None,
     verification_id: uuid.UUID | None,
 ) -> str | None:
-    """`store_display_name` in a transaction of its own, after the caller's
-    work committed, so a failure costs only the name. None when it failed."""
+    """`store_profile` in a transaction of its own, after the caller's work
+    committed, so a failure costs only the profile. None when it failed."""
     try:
         async with session_scope(factory) as session:
-            return await store_display_name(session, user_id, fullname, verification_id)
+            return await store_profile(session, user_id, fullname, moodle_user_id, verification_id)
     except Exception as exc:
         # Only the type: the error renders the statement's parameters, the name too.
         logger.warning(
-            "auth.display_name.not_stored",
+            "auth.profile.not_stored",
             user_id=str(user_id),
             error=type(exc).__name__,
         )

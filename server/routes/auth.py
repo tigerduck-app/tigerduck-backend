@@ -88,8 +88,8 @@ async def login(
         raise
     # The sign-in is stored first, so a failed name write cannot cost it.
     await session.commit()
-    stored_name = await service.try_store_display_name(
-        state.session_factory, result.user.id, result.fullname, result.verification_id
+    stored_name = await service.try_store_profile(
+        state.session_factory, result.user.id, result.fullname, result.moodle_user_id, result.verification_id
     )
     return LoginResponse(
         access_token=result.access_token,
@@ -277,8 +277,8 @@ async def _update_credentials(
     await revive_credentials(session, account)
     # The token is stored first, so a failed name write cannot cost it.
     await session.commit()
-    await service.try_store_display_name(
-        request.app.state.session_factory, auth.user_id, verify.fullname, verification_id
+    await service.try_store_profile(
+        request.app.state.session_factory, auth.user_id, verify.fullname, verify.moodle_user_id, verification_id
     )
     return True, True
 

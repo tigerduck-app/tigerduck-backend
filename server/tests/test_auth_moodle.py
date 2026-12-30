@@ -129,7 +129,7 @@ async def test_the_site_info_full_name_is_carried() -> None:
 
     result = await make_verifier(handler).verify(token="tok", student_id="b1")
     assert result.ok is True
-    assert result.fullname == "Test Student"
+    assert (result.fullname, result.moodle_user_id) == ("Test Student", 1)
 
 
 async def test_a_site_info_without_a_full_name_carries_none() -> None:
