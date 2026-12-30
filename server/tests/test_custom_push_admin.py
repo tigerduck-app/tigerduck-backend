@@ -716,14 +716,15 @@ _TARGETS = [
     {"device_id": "ios-B1"},
     {"list_id": 1},
     {"course_code": "CS2001301"},
+    {"versions": {"apple": {"op": "lt", "versions": ["4.3.0"]}}},
 ]
-_TARGET_IDS = ["user", "device", "list", "course"]
+_TARGET_IDS = ["user", "device", "list", "course", "version"]
 
 
 @pytest.mark.parametrize("target", _TARGETS, ids=_TARGET_IDS)
 async def test_a_targeted_push_cannot_keep_a_record(admin_client, db_session, target):
     """A recorded push becomes a bulletin every user's feed lists, which a
-    push meant for one user, device, list or course must not."""
+    push meant for one user, device, list, course or app version must not."""
     await _recipients(db_session)
     req = {"target_classes": ["iphone"], "keeps_record": True, **target}
 
@@ -780,3 +781,145 @@ async def test_a_blank_course_code_is_refused(admin_client, db_session, code) ->
 
     assert preview.status_code == held.status_code == 422
     assert await _count(db_session, AdminPreview) == 0
+
+
+async def _versions(db_session) -> dict[str, UserDevice]:
+    """Signed-in devices of both apps, by a name each, with the version each
+    one reported."""
+    devices = {}
+    for name, platform, device_class, version in (
+        ("iphone-old", "ios", "iphone", "4.1.1"),
+        ("iphone-short", "ios", "iphone", "4.2"),
+        ("iphone-ten", "ios", "iphone", "4.10.0"),
+        ("iphone-silent", "ios", "iphone", None),
+        ("iphone-odd", "ios", "iphone", "dev"),
+        ("ipad-new", "ipados", "ipad", "4.3.0"),
+        ("pixel-old", "android", "android", "4.1.1"),
+        ("pixel-fdroid", "android", "android", "4.2.0-fdroid"),
+        ("pixel-classless", "android", "", "4.3.0"),
+    ):
+        devices[name] = await _device(
+            db_session, name, platform=platform, device_class=device_class, app_version=version
+        )
+    await db_session.commit()
+    return devices
+
+
+_IPHONES = {"iphone-old", "iphone-short", "iphone-ten", "iphone-silent", "iphone-odd"}
+_ANDROIDS = {"pixel-old", "pixel-fdroid", "pixel-classless"}
+
+
+@pytest.mark.parametrize(
+    ("rules", "reached"),
+    [
+        # A family with no rule takes every version, an unreported one too.
+        ({}, _IPHONES | {"ipad-new"} | _ANDROIDS),
+        (
+            {"apple": {"op": "in", "versions": ["4.2.0", "4.10"]}},
+            {"iphone-short", "iphone-ten"} | _ANDROIDS,
+        ),
+        ({"apple": {"op": "lt", "versions": ["4.2.0"]}}, {"iphone-old"} | _ANDROIDS),
+        ({"apple": {"op": "lte", "versions": ["4.2.0"]}}, {"iphone-old", "iphone-short"} | _ANDROIDS),
+        ({"apple": {"op": "gt", "versions": ["4.2.0"]}}, {"iphone-ten", "ipad-new"} | _ANDROIDS),
+        (
+            {"apple": {"op": "gte", "versions": ["4.2.0"]}},
+            {"iphone-short", "iphone-ten", "ipad-new"} | _ANDROIDS,
+        ),
+        # The F-Droid build of a version is that version.
+        ({"android": {"op": "in", "versions": ["4.2.0"]}}, _IPHONES | {"ipad-new", "pixel-fdroid"}),
+        (
+            {
+                "apple": {"op": "gte", "versions": ["4.3.0"]},
+                "android": {"op": "lt", "versions": ["4.2.0"]},
+            },
+            {"iphone-ten", "ipad-new", "pixel-old"},
+        ),
+    ],
+)
+async def test_a_version_rule_reaches_its_app_versions_only(
+    admin_client, db_session, rules, reached
+) -> None:
+    devices = await _versions(db_session)
+
+    held = await _hold(
+        admin_client, target_classes=["iphone", "ipad", "android"], versions=rules
+    )
+    resp = await _send(admin_client, held["request_id"])
+
+    jobs = set((await db_session.execute(select(PushJob.device_id))).scalars())
+    assert {name for name, device in devices.items() if device.id in jobs} == reached
+    assert resp.json()["queued"] == held["matched"]["total"] == len(reached)
+
+
+async def test_a_version_rule_joins_the_other_targets(admin_client, db_session) -> None:
+    for student, version in (("B1", "4.1.1"), ("B2", "4.3.0")):
+        await _device(db_session, student, app_version=version)
+    await db_session.commit()
+    rule = {"apple": {"op": "lt", "versions": ["4.2.0"]}}
+
+    totals = [
+        (await _preview(admin_client, target_classes=["iphone"], user_id=u, versions=rule))[
+            "matched"
+        ]["total"]
+        for u in ("b1", "b2")
+    ]
+
+    assert totals == [1, 0]
+
+
+async def test_the_audit_row_names_the_version_rules_of_the_classes_sent_to(
+    admin_client, db_session
+) -> None:
+    await _versions(db_session)
+    apple = {"op": "in", "versions": ["4.1.1", "4.2"]}
+
+    held = await _hold(
+        admin_client,
+        target_classes=["iphone"],
+        versions={"apple": apple, "android": {"op": "lt", "versions": ["4.2.0"]}},
+    )
+    await _send(admin_client, held["request_id"])
+
+    detail = await db_session.scalar(select(AdminAuditLog.detail))
+    assert detail["versions"] == {"apple": apple}
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"op": "in", "versions": []},
+        {"op": "lt", "versions": ["4.1.0", "4.2.0"]},
+        {"op": "lt", "versions": []},
+        {"op": "lt", "versions": [""]},
+        {"op": "lt", "versions": ["4.2.0-fdroid"]},
+        {"op": "lt", "versions": ["v4"]},
+        {"op": "lt", "versions": ["\u0664.2"]},
+        {"op": "about", "versions": ["4.2.0"]},
+    ],
+)
+async def test_a_version_rule_that_names_no_version_is_refused(
+    admin_client, db_session, rule
+) -> None:
+    """Read as no rule, it would send to every version."""
+    await _versions(db_session)
+
+    resp = await admin_client.post(
+        "/admin/custom-push/audiences",
+        json={"target_classes": ["iphone"], "versions": {"apple": rule}},
+    )
+
+    assert resp.status_code == 422
+    assert await _count(db_session, AdminPreview) == 0
+
+
+async def test_a_rule_for_an_unknown_app_or_a_misspelled_field_is_refused(
+    admin_client, db_session
+) -> None:
+    await _versions(db_session)
+    rule = {"op": "lt", "versions": ["4.2.0"]}
+
+    for body in ({"versions": {"ios": rule}}, {"version": {"apple": rule}}):
+        resp = await admin_client.post(
+            "/admin/custom-push/audiences", json={"target_classes": ["iphone"], **body}
+        )
+        assert resp.status_code == 422, body

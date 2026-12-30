@@ -218,6 +218,14 @@ export type CustomPushTargetClass =
   | "android"
   | "android_tablet";
 
+export type CustomPushVersionOp = "in" | "lt" | "lte" | "gt" | "gte";
+
+/** The versions of one app a push goes to: those listed, or those on one side of the one listed. */
+export type CustomPushVersionRule = { op: CustomPushVersionOp; versions: string[] };
+
+/** By app; an app not named takes every version. */
+export type CustomPushVersions = Partial<Record<"apple" | "android", CustomPushVersionRule>>;
+
 export type CustomPushTargetFilter = {
   target_classes: CustomPushTargetClass[];
   keeps_record: boolean;
@@ -225,6 +233,7 @@ export type CustomPushTargetFilter = {
   device_id?: string;
   list_id?: number;
   course_code?: string;
+  versions?: CustomPushVersions;
 };
 
 export type DeviceList = {
@@ -269,6 +278,8 @@ export type CustomPushPreviewResponse = {
   term: string | null;
   /** The filter's course in `term`; null when nobody takes it or none was given. */
   course: CustomPushCourse | null;
+  /** The version rules counted by, of the apps the classes run. */
+  versions: CustomPushVersions;
 };
 
 /** An audience the backend holds for one send; its id is the send's request id. */

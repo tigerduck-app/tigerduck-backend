@@ -13,6 +13,9 @@ export function compareVersions(a: string, b: string): number {
 /** "4.1.0-fdroid" -> "4.1.0 F-Droid" */
 export const versionLabel = (v: string) => v.replace(/-fdroid$/, " F-Droid");
 
+/** "4.1.0-fdroid" -> "4.1.0": the number the backend compares (`parse_app_version`); null for none. */
+export const versionNumber = (v: string) => /^[0-9]+(\.[0-9]+)*/.exec(v.trim())?.[0] ?? null;
+
 export type AppFamily = "apple" | "android";
 
 /** The app a platform runs: Android phones and Wear OS run the Android app, everything else the Apple app. */
