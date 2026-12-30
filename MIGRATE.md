@@ -53,7 +53,8 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
   pen pal notification without its words. Stop the backend first, end those codes and
   notifications, and turn that switch off for those who do not share the past class tables;
   they turn it on again themselves. Upgrading again also turns the switch for the past class
-  tables off for those who shared only those, who turn that one on again:
+  tables off for those who shared only those, who turn that one on again, and leaves it off
+  for pairs made meanwhile, who shared every term:
 
   ```sql
   UPDATE pen_pal_pairings SET
