@@ -32,6 +32,15 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.28.0
+
+- No migration and no new settings.
+- The `background_cache` flag is new and starts off. Apps from iOS 4.3.0 load Moodle pages
+  ahead of time for the students it is on for; earlier apps do not read it.
+- `sync_jobs.cursor` still stays, unused.
+- Rollback: check out 4.27.0 and run `./start.sh`. 4.27.0 ignores a row the Feature flags page
+  wrote for `background_cache`.
+
 ## Upgrading to 4.27.0
 
 - Two migrations run on start, safe to run again. `b3f7d1c8a5e2` splits the switch for class
