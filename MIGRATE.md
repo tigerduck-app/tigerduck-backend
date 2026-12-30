@@ -32,6 +32,44 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.27.0
+
+- Two migrations run on start, safe to run again. `b3f7d1c8a5e2` splits the switch for class
+  tables into the latest one and past ones: a pairing with the old switch on gets both on.
+  It also adds `users.moodle_user_id`, filled at each student's next Moodle sign-in.
+  `c8d2f5a9b1e4` adds the tables of pen pal links, requests, blocks, reports and suspensions,
+  `user_devices.pen_pal_push_enabled`, and a trigger on `users` that withdraws the requests
+  of a deleted account.
+- Released apps keep working: they still pair with one-time codes and see one switch for
+  class tables. The limit of pen pals is 100, from 50.
+- The portal has a Pen pal reports page (Content), and the `Pen pal report waiting` alert
+  fires while a report has no answer. Reload the sql-exporter and Grafana for its gauge
+  and the rule.
+- A restore, of a backup from before 4.27.0 too, empties the links and requests: every
+  student gets a new link. One in the portal keeps the running database's blocks, reports
+  and suspensions; one by hand (`deploy/backup/README.md`) loses those made since the backup.
+- Rollback: 4.26.0 shares every term with a pen pal whose switch for the latest class table
+  is on, shows the request of a blocked student on a one-time code, and would send a waiting
+  pen pal notification without its words. Stop the backend first, end those codes and
+  notifications, and turn that switch off for those who do not share the past class tables;
+  they turn it on again themselves. Upgrading again also turns the switch for the past class
+  tables off for those who shared only those, who turn that one on again, and leaves it off
+  for pairs made meanwhile, who shared every term:
+
+  ```sql
+  UPDATE pen_pal_pairings SET
+    low_allows_live_class_table = low_allows_live_class_table AND low_allows_past_class_tables,
+    high_allows_live_class_table = high_allows_live_class_table AND high_allows_past_class_tables;
+  DELETE FROM pen_pal_codes;
+  DELETE FROM push_jobs WHERE scenario IN ('pen_pal_request', 'pen_pal_paired')
+    AND status IN ('pending', 'processing');
+  ```
+
+  Then `docker compose run --rm --no-deps backend alembic stamp e7c2a9d4f6b1`, check out
+  4.26.0 and run `./start.sh`. The tables and columns stay. Blocks and suspensions are not
+  applied until 4.27.0 runs again, and a block between two students who paired meanwhile is
+  dropped then: they block each other again themselves.
+
 ## Upgrading to 4.26.0
 
 - One migration runs on start, safe to run again: `e7c2a9d4f6b1` adds `read_at`,

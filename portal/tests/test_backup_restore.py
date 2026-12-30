@@ -33,6 +33,7 @@ pytestmark = pytest.mark.anyio
 
 LIVE = "bbbbbbbbbbbb"
 OLDER = "aaaaaaaaaaaa"
+MODERATION = {"pen_pal_blocks": ([{"blocker": "B11300001", "blocked": "B11300002"}], None)}
 CARRIED = [{"action": "user.deregister", "target_user_id": "u-1"}]
 
 
@@ -164,6 +165,13 @@ class Harness:
         async def keep_flags(conn, flags):
             pass
 
+        async def live_moderation(conn):
+            return {} if "pg_restore" in self.calls else MODERATION
+
+        async def keep_moderation(conn, kept):
+            assert "replay deletions" in self.calls
+            self.endings.append(("keep moderation", kept))
+
         async def replay_endings(conn):
             self.endings.append(("replay", "pg_restore" in self.calls))
             return 2
@@ -189,6 +197,8 @@ class Harness:
         monkeypatch.setattr(backup, "replay_endings", replay_endings)
         monkeypatch.setattr(backup, "live_flags", live_flags)
         monkeypatch.setattr(backup, "keep_flags", keep_flags)
+        monkeypatch.setattr(backup, "live_moderation", live_moderation)
+        monkeypatch.setattr(backup, "keep_moderation", keep_moderation)
         monkeypatch.setattr(backup, "audit", audit)
         monkeypatch.setattr(backup, "own_transaction", own_transaction)
         monkeypatch.setattr(backup, "_FINISHED", set())
@@ -328,7 +338,7 @@ async def test_restore_dumps_first_then_restores_reapplies_and_audits_once(
     ]
     assert h.audit_detail["removed_accounts"] == 1
     # Pen pal endings: queued ones read before the restore, logged ones ended again after it.
-    assert h.endings == [("reconcile", False), ("replay", True)]
+    assert h.endings == [("reconcile", False), ("keep moderation", MODERATION), ("replay", True)]
     assert h.audit_detail["ended_pen_pal_pairings"] == 2
     assert h.audit_detail["reason"] == "Roll back the bad deploy"
     assert h.audit_detail["carried_audit_rows"] == 1
@@ -589,7 +599,7 @@ async def test_live_tables_an_older_export_lacks_are_dropped_before_pg_restore(
 ) -> None:
     """An export from before a migration added them: `alembic upgrade` from the
     export's revision makes them again, and the pre-restore dump keeps them."""
-    h.live_objects |= {("TABLE", "course_changes"), ("VIEW", "term_courses")}
+    h.live_objects |= {("TABLE", "course_changes"), ("VIEW", "term_courses"), ("TABLE", "pen_pal_blocks")}
 
     staged = await h.stage()
     r = await h.restore(staged.json()["id"])

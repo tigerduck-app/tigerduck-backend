@@ -48,8 +48,8 @@ from server.syncjobs.executor import SyncWorker, run_sync_tick
 from server.syncjobs.retention import prune_sync_history
 from server.db import session_scope
 from server.retention_runs import run_recorded
-from server.pen_pals.codes import RETENTION_DAYS as PEN_PAL_CODE_RETENTION_DAYS
-from server.pen_pals.codes import prune_pen_pal_codes
+from server.pen_pals.retention import RETENTION_DAYS as PEN_PAL_RETENTION_DAYS
+from server.pen_pals.retention import prune_pen_pals
 from server.trends import SCHOOL_RETENTION, count_daily_trends, flush_school_counts, prune_school_checks
 from server.tls_pins.document import PinSigner, ensure_current_document
 from server.tls_pins.watcher import run_pin_watch
@@ -70,7 +70,7 @@ RETENTION_PURGES = (
     ("timeline_record_retention", prune_timeline_records),
     ("crash_report_retention", prune_crash_reports),
     ("school_check_retention", prune_school_checks),
-    ("pen_pal_code_retention", prune_pen_pal_codes),
+    ("pen_pal_code_retention", prune_pen_pals),
 )
 
 # Each purge's window, recorded with what it deleted for the portal; a purge of
@@ -92,7 +92,7 @@ RETENTION_DAYS = {
     "timeline_record_retention": lambda s: min(RECORD_RETENTION_DAYS.values()),
     "crash_report_retention": lambda s: min(CRASH_RETENTION_DAYS, REPORT_RETENTION_DAYS),
     "school_check_retention": lambda s: SCHOOL_RETENTION.days,
-    "pen_pal_code_retention": lambda s: PEN_PAL_CODE_RETENTION_DAYS,
+    "pen_pal_code_retention": lambda s: PEN_PAL_RETENTION_DAYS,
 }
 assert set(RETENTION_DAYS) == {job_id for job_id, _ in RETENTION_PURGES}
 

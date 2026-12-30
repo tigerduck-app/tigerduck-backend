@@ -306,15 +306,25 @@ docker exec tigerduck-portal sh -c "test ! -e $f || cat $f" >> "$d/merged"
 sort -u "$d/merged" > "$d/sorted"
 docker exec -i tigerduck-portal sh -c "cat > $f.new && mv $f.new $f" < "$d/sorted"
 rm -r "$d"
-# A switch a student turned off after the backup would be on again: all off.
+# A switch a student turned off after the backup would be on again, and a link
+# they reset would open again: every switch off, every link and request gone.
 docker exec <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 -c \
-    "DO \$\$ BEGIN IF to_regclass('pen_pal_pairings') IS NOT NULL THEN UPDATE pen_pal_pairings SET
-        low_allows_live_class_table = false, low_allows_clubs = false, low_allows_assignments = false,
-        high_allows_live_class_table = false, high_allows_clubs = false, high_allows_assignments = false;
-    END IF; END \$\$"
+    "DO \$\$ DECLARE switch text; listed text; BEGIN
+        FOR switch IN SELECT column_name FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'pen_pal_pairings' AND column_name LIKE '%\_allows\_%'
+        LOOP EXECUTE format('UPDATE pen_pal_pairings SET %I = false', switch); END LOOP;
+        FOR listed IN SELECT tablename FROM pg_tables WHERE schemaname = 'public'
+            AND tablename IN ('pen_pal_links', 'pen_pal_sent', 'pen_pal_received', 'pen_pal_codes')
+        LOOP EXECUTE format('DELETE FROM %I', listed); END LOOP;
+    END \$\$"
 # The rollout flags as saved above; one that was not saved stays the backup's.
+# A backup from before they had a table starts with every flag off.
 if test -e feature_flags.sql; then
-    docker exec -i <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 < feature_flags.sql
+    has_table="$(docker exec <container> psql -U tigerduck -d tigerduck -X -q -A -t -v ON_ERROR_STOP=1 \
+        -c "SELECT to_regclass('system_settings') IS NOT NULL")"
+    if test "$has_table" = t; then
+        docker exec -i <container> psql -U tigerduck -d tigerduck -X -q -v ON_ERROR_STOP=1 < feature_flags.sql
+    fi
     rm feature_flags.sql
 fi
 ./start.sh

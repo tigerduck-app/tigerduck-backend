@@ -107,7 +107,7 @@ async def put_document(
     session: SessionDep,
 ):
     _validate_namespace(namespace)
-    if namespace == pen_pals.NAMESPACE:
+    if namespace in pen_pals.NAMESPACES:
         payload.document = await pen_pals.own_entries(session, auth.user_id, payload.document)
 
     if payload.base_revision is None:

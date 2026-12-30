@@ -45,6 +45,8 @@ class User(Base):
     # is external_accounts(provider='ntust_sso', external_user_id).
     student_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     display_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Moodle's own number of the account, which its profile picture is under.
+    moodle_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     status: Mapped[str] = mapped_column(
         String(32), default=UserStatus.active.value, server_default="active"
     )

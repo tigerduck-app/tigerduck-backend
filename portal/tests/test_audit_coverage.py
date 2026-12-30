@@ -59,6 +59,7 @@ PERSONAL_READS = {
     ("device_page.py", "device_timeline"),
     ("crashes.py", "crashes"),
     ("crashes.py", "crash"),
+    ("pen_pal_reports.py", "reports"),
     ("moodle/jobs.py", "list_moodle_jobs"),
     ("moodle/jobs.py", "retry_preview"),
     ("moodle/status.py", "moodle_stats"),

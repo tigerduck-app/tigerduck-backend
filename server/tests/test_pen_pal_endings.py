@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import delete, select, text, update
 
 from portal.app import restore
+from portal.app.routes.deregister import _delete_account
 from server.auth.models import User
 from server.auth.deletions import logged_deletions
 from server.pen_pals.endings import LINE_KEY
@@ -22,7 +23,9 @@ from server.tests.test_restore_safety import _backend, _pool
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-NONE = {"live_class_table": False, "clubs": False, "assignments": False}
+NONE = dict.fromkeys(
+    ("live_class_table", "latest_class_table", "past_class_tables", "clubs", "assignments"), False
+)
 
 
 def ids(*students: dict) -> list[uuid.UUID]:
@@ -213,3 +216,82 @@ async def test_a_restore_ends_the_logged_pairings_and_turns_every_switch_off(
     assert replayed == [1, 0]
     assert (left["id"], left["i_allow"], left["allows_me"]) == (kept, NONE, NONE)
     assert (await stored(client, a))["document"] == document(kept)
+
+
+async def test_a_restore_keeps_todays_blocks_and_suspensions_and_no_request(client, test_settings) -> None:
+    a, b, c = await three(client)
+    await pair(client, a, b)
+    kept = await pair(client, a, c)
+    asked = {"student_id": "B11234567"}
+    await client.post(f"{PEN_PALS}/requests", headers=b, json={"student_id": "B99999999"})
+    await client.get(f"{PEN_PALS}/link", headers=a)
+    async with _pool(test_settings) as pool, pool.acquire() as conn:
+        # Now: B is blocked, C suspended. The dump: from before both, with a block since removed.
+        await conn.execute("INSERT INTO pen_pal_blocks (blocker, blocked, blocked_name) VALUES ('B11234568', 'B11234567', '王小明')")
+        await conn.execute("INSERT INTO pen_pal_suspensions (student_id, by, reason) VALUES ('B11234569', 'op', 'x')")
+        number = await conn.fetchval("SELECT id FROM pen_pal_suspensions")
+        # One purged since took the last id.
+        await conn.execute("INSERT INTO pen_pal_suspensions (student_id, by, reason) VALUES ('B1', 'op', 'x')")
+        await conn.execute("DELETE FROM pen_pal_suspensions WHERE student_id = 'B1'")
+        now = await restore.live_moderation(conn)
+        await conn.execute("DELETE FROM pen_pal_suspensions")
+        await conn.execute("ALTER SEQUENCE pen_pal_suspensions_id_seq RESTART")
+        await conn.execute("UPDATE pen_pal_blocks SET blocker = 'B11234569', blocked = 'B11234567'")
+
+        async with conn.transaction():
+            await restore.keep_moderation(conn, now)
+
+        assert await conn.fetchval("SELECT blocked_name FROM pen_pal_blocks") == "王小明"
+        kept_row = await conn.fetchrow("SELECT id, student_id FROM pen_pal_suspensions")
+        assert tuple(kept_row) == (number, "B11234569")
+        assert await conn.fetchval("SELECT nextval('pen_pal_suspensions_id_seq')") == number + 2
+        for table in ("links", "sent", "received", "codes"):
+            assert await conn.fetchval(f"SELECT count(*) FROM pen_pal_{table}") == 0
+        # Every account may be gone, and the blocks with them, while the
+        # suspensions stand: the dump's blocks stay then.
+        clearing = conn.transaction()
+        await clearing.start()
+        await conn.execute("DELETE FROM users")
+        await conn.execute("DELETE FROM pen_pal_blocks")
+        left = await restore.live_moderation(conn)
+        assert list(left) == ["pen_pal_suspensions"]
+        assert [row[1] for row in left["pen_pal_suspensions"][0]] == ["B11234569"]
+        # A new host has neither.
+        await conn.execute("DELETE FROM pen_pal_suspensions")
+        assert await restore.live_moderation(conn) == {}
+        await clearing.rollback()
+        # A dump from before the requests: their tables and the lock are gone,
+        # and the kept tables were left in place.
+        older = conn.transaction()
+        await older.start()
+        await conn.execute("DROP TABLE pen_pal_links, pen_pal_sent, pen_pal_received")
+        await conn.execute("DROP FUNCTION pen_pal_lock(text[])")
+        await conn.execute("DROP TRIGGER trg_pen_pal_account_deleted ON users")
+        await restore.keep_moderation(conn, now)
+        assert await conn.fetchval("SELECT count(*) FROM pen_pal_blocks") == 1
+        assert await _delete_account(conn, uuid.UUID(c["x-user"])) is not None
+        await older.rollback()
+
+    assert [p["id"] for p in await listed(client, a)] == [kept]
+    refused = await client.post(f"{PEN_PALS}/requests", headers=b, json=asked)
+    assert (refused.status_code, refused.json()["error"]) == (409, "blocked_by_me")
+
+
+async def test_a_backup_from_before_the_past_class_tables_switch_turns_every_switch_off(
+    client, test_settings, portal_deletions_log
+) -> None:
+    a, b, _ = await three(client)
+    await pair(client, a, b)
+
+    async with _pool(test_settings) as pool, pool.acquire() as conn:
+        restoring = conn.transaction()
+        await restoring.start()
+        await conn.execute(
+            "ALTER TABLE pen_pal_pairings"
+            " DROP COLUMN low_allows_past_class_tables, DROP COLUMN high_allows_past_class_tables"
+        )
+        await restore.replay_endings(conn)
+        left = await conn.fetchrow("SELECT low_allows_live_class_table, high_allows_live_class_table FROM pen_pal_pairings")
+        await restoring.rollback()
+
+    assert tuple(left) == (False, False)

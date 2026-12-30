@@ -55,6 +55,7 @@ class MoodleVerifyResult:
     # "invalid_token" | "username_mismatch" | "unreachable"
     error: str | None = None
     fullname: str | None = field(default=None, repr=False)
+    moodle_user_id: int | None = None
 
 
 class MoodleVerifier(Protocol):
@@ -110,10 +111,12 @@ class HttpMoodleVerifier:
             )
             return MoodleVerifyResult(ok=False, error="username_mismatch")
         fullname = body.get("fullname")
+        userid = body.get("userid")
         return MoodleVerifyResult(
             ok=True,
             username=username,
             fullname=fullname if isinstance(fullname, str) else None,
+            moodle_user_id=userid if type(userid) is int else None,
         )
 
 

@@ -86,16 +86,19 @@ class StubFetcher:
 
 
 class StubCourseFetcher:
-    def __init__(self, results=None, errors=(), fullname=None):
+    def __init__(self, results=None, errors=(), fullname=None, userid=None):
         self.results = results if results is not None else []
         self.errors = list(errors)
         self.fullname = fullname
+        self.userid = userid
 
     async def fetch_courses(self, *, token, on_fullname=None, on_userid=None):
         if self.errors:
             raise self.errors.pop(0)
         if on_fullname is not None and self.fullname is not None:
             on_fullname(self.fullname)
+        if on_userid is not None and self.userid is not None:
+            on_userid(self.userid)
         return self.results
 
 
@@ -2691,19 +2694,20 @@ async def _setup_course_job(db_session, *, display_name=None):
     return user
 
 
-async def test_a_course_sync_fills_in_a_missing_name(
+async def test_a_course_sync_fills_in_a_missing_name_and_moodle_id(
     db_session, prepared_engine, test_settings
 ):
     user = await _setup_course_job(db_session)
     worker = _worker(
         prepared_engine,
         test_settings,
-        course_fetcher=StubCourseFetcher(fullname="  Test Student  "),
+        course_fetcher=StubCourseFetcher(fullname="  Test Student  ", userid=42),
     )
 
     assert await run_sync_tick(worker) == 1
 
     assert await _display_name(db_session, user) == "Test Student"
+    assert await db_session.scalar(select(User.moodle_user_id)) == 42
 
 
 async def test_a_course_sync_leaves_the_name_of_a_newer_sign_in(
@@ -2799,7 +2803,7 @@ async def test_a_name_the_database_refuses_keeps_the_course_sync(
     assert len(courses.all()) == 1
     run = await db_session.scalar(select(SyncRun))
     assert run.status == "succeeded"
-    assert any(e["event"] == "auth.display_name.not_stored" for e in logs)
+    assert any(e["event"] == "auth.profile.not_stored" for e in logs)
     assert "Student" not in repr(logs)
 
 

@@ -236,6 +236,26 @@ def build_assignment_reminder_payload(
     return delivered
 
 
+#: A pen pal push's `scenario` and `kind`.
+PEN_PAL_REQUEST = "pen_pal_request"
+PEN_PAL_PAIRED = "pen_pal_paired"
+PEN_PAL_SCENARIOS = (PEN_PAL_REQUEST, PEN_PAL_PAIRED)
+
+
+def build_pen_pal_payload(payload: dict[str, Any], *, locale: str | None) -> dict[str, Any]:
+    """The pen pal push one recipient receives. A request without a `name`
+    stands for several."""
+    delivered = {key: value for key, value in payload.items() if key != "name"}
+    name = payload.get("name")
+    if payload.get("kind") == PEN_PAL_PAIRED:
+        body = _render(translate("notification_pen_pal_paired", locale), str(name))
+    elif name:
+        body = _render(translate("notification_pen_pal_request", locale), str(name))
+    else:
+        body = translate("notification_pen_pal_requests", locale)
+    return {**delivered, "title": translate("feature_pen_pals", locale), "body": body}
+
+
 def build_class_start_payload(payload: dict[str, Any], *, locale: str | None) -> dict[str, Any]:
     """The class Live Activity start one recipient receives: an online
     class's location `course_change_online` in `locale`."""

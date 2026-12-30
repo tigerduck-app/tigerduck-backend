@@ -51,7 +51,7 @@ RETENTION_RULES = (
     ("timeline_record_retention", "Student page records", "created"),
     ("crash_report_retention", "Crash reports and course evaluation reports", "created"),
     ("school_check_retention", "School server request counts", "created"),
-    ("pen_pal_code_retention", "Pen pal pairing codes", "expiry"),
+    ("pen_pal_code_retention", "Pen pal codes and requests", "expiry"),
 )
 
 _ORDER = {"ok": 0, "not_configured": 1, "stale": 2, "failed": 3}

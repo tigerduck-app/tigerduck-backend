@@ -60,7 +60,7 @@ from sqlalchemy.orm import aliased
 
 from server.auth.crypto import CredentialCipher
 from server.auth.models import ExternalAccount, ExternalAccountCredential
-from server.auth.service import lock_accounts, try_store_display_name
+from server.auth.service import lock_accounts, try_store_profile
 from server.config import Settings
 from server.db import session_scope
 from server.syncjobs.assignments import AssignmentSyncStats, apply_fetched_assignments
@@ -361,7 +361,7 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
         if not lists_assignments:
             try:
                 fetched = await worker.course_fetcher.fetch_courses(
-                    token=token, on_fullname=names.append
+                    token=token, on_fullname=names.append, on_userid=userids.append
                 )
             except MoodleTokenInvalid:
                 raise CredentialInvalid("moodle_token_invalid")
@@ -482,9 +482,13 @@ async def _execute_job(worker: SyncWorker, *, job_id: int, run_id: int) -> None:
                     worker, job_id=job_id, run_id=run_id, stats=stats, now=now
                 )
         # Last, once the fetched data is stored: a user who does not sign in
-        # again still gets a name, and a failed write costs nothing else.
-        await try_store_display_name(
-            worker.session_factory, user_id, names[-1] if names else None, verification_id
+        # again still gets a name and a Moodle id, and a failed write costs nothing else.
+        await try_store_profile(
+            worker.session_factory,
+            user_id,
+            names[-1] if names else None,
+            userids[-1] if userids else None,
+            verification_id,
         )
         if course_error is not None:
             # The run fails as a failed fetch would, so the job backs off.

@@ -84,10 +84,12 @@ from server.push.dedupe import activity_id as _activity_id
 from server.push.fcm_client import is_dead_fcm_token
 from server.push.job_payloads import build_apns_for_job, build_fcm_for_job
 from server.push.notification_copy import (
+    PEN_PAL_SCENARIOS,
     REAUTH_SCENARIO,
     SESSION_REAUTH_REASON,
     build_assignment_reminder_payload,
     build_class_start_payload,
+    build_pen_pal_payload,
     build_reauth_payload,
     reminder_due_epoch,
 )
@@ -531,6 +533,10 @@ def recipient_rules(
                 "Assignment reminders on",
                 (UserDevice.sync_assignment_reminders.is_(True),),
             )
+        )
+    if scenario in PEN_PAL_SCENARIOS:
+        rules.append(
+            RecipientRule("pen_pal_push", "Pen pal notifications on", (UserDevice.pen_pal_push_enabled.is_(True),))
         )
     if channel == BULLETIN_CHANNEL:
         # The bulletin opt-out. Per-device, not per-user: matching
@@ -1469,9 +1475,21 @@ async def _send_one(
         if delivery.push_token_id is not None
         else None
     )
-    if token is None or token.status != PushTokenStatus.active.value:
+    # Another account that signs in on the phone takes its token along.
+    holder = await session.get(UserDevice, token.device_id) if token is not None else None
+    if (
+        token is None
+        or token.status != PushTokenStatus.active.value
+        or holder is None
+        or holder.user_id != delivery.user_id
+    ):
         delivery.status = PushDeliveryStatus.skipped.value
         delivery.failure_code = "token_gone"
+        return
+    # The switch may have been turned off since the last try.
+    if job.scenario in PEN_PAL_SCENARIOS and not holder.pen_pal_push_enabled:
+        delivery.status = PushDeliveryStatus.skipped.value
+        delivery.failure_code = "turned_off"
         return
 
     payload = job.payload or {}
@@ -1483,7 +1501,7 @@ async def _send_one(
         payload = build_class_start_payload(
             payload, locale=device.locale if device is not None else None
         )
-    elif is_reauth or job.channel == REMINDER_CHANNEL:
+    elif is_reauth or job.channel == REMINDER_CHANNEL or job.scenario in PEN_PAL_SCENARIOS:
         # Copy is resolved here, not at enqueue time: one job fans out to
         # every device on the account and they can be in different
         # languages, so the only place the right language is known is the
@@ -1506,6 +1524,8 @@ async def _send_one(
                 reason=payload.get("reason"),
                 locale=locale,
             )
+        elif job.scenario in PEN_PAL_SCENARIOS:
+            payload = build_pen_pal_payload(payload, locale=locale)
         else:
             # A round sends to one device after another, so an earlier send
             # can outlast the due time: the round's `now` is too old here.
