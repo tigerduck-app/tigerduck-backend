@@ -17,8 +17,11 @@ from server.sync.changelog import lock_sync_state
 from server.sync.models import UserSyncState
 
 MAX_PEN_PALS = 50
-#: The settings document of a student's nicknames, order and sections.
-NAMESPACE = "pen_pals"
+#: The settings documents that name a student's pairings: nicknames, order and
+#: sections of the class table's list, and the pen pals page's own order. The
+#: page's is apart, since released apps write `pen_pals` back without a field
+#: they do not know.
+NAMESPACES = ("pen_pals", "pen_pals_page")
 
 
 def _course_syncing(user_id: sa.ColumnElement[uuid.UUID] | uuid.UUID) -> tuple[sa.ColumnElement[bool], ...]:
@@ -164,7 +167,7 @@ def kept(document: dict, ids: set[str]) -> dict:
 
 
 async def own_entries(session: AsyncSession, user_id: uuid.UUID, document: dict) -> dict:
-    """What a write of the student's `pen_pals` document stores: nothing of a
+    """What a write of one of the student's `NAMESPACES` stores: nothing of a
     pairing that is not theirs, so a device that was offline cannot put an
     ended one back. Takes the student's sync lock, as the pairing's delete
     trigger does, before it reads their pairings."""
