@@ -117,7 +117,7 @@ Changed: 11 endpoints (3, 9–13, 15–17, 25, 26). Dropped: the per-rule subscr
 
 Both may be cached for 5 minutes; a picture has an `ETag`. A new app icon is drawn with `scripts/render_app_icons.py`.
 
-**`GET /me/flags`**, with a session and not on `/v3`: `{flags: {moodle_reports}}`, each true or false for the calling student. An operator turns a flag on for a share of the students, and one student's answer stays the same while the share does. `private, no-cache`, with an ETag and 304 to it. An app that has no answer treats every flag as off.
+**`GET /me/flags`**, with a session and not on `/v3`: `{flags: {moodle_reports, background_cache}}`, each true or false for the calling student: `background_cache` lets the app load Moodle pages' data before they are first opened. An operator turns a flag on for a share of the students, and one student's answer stays the same while the share does. `private, no-cache`, with an ETag and 304 to it. An app that has no answer treats every flag as off.
 
 **`POST /moodle/reports`**, with a session and not on `/v3`: `{discussions: [{forum_id, discussion_id}]}`, the forum discussions in the student's own Moodle notification list, in any order, at most 50, ids alone. 204. A course announcement the backend has not read makes that course next to be read, for one course at most once an hour; a list whose newest discussion of a course is the backend's newest puts the course's next read off, to at most 3 hours after the last one. Discussions of other forums and of courses the student is not in count for nothing. 403 `not_enabled` while the `moodle_reports` flag is off for the student: send nothing until it is on.
 

@@ -5,6 +5,7 @@ import { fail, minutesAgo, type Route } from "./util";
 
 const flags: FeatureFlag[] = [
   { key: "moodle_reports", name: "Moodle reports", enabled: true, percent: 25, updated_at: minutesAgo(60 * 30) },
+  { key: "background_cache", name: "Background cache", enabled: false, percent: 100, updated_at: null },
 ];
 
 export const flagRoutes: Route[] = [

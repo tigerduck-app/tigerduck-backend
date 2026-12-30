@@ -24,7 +24,10 @@ class Rollout:
 
 
 OFF = Rollout(enabled=False, percent=0)
-DEFAULTS = {"moodle_reports": Rollout(enabled=False, percent=100)}
+DEFAULTS = {
+    "moodle_reports": Rollout(enabled=False, percent=100),
+    "background_cache": Rollout(enabled=False, percent=100),
+}
 
 
 def _parse(value: object) -> Rollout:
