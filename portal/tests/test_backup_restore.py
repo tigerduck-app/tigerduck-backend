@@ -33,6 +33,7 @@ pytestmark = pytest.mark.anyio
 
 LIVE = "bbbbbbbbbbbb"
 OLDER = "aaaaaaaaaaaa"
+MODERATION = {"pen_pal_blocks": ([{"blocker": "B11300001", "blocked": "B11300002"}], None)}
 CARRIED = [{"action": "user.deregister", "target_user_id": "u-1"}]
 
 
@@ -165,10 +166,11 @@ class Harness:
             pass
 
         async def live_moderation(conn):
-            return {}
+            return {} if "pg_restore" in self.calls else MODERATION
 
         async def keep_moderation(conn, kept):
-            pass
+            assert "replay deletions" in self.calls
+            self.endings.append(("keep moderation", kept))
 
         async def replay_endings(conn):
             self.endings.append(("replay", "pg_restore" in self.calls))
@@ -336,7 +338,7 @@ async def test_restore_dumps_first_then_restores_reapplies_and_audits_once(
     ]
     assert h.audit_detail["removed_accounts"] == 1
     # Pen pal endings: queued ones read before the restore, logged ones ended again after it.
-    assert h.endings == [("reconcile", False), ("replay", True)]
+    assert h.endings == [("reconcile", False), ("keep moderation", MODERATION), ("replay", True)]
     assert h.audit_detail["ended_pen_pal_pairings"] == 2
     assert h.audit_detail["reason"] == "Roll back the bad deploy"
     assert h.audit_detail["carried_audit_rows"] == 1
