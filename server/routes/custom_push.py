@@ -258,8 +258,14 @@ async def send(req: SendRequest, actor: AdminActor, session: SessionDep) -> dict
     request_id = held.id.hex
     kind = "record" if audience["keeps_record"] else "popup"
     # The audience held, less the devices that stopped taking pushes since,
-    # as the bulletin dispatcher sends to them.
-    classes = TargetFilter(target_classes=audience["target_classes"])
+    # as the bulletin dispatcher sends to them, or left its app versions.
+    classes = TargetFilter(
+        target_classes=audience["target_classes"],
+        versions={
+            family: VersionRule.model_validate(rule)
+            for family, rule in (audience.get("versions") or {}).items()
+        },
+    )
     to_sessions = audience["keeps_record"] and await read_feeds_require_session(session)
     devices = await resolve_signed_in_targets(
         session,
