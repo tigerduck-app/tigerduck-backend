@@ -316,6 +316,23 @@ async def test_the_push_queue_lists_queued_pushes_and_sent_ones(pool, db_session
     assert [a["device_id"] for a in after["attempts"]] == [None, None]
 
 
+async def test_a_queued_pen_pal_push_names_the_devices_that_take_it(pool, db_session):
+    user, phone = await _student(db_session)
+    db_session.add(PushJob(
+        user_id=user.id, dedupe_key="pen_pal:test", channel="system", scenario="pen_pal_request",
+        fire_at=NOW + timedelta(hours=1), available_at=NOW + timedelta(hours=1), payload={"kind": "pen_pal_request"},
+    ))
+    await db_session.commit()
+
+    async def named() -> list[str]:
+        (push,) = (await routes.push_queue(user.id, _request(), pool=pool))["queued"]
+        return [r["device_id"] for r in push["recipients"]]
+
+    assert await named() == []
+    await pool.execute("UPDATE user_devices SET pen_pal_push_enabled = true WHERE id = $1", phone.id)
+    assert await named() == [str(phone.id)]
+
+
 async def test_an_override_shows_as_the_switch_and_its_intervention_on_the_timeline(
     pool, db_session
 ):

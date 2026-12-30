@@ -71,7 +71,7 @@ DEVICE_SELECT = f"""
 SELECT id, user_id, id::text AS device_id, client_device_id, platform, app_version, deleted_at,
        COALESCE(device_model, '') AS model, NULLIF(app_build, '') AS app_build, os_version,
        COALESCE(last_seen_at, created_at) AS last_seen_at, created_at,
-       sync_assignment_reminders, notification_permission,
+       sync_assignment_reminders, pen_pal_push_enabled, notification_permission,
        {", ".join(f"{acting(k)} AS {c}" if k in OVERRIDABLE else c for k, c in SWITCHES.items())},
        (
            SELECT json_build_object('provider', t.provider, 'environment', t.environment)
