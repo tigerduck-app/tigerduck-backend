@@ -58,7 +58,7 @@ export function StudentPage() {
         </Panel>
       )}
       {q.isError && !missing && <ErrorAlert onRetry={() => q.refetch()}>{errorText(q.error)}</ErrorAlert>}
-      {q.data && (q.data.deleted ? <Deleted student={q.data as DeletedStudent} /> : <Student student={q.data as StudentDetail} />)}
+      {q.data && (q.data.deleted ? <Deleted student={q.data as DeletedStudent} /> : <Student key={id} student={q.data as StudentDetail} />)}
     </PageFrame>
   );
 }
