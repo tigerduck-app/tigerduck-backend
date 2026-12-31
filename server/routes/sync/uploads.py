@@ -217,8 +217,10 @@ async def upload_courses(
             )
 
         # Tombstoned courses must not be resurrected by a bulk portal upload.
-        # A removal kept beside a roster row is left out of these apps'
-        # snapshot (`_released_tombstones`), so that row still updates.
+        # A removal kept beside a roster row, or one no device wrote (migration
+        # d6e1a8c4f2b7), is left out of these apps' snapshot
+        # (`_released_tombstones`), so that course still updates, and the
+        # removal stays to refuse older edits.
         tombstoned_keys = {
             t.course_key
             for t in (await session.execute(
@@ -226,7 +228,11 @@ async def upload_courses(
                     UserCourseTombstone.user_id == auth.user_id,
                 )
             )).scalars()
-            if not (t.user_added and not t.deleted_by_reset and t.course_key in existing_keys)
+            if not (
+                t.user_added
+                and not t.deleted_by_reset
+                and (t.course_key in existing_keys or t.deleted_by_device_id is None)
+            )
         }
         # A released app's re-add is stamped when it arrives.
         added_at = dict.fromkeys(payload.force_keys, now)

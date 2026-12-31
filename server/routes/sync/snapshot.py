@@ -308,8 +308,8 @@ def _tombstone_by_stamp(t: UserCourseTombstone) -> dict:
 
 def _released_tombstones(tombstones, device_id, listed: set[str]) -> list[dict]:
     """Today's tombstones for the released apps, which hide every course a
-    tombstone names. A removal kept beside a roster row hides nothing, so
-    they do not get it."""
+    tombstone names. A removal kept beside a roster row, or one no device
+    wrote, hides nothing, so they do not get it."""
     return [
         {
             "course_key": t.course_key,
@@ -327,7 +327,7 @@ def _released_tombstones(tombstones, device_id, listed: set[str]) -> list[dict]:
             and not t.deleted_by_reset
             and (
                 t.course_key in listed
-                or (device_id is not None and t.deleted_by_device_id == device_id)
+                or t.deleted_by_device_id in (None, device_id)
             )
         )
     ]
