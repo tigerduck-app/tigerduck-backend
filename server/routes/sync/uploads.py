@@ -14,7 +14,7 @@ from server.db import SessionDep
 from server.push.sync_trigger import enqueue_sync_trigger
 from server.sync.changelog import append_change, lock_sync_state
 from server.sync.sizes import CourseJson, CourseMap, Instructors
-from server.sync import course_rows, membership, next_term_copies, withdrawn_courses
+from server.sync import course_rows, membership, withdrawn_courses
 from server.sync.merge import (
     OLDEST,
     ArrivalDep,
@@ -137,17 +137,6 @@ async def upload_courses(
         c for c in payload.withdrawn_courses or ()
         if f"client:{c.semester}:{c.course_no}" not in payload_keys
     ]
-    revision_before_refusal = state.current_revision
-    copies = await next_term_copies.refuse(
-        session, auth.user_id, payload.courses,
-        by_hand={a.course_key for a in payload.adds} | set(payload.force_keys), now=now, state=state,
-    )
-    if copies:
-        payload.courses = [
-            c for c in payload.courses if f"client:{c.semester}:{c.course_no}" not in copies
-        ]
-        payload_keys -= copies
-
     existing_rows = (await session.execute(
         select(
             UserCourse.course_key, UserCourse.source, UserCourse.enrollment_status, UserCourse.withdrawn,
@@ -228,8 +217,10 @@ async def upload_courses(
             )
 
         # Tombstoned courses must not be resurrected by a bulk portal upload.
-        # A removal kept beside a roster row is left out of these apps'
-        # snapshot (`_released_tombstones`), so that row still updates.
+        # A removal kept beside a roster row, or one no device wrote (migration
+        # d6e1a8c4f2b7), is left out of these apps' snapshot
+        # (`_released_tombstones`), so that course still updates, and the
+        # removal stays to refuse older edits.
         tombstoned_keys = {
             t.course_key
             for t in (await session.execute(
@@ -237,7 +228,11 @@ async def upload_courses(
                     UserCourseTombstone.user_id == auth.user_id,
                 )
             )).scalars()
-            if not (t.user_added and not t.deleted_by_reset and t.course_key in existing_keys)
+            if not (
+                t.user_added
+                and not t.deleted_by_reset
+                and (t.course_key in existing_keys or t.deleted_by_device_id is None)
+            )
         }
         # A released app's re-add is stamped when it arrives.
         added_at = dict.fromkeys(payload.force_keys, now)
@@ -254,7 +249,7 @@ async def upload_courses(
         enrol -= {r.course_key for r in existing_rows if withdrawn_courses.is_withdrawn(r)}
     enrol |= set(added_at)
     upserted = 0
-    skipped = len(copies)
+    skipped = 0
     uploaded_keys: set[str] = set()
     for c in payload.courses:
         course_key = f"client:{c.semester}:{c.course_no}"
@@ -382,7 +377,7 @@ async def upload_courses(
                 device_id=auth.device_id,
                 locked_state=state,
             )
-    if new_keys or state.current_revision != revision_before_refusal:
+    if new_keys:
         push_row = await enqueue_sync_trigger(
             session,
             auth.user_id,

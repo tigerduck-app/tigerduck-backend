@@ -32,6 +32,18 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.28.1
+
+- One migration, `d6e1a8c4f2b7`, runs on start, safe to run again. It turns the hide tombstones
+  that 4.19.1 and later wrote on a 1152 course whose number the student also holds in 1151 into
+  removals, which bind no roster. iOS up to 4.3.0 keeps such a course hidden until the backend
+  lists it, or until the student resets the term.
+- An upload no longer refuses such a course. Set the minimum versions to iOS 4.2.10 and Android
+  4.2.0 or later first: older apps file the 1151 courses under 1152.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp c8d2f5a9b1e4`, check out
+  4.28.0 and run `./start.sh`. While 1151 is in session, 4.28.0 hides such a course again at the
+  next upload that lists it, and deletes its row with the student's color and name for it.
+
 ## Upgrading to 4.28.0
 
 - No migration and no new settings.
