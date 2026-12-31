@@ -32,21 +32,33 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
-## Linux devices (after 4.28.0)
+## Linux devices (after 4.28.1)
 
 - One migration runs on start, safe to run again: `d6f1b8a3e5c4` lets
   `user_devices.platform` be `linux`.
-- Rollback: Linux devices and their sessions stay; 4.28.0 refuses new Linux sign-ins and
+- Rollback: Linux devices and their sessions stay; 4.28.1 refuses new Linux sign-ins and
   sends pushes to a Windows or Linux device that holds a token. Stop the backend and stamp
-  the database with the newer image, then check out 4.28.0 and run `./start.sh`:
+  the database with the newer image, then check out 4.28.1 and run `./start.sh`:
 
   ```bash
   docker compose stop backend
-  docker compose run --rm --no-deps backend alembic stamp c8d2f5a9b1e4
+  docker compose run --rm --no-deps backend alembic stamp d6e1a8c4f2b7
   ```
 
   `alembic downgrade` restores the old check only once no row of `user_devices` is `linux`,
   a deleted one included. It stops otherwise and changes nothing.
+
+## Upgrading to 4.28.1
+
+- One migration, `d6e1a8c4f2b7`, runs on start, safe to run again. It turns the hide tombstones
+  that 4.19.1 and later wrote on a 1152 course whose number the student also holds in 1151 into
+  removals, which bind no roster. iOS up to 4.3.0 keeps such a course hidden until the backend
+  lists it, or until the student resets the term.
+- An upload no longer refuses such a course. Set the minimum versions to iOS 4.2.10 and Android
+  4.2.0 or later first: older apps file the 1151 courses under 1152.
+- Rollback: `docker compose run --rm --no-deps backend alembic stamp c8d2f5a9b1e4`, check out
+  4.28.0 and run `./start.sh`. While 1151 is in session, 4.28.0 hides such a course again at the
+  next upload that lists it, and deletes its row with the student's color and name for it.
 
 ## Upgrading to 4.28.0
 

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import date
 
 import pytest
 from sqlalchemy import select
 
+from server.academic_calendar.models import SemesterTerm
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
 from server.db import build_session_factory
 from server.sync.models import UserCourseOverride
@@ -193,3 +195,22 @@ async def test_a_roster_colour_never_refills_a_cleared_colour(client) -> None:
     response = await client.post("/v3/sync/courses/upload", headers=bearer(login), json=roster)
     assert response.json()["overrides_applied"] == 0
     assert await _override_colors(client, login["user"]["id"]) == [""]
+
+
+async def test_a_course_of_the_same_number_next_term_is_stored(client) -> None:
+    factory = build_session_factory(client.app.state.engine)
+    async with factory() as session:
+        session.add(SemesterTerm(code="1151", start_date=date(2026, 9, 14), end_date=date(2027, 1, 8)))
+        await session.commit()
+    login = await do_login(client)
+
+    for semester in ("1151", "1152"):
+        response = await client.post(
+            "/v3/sync/courses/upload",
+            headers=bearer(login),
+            json={
+                "courses": [{"semester": semester, "course_no": "CS5001701", "course_name": "專題討論"}],
+                "roster_terms": [semester],
+            },
+        )
+        assert response.json()["accepted_keys"] == [f"client:{semester}:CS5001701"]

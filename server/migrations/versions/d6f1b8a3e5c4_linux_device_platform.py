@@ -1,7 +1,7 @@
 """user_devices.platform admits linux
 
 Revision ID: d6f1b8a3e5c4
-Revises: c8d2f5a9b1e4
+Revises: d6e1a8c4f2b7
 Create Date: 2026-12-26 12:00:00.000000
 
 """
@@ -11,7 +11,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = 'd6f1b8a3e5c4'
-down_revision: str | Sequence[str] | None = 'c8d2f5a9b1e4'
+down_revision: str | Sequence[str] | None = 'd6e1a8c4f2b7'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

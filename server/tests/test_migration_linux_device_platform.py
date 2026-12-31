@@ -14,7 +14,7 @@ from server.tests.conftest import _alembic, _run_alembic
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 REVISION = "d6f1b8a3e5c4"
-BEFORE = "c8d2f5a9b1e4"
+BEFORE = "d6e1a8c4f2b7"
 
 _INSERT = text(
     "INSERT INTO user_devices (user_id, client_device_id, platform)"
