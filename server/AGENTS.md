@@ -743,8 +743,9 @@ into the backend container via `docker-compose.yml`.
   sends the last 30 days of tombstones, each tagged `deleted_by_reset`
   and `deleted_by_this_device`; a client ignores a tombstone that is
   both, the same rule `upload_courses` applies when it releases them. It
-  leaves out a removal tombstone beside a roster row, which those apps
-  would read as a hide, and their roster upload still updates that row.
+  leaves out a removal tombstone beside a roster row, or one no device
+  wrote, which those apps would read as a hide, and their roster upload
+  still updates that row and brings such a removal's course back.
   A course an upload's `force_keys` brings to the
   server is stored as `user_added`, unless the key brings back a course
   deleted while it was not; one already there keeps its `source`. A

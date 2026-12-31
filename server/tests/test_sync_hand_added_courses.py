@@ -13,9 +13,12 @@ today is the iPhone's tap-again in Add course.
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import update
 
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
 from server.auth.tokens import decode_access_token, issue_access_token
+from server.db import session_scope
+from server.sync.models.courses import UserCourseTombstone
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -251,6 +254,40 @@ async def test_a_stale_upload_from_the_device_that_removed_it_brings_the_course_
     assert late["skipped_tombstoned"] == 0
     rows, _ = await _snapshot(client, phone)
     assert ADDED in rows
+
+
+async def test_a_removal_no_device_wrote_hides_the_course_from_nobody_and_a_roster_brings_it_back(client) -> None:
+    phone = await _login(client, "iphone-hand", "ios")
+    tablet = await _login(client, "android-hand", "android")
+    await _upload(client, phone, [ENROLLED])
+    await _upload(client, phone, [ENROLLED, ADDED], force=[ADDED])
+    await _delete(client, phone, ADDED)
+    async with session_scope(client.app.state.session_factory) as session:
+        await session.execute(update(UserCourseTombstone).values(deleted_by_device_id=None))
+
+    _, on_tablet = await _snapshot(client, tablet)
+    assert ADDED not in on_tablet
+
+    await _upload(client, tablet, [ENROLLED, ADDED])
+    rows, on_phone = await _snapshot(client, phone)
+    assert rows == {ENROLLED: "ntust_portal", ADDED: "ntust_portal"}
+    assert ADDED not in on_phone
+
+
+async def test_a_reset_whose_device_is_gone_still_binds_a_roster(client) -> None:
+    phone = await _login(client, "iphone-hand", "ios")
+    tablet = await _login(client, "android-hand", "android")
+    await _upload(client, phone, [ENROLLED, ADDED], force=[ADDED])
+    await _delete(client, phone, ADDED)
+    async with session_scope(client.app.state.session_factory) as session:
+        await session.execute(
+            update(UserCourseTombstone).values(deleted_by_device_id=None, deleted_by_reset=True)
+        )
+
+    await _upload(client, tablet, [ENROLLED, ADDED])
+    rows, on_phone = await _snapshot(client, phone)
+    assert rows == {ENROLLED: "ntust_portal"}
+    assert on_phone[ADDED]["deleted_by_reset"] is True
 
 
 async def test_a_snapshot_without_a_device_id_lists_the_tombstone(client) -> None:
