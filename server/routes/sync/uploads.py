@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 from pydantic import BaseModel, Field, StrictInt, model_validator
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from server.auth.activity import device_seen
 from server.auth.dependencies import CurrentAuthDep
@@ -202,31 +202,25 @@ async def upload_courses(
         # removed. An add's upload can carry the term as it was when that
         # course was added, a course taken back since included. An upload the
         # author put together before the removal and sent after it releases the
-        # tombstone all the same; the window is that of one request. A removal
-        # no device wrote (migration d6e1a8c4f2b7) binds no device's roster.
+        # tombstone all the same; the window is that of one request.
         if auth.device_id and payload_keys:
-            written_here = UserCourseTombstone.deleted_by_device_id == auth.device_id
-            released = [and_(written_here, UserCourseTombstone.deleted_by_reset.is_(True))]
+            released = [UserCourseTombstone.deleted_by_reset.is_(True)]
             if not payload.force_keys:
-                released += [
-                    and_(written_here, UserCourseTombstone.user_added.is_(True)),
-                    and_(
-                        UserCourseTombstone.deleted_by_device_id.is_(None),
-                        UserCourseTombstone.user_added.is_(True),
-                        UserCourseTombstone.deleted_by_reset.is_(False),
-                    ),
-                ]
+                released.append(UserCourseTombstone.user_added.is_(True))
             await session.execute(
                 delete(UserCourseTombstone).where(
                     UserCourseTombstone.user_id == auth.user_id,
                     or_(*released),
+                    UserCourseTombstone.deleted_by_device_id == auth.device_id,
                     UserCourseTombstone.course_key.in_(payload_keys),
                 )
             )
 
         # Tombstoned courses must not be resurrected by a bulk portal upload.
-        # A removal kept beside a roster row is left out of these apps'
-        # snapshot (`_released_tombstones`), so that row still updates.
+        # A removal kept beside a roster row, or one no device wrote (migration
+        # d6e1a8c4f2b7), is left out of these apps' snapshot
+        # (`_released_tombstones`), so that course still updates, and the
+        # removal stays to refuse older edits.
         tombstoned_keys = {
             t.course_key
             for t in (await session.execute(
@@ -234,7 +228,11 @@ async def upload_courses(
                     UserCourseTombstone.user_id == auth.user_id,
                 )
             )).scalars()
-            if not (t.user_added and not t.deleted_by_reset and t.course_key in existing_keys)
+            if not (
+                t.user_added
+                and not t.deleted_by_reset
+                and (t.course_key in existing_keys or t.deleted_by_device_id is None)
+            )
         }
         # A released app's re-add is stamped when it arrives.
         added_at = dict.fromkeys(payload.force_keys, now)

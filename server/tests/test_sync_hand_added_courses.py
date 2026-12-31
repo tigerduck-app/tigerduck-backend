@@ -13,7 +13,7 @@ today is the iPhone's tap-again in Add course.
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from server.auth.moodle import MoodleVerifyResult, StaticMoodleVerifier
 from server.auth.tokens import decode_access_token, issue_access_token
@@ -268,10 +268,12 @@ async def test_a_removal_no_device_wrote_hides_the_course_from_nobody_and_a_rost
     _, on_tablet = await _snapshot(client, tablet)
     assert ADDED not in on_tablet
 
-    await _upload(client, tablet, [ENROLLED, ADDED])
+    await _upload(client, tablet, [ENROLLED, ADDED, OTHER], force=[OTHER])
     rows, on_phone = await _snapshot(client, phone)
-    assert rows == {ENROLLED: "ntust_portal", ADDED: "ntust_portal"}
+    assert rows == {ENROLLED: "ntust_portal", ADDED: "ntust_portal", OTHER: "user_added"}
     assert ADDED not in on_phone
+    async with session_scope(client.app.state.session_factory) as session:
+        assert await session.scalar(select(UserCourseTombstone.course_key)) == _key(ADDED)
 
 
 async def test_a_reset_whose_device_is_gone_still_binds_a_roster(client) -> None:
