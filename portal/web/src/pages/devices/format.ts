@@ -1,6 +1,6 @@
 // How the device pages name and group a device.
 
-import { Laptop, Smartphone, Tablet, type LucideIcon } from "lucide-react";
+import { Laptop, Monitor, Smartphone, Tablet, type LucideIcon } from "lucide-react";
 import { CHART, CHART_OTHER } from "@/lib/chart";
 import { familyLabel, platformLabel } from "@/lib/platform";
 import type { DeviceRow } from "@/types/api";
@@ -21,6 +21,7 @@ export function platformName(platform: string): string {
 export function platformIcon(platform: string): LucideIcon {
   if (platform === "ipados") return Tablet;
   if (platform === "macos") return Laptop;
+  if (platform === "windows" || platform === "linux") return Monitor;
   return Smartphone;
 }
 

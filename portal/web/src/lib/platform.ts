@@ -12,6 +12,8 @@ export const PLATFORM_LABELS: Record<string, string> = {
   ios: "iOS",
   ipados: "iPadOS",
   macos: "macOS",
+  windows: "Windows",
+  linux: "Linux",
   watchos: "watchOS",
   android: "Android",
   wearos: "Wear OS",
