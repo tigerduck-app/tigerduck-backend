@@ -8,7 +8,7 @@ because it injected its own title/body — it never exercised this payload.
 
 Second half: the delivery conditions of spec §4.5. The job is queued only
 when the account has an iPhone or iPad with course sync on — nothing else
-can repair the credential — and macOS never receives it. The copy tests
+can repair the credential — and no computer ever receives it. The copy tests
 above prove the string is right; these prove it reaches the right devices
 in the right language.
 """
@@ -261,6 +261,7 @@ async def _jobs_for(session, user):
     [
         ("android only", {"client_device_id": "pixel", "platform": "android"}),
         ("macos only", {"client_device_id": "mbp", "platform": "macos"}),
+        ("linux only", {"client_device_id": "pc", "platform": "linux"}),
         (
             "ios with course sync off",
             {
@@ -310,8 +311,9 @@ async def test_job_queued_for_an_iphone_or_ipad_with_sync_on(db_session, platfor
 
 
 @asyncio_session
-async def test_macos_never_receives_the_reauth_push(
-    db_session, prepared_engine, test_settings
+@pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
+async def test_a_computer_never_receives_the_reauth_push(
+    db_session, prepared_engine, test_settings, platform
 ):
     user, account, made = await _account_with_devices(
         db_session,
@@ -323,8 +325,8 @@ async def test_macos_never_receives_the_reauth_push(
                 "with_token": "apns",
             },
             {
-                "client_device_id": "mbp",
-                "platform": "macos",
+                "client_device_id": "computer",
+                "platform": platform,
                 "locale": "en",
                 "with_token": "apns",
             },

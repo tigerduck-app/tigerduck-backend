@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from ...audit import audit
 from ...db import get_pool
 from ...student_ids import student_id_key
+from ._push_queue import NO_PUSH_PLATFORMS
 from .push import run_pipeline_now
 
 router = APIRouter(prefix="/api/moodle/tests")
@@ -98,7 +99,7 @@ async def send_test_reauth_push(
 
     Only the notice: the account's credential and its sync jobs are left as
     they are, so nothing needs repairing afterwards. The pipeline sends it
-    to every device on the account holding a push token except a Mac, with
+    to every device on the account holding a push token except a computer, with
     the copy in each device's own language. It has a dedupe key of its own,
     so it never collides with, or holds back, a real notice.
     """
@@ -111,12 +112,13 @@ async def send_test_reauth_push(
         devices = await conn.fetchval(
             "SELECT count(*) FROM user_devices d "
             "WHERE d.user_id = $1 AND d.deleted_at IS NULL "
-            "AND d.platform <> 'macos' "
+            "AND d.platform <> ALL($2::text[]) "
             "AND EXISTS (SELECT 1 FROM device_push_tokens t "
             "WHERE t.device_id = d.id AND t.token_kind = 'standard' "
             "AND t.status = 'active' "
             "AND (t.expires_at IS NULL OR t.expires_at > now()))",
             uid,
+            list(NO_PUSH_PLATFORMS),
         )
         job_id = await conn.fetchval(
             "INSERT INTO push_jobs (user_id, dedupe_key, channel, scenario, fire_at, payload) "

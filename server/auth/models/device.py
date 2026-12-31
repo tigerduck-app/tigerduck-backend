@@ -159,7 +159,7 @@ class UserDevice(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "client_device_id"),
         CheckConstraint(
-            "platform IN ('ios', 'ipados', 'macos', 'windows', "
+            "platform IN ('ios', 'ipados', 'macos', 'windows', 'linux', "
             "'watchos', 'wearos', 'android', 'web')",
             name="chk_device_platform",
         ),

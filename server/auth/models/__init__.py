@@ -7,6 +7,7 @@ on `Base.metadata` for Alembic autogenerate.
 """
 from .enums import (
     APPLE_HANDHELD_PLATFORMS,
+    NO_PUSH_PLATFORMS,
     CredentialStatus,
     PushDeliveryStatus,
     PushJobStatus,
@@ -85,6 +86,7 @@ __all__ = [
     "RECORD_RETENTION_DAYS",
     "SYNC_APPLY_RESULTS",
     "APPLE_HANDHELD_PLATFORMS",
+    "NO_PUSH_PLATFORMS",
     "AdminSyncOverride",
     "OVERRIDABLE_SWITCHES",
     "REASON_CODES",

@@ -457,3 +457,20 @@ async def test_missing_assignment_row_does_not_file_an_undeliverable_job(db_sess
 
     assert (cancelled, created) == (0, 0)
     assert await _end_jobs(db_session, device.id, 42) == []
+
+
+@pytest.mark.parametrize("platform", ["windows", "linux"])
+async def test_a_stale_activity_token_on_a_computer_gets_no_end_job(db_session, platform):
+    user = await _make_user(db_session)
+    device = await _running_activity(db_session, user, 42)
+    device.platform = platform
+    db_session.add(_assignment_row(
+        user, 42, title="Essay 3", course_name="Algorithms", due_at=NOW + timedelta(hours=5),
+    ))
+    await db_session.commit()
+
+    result = await cancel_for_submitted(
+        db_session, user_id=user.id, moodle_assignment_ids={42}, now=NOW,
+    )
+    assert result == (0, 0)
+    assert await _end_jobs(db_session, device.id, 42) == []

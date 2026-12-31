@@ -362,6 +362,10 @@ into the backend container via `docker-compose.yml`.
   cycle; its audit row keeps an HMAC of the student id under
   `TIGERDUCK_PORTAL_DEREGISTER_KEY`, never the id. Neither action takes a
   reason that names the student id it targets.
+- No push goes to a signed-in computer (`NO_PUSH_PLATFORMS`: macOS, Windows, Linux),
+  whatever tokens its row holds: `recipient_rules` (`push/pipeline.py`)
+  refuses it for every channel, and the portal keeps a copy of the list
+  (`portal/app/routes/moodle/_push_queue.py`).
 - The `assignment` channel delivers to iPhone and iPad only
   (`APPLE_HANDHELD_PLATFORMS`). The reminder scan files nothing for a user
   with no such device and cancels what it filed. The `course` channel's
