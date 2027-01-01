@@ -17,18 +17,18 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 def _answer(*builds: tuple[str, str, str, str]) -> dict:
     """A `GET /v1/builds` answer of (version, build, internal state, external state)."""
     data, included = [], []
-    for i, (version, number, internal, external) in enumerate(builds):
+    for version, number, internal, external in builds:
         data.append({
-            "type": "builds", "id": f"b{i}", "attributes": {"version": number},
+            "type": "builds", "id": f"b{number}", "attributes": {"version": number},
             "relationships": {
-                "preReleaseVersion": {"data": {"type": "preReleaseVersions", "id": f"v{i}"}},
-                "buildBetaDetail": {"data": {"type": "buildBetaDetails", "id": f"d{i}"}},
+                "preReleaseVersion": {"data": {"type": "preReleaseVersions", "id": f"v{number}"}},
+                "buildBetaDetail": {"data": {"type": "buildBetaDetails", "id": f"d{number}"}},
             },
         })
         included += [
-            {"type": "preReleaseVersions", "id": f"v{i}", "attributes": {"version": version}},
+            {"type": "preReleaseVersions", "id": f"v{number}", "attributes": {"version": version}},
             {
-                "type": "buildBetaDetails", "id": f"d{i}",
+                "type": "buildBetaDetails", "id": f"d{number}",
                 "attributes": {"internalBuildState": internal, "externalBuildState": external},
             },
         ]
@@ -112,16 +112,30 @@ async def test_a_failed_read_keeps_the_last_answer(settings):
     assert builds.newest == held
 
 
-async def test_a_platform_read_before_the_failure_counts(settings):
+@pytest.mark.parametrize(("failing", "read"), [("IOS", "MAC_OS"), ("MAC_OS", "IOS")])
+async def test_a_platform_that_fails_does_not_keep_the_other_from_being_read(settings, failing, read):
     def apple(request: httpx.Request) -> httpx.Response:
-        if request.url.params["filter[preReleaseVersion.platform]"] == "MAC_OS":
+        if request.url.params["filter[preReleaseVersion.platform]"] == failing:
             raise httpx.ConnectTimeout("slow")
         return httpx.Response(200, json=_answer(("4.3.1", "157", TESTING, TESTING)))
 
     builds = BetaBuilds(settings, transport=httpx.MockTransport(apple))
     with pytest.raises(httpx.ConnectTimeout):
         await builds.refresh()
-    assert builds.newest == {"IOS": {a: Build("4.3.1", "157") for a in ("internal", "external")}}
+    assert builds.newest == {read: {a: Build("4.3.1", "157") for a in ("internal", "external")}}
+
+
+async def test_every_page_is_read(settings):
+    def apple(request: httpx.Request) -> httpx.Response:
+        if "cursor" in request.url.params:
+            return httpx.Response(200, json=_answer(("4.3.0", "156", TESTING, TESTING)))
+        first = _answer(("4.3.1", "157", TESTING, "WAITING_FOR_BETA_REVIEW"))
+        return httpx.Response(200, json=first | {"links": {"next": f"{request.url.copy_with(query=None)}?cursor=2"}})
+
+    builds = BetaBuilds(settings, transport=httpx.MockTransport(apple))
+    await builds.refresh()
+
+    assert builds.newest["IOS"] == {"internal": Build("4.3.1", "157"), "external": Build("4.3.0", "156")}
 
 
 async def test_builds_are_read_only_with_the_key_and_both_ids(test_settings, settings, tmp_path):

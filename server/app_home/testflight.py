@@ -48,16 +48,24 @@ class BetaBuilds:
         self.newest: dict[str, dict[str, Build | None]] = {}
 
     async def refresh(self) -> None:
-        """The scheduler job. A failure raises and leaves the last answer."""
+        """The scheduler job. A platform that fails keeps its last answer, and
+        its error is raised once the other has been read."""
         token = await asyncio.to_thread(self._token)
         async with httpx.AsyncClient(
             transport=self._transport, timeout=20, headers={"Authorization": f"Bearer {token}"}
         ) as client:
-            for platform in sorted(set(PLATFORMS.values())):
-                newest = newest_builds(await self._builds(client, platform))
-                if newest != self.newest.get(platform):
-                    logger.info("testflight.builds_changed", platform=platform, newest=newest)
-                self.newest[platform] = newest
+            reads = await asyncio.gather(
+                *(self._read(client, platform) for platform in set(PLATFORMS.values())),
+                return_exceptions=True,
+            )
+        for error in filter(None, reads):
+            raise error
+
+    async def _read(self, client: httpx.AsyncClient, platform: str) -> None:
+        newest = newest_builds(await self._builds(client, platform))
+        if newest != self.newest.get(platform):
+            logger.info("testflight.builds_changed", platform=platform, newest=newest)
+        self.newest[platform] = newest
 
     def _token(self) -> str:
         now = int(time.time())
@@ -74,20 +82,23 @@ class BetaBuilds:
         )
 
     async def _builds(self, client: httpx.AsyncClient, platform: str) -> dict[str, Any]:
-        answer = await client.get(
-            BUILDS_URL,
-            params={
-                "filter[app]": self._settings.app_store_app_id,
-                "filter[preReleaseVersion.platform]": platform,
-                "filter[processingState]": "VALID",
-                "filter[expired]": "false",
-                "sort": "-uploadedDate",
-                "include": "preReleaseVersion,buildBetaDetail",
-                "limit": "200",
-            },
-        )
-        answer.raise_for_status()
-        return answer.json()
+        builds: dict[str, Any] = {"data": [], "included": []}
+        url: str | None = BUILDS_URL
+        params: dict[str, str] | None = {
+            "filter[app]": self._settings.app_store_app_id,
+            "filter[preReleaseVersion.platform]": platform,
+            "filter[processingState]": "VALID",
+            "filter[expired]": "false",
+            "include": "preReleaseVersion,buildBetaDetail",
+            "limit": "200",
+        }
+        while url:
+            answer = await client.get(url, params=params)
+            page = answer.raise_for_status().json()
+            builds["data"] += page["data"]
+            builds["included"] += page.get("included", [])
+            url, params = page.get("links", {}).get("next"), None
+        return builds
 
 
 def load_beta_builds(settings: Settings) -> BetaBuilds | None:
