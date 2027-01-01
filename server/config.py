@@ -161,6 +161,16 @@ class Settings(BaseSettings):
     # a new one.
     apns_send_timeout_seconds: float = 15.0
 
+    # --- App Store Connect ---
+    # A team API key with the Developer role, read for the newest TestFlight
+    # builds (server/app_home/testflight.py). With an empty id they are not
+    # read. In server/signing, which the portal does not mount.
+    app_store_connect_key_id: str = ""
+    app_store_connect_issuer_id: str = ""
+    app_store_connect_key_path: Path = SERVER_DIR / "signing" / "app_store_connect.p8"
+    app_store_app_id: str = "6761084888"
+    testflight_refresh_interval_minutes: int = Field(default=10, ge=1)
+
     # --- FCM (Android) ---
     # Firebase project id. Empty string means "use the recording stub" in
     # development, same convention as APNs; production refuses to start
@@ -456,6 +466,7 @@ def require_readable_files(settings: Settings) -> None:
         "TIGERDUCK_APNS_KEY_PATH": settings.apns_key_path,
         "TIGERDUCK_FCM_CREDENTIALS_PATH": settings.fcm_credentials_path,
         "TIGERDUCK_TLS_PIN_SIGNING_KEY_PATH": settings.tls_pin_signing_key_path,
+        "TIGERDUCK_APP_STORE_CONNECT_KEY_PATH": settings.app_store_connect_key_path,
         "TIGERDUCK_BULLETIN_CA_BUNDLE": settings.bulletin_ca_bundle,
     }
     for name, path in files.items():

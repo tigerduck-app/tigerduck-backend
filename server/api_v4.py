@@ -45,6 +45,7 @@ CODES = {
     "course_catalog_not_found": "No course catalog for this term.",
     "school_events_not_found": "No school calendar has been read yet.",
     "app_icon_not_found": "No such app icon.",
+    "testflight_builds_not_found": "The TestFlight builds have not been read yet.",
     "clock_ahead": "The hlc is ahead of the server's clock.",
     "login_conflict_retry": "Another sign-in won a race; try again.",
     "settings_conflict": "The settings document changed since base_revision.",
