@@ -32,6 +32,16 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.29.0
+
+- No migration. `GET /v4/app-builds/testflight` is new: the newest TestFlight builds, for apps
+  installed from TestFlight to check for an update.
+- It needs an App Store Connect team API key with the Developer role: put the .p8 at
+  `server/signing/app_store_connect.p8` and set `TIGERDUCK_APP_STORE_CONNECT_KEY_ID` and
+  `TIGERDUCK_APP_STORE_CONNECT_ISSUER_ID` before the upgrade. Without them the route answers 404
+  and the apps report that they could not check.
+- Rollback: check out 4.28.1 and run `./start.sh`. It ignores the two settings and the key.
+
 ## Upgrading to 4.28.1
 
 - One migration, `d6e1a8c4f2b7`, runs on start, safe to run again. It turns the hide tombstones

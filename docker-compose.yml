@@ -105,8 +105,8 @@ services:
     # operation (drop the new .p8, restart container) instead of a rebuild.
     volumes:
       - ./server/secrets:/app/server/secrets:ro
-      # The TLS pin document's signing key. Its own folder, so the portal,
-      # which mounts server/secrets, never sees it.
+      # The TLS pin document's signing key and the App Store Connect key. Their
+      # own folder, so the portal, which mounts server/secrets, never sees them.
       - ./server/signing:/app/server/signing:ro
       # The accounts the portal deleted, outside the database, so the
       # backend deletes them again as it starts after a restore.
