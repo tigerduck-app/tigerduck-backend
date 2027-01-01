@@ -212,6 +212,8 @@ def test_settings() -> Settings:
         link_check_tick_seconds=0,
         course_catalog_refresh_interval_minutes=0,
         school_events_refresh_interval_minutes=0,
+        app_store_connect_key_id="",
+        app_store_connect_issuer_id="",
         api_shared_secret="",
         auth_jwt_secret="test-jwt-secret-0123456789abcdef0123456789abcdef",
         auth_refresh_hmac_key="test-hmac-key-0123456789abcdef0123456789abcdef",
