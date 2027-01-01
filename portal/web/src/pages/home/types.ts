@@ -14,7 +14,7 @@ export type Greeting = {
   weekdays: number[];
   date_from: string | null;
   date_to: string | null;
-  /** Null for both apps. */
+  /** Null for every app, Windows and Linux too. */
   family: AppFamily | null;
   /** Only with `family`: the oldest version of that app that shows the rule. */
   min_version: string | null;

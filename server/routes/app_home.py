@@ -25,10 +25,10 @@ from server.push.client_versions import parse_app_version, version_below
 router = APIRouter(tags=["app-home"])
 
 # The platforms with a Home tab.
-HomePlatform = Literal["ios", "ipados", "macos", "android"]
+HomePlatform = Literal["ios", "ipados", "macos", "android", "windows", "linux"]
 
 
-def _shown(rule: HomeGreeting, family: str, version: tuple[int, ...] | None) -> bool:
+def _shown(rule: HomeGreeting, family: str | None, version: tuple[int, ...] | None) -> bool:
     if rule.family is not None and rule.family != family:
         return False
     if rule.min_version is None:
@@ -58,7 +58,8 @@ async def app_home(
     platform: HomePlatform,
     app_version: Annotated[str, Query(max_length=32)],
 ) -> Response:
-    family = APP_FAMILIES[platform]
+    # Windows and Linux have no family-specific greetings or mobile version floor.
+    family = APP_FAMILIES.get(platform)
     version = parse_app_version(app_version)
     rules = (
         await session.execute(

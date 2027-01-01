@@ -162,13 +162,13 @@ export function RuleDialog({
           <div className="flex flex-wrap gap-1.5">
             {([null, "apple", "android"] as (AppFamily | null)[]).map((fam) => (
               <button
-                key={fam ?? "both"}
+                key={fam ?? "every"}
                 type="button"
                 aria-pressed={f.family === fam}
                 onClick={() => setF((old) => ({ ...old, family: fam, min_version: fam ? old.min_version : null }))}
                 className={chip(f.family === fam)}
               >
-                {fam ? FAMILY[fam] : "Both"}
+                {fam ? FAMILY[fam] : "Every app"}
               </button>
             ))}
           </div>
