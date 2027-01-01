@@ -121,7 +121,7 @@ async def test_an_updated_app_gets_the_same_home_again(client):
 async def test_register_stores_the_icons_a_version_ships(client):
     login = await do_login(client)
     body = {"client_device_id": "iphone-abc", "platform": "ios", "app_version": "4.2.0",
-            "app_icons": ["Classic", "Night"]}
+            "app_icons": [f"Icon{n}" for n in range(128)]}
 
     first = await client.post("/v3/devices/register", headers=bearer(login), json=body)
     async with build_session_factory(client.app.state.engine)() as s:
@@ -130,11 +130,12 @@ async def test_register_stores_the_icons_a_version_ships(client):
     changed = await client.post(
         "/v3/devices/register", headers=bearer(login), json={**body, "app_icons": ["Classic"]}
     )
-    bad = await client.post(
-        "/v3/devices/register", headers=bearer(login), json={**body, "app_icons": ["a b"]}
-    )
+    bad, over = [
+        await client.post("/v3/devices/register", headers=bearer(login), json={**body, "app_icons": icons})
+        for icons in (["a b"], [f"Icon{n}" for n in range(129)])
+    ]
 
-    assert [r.status_code for r in (first, same, changed, bad)] == [200, 200, 200, 422]
+    assert [r.status_code for r in (first, same, changed, bad, over)] == [200, 200, 200, 422, 422]
     async with build_session_factory(client.app.state.engine)() as s:
         stored = (await s.execute(select(AppVersionIcons))).scalars().one()
     assert (stored.family, stored.app_version, stored.icons) == ("apple", "4.2.0", ["Classic"])

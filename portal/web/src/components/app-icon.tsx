@@ -1,5 +1,5 @@
-// An app icon's preview, light or dark with the portal's theme. The files are
-// copies of swift/AppIcons/Previews.xcassets; a new app icon needs its two here.
+// An app icon's preview, light or dark with the portal's theme. scripts/render_app_icons.py
+// copies the files from swift/AppIcons/Previews.xcassets; most icons have no dark one.
 
 import { ImageOff } from "lucide-react";
 
