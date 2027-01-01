@@ -109,6 +109,7 @@ server/
 │   ├── live_activities_v3.py  # /v3/live-activities/register
 │   ├── course_evaluations.py  # /v4/course-evaluations/captcha
 │   ├── departments.py         # /v4/departments: the student's department, double majors, minors
+│   ├── app_builds.py          # /v4/app-builds/testflight: the newest TestFlight builds
 │   ├── app_icons.py           # /v4/app-icons: the app's icons for websites, public
 │   ├── feature_flags.py       # /v4/me/flags: the student's rollout flags
 │   ├── moodle_reports.py      # /v4/moodle/reports: the posts in the student's Moodle notifications
@@ -154,7 +155,7 @@ server/
 │   └── runtime.py             # APScheduler bootstrap (in FastAPI lifespan)
 ├── migrations/                # Alembic, async template
 ├── secrets/                   # .p8 / fcm_service_account.json (gitignored)
-├── signing/                   # the TLS pin document's Ed25519 key (gitignored);
+├── signing/                   # the TLS pin document's and App Store Connect's keys (gitignored);
 │                              #   mounted into the backend only, never the portal
 └── tests/                     # pytest-asyncio integration + unit tests
 ```
@@ -825,7 +826,7 @@ into the backend container via `docker-compose.yml`.
   goes through a `push_jobs` row and is delivered by the push pipeline
   (`server/push/pipeline.py`) on its APScheduler tick.
 - Do not mount `server/signing` into the portal or any other service: it
-  holds the TLS pin document's signing key, and the portal, which has the
+  holds the TLS pin document's signing key and the App Store Connect key, and the portal, which has the
   Docker socket, already mounts `server/secrets`.
 - Do not commit `.env`, `server/secrets/*.p8`, `server/signing/`, or anything under
   `server/migrations/versions/` without reviewing first (migrations are

@@ -37,6 +37,7 @@ V4_ROUTES = {
     ("POST", "/v4/sync/applied"),
     ("POST", "/v4/crashes"),
     ("POST", "/v4/crashes/anonymous"),
+    ("GET", "/v4/app-builds/testflight"),
     ("GET", "/v4/app-home"),
     ("GET", "/v4/app-icons"),
     ("GET", "/v4/app-icons/{name}/{version}.png"),
