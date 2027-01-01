@@ -54,6 +54,7 @@ from server.academic_calendar.terms import load_term_dates, outside_term
 from server.auth.crypto import CredentialCipher
 from server.auth.models import (
     APPLE_HANDHELD_PLATFORMS,
+    NO_PUSH_PLATFORMS,
     PUSH_JOB_DEDUPE_ACTIVE_WHERE,
     PUSH_JOB_PENDING_WHERE,
     AuthSession,
@@ -66,7 +67,6 @@ from server.auth.models import (
     PushTokenKind,
     PushTokenStatus,
     UserDevice,
-    UserDevicePlatform,
 )
 from server.auth.schemas import ScheduleScenario
 from server.bulletins.user_dispatch import CHANNEL as BULLETIN_CHANNEL
@@ -491,13 +491,12 @@ def recipient_rules(
     a job that carries a bulletin while `feeds_require_session` is on
     (`carries_bulletin`)."""
     rules = [
-        # A Mac takes no background push.
         RecipientRule(
             "device",
             "Registered device that takes pushes",
             (
                 UserDevice.deleted_at.is_(None),
-                UserDevice.platform != UserDevicePlatform.macos.value,
+                UserDevice.platform.not_in(NO_PUSH_PLATFORMS),
             ),
         ),
         RecipientRule(
@@ -512,8 +511,8 @@ def recipient_rules(
     ]
     if channel == REMINDER_CHANNEL:
         # iPhone and iPad only, listed so a client added later fails closed.
-        # Android schedules assignment reminders itself (spec 4.2). macOS
-        # takes no notifications at all.
+        # Android schedules assignment reminders itself (spec 4.2). A
+        # computer (`NO_PUSH_PLATFORMS`) takes no notifications at all.
         rules.append(
             RecipientRule(
                 "platform",
@@ -569,7 +568,7 @@ def carries_bulletin(channel: str, payload: dict | None) -> bool:
 def deliverable(token_kind: str, now: datetime) -> tuple[ColumnElement[bool], ...]:
     """The tokens of `token_kind` a delivery can go to, on `device_push_tokens`
     joined to `user_devices`: active and unexpired, on a registered device
-    other than a Mac, which takes no background push.
+    other than a computer (`NO_PUSH_PLATFORMS`).
 
     The portal's custom push counts its audience by it
     (`push/custom_push_targeting.py`).
@@ -620,9 +619,9 @@ async def _materialize(
     Returns False when the job was settled or put back here and must not be
     delivered now.
 
-    Skips macOS devices (foreground-only, no background push). Non-macOS
-    devices always receive the push — collapse keys deduplicate on the
-    device side, and foreground devices simply ignore redundant syncs.
+    Skips computers (`NO_PUSH_PLATFORMS`: foreground-only, no background
+    push). Other devices always receive the push — collapse keys deduplicate
+    on the device side, and foreground devices simply ignore redundant syncs.
     """
 
     now = datetime.now(UTC)
@@ -1482,6 +1481,7 @@ async def _send_one(
         or token.status != PushTokenStatus.active.value
         or holder is None
         or holder.user_id != delivery.user_id
+        or holder.platform in NO_PUSH_PLATFORMS
     ):
         delivery.status = PushDeliveryStatus.skipped.value
         delivery.failure_code = "token_gone"

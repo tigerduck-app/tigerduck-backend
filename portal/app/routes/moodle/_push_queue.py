@@ -16,6 +16,8 @@ from typing import Any
 
 #: Platforms that take server assignment reminders (APPLE_HANDHELD_PLATFORMS).
 _APPLE_HANDHELD = ("ios", "ipados")
+#: Platforms that take no push at all (NO_PUSH_PLATFORMS): the computers.
+NO_PUSH_PLATFORMS = ("macos", "windows", "linux")
 #: BACKEND_REMINDERS_MIN_VERSION: the first release that relies on the
 #: server for assignment reminders instead of scheduling its own.
 _REMINDERS_MIN_VERSION = (2, 1, 0)
@@ -84,8 +86,7 @@ def recipients(
         device_id = str(device["id"])
         if device.get("deleted_at") is not None:
             continue
-        # macOS is foreground-only and takes no push at all.
-        if device["platform"] == "macos":
+        if device["platform"] in NO_PUSH_PLATFORMS:
             continue
         if job.get("device_id") is not None and str(job["device_id"]) != device_id:
             continue

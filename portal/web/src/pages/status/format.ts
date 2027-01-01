@@ -18,6 +18,7 @@ export const PLATFORM_ICON: Record<string, LucideIcon> = {
   watchos: Watch,
   wearos: Watch,
   windows: Monitor,
+  linux: Monitor,
   web: Globe,
 };
 

@@ -26,6 +26,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.auth.models import (
+    NO_PUSH_PLATFORMS,
     PUSH_JOB_DEDUPE_ACTIVE_STATUSES,
     PUSH_JOB_DEDUPE_ACTIVE_WHERE,
     PUSH_JOB_PENDING_WHERE,
@@ -211,6 +212,7 @@ async def _end_running_activities(
             .where(
                 UserDevice.user_id == user_id,
                 UserDevice.deleted_at.is_(None),
+                UserDevice.platform.not_in(NO_PUSH_PLATFORMS),
                 DevicePushToken.token_kind == PushTokenKind.live_activity_update.value,
                 DevicePushToken.status == PushTokenStatus.active.value,
                 DevicePushToken.scope_key.in_(

@@ -32,6 +32,22 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Linux devices (after 4.30.0)
+
+- One migration runs on start, safe to run again: `d6f1b8a3e5c4` lets
+  `user_devices.platform` be `linux`.
+- Rollback: Linux devices and their sessions stay; 4.30.0 refuses new Linux sign-ins and
+  sends pushes to a Windows or Linux device that holds a token. Stop the backend and stamp
+  the database with the newer image, then check out 4.30.0 and run `./start.sh`:
+
+  ```bash
+  docker compose stop backend
+  docker compose run --rm --no-deps backend alembic stamp d6e1a8c4f2b7
+  ```
+
+  `alembic downgrade` restores the old check only once no row of `user_devices` is `linux`,
+  a deleted one included. It stops otherwise and changes nothing.
+
 ## Upgrading to 4.30.0
 
 - No migration and no new settings.

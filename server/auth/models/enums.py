@@ -18,6 +18,7 @@ class UserDevicePlatform(StrEnum):
     ipados = "ipados"
     macos = "macos"
     windows = "windows"
+    linux = "linux"
     watchos = "watchos"
     wearos = "wearos"
     android = "android"
@@ -32,6 +33,14 @@ class UserDevicePlatform(StrEnum):
 APPLE_HANDHELD_PLATFORMS: tuple[str, ...] = (
     UserDevicePlatform.ios.value,
     UserDevicePlatform.ipados.value,
+)
+
+#: The computers, whose apps register without a push token: the pipeline
+#: sends them nothing, whatever tokens they hold.
+NO_PUSH_PLATFORMS: tuple[str, ...] = (
+    UserDevicePlatform.macos.value,
+    UserDevicePlatform.windows.value,
+    UserDevicePlatform.linux.value,
 )
 
 #: The app family of each platform, as the portal's version charts group

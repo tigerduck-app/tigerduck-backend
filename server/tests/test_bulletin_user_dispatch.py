@@ -387,3 +387,24 @@ async def test_signed_out_device_rules_are_not_matched(
     factory = build_session_factory(prepared_engine)
     assert await dispatch_user_bulletins(factory, test_settings) == 0
     assert (await db_session.execute(select(BulletinUserMatch))).scalars().all() == []
+
+
+@pytest.mark.parametrize("platform", ["windows", "linux"])
+async def test_matching_desktop_rules_do_not_target_the_computer(
+    db_session, prepared_engine, test_settings, platform,
+):
+    user, phone_sub = await _user_with_sub(db_session)
+    desktop = await _device(db_session, user, client_device_id="pc")
+    desktop.platform = platform
+    db_session.add(UserBulletinSubscription(
+        user_id=user.id, device_id=desktop.id, orgs=[], tags=[TAG], mode="AND"
+    ))
+    _, desktop_only = await _user_with_sub(db_session, student_id="b11203059")
+    (await db_session.get(UserDevice, desktop_only.device_id)).platform = platform
+    db_session.add(_bulletin())
+    await db_session.commit()
+
+    factory = build_session_factory(prepared_engine)
+    assert await dispatch_user_bulletins(factory, test_settings) == 1
+    job = (await db_session.execute(select(PushJob))).scalar_one()
+    assert job.payload["target_device_ids"] == [str(phone_sub.device_id)]

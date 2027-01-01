@@ -29,7 +29,7 @@ from sqlalchemy import exists, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from server.auth.models import PushJob, UserDevice
+from server.auth.models import NO_PUSH_PLATFORMS, PushJob, UserDevice
 from server.bulletins.matcher import Rule, rule_hits
 from server.bulletins.models import (
     FAILED_BULLETIN_RETRY_DELAY,
@@ -95,6 +95,7 @@ async def _match_new_bulletins(
                     # A signed-out device keeps its rules for when it signs
                     # back in, but receives nothing meanwhile.
                     UserDevice.deleted_at.is_(None),
+                    UserDevice.platform.not_in(NO_PUSH_PLATFORMS),
                 )
                 .order_by(UserBulletinSubscription.id)
             )

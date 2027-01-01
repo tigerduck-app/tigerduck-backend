@@ -589,6 +589,34 @@ async def test_fanout_to_all_devices_and_partial_failed(
     ]
 
 
+@pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
+async def test_a_retry_does_not_follow_the_token_to_a_computer(
+    db_session, prepared_engine, test_settings, platform,
+):
+    user, _, token = await _setup_user_device_token(db_session)
+    job = _job(user)
+    computer = UserDevice(user_id=user.id, client_device_id="pc", platform=platform)
+    db_session.add_all([job, computer])
+    await db_session.commit()
+    apple = ScriptedSender([
+        SendResult(success=False, status="503", description="ServiceUnavailable"),
+        SendResult(success=True, status="200"),
+    ])
+    worker = _worker(prepared_engine, test_settings, apple=apple)
+    await run_push_tick(worker)
+    delivery = (await db_session.execute(select(PushDelivery))).scalar_one()
+    assert (delivery.status, len(apple.requests)) == ("pending", 1)
+
+    token.device_id = computer.id
+    job.available_at = delivery.next_retry_at = datetime.now(UTC) - timedelta(minutes=5)
+    await db_session.commit()
+    await run_push_tick(worker)
+
+    await db_session.refresh(delivery)
+    assert (delivery.status, delivery.failure_code) == ("skipped", "token_gone")
+    assert len(apple.requests) == 1
+
+
 async def test_unregistered_token_invalidated(
     db_session, prepared_engine, test_settings
 ):

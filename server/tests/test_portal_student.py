@@ -17,7 +17,9 @@ from fastapi import HTTPException
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from portal.app.routes import student as routes  # noqa: E402
+from portal.app.routes.moodle import manual_tests  # noqa: E402
 from server.auth.models import (  # noqa: E402
+    NO_PUSH_PLATFORMS,
     AuthSession,
     DevicePushToken,
     ExternalAccount,
@@ -332,6 +334,30 @@ async def test_a_queued_pen_pal_push_names_the_devices_that_take_it(pool, db_ses
     assert await named() == []
     await pool.execute("UPDATE user_devices SET pen_pal_push_enabled = true WHERE id = $1", phone.id)
     assert await named() == [str(phone.id)]
+
+
+async def test_a_computer_is_no_recipient_of_a_queued_push(pool, db_session, monkeypatch):
+    async def no_tick(*_args, **_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(manual_tests, "run_pipeline_now", no_tick)
+    user, phone = await _student(db_session)
+    for platform in NO_PUSH_PLATFORMS:
+        computer = UserDevice(user_id=user.id, client_device_id=platform, platform=platform)
+        db_session.add(computer)
+        await db_session.flush()
+        db_session.add(DevicePushToken(
+            device_id=computer.id, provider="apns", token_kind="standard",
+            token_hash=platform, token_value=platform, status="active",
+        ))
+    await db_session.commit()
+
+    sent = await manual_tests.send_test_reauth_push(_request(), student_id="B11000001", pool=pool)
+    tab = await routes.push_queue(user.id, _request(), pool=pool)
+
+    assert json.loads(sent.body)["devices"] == 1
+    [queued] = tab["queued"]
+    assert queued["recipients"] == [{"device_id": str(phone.id), "token_ready": True}]
 
 
 async def test_an_override_shows_as_the_switch_and_its_intervention_on_the_timeline(

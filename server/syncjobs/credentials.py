@@ -38,17 +38,16 @@ logger = structlog.get_logger(__name__)
 
 # Devices this job targets today: iOS/iPadOS, per spec §4.5. This is the
 # "is there anyone worth telling" gate, not a platform filter on delivery —
-# macOS is kept out of every `push_jobs` delivery, this one included, by
-# the macOS skip in `push.pipeline._materialize`, the one place that
-# pipeline makes the decision. (The legacy bulletin and custom-push
+# a computer is kept out of every `push_jobs` delivery, this one included, by
+# `NO_PUSH_PLATFORMS` in `push.pipeline`. (The legacy bulletin and custom-push
 # dispatchers, which serve devices not linked to an account, never pass
 # through it.)
 #
 # Two things follow, and the second is a known gap:
 #
 # 1. Delivery is deliberately broader than this gate. Once a job exists it
-#    reaches every non-macOS device on the account, Android included. Spec
-#    §4.5 said Apple-only, but argued it from a capability claim that is
+#    reaches every device on the account but a computer, Android included.
+#    Spec §4.5 said Apple-only, but argued it from a capability claim that is
 #    false -- shipped 2.0.2 Android re-sends a fresh Moodle token on every
 #    foreground PATCH /v3/auth/credentials, verified at c04f4705 -- so the
 #    broader delivery stands and the spec's restriction does not.

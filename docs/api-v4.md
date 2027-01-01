@@ -96,6 +96,8 @@ Changed: 11 endpoints (3, 9–13, 15–17, 25, 26). Dropped: the per-rule subscr
 
 **Notification permission.** Register and preferences take `notification_permission`: `allowed`, `denied` or `provisional`, as `UNUserNotificationCenter` or `NotificationManagerCompat` reports it. Send it at register and when it changes; null keeps the stored value. The portal's Student page and push check read it (`docs/portal/MOCK-SPEC.md` 3.3).
 
+**Windows and Linux.** The desktop app signs in and registers with `platform` `windows` or `linux`, on `/v3` too. It registers as the Mac does, without a `push_token`; a `device_class` is refused with 422 for these platforms. No push goes to such a device, whatever tokens it holds (`NO_PUSH_PLATFORMS` in `server/auth/models/enums.py`), and no minimum app version applies to it.
+
 **`POST /sync/applied`.** Body `{result: "applied" | "failed", code?}`, sent after the client applies a `GET /sync` or `/sync/full` answer, or fails to. `code` is the client's reason for a failure, at most 64 of `a-z 0-9 _ . -`. 204; 400 `device_id_required` for a session without a device; 429 `too_many_sync_reports` past 30 a device in an hour. Not on `/v3`.
 
 **`POST /crashes`** with a session, and **`POST /crashes/anonymous`** with `{device_id, device_secret}` from a signed-out device whose anonymous registration bound that secret (403 `device_secret_invalid` otherwise, a registration with no secret included). Body `{reports: [...]}`, 1 to 20 reports, each `{client_report_id, user_id?, source, platform, app_version, app_build?, os_version, model, exception_type, occurred_at, frames}`:

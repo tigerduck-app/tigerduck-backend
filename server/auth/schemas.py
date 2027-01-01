@@ -15,7 +15,7 @@ from pydantic import (
 )
 
 Platform = Literal[
-    "ios", "ipados", "macos", "windows", "watchos", "wearos", "android", "web",
+    "ios", "ipados", "macos", "windows", "linux", "watchos", "wearos", "android", "web",
 ]
 
 # The operator-facing form factors. Kept in step with

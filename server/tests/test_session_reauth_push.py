@@ -321,6 +321,8 @@ async def test_only_a_device_left_without_a_session_is_asked(
         "deleted": {"sessions": gone, "deleted_at": NOW - DAY},
         "sync-off": {"sessions": gone, "cloud_sync_enabled": False},
         "mac": {"sessions": gone, "platform": "macos"},
+        "windows": {"sessions": gone, "platform": "windows"},
+        "linux": {"sessions": gone, "platform": "linux"},
         "no-token": {"sessions": gone, "token": None},
         "start-token-only": {"sessions": gone, "token": "push_to_start"},
         "token-invalidated": {"sessions": gone, "token_status": "invalidated"},

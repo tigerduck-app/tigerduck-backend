@@ -57,11 +57,11 @@ def version_below(version: tuple[int, ...], minimum: tuple[int, ...]) -> bool:
 def schedules_reminders_locally(platform: str, app_version: str | None) -> bool:
     """True when the backend must NOT send this device an assignment
     reminder: it schedules its own (Android, Wear OS, iOS before 2.1.0),
-    takes no notifications (macOS), or cannot be shown to be a 2.1.0+
+    takes no notifications (a computer), or cannot be shown to be a 2.1.0+
     iPhone or iPad."""
     if platform not in APPLE_HANDHELD_PLATFORMS:
         # Everything else schedules these locally (Android, Wear OS; spec
-        # 4.2) or takes no notifications at all (macOS).
+        # 4.2) or takes no notifications at all (a computer).
         return True
     parsed = parse_app_version(app_version)
     if parsed is None:
