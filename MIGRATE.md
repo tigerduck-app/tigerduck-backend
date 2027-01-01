@@ -32,6 +32,14 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
+## Upgrading to 4.30.0
+
+- No migration and no new settings.
+- Register takes up to 128 `app_icons`, and `/v4/app-icons` draws 65 more icons. Upgrade before an
+  app that ships more than 32 icons is released: 4.29.0 and earlier refuse its register with 422.
+- Rollback: check out 4.29.0 and run `./start.sh`. An app that ships more than 32 icons cannot
+  register with it.
+
 ## Upgrading to 4.29.0
 
 - No migration. `GET /v4/app-builds/testflight` is new: the newest TestFlight builds, for apps
