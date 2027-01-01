@@ -195,7 +195,7 @@ class DeviceRegisterV3Request(DeviceInfo):
     locale: str | None = Field(default=None, max_length=35)
     notification_permission: NotificationPermission | None = None
     # The alternate icons this build ships, by asset or alias name.
-    app_icons: list[IconName] | None = Field(default=None, max_length=32)
+    app_icons: list[IconName] | None = Field(default=None, max_length=128)
 
 
 class DeviceRegisterV3Response(BaseModel):

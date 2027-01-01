@@ -1,30 +1,41 @@
 #!/usr/bin/env python3
-"""Draw the pictures `/v4/app-icons` serves from the app's Icon Composer documents, on a Mac with
-Xcode 26 or later:
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pillow", "resvg-py"]
+# ///
+"""Draw the pictures `/v4/app-icons` serves and the portal's previews from the app's icons, on a Mac
+with Xcode 26 or later:
 
-    uv run --no-project --with pillow python scripts/render_app_icons.py <tigerduck-app checkout>
+    uv run scripts/render_app_icons.py <tigerduck-app checkout>
 
-Each document in the app's `swift/AppIcons/` gives `server/app_home/app_icons/<name>/`:
+Each icon in the app's `swift/AppIcons/` gives `server/app_home/app_icons/<name>/`:
 
 - `rounded.png`: the icon in the shape iOS cuts it to.
-- `full.png`: the artwork the icon is cut from, without its background.
+- `full.png`: the square artwork the icon is cut from.
+
+An icon that has its pictures keeps them: TigerDuck and TigerDuckChristmas show a whole figure in
+`full.png`, which the app's layers no longer hold. Delete a folder to draw its icon again.
 """
 
 from __future__ import annotations
 
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageCms, ImageDraw, ImageFilter
+import resvg_py
+from PIL import Image, ImageCms
 
-OUTPUT = Path(__file__).resolve().parents[1] / "server" / "app_home" / "app_icons"
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / "server" / "app_home" / "app_icons"
+PREVIEWS = ROOT / "portal" / "web" / "src" / "assets" / "app-icons"
 SIZE = 1024
-BLACK = 24
-WHITE = 245
+# The app draws every layer this far past each side of the canvas.
+BLEED = 80
 
 
 def rounded(document: Path) -> Image.Image:
@@ -42,70 +53,55 @@ def rounded(document: Path) -> Image.Image:
     return ImageCms.profileToProfile(image, display_p3, ImageCms.createProfile("sRGB"))
 
 
-def cut_out(image: Image.Image) -> Image.Image:
-    """Artwork drawn on black, on a clear background. Its edge pixels are blends with that black."""
-    red, green, blue = image.split()
-    light = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-    black = light.point(lambda v: 255 if v <= BLACK else 0)
-    edge = black.filter(ImageFilter.MaxFilter(7))
-    solid = light.filter(ImageFilter.MaxFilter(9))
-    result = image.convert("RGBA")
-    pixels, clear, near, own, full = (i.load() for i in (result, black, edge, light, solid))
-    for y in range(image.height):
-        for x in range(image.width):
-            if not near[x, y]:
-                continue
-            share = 0 if clear[x, y] or not own[x, y] else own[x, y] / full[x, y]
-            if share == 0:
-                pixels[x, y] = (0, 0, 0, 0)
-            elif share < 1:
-                pixels[x, y] = (*(min(255, round(c / share)) for c in pixels[x, y][:3]), round(255 * share))
-    return result
-
-
-def without_rim(layer: Image.Image) -> Image.Image:
-    """The lowest of several layers fills the canvas, up to a thin rim of the white it was drawn on."""
-    red, green, blue, alpha = layer.split()
-    white = ImageChops.darker(ImageChops.darker(red, green), blue).point(lambda v: 255 if v > WHITE else 0)
-    outside = Image.new("L", (layer.width + 2, layer.height + 2), 255)
-    outside.paste(ImageChops.lighter(white, alpha.point(lambda v: 0 if v else 255)), (1, 1))
-    ImageDraw.floodfill(outside, (0, 0), 128)
-    rim = outside.crop((1, 1, layer.width + 1, layer.height + 1)).point(lambda v: 255 if v == 128 else 0)
-    cut = layer.copy()
-    cut.putalpha(ImageChops.subtract(alpha, rim))
-    return cut
+def filled(fill: dict, side: int) -> Image.Image:
+    """The color, or the gradient from top to bottom, a document has behind its layers."""
+    colors = fill.get("linear-gradient") or [fill["solid"]] * 2
+    top, bottom = (
+        Image.new("RGBA", (side, side), tuple(round(float(part) * 255) for part in color.split(":")[1].split(",")))
+        for color in colors
+    )
+    return Image.composite(bottom, top, Image.linear_gradient("L").resize((side, side)))
 
 
 def full(document: Path) -> Image.Image:
-    """The icon enlarges a document's only layer, so that one is taken as it was drawn. Several layers
-    are one drawing in parts, stacked as the icon stacks them."""
-    layers = [
-        layer
-        for group in json.loads((document / "icon.json").read_text(encoding="utf-8"))["groups"]
-        for layer in group["layers"]
-        if not layer.get("hidden") and not layer["name"].endswith("_background")
-    ]
-    images = [Image.open(document / "Assets" / layer["image-name"]) for layer in layers]
-    if len(layers) == 1:
-        image = images[0].convert("RGBA") if "A" in images[0].getbands() else cut_out(images[0])
-        return image.resize((SIZE, SIZE), Image.Resampling.LANCZOS)
-    images[-1] = without_rim(images[-1])
-    drawn = Image.new("RGBA", (SIZE, SIZE))
-    for layer, image in reversed(list(zip(layers, images, strict=True))):
-        moved = layer.get("position", {}).get("translation-in-points", [0, 0])
-        placed = Image.new("RGBA", drawn.size)
-        placed.paste(image, tuple(map(round, moved)))
-        drawn.alpha_composite(placed)
-    return drawn
+    icon = json.loads((document / "icon.json").read_text(encoding="utf-8"))
+    drawn = filled(icon["fill"], SIZE + 2 * BLEED)
+    for group in reversed(icon["groups"]):
+        for layer in reversed(group["layers"]):
+            svg = (document / "Assets" / layer["image-name"]).read_text(encoding="utf-8")
+            image = Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).convert("RGBA")
+            drawn.alpha_composite(image)
+    return drawn.crop((BLEED, BLEED, BLEED + SIZE, BLEED + SIZE))
+
+
+def save(name: str, cut: Image.Image, artwork: Image.Image) -> None:
+    folder = OUTPUT / name
+    if folder.exists():
+        return
+    folder.mkdir(parents=True)
+    cut.save(folder / "rounded.png", optimize=True, icc_profile=None)
+    artwork.save(folder / "full.png", optimize=True, icc_profile=None)
+    print(f"rendered {name}")
 
 
 def main() -> None:
-    for document in sorted((Path(sys.argv[1]) / "swift" / "AppIcons").glob("*.icon")):
-        folder = OUTPUT / document.stem
-        folder.mkdir(parents=True, exist_ok=True)
-        rounded(document).save(folder / "rounded.png", optimize=True, icc_profile=None)
-        full(document).save(folder / "full.png", optimize=True, icc_profile=None)
-        print(f"rendered {document.stem}")
+    icons = Path(sys.argv[1]) / "swift" / "AppIcons"
+    shape = None
+    for document in sorted(icons.glob("*.icon")):
+        cut = rounded(document)
+        shape = cut.getchannel("A")
+        save(document.stem, cut, full(document))
+    for picture in sorted(icons.glob("Flat.xcassets/*.appiconset/*.png")):
+        artwork = Image.open(picture).convert("RGB")
+        cut = artwork.convert("RGBA")
+        cut.putalpha(shape)
+        save(picture.stem, cut, artwork)
+    shutil.rmtree(PREVIEWS)
+    PREVIEWS.mkdir()
+    for path in icons.glob("Previews.xcassets/*.imageset/*.png"):
+        # ictool writes 16 bits a channel, three times the size of the 8 a browser shows.
+        preview = Image.open(path)
+        preview.save(PREVIEWS / path.name, optimize=True, icc_profile=preview.info.get("icc_profile"))
 
 
 if __name__ == "__main__":

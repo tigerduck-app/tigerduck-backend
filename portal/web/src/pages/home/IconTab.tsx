@@ -21,6 +21,8 @@ import type { AppFamily, AppHome, AppVersion } from "./types";
 
 /** The platforms whose Default icon follows the order; Macs and watches keep theirs (Q61). */
 const SWITCHING: Record<AppFamily, string[]> = { apple: ["ios", "ipados"], android: ["android"] };
+/** As many as the server keeps, MAX_ICONS in portal/app/routes/app_home.py. */
+const MAX_ICONS = 10;
 /** What a device on the Default option shows: the first listed icon its build ships, or the app's own. */
 const shownBy = (v: AppVersion, order: readonly string[]) => order.find((n) => v.icons?.includes(n)) ?? null;
 
@@ -55,7 +57,7 @@ export function IconTab({ home }: { home: AppHome }) {
         aside={
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="line" size="bar" disabled={shipped.every((n) => order.includes(n))}>
+              <Button variant="line" size="bar" disabled={order.length >= MAX_ICONS || shipped.every((n) => order.includes(n))}>
                 <Plus />
                 Add icon
               </Button>
