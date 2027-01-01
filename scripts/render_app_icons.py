@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "server" / "app_home" / "app_icons"
 PREVIEWS = ROOT / "portal" / "web" / "src" / "assets" / "app-icons"
 SIZE = 1024
+PREVIEW_SIZE = 128
 # The app draws every layer this far past each side of the canvas.
 BLEED = 80
 
@@ -101,9 +102,9 @@ def main() -> None:
     shutil.rmtree(PREVIEWS)
     PREVIEWS.mkdir()
     for path in icons.glob("Previews.xcassets/*.imageset/*.png"):
-        # ictool writes 16 bits a channel, three times the size of the 8 a browser shows.
         preview = Image.open(path)
-        preview.save(PREVIEWS / path.name, optimize=True, icc_profile=preview.info.get("icc_profile"))
+        small = preview.convert("RGBA").resize((PREVIEW_SIZE, PREVIEW_SIZE), Image.Resampling.LANCZOS)
+        small.save(PREVIEWS / path.name, optimize=True, icc_profile=preview.info.get("icc_profile"))
 
 
 if __name__ == "__main__":
