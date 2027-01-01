@@ -76,9 +76,9 @@ def full(document: Path) -> Image.Image:
 
 def save(name: str, cut: Image.Image, artwork: Image.Image) -> None:
     folder = OUTPUT / name
-    if folder.exists():
+    if (folder / "full.png").exists():
         return
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
     cut.save(folder / "rounded.png", optimize=True, icc_profile=None)
     artwork.save(folder / "full.png", optimize=True, icc_profile=None)
     print(f"rendered {name}")
@@ -86,6 +86,8 @@ def save(name: str, cut: Image.Image, artwork: Image.Image) -> None:
 
 def main() -> None:
     icons = Path(sys.argv[1]) / "swift" / "AppIcons"
+    if not (icons / "Previews.xcassets").is_dir():
+        sys.exit(f"error: no {icons / 'Previews.xcassets'}")
     shape = None
     for document in sorted(icons.glob("*.icon")):
         cut = rounded(document)
