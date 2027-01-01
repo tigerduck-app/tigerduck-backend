@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from server.academic_calendar.school_events import refresh_school_events
 from server.admin_audit import prune_admin_audit_log
+from server.app_home.testflight import BetaBuilds
 from server.auth.retention import (
     prune_crash_reports,
     prune_device_history,
@@ -130,6 +131,7 @@ def build_scheduler(
     sync_worker: SyncWorker | None = None,
     push_worker: PushPipelineWorker | None = None,
     tls_pin_signer: PinSigner | None = None,
+    testflight_builds: BetaBuilds | None = None,
 ) -> AsyncIOScheduler:
     """Wire APScheduler with the TigerDuck jobs:
 
@@ -187,6 +189,9 @@ def build_scheduler(
     * `school_events_refresh` — read the school's published calendar every
       `school_events_refresh_interval_minutes`, first at startup (not at all
       with it set to 0).
+    * `testflight_refresh` — read the newest TestFlight builds from App Store
+      Connect every `testflight_refresh_interval_minutes`, first at startup
+      (only with its key).
 
     Passing `llm=None` (the default) builds the real OpenAI-compatible
     provider; tests inject `RecordingProvider` to stay offline.
@@ -461,6 +466,16 @@ def build_scheduler(
             school_events_refresh,
             trigger=IntervalTrigger(minutes=settings.school_events_refresh_interval_minutes),
             id="school_events_refresh",
+            next_run_time=datetime.now(UTC),
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=600,
+        )
+    if testflight_builds is not None:
+        scheduler.add_job(
+            testflight_builds.refresh,
+            trigger=IntervalTrigger(minutes=settings.testflight_refresh_interval_minutes),
+            id="testflight_refresh",
             next_run_time=datetime.now(UTC),
             max_instances=1,
             coalesce=True,

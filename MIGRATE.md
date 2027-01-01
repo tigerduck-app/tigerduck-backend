@@ -32,13 +32,13 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
 ---
 
-## Linux devices (after 4.28.1)
+## Linux devices (after 4.29.0)
 
 - One migration runs on start, safe to run again: `d6f1b8a3e5c4` lets
   `user_devices.platform` be `linux`.
-- Rollback: Linux devices and their sessions stay; 4.28.1 refuses new Linux sign-ins and
+- Rollback: Linux devices and their sessions stay; 4.29.0 refuses new Linux sign-ins and
   sends pushes to a Windows or Linux device that holds a token. Stop the backend and stamp
-  the database with the newer image, then check out 4.28.1 and run `./start.sh`:
+  the database with the newer image, then check out 4.29.0 and run `./start.sh`:
 
   ```bash
   docker compose stop backend
@@ -47,6 +47,16 @@ The named volume `tigerduck_pgdata` survives `up -d --build` and even
 
   `alembic downgrade` restores the old check only once no row of `user_devices` is `linux`,
   a deleted one included. It stops otherwise and changes nothing.
+
+## Upgrading to 4.29.0
+
+- No migration. `GET /v4/app-builds/testflight` is new: the newest TestFlight builds, for apps
+  installed from TestFlight to check for an update.
+- It needs an App Store Connect team API key with the Developer role: put the .p8 at
+  `server/signing/app_store_connect.p8` and set `TIGERDUCK_APP_STORE_CONNECT_KEY_ID` and
+  `TIGERDUCK_APP_STORE_CONNECT_ISSUER_ID` before the upgrade. Without them the route answers 404
+  and the apps report that they could not check.
+- Rollback: check out 4.28.1 and run `./start.sh`. It ignores the two settings and the key.
 
 ## Upgrading to 4.28.1
 

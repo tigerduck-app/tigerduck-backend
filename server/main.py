@@ -29,6 +29,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response  # noqa:
 
 from server import __version__, api_v4, metrics
 from server.admin_audit import AdminAuditLog
+from server.app_home.testflight import load_beta_builds
 from server.auth.crypto import CredentialCipher, CredentialCipherError
 from server.auth.deletions import replay_account_deletions
 from server.pen_pals.endings import replay_pen_pal_endings
@@ -54,6 +55,7 @@ from server.routes import auth as auth_routes
 from server.routes import academic_calendar as academic_calendar_routes
 from server.routes import bulletins_feed as bulletins_feed_routes
 from server.routes import course_catalog as course_catalog_routes
+from server.routes import app_builds as app_builds_routes
 from server.routes import app_home as app_home_routes
 from server.routes import app_icons as app_icons_routes
 from server.routes import feature_flags as feature_flags_routes
@@ -402,6 +404,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         cipher=cipher,
         fetcher=assignment_fetcher,
     )
+    app.state.testflight_builds = load_beta_builds(settings)
     scheduler = build_scheduler(
         jobs_session_factory,
         router,
@@ -409,6 +412,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         sync_worker=sync_worker,
         push_worker=push_worker,
         tls_pin_signer=app.state.tls_pin_signer,
+        testflight_builds=app.state.testflight_builds,
     )
 
     app.state.engine = engine
@@ -713,6 +717,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.credential_cipher = None
     # Loaded by the lifespan; tests set their own.
     app.state.tls_pin_signer = None
+    app.state.testflight_builds = None
 
     admin.include_router(links_routes.admin_router)
     admin.include_router(course_announcement_routes.admin_router)
@@ -800,6 +805,7 @@ def _mount_api_v4(app: FastAPI, prefix: str) -> None:
         (sync_applies.router, ""),
         (crashes_routes.router, ""),
         (app_home_routes.router, ""),
+        (app_builds_routes.router, ""),
         (app_icons_routes.router, ""),
         (feature_flags_routes.router, ""),
         (moodle_reports_routes.router, ""),
